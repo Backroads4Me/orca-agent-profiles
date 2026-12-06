@@ -23,8 +23,10 @@
 // Rules the scrubber holds itself:
 //
 //   - Definite rules claim before possible rules, so a possible rule never absorbs or
-//     hides one. Definite credentials and definite host facts are independent rule
-//     families and both report when they overlap (amendment 78), with path containment
+//     hides one. The three rule kinds are credential, locator (including the definite
+//     bot-folder and home-directory paths) and host fact (host name and user name);
+//     distinct definite kinds and host facts against any other kind both report when
+//     they overlap (amendment 78a), with path containment against non-path rules
 //     decided by anchored root rather than path tail.
 //   - A report carries class, tier, field path, count and a digest of the field
 //     text, never the matched value: it is shown to a human and may be logged.
@@ -108,16 +110,19 @@ function identifyingWord(word: string | undefined): string | undefined {
 
 /**
  * The exact host facts (amendment 62d): definite, because text matching them is this
- * owner's machine whatever sentence it sits in. A bot folder followed by a bot's own
- * folder claims before the home directory, so a bot folder under the home reads as
- * one finding of the bot folder.
+ * owner's machine whatever sentence it sits in. The path facts (`bot folder path` and
+ * `home directory`) belong to the `locator` kind so `one path is one class` holds
+ * inside `locator` while `host name` and `user name` stay `host-fact` words and still
+ * report inside an overlapping home or bot-folder root (amendment 78a). A bot folder
+ * claims before the home directory, so a bot folder under the home reads as one
+ * finding of the bot folder.
  */
 export function hostFactRules(host: ScrubHost): SecretRule[] {
   const rules: SecretRule[] = [
-    { name: "bot folder path", plural: "bot folder paths", tier: "definite", group: "host-fact", isPath: true, pattern: botFolderPathRe(true) },
+    { name: "bot folder path", plural: "bot folder paths", tier: "definite", group: "locator", isPath: true, pattern: botFolderPathRe(true) },
   ];
   const home = host.home.trim();
-  if (home !== "") rules.push({ name: "home directory", plural: "home directories", tier: "definite", group: "host-fact", isPath: true, pattern: pathRe(home) });
+  if (home !== "") rules.push({ name: "home directory", plural: "home directories", tier: "definite", group: "locator", isPath: true, pattern: pathRe(home) });
   const hostName = identifyingWord(host.hostName);
   if (hostName !== undefined) rules.push({ name: "host name", plural: "host names", tier: "definite", group: "host-fact", pattern: wordRe(hostName) });
   const userName = identifyingWord(host.userName);

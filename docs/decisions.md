@@ -396,17 +396,20 @@ home, a bot's folder, the host name and the user name), lists the generic shapes
 and does not fold, because the owner is not hiding text from themselves and folding only invents
 matches. The same text can therefore produce different locator findings in the two consumers.
 The shape builders both use live in `src/shared/locators.ts`; what each builds from them is its own.
-Definite credentials and definite host facts are independent rule kinds and both report when they
-overlap (amendment 78), with containment of a path rule against non-path rules decided by its
-anchored root rather than how far `PATH_TAIL` reached. Within the same definite rule kind
-(`credential` against `credential`, or overlapping path host facts), and whenever a `possible`
-match overlaps a `definite` span, earlier rules claim first so one path stays one class, one framed
-token stays one credential, a password URL stays `url credentials` without duplicating `url userinfo`
-or `email or ssh target`, and generic `possible` shapes around a credential do not add noise.
+The three rule kinds are `credential`, `host-fact` (`host name`, `user name`) and `locator`
+(`bot folder path`, `home directory`, generic home paths, userinfo, email/ssh targets and IPv4).
+Distinct definite kinds, and `host-fact` rules against any other kind, both report when they
+overlap (amendments 78 and 78a), with containment of a path rule against non-path rules decided by
+its anchored root rather than how far `PATH_TAIL` reached. Within the same kind (such as
+`credential` against `credential`, or overlapping path rules inside `locator`), and between
+`credential` and `locator` when a `possible` match is involved, earlier rules claim first so one
+path stays one class, one framed token stays one credential, a password URL stays
+`url credentials` without duplicating `url userinfo` or `email or ssh target`, and generic
+`possible` shapes around a credential do not add noise.
 The scrubber reports field path, class, tier, count and a digest of the field text, never a
 match, and refuses export until every finding is removed or accepted, which is D17's condition
 (D49).
-Status: accepted, amendments 62-69 and 78.
+Status: accepted, amendments 62-69, 78 and 78a.
 
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping

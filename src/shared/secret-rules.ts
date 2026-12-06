@@ -28,11 +28,11 @@
 // host's names) are each consumer's own and differ on purpose (amendment 64, D45);
 // their shape builders live in `locators.ts`.
 //
-// Definite credentials and definite host facts are separate rule families and both
-// report when they overlap (amendment 78), with path containment checked by anchored
-// root rather than path tail. Within the same rule family, and when a possible rule
-// overlaps a definite span, earlier matches claim first so one path stays one class
-// and no locator absorbs a credential.
+// The three rule kinds are credential, host fact and locator (amendment 78a). Distinct
+// definite kinds, and host-fact rules against any other kind, both report when they
+// overlap; within the same kind, and between credential and locator when a possible rule
+// is involved, earlier matches claim first (with path containment against non-path rules
+// bounded by anchored root) so one path stays one class and credentials stay definite.
 //
 // Browser-safe: this module imports nothing. Every forbidden marker it carries is
 // assembled from code points, so the gate's scan of this file does not rebuild a
@@ -55,7 +55,7 @@ export function escapeRe(text: string): string {
  */
 export type RuleTier = "definite" | "possible";
 
-/** Which rule family a rule belongs to; definite rules of different families never suppress each other. */
+/** Which rule kind a rule belongs to (amendment 78a): definite kinds never suppress each other. */
 export type RuleGroup = "credential" | "host-fact" | "locator";
 
 /** One rule: a stable class name, its tier, the candidate pattern, and its evidence. */
@@ -440,17 +440,23 @@ function rootsOverlap(a: ClaimedSpan, b: ClaimedSpan): boolean {
   return a.roots.some(([aStart, aEnd]) => b.roots.some(([bStart, bEnd]) => spansOverlap(aStart, aEnd, bStart, bEnd)));
 }
 
-/** Whether an earlier match `other` suppresses `current` under tier, rule-kind and anchored-root rules. */
+/** Whether an earlier match `other` suppresses `current` under rule-kind, tier and anchored-root rules. */
 function shouldCollapse(other: ClaimedSpan, current: ClaimedSpan): boolean {
-  if (other.tier === "possible" || current.tier === "possible") {
-    if (other.tier === "definite" && other.group === "host-fact" && other.isPath && !current.isPath) {
-      return rootsOverlap(other, current);
-    }
+  if (other.group !== current.group) {
+    // Amendment 78a: distinct kinds always report when both are definite, or when a
+    // host-fact word meets another kind. Cross-kind collapse survives only between
+    // `credential` and `locator` when at least one match is `possible` (`definite
+    // claims first` in `tests/scrubber.test.ts`).
+    if (other.tier === "definite" && current.tier === "definite") return false;
+    if (other.group === "host-fact" || current.group === "host-fact") return false;
+  } else if (other.tier === "definite" && current.tier === "definite") {
+    if (other.isPath && current.isPath) return spansOverlap(current.start, current.end, other.start, other.end);
+    if (other.isPath || current.isPath) return other.rule === current.rule && rootsOverlap(other, current);
     return spansOverlap(current.start, current.end, other.start, other.end);
   }
-  if (other.group !== current.group) return false;
-  if (other.isPath && current.isPath) return spansOverlap(current.start, current.end, other.start, other.end);
-  if (other.isPath || current.isPath) return rootsOverlap(other, current);
+  if (other.tier === "definite" && other.isPath && !current.isPath) {
+    return rootsOverlap(other, current);
+  }
   return spansOverlap(current.start, current.end, other.start, other.end);
 }
 
@@ -463,10 +469,11 @@ function globalOf(pattern: RegExp): RegExp {
  * Every counted match of `rules` in `text`, in text order. The text is scanned whole,
  * so a value on the line after its key is a match. A candidate `confirm` refuses does
  * not count, and the scan resumes one character on, so a refused candidate cannot hide
- * a real one that starts inside it. Overlapping matches collapse within the same rule
- * kind or when a possible rule overlaps a definite span, while distinct definite rule
- * kinds (credentials and host facts) both report, and a path rule's containment against
- * non-path rules is decided by its anchored root rather than its path tail.
+ * a real one that starts inside it. Definite rules of different kinds and `host-fact`
+ * rules against any other kind both report when they overlap (amendment 78a), while
+ * matches of the same kind and `credential`/`locator` pairs involving a `possible` rule
+ * collapse earlier-first, with a definite path rule's containment against non-path
+ * rules bounded by its anchored root.
  */
 export function matchRules(text: string, rules: readonly MatchableRule[]): RuleMatch[] {
   const claimed: ClaimedSpan[] = [];

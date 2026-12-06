@@ -253,7 +253,7 @@ function lineOf(text: string): (offset: number) => number {
   };
 }
 
-/** Map gate rules to `MatchableRule` overlap metadata so host facts and credentials both report on `line`. */
+/** Map gate rules to `MatchableRule` overlap metadata so definite path locators and credentials both report on `line`. */
 function matchableGateRules(rules: Rule[]): MatchableRule[] {
   return rules.map((rule) => ({
     name: rule.name,
@@ -262,7 +262,7 @@ function matchableGateRules(rules: Rule[]): MatchableRule[] {
     ...(rule.kind === "credential"
       ? { tier: "definite" as const, group: "credential" as const }
       : rule.folds.includes("spelling") && (rule.name === "bot folder path" || rule.name === "home directory")
-        ? { tier: "definite" as const, group: "host-fact" as const, isPath: true }
+        ? { tier: "definite" as const, group: "locator" as const, isPath: true }
         : { tier: "possible" as const, group: "locator" as const, isPath: rule.folds.includes("spelling") }),
   }));
 }

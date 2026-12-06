@@ -31,7 +31,7 @@ import {
   type ScrubAcceptance,
   type ScrubReport,
 } from "../src/shared/scrubber.ts";
-import { chars, isJwt, matchRules, PLACEHOLDER_WORDS, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
+import { chars, isJwt, isPlaceholder, matchRules, PLACEHOLDER_WORDS, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
 import { botFolderLiteral, macHomeRe, unixHomeRe } from "../src/shared/locators.ts";
 import { validateTeam, CURRENT_SCHEMA_VERSION, teamFileSchema } from "../src/shared/schema.ts";
 import { PRESETS } from "../src/shared/presets.ts";
@@ -796,34 +796,63 @@ test("spaced = in possibleRules, placeholders demoted to possible, and contract 
   }
 });
 
-test("host-fact and credential overlap both report without hiding each other (amendment 78)", () => {
+test("different rule kinds report together without hiding each other (amendments 78 and 78a)", () => {
   const withUser = { home: host.home, userName: "traveller", hostName: "zz-buildbox-9" };
   const gh = "ghp_" + "Ab1cDe2fGh3iJk4lMn5o";
-  const probes = [
+
+  // Without userName in host facts, path + token findings match the path/credential cases.
+  const homeOnlyProbes: readonly [string, readonly string[]][] = [
     [`logs live at ${host.home}/keys/today`, ["definite:home directory"]],
     [`logs live at ${host.home}/keys/${gh} today`, ["definite:api token", "definite:home directory"]],
     [`copy ${botFolderLiteral()}/ops/config out`, ["definite:bot folder path"]],
     [`copy ${botFolderLiteral()}/ops/${gh} out`, ["definite:api token", "definite:bot folder path"]],
     [`copy ${host.home}${BOT_TAIL}ops/${gh} out`, ["definite:api token", "definite:bot folder path"]],
-  ] as const;
-  for (const [text, expected] of probes) {
-    for (const currentHost of [host, withUser]) {
-      const report = scrubValue("members.0.instructions", text, currentHost);
-      assert.deepEqual(report.findings.map((f) => `${f.tier}:${f.rule}`), expected, JSON.stringify(text));
-      const tokenOnly = report.findings.filter((f) => f.rule === "api token").map(acceptFinding);
-      assert.equal(exportAllowed(report, tokenOnly), false, `accepting only token leaves host fact unresolved on ${JSON.stringify(text)}`);
-      assert.ok(unresolved(report, tokenOnly).some((f) => f.rule === "home directory" || f.rule === "bot folder path"));
-    }
+  ];
+  for (const [text, expected] of homeOnlyProbes) {
+    const report = scrubValue("members.0.instructions", text, host);
+    assert.deepEqual(report.findings.map((f) => `${f.tier}:${f.rule}`), expected, JSON.stringify(text));
+    const tokenOnly = report.findings.filter((f) => f.rule === "api token").map(acceptFinding);
+    assert.equal(exportAllowed(report, tokenOnly), false, `accepting only token leaves path finding unresolved on ${JSON.stringify(text)}`);
+    assert.ok(unresolved(report, tokenOnly).some((f) => f.rule === "home directory" || f.rule === "bot folder path"));
   }
+
+  // With userName inside the anchored root of home directory or bot folder path, all
+  // distinct rule kinds (credential, locator, host-fact) report and must be accepted.
+  const fullHostProbes: readonly [string, readonly string[]][] = [
+    [`logs live at ${host.home}/keys/today`, ["definite:home directory", "definite:user name"]],
+    [`logs live at ${host.home}/keys/${gh} today`, ["definite:api token", "definite:home directory", "definite:user name"]],
+    [`copy ${botFolderLiteral()}/traveller/x out`, ["definite:bot folder path", "definite:user name"]],
+    [`copy ${botFolderLiteral()}/ops/${gh} out`, ["definite:api token", "definite:bot folder path"]],
+    [`copy ${host.home}${BOT_TAIL}ops/${gh} out`, ["definite:api token", "definite:bot folder path", "definite:user name"]],
+  ];
+  for (const [text, expected] of fullHostProbes) {
+    const report = scrubValue("members.0.instructions", text, withUser);
+    assert.deepEqual(report.findings.map((f) => `${f.tier}:${f.rule}`), expected, JSON.stringify(text));
+    if (expected.includes("definite:user name")) {
+      const withoutUser = report.findings.filter((f) => f.rule !== "user name").map(acceptFinding);
+      assert.equal(exportAllowed(report, withoutUser), false, `leaving user name unaccepted blocks export on ${JSON.stringify(text)}`);
+      assert.deepEqual(unresolved(report, withoutUser).map((f) => f.rule), ["user name"]);
+    }
+    assert.equal(exportAllowed(report, acceptAll(report)), true);
+  }
+
+  // host name inside an anchored home root is preserved beside home directory and api token.
+  const hostInRoot = { home: `${UNIX_HOME}/zz-buildbox-9`, hostName: "zz-buildbox-9" };
+  assert.deepEqual(
+    scrubValue("f", `${UNIX_HOME}/zz-buildbox-9/keys/${gh}`, hostInRoot).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:api token", "definite:home directory", "definite:host name"],
+  );
+
   // Path tail containment never suppresses a distinct host fact, possible token prefix,
-  // or a host fact embedded inside a credential frame.
+  // or a host fact embedded inside a credential frame, and host-fact words stay visible
+  // alongside possible credential values and possible locators.
   assert.deepEqual(
     scrubValue("f", `${host.home}/keys/zz-buildbox-9`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
-    ["definite:home directory", "definite:host name"],
+    ["definite:home directory", "definite:host name", "definite:user name"],
   );
   assert.deepEqual(
     scrubValue("f", `${host.home}/keys/rk_live_internationalization`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
-    ["definite:home directory", "possible:issuer prefix"],
+    ["definite:home directory", "definite:user name", "possible:issuer prefix"],
   );
   assert.deepEqual(
     scrubValue("f", `https:${"//"}traveller:s3cretPass${AT}git.example.com/repo`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
@@ -831,7 +860,15 @@ test("host-fact and credential overlap both report without hiding each other (am
   );
   assert.deepEqual(
     scrubValue("f", `${KEY_WORD}="${host.home}/secret.txt"`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
-    ["definite:credential pair", "definite:home directory"],
+    ["definite:credential pair", "definite:home directory", "definite:user name"],
+  );
+  assert.deepEqual(
+    scrubValue("f", `${KEY_WORD}: traveller1`, { home: host.home, userName: "traveller1" }).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:user name", "possible:credential value"],
+  );
+  assert.deepEqual(
+    scrubValue("f", `write to traveller${AT}corp.example.com`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:user name", "possible:email or ssh target"],
   );
 });
 
@@ -910,6 +947,41 @@ test("PLACEHOLDER_WORDS matches D50, tightened placeholders stay definite when t
   // Empty-value guard in possible credential-value confirm when trailing punctuation strips to "".
   for (const empty of [`the ${PASS_WORD}: .`, `see ${KEY_WORD}: )`, `${KEY_WORD}=.`]) {
     assert.deepEqual(found(empty), [], `possible credential value must skip empty body on ${JSON.stringify(empty)}`);
+  }
+});
+
+test("numeric placeholder ceiling holds at 8 digits vs 9, 12, and 20 digits in both consumers", () => {
+  const eight = "12345678";
+  const nine = "123456789";
+  const twelve = "123456789012";
+  const twenty = "12345678901234567890";
+
+  // 8 digits (and dotted versions) stay placeholders across isPlaceholder, scrubber, and gate.
+  assert.equal(isPlaceholder(eight), true);
+  assert.equal(isPlaceholder("12345678901234.1"), true);
+  assert.deepEqual(found(`${KEY_WORD} = "${eight}"`), ["possible:credential value"]);
+  assert.deepEqual(gateClasses(`${KEY_WORD} = "${eight}"`), []);
+  assert.deepEqual(found(`${KEY_WORD} = "12345678901234.1"`), ["possible:credential value"]);
+  assert.deepEqual(gateClasses(`${KEY_WORD} = "12345678901234.1"`), []);
+  assert.deepEqual(found(`https:${"//"}ci:${eight}${AT}host.example.com`), ["possible:url userinfo"]);
+  assert.deepEqual(gateClasses(`https:${"//"}ci:${eight}${AT}host.example.com`), ["url userinfo"]);
+  assert.deepEqual(found(`${BEARER_WORD} ${eight}`), []);
+  assert.deepEqual(gateClasses(`${BEARER_WORD} ${eight}`), []);
+
+  // 9, 12, and 20 digits stay definite (Bearer requires 20-char strong run, so 20 pins it).
+  assert.equal(isPlaceholder(nine), false);
+  assert.equal(isPlaceholder(twelve), false);
+  assert.equal(isPlaceholder(twenty), false);
+  for (const [text, expected] of [
+    [`${KEY_WORD} = "${nine}"`, "credential pair"],
+    [`${KEY_WORD} = "${twelve}"`, "credential pair"],
+    [`${KEY_WORD} = "${twenty}"`, "credential pair"],
+    [`https:${"//"}ci:${nine}${AT}host.example.com`, "url credentials"],
+    [`https:${"//"}ci:${twenty}${AT}host.example.com`, "url credentials"],
+    [`${BEARER_WORD} ${twenty}`, "authorization header"],
+  ] as const) {
+    assert.deepEqual(found(text), [`definite:${expected}`], `scrubber definite on ${JSON.stringify(text)}`);
+    assert.deepEqual(gateClasses(text), [expected], `gate definite on ${JSON.stringify(text)}`);
   }
 });
 
