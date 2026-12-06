@@ -325,7 +325,11 @@ function hostFailureText(error: unknown): string {
  * non-zero exit, so stdout is parsed before any exit code is reported.
  */
 export function runOrcaJson(args: readonly string[], opts: RunOptions = {}): Envelope {
-  const result = runOrca(args, opts);
+  return readEnvelope(args, runOrca(args, opts));
+}
+
+/** Read the result of running `orca-ide <args> --json` under `runOrcaJson`'s rules. */
+export function readEnvelope(args: readonly string[], result: CliResult): Envelope {
   const where = `orca-ide ${args.join(" ")}`;
   if (result.exit === null) return { ok: false, reason: `${where} ${noExitText(result)}` };
 

@@ -8,9 +8,12 @@
 // entries of `id<TAB>label` on stdout, with the effort sometimes folded into the id
 // as a `-low`, `-medium`, `-high` or `-xhigh` suffix. Its efforts are the suffixes
 // its listed ids carry and nothing else: a base id with no suffixed entry answers
-// `"unknown"`. `claude` is the one genuinely unlistable source: its `--model` is
-// free-form, so no model is ever refused for being unlisted and an empty model
-// means the agent default.
+// `"unknown"`; when no listed id carries a suffix at all, the `--effort` levels
+// `agy --help` prints answer instead, or `"unknown"` when it prints none. `claude` is
+// the one genuinely unlistable source: its `--model` is free-form, so no model is
+// ever refused for being unlisted and an empty model means the agent default; its
+// efforts are the `--effort` levels `claude --help` prints. No effort vocabulary is a
+// constant here: every list is what a binary said when asked (amendment 60).
 //
 // `failed` and `unlistable` are never interchangeable. `unlistable` answers the
 // question with "this agent lists nothing"; `failed` means the question could not
@@ -26,7 +29,18 @@
 
 import type { HostFacts, ModelListing } from "./schema.ts";
 import { launchFlags } from "./flags.ts";
-import { noExitText, OrcaCliNotFoundError, runCli, runOrcaJson, stderrText, type CliResult, type Env, type Envelope } from "./cli.ts";
+import {
+  noExitText,
+  OrcaCliNotFoundError,
+  readEnvelope,
+  resolveOrcaCli,
+  runCli,
+  stderrText,
+  type CliResult,
+  type Env,
+  type Envelope,
+  type RunOptions,
+} from "./cli.ts";
 
 /** Runs one agent command and reports what came back. */
 export type CommandRunner = (command: string, args: readonly string[]) => CliResult;
@@ -49,14 +63,21 @@ export type GatherOptions = {
   env?: Env;
   /** The per-command timeout of the default sources; `HOST_COMMAND_TIMEOUT_MS` when absent. */
   timeoutMs?: number;
+  /** What spawns each command; `runCli` when absent. A test passes a recorder here to
+   *  see the options every command really runs with. */
+  runner?: (command: string, args: readonly string[], opts: RunOptions) => CliResult;
 };
 
-/** The sources the CLI layer supplies: every command under the child env and a timeout. */
+/**
+ * The sources the CLI layer supplies: every command, the Orca CLI included, through one
+ * runner with the child env and a timeout.
+ */
 export function hostFactSources(options: GatherOptions = {}): HostFactSources {
-  const runOptions = { env: options.env, timeoutMs: options.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS };
+  const runner = options.runner ?? runCli;
+  const runOptions: RunOptions = { env: options.env, timeoutMs: options.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS };
   return {
-    run: (command, args) => runCli(command, args, runOptions),
-    orcaJson: (args) => runOrcaJson(args, runOptions),
+    run: (command, args) => runner(command, args, runOptions),
+    orcaJson: (args) => readEnvelope(args, runner(resolveOrcaCli(options.env ?? process.env), args, runOptions)),
   };
 }
 
@@ -81,12 +102,45 @@ const AGY_PROGRESS = /^Fetching available models\.{3}$/;
 const AGY_EFFORT_SUFFIXES = ["-low", "-medium", "-high", "-xhigh"] as const;
 
 /**
- * The effort names `claude --help` documents for `--effort` (observed:
- * `--effort <level> Effort level for the current session` with the continuation
- * line `(low, medium, high, xhigh, max)`). Claude lists no models, so this is the
- * effort answer the editor offers alongside free-form model text.
+ * The `--effort` level names from a CLI's `--help` text, or null when it names none.
+ * The list sits in parentheses on the `--effort` line or on a continuation line under
+ * it, separated by pipes or commas: `agy --help` prints
+ * `--effort  Reasoning effort for the current CLI session (low|medium|high|xhigh|max)`
+ * and `claude --help` prints `--effort <level>  Effort level for the current session`
+ * with `(low, medium, high, xhigh, max)` on the next line (spike 3b). Null answers
+ * `"unknown"`, never an empty set (amendment 57).
  */
-export const CLAUDE_EFFORT_NAMES = ["low", "medium", "high", "xhigh", "max"] as const;
+export function parseEffortNames(helpText: string): string[] | null {
+  const lines = helpText.split(/\r?\n/);
+  for (const [at, line] of lines.entries()) {
+    if (!/(?:^|\s)--effort\b/.test(line)) continue;
+    // This line, then continuation lines until the next option starts.
+    const candidates = [line];
+    for (const next of lines.slice(at + 1, at + 3)) {
+      if (/^\s*-/.test(next) || next.trim() === "") break;
+      candidates.push(next);
+    }
+    for (const candidate of candidates) {
+      for (const group of candidate.matchAll(/\(([^()]*)\)/g)) {
+        const names = group[1]!.split(/[|,]/).map((name) => name.trim());
+        if (names.length > 0 && names.every((name) => /^[a-z]+$/.test(name))) return names;
+      }
+    }
+  }
+  return null;
+}
+
+/** Ask a binary's `--help` for its effort levels once; `"unknown"` when it does not say. */
+function helpEfforts(run: CommandRunner, command: string): () => string[] | "unknown" {
+  let answer: string[] | "unknown" | undefined;
+  return () => {
+    if (answer === undefined) {
+      const result = run(command, ["--help"]);
+      answer = result.exit === 0 ? parseEffortNames(result.stdout) ?? "unknown" : "unknown";
+    }
+    return answer;
+  };
+}
 
 /** The model table `pi --list-models` answers with, parsed. */
 export type PiTable = {
@@ -269,6 +323,7 @@ function piSource(run: CommandRunner): AgentModelSource {
 function antigravitySource(run: CommandRunner): AgentModelSource {
   const command = launchFlags("antigravity").command;
   let table: ListingCache | undefined;
+  const documented = helpEfforts(run, command);
 
   const readTable = (): { listing: ModelListing; table: AgyTable | null } => {
     if (table === undefined) {
@@ -293,21 +348,28 @@ function antigravitySource(run: CommandRunner): AgentModelSource {
       const current = readTable();
       if (current.table === null) return "unknown";
       if (!current.table.models.includes(model)) return "unknown";
-      // No suffixed entry for this base id means the listing said nothing about its
-      // efforts. That is the silence, never a list: a list is an assertion about the
-      // model, and `agy --help`'s wider `--effort` set is about the CLI, not this
-      // model (amendment 57, brief 297-299).
-      return current.table.efforts.get(model) ?? "unknown";
+      const folded = current.table.efforts.get(model);
+      if (folded !== undefined) return folded;
+      // A bare id among suffixed ones: the listing encodes efforts as suffixes and
+      // gave this id none, so nothing has been said about it (amendment 57).
+      if (current.table.efforts.size > 0) return "unknown";
+      // No listed id carries a suffix at all: the `--effort` levels `agy --help`
+      // prints, asked at run time, or the silence when it prints none (amendment 60).
+      return documented();
     },
   };
 }
 
-/** Claude: the one genuinely unlistable source; free-form models, fixed efforts. */
-function claudeSource(): AgentModelSource {
+/**
+ * Claude: the one genuinely unlistable source. Listing never runs the binary; efforts
+ * are the `--effort` levels `claude --help` prints, asked once.
+ */
+function claudeSource(run: CommandRunner): AgentModelSource {
+  const documented = helpEfforts(run, launchFlags("claude").command);
   return {
     agent: "claude",
     modelListing: () => ({ state: "unlistable" }),
-    effortsFor: () => [...CLAUDE_EFFORT_NAMES],
+    effortsFor: () => documented(),
   };
 }
 
@@ -352,7 +414,7 @@ export function gatherHostFacts(
         : wanted === "antigravity"
           ? antigravitySource(deps.run)
           : wanted === "claude"
-            ? claudeSource()
+            ? claudeSource(deps.run)
             : undefined;
     if (created !== undefined) byAgent.set(wanted, created);
     return created;

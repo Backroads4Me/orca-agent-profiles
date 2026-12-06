@@ -17,13 +17,13 @@ import {
   parseAgyModels,
   parseInstalledAgents,
   parsePiEffortNames,
+  parseEffortNames,
   parsePiModels,
-  CLAUDE_EFFORT_NAMES,
   HOST_COMMAND_TIMEOUT_MS,
   type HostFactSources,
 } from "../src/shared/model-sources.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
-import { OrcaCliNotFoundError, runCli, runOrcaJson } from "../src/shared/cli.ts";
+import { OrcaCliNotFoundError, runCli, runOrcaJson, type RunOptions } from "../src/shared/cli.ts";
 import { fakeCli, type FakeAnswers, type FakeCli, type FakeCommand } from "../dev/fake-cli.ts";
 import { tempTree } from "../dev/fixtures.ts";
 
@@ -50,6 +50,23 @@ const AGY_LISTING = [
   "hosted-one-high\tHosted One, high effort",
   "hosted-two-xhigh\tHosted Two, xhigh",
   "bare-hosted\tBare Hosted",
+  "",
+].join("\n");
+
+/** `agy --help` as spike 3b recorded it: the levels in parentheses, pipe-separated. */
+const AGY_HELP = [
+  "Usage: agy [flags]",
+  "  --effort                        Reasoning effort for the current CLI session (low|medium|high|xhigh|max)",
+  "  --model                         Model for the current CLI session",
+  "",
+].join("\n");
+
+/** `claude --help` as spike 3b recorded it: the levels on a continuation line, comma-separated. */
+const CLAUDE_HELP = [
+  "Usage: claude [options]",
+  "  --effort <level>          Effort level for the current session",
+  "                            (low, medium, high, xhigh, max)",
+  "  --model <model>           Model for the current session",
   "",
 ].join("\n");
 
@@ -132,6 +149,18 @@ test("an agy listing with nothing parseable is failed, not empty", () => {
   assert.equal(parseAgyModels(""), null);
   assert.equal(parseAgyModels("Fetching available models...\n"), null, "the progress line alone lists nothing");
   assert.equal(parseAgyModels("Error: not signed in\n"), null, "an error is not an entry");
+});
+
+test("--effort levels parse from help text in both spellings, and absence is silence", () => {
+  assert.deepEqual(parseEffortNames(AGY_HELP), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(parseEffortNames(CLAUDE_HELP), ["low", "medium", "high", "xhigh", "max"]);
+  // Whatever the binary prints is the answer: nothing is filled in from a constant.
+  assert.deepEqual(parseEffortNames("  --effort <level>  Effort (quick|deep)\n"), ["quick", "deep"]);
+  assert.deepEqual(parseEffortNames("  --effort <level>  Effort level\n      (fast, slow)\n"), ["fast", "slow"]);
+  assert.equal(parseEffortNames("Usage: agy [flags]\n  --model  Model\n"), null, "no --effort line");
+  assert.equal(parseEffortNames("  --effort <level>  Effort level for the session\n  --mode  Mode (fast|slow)\n"), null, "a list under the next option is not this option's");
+  assert.equal(parseEffortNames("  --effort <level>  Effort level (default: high)\n"), null, "a default note is not a list");
+  assert.equal(parseEffortNames(""), null);
 });
 
 test("the installed-agent list needs an agents array of ids", () => {
@@ -268,21 +297,54 @@ test("a bare agy id among suffixed ones says nothing about its efforts", () => {
   }
 });
 
-test("when no agy id carries a suffix at all, efforts are unknown, never a list (amendment 57)", () => {
+test("when no agy id carries a suffix at all, the levels agy --help prints answer, asked at run time (amendment 60)", () => {
+  const listing = "Fetching available models...\nplain-one\tPlain One\nplain-two\tPlain Two\n";
+  // A help text with a list no constant holds: the answer must be this list, so a
+  // hard-coded vocabulary cannot pass for having asked.
   const { cli, sources } = sourcesWith({
     agy: {
-      [JSON.stringify(["models"])]: {
-        stdout: "Fetching available models...\nplain-one\tPlain One\nplain-two\tPlain Two\n",
-      },
+      [JSON.stringify(["models"])]: { stdout: listing },
+      [JSON.stringify(["--help"])]: { stdout: "  --effort   Reasoning effort (light|heavy)\n" },
     },
   });
   try {
     const facts = factsOrThrow(sources);
     assert.deepEqual(listedModels(facts, "antigravity"), ["plain-one", "plain-two"]);
-    // A list here would be an assertion about the model built from the CLI's own help
-    // text, and would turn "we could not ask" into a refusal of a valid effort.
-    assert.equal(facts.effortsFor("antigravity", "plain-one"), "unknown");
-    assert.equal(facts.effortsFor("antigravity", "plain-two"), "unknown");
+    assert.deepEqual(facts.effortsFor("antigravity", "plain-one"), ["light", "heavy"]);
+    assert.deepEqual(facts.effortsFor("antigravity", "plain-two"), ["light", "heavy"]);
+    assert.equal(cli.calls().filter((call) => call.command === "agy" && call.args[0] === "--help").length, 1, "asked once");
+  } finally {
+    cli.dispose();
+  }
+
+  // The spike's own help text, pipe-separated.
+  const real = sourcesWith({ agy: { [JSON.stringify(["models"])]: { stdout: listing }, [JSON.stringify(["--help"])]: { stdout: AGY_HELP } } });
+  try {
+    assert.deepEqual(factsOrThrow(real.sources).effortsFor("antigravity", "plain-one"), ["low", "medium", "high", "xhigh", "max"]);
+  } finally {
+    real.cli.dispose();
+  }
+
+  // Help that names no levels, and help that fails, are both silence, never a list.
+  for (const help of [{ stdout: "Usage: agy [flags]\n" }, { stderr: "boom", exit: 1 }]) {
+    const quiet = sourcesWith({ agy: { [JSON.stringify(["models"])]: { stdout: listing }, [JSON.stringify(["--help"])]: help } });
+    try {
+      assert.equal(factsOrThrow(quiet.sources).effortsFor("antigravity", "plain-one"), "unknown");
+    } finally {
+      quiet.cli.dispose();
+    }
+  }
+});
+
+test("a listing with suffixes answers from them and never asks agy --help", () => {
+  const { cli, sources } = sourcesWith({
+    agy: { [JSON.stringify(["models"])]: { stdout: AGY_LISTING }, [JSON.stringify(["--help"])]: { stdout: AGY_HELP } },
+  });
+  try {
+    const facts = factsOrThrow(sources);
+    assert.deepEqual(facts.effortsFor("antigravity", "hosted-one"), ["high"], "limited to the efforts its listed ids carry (brief 297-299)");
+    assert.equal(facts.effortsFor("antigravity", "bare-hosted"), "unknown");
+    assert.deepEqual(cli.calls().filter((call) => call.command === "agy" && call.args[0] === "--help"), []);
   } finally {
     cli.dispose();
   }
@@ -313,20 +375,44 @@ test("a failed host command carries its trimmed stderr, for every source and the
   }
 });
 
-test("the default sources time a hung command out instead of stalling the worker", () => {
-  // No sources are injected: this is the gather the plugin worker runs, with only the
-  // env pointed at the stand-ins. A default without a timeout would hang here for the
-  // full 60 seconds the stand-in sleeps.
-  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: INSTALLED } } });
+test("the default sources run every command, the Orca CLI included, with the default timeout", () => {
+  // A recorder in place of the spawner sees the options each command really runs
+  // with, so the default is proved passed through without waiting it out. The real
+  // kill is proved once, below, with a short explicit timeout.
+  const cli = fakeCli({
+    "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: INSTALLED } },
+    agy: { [JSON.stringify(["models"])]: { stdout: AGY_LISTING } },
+    pi: { [JSON.stringify(["--list-models"])]: { stdout: PI_TABLE }, [JSON.stringify(["--help"])]: { stdout: PI_HELP } },
+    claude: { [JSON.stringify(["--help"])]: { stdout: CLAUDE_HELP } },
+  });
   try {
-    cli.responder("agy", "exec sleep 60");
-    const started = Date.now();
-    const facts = gatherHostFacts({}, { env: { ...cli.env, ORCA_CLI_COMMAND: `${cli.dir}/orca-ide` } });
+    const seen: { command: string; opts: RunOptions }[] = [];
+    const env = { ...cli.env, ORCA_CLI_COMMAND: `${cli.dir}/orca-ide` };
+    const facts = gatherHostFacts(
+      {},
+      {
+        env,
+        runner: (command, args, opts) => {
+          seen.push({ command, opts });
+          return runCli(command, args, opts);
+        },
+      },
+    );
     if ("reason" in facts) throw new Error(`gatherHostFacts failed: ${facts.reason}`);
-    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models timed out");
-    const took = Date.now() - started;
-    assert.ok(took >= HOST_COMMAND_TIMEOUT_MS - 1_000, `the default timeout fired early, after ${took} ms`);
-    assert.ok(took < HOST_COMMAND_TIMEOUT_MS + 10_000, `the default timeout did not fire, ${took} ms`);
+    facts.modelListing("pi");
+    facts.effortsFor("pi", "testllm/one");
+    facts.modelListing("antigravity");
+    facts.effortsFor("claude", "any");
+    assert.deepEqual(
+      seen.map((call) => call.command.split("/").at(-1)),
+      ["orca-ide", "pi", "pi", "agy", "claude"],
+      "every host command went through the runner",
+    );
+    for (const call of seen) {
+      assert.equal(call.opts.timeoutMs, HOST_COMMAND_TIMEOUT_MS, `${call.command} ran without the default timeout`);
+      assert.equal(call.opts.env, env, `${call.command} ran under another env`);
+    }
+    assert.ok(Number.isFinite(HOST_COMMAND_TIMEOUT_MS) && HOST_COMMAND_TIMEOUT_MS > 0);
   } finally {
     cli.dispose();
   }
@@ -348,18 +434,37 @@ test("an explicit gather timeout is honoured and reported as a timeout", () => {
 
 // ---------------------------------------------------------------- claude source
 
-test("claude is the one unlistable source and answers efforts without ever being run", () => {
-  const { cli, sources } = sourcesWith({
-    agy: { [JSON.stringify(["models"])]: { stdout: AGY_LISTING } },
-  });
+test("claude is the one unlistable source: listing never runs it, efforts are what claude --help prints", () => {
+  const { cli, sources } = sourcesWith({ claude: { [JSON.stringify(["--help"])]: { stdout: CLAUDE_HELP } } });
   try {
     const facts = factsOrThrow(sources);
     assert.deepEqual(facts.modelListing("claude"), { state: "unlistable" });
-    assert.deepEqual(facts.effortsFor("claude", "anything-goes"), [...CLAUDE_EFFORT_NAMES]);
-    assert.deepEqual(facts.effortsFor("claude", ""), [...CLAUDE_EFFORT_NAMES], "an empty model is the agent default, not an error");
-    assert.deepEqual(cli.calls().filter((call) => call.command === "claude"), [], "the claude binary is never shelled out to");
+    assert.deepEqual(cli.calls().filter((call) => call.command === "claude"), [], "listing never shells out to claude");
+    assert.deepEqual(facts.effortsFor("claude", "anything-goes"), ["low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(facts.effortsFor("claude", ""), ["low", "medium", "high", "xhigh", "max"], "an empty model is the agent default, not an error");
+    assert.deepEqual(
+      cli.calls().filter((call) => call.command === "claude"),
+      [{ command: "claude", args: ["--help"] }],
+      "claude --help is asked once, for efforts only",
+    );
   } finally {
     cli.dispose();
+  }
+
+  // Whatever claude prints is the answer, and silence when it prints no list.
+  const odd = sourcesWith({ claude: { [JSON.stringify(["--help"])]: { stdout: "  --effort <level>  Effort\n      (low, high)\n" } } });
+  try {
+    assert.deepEqual(factsOrThrow(odd.sources).effortsFor("claude", "x"), ["low", "high"]);
+  } finally {
+    odd.cli.dispose();
+  }
+  for (const help of [{ stdout: "Usage: claude [options]\n" }, { stderr: "not logged in", exit: 1 }]) {
+    const quiet = sourcesWith({ claude: { [JSON.stringify(["--help"])]: help } });
+    try {
+      assert.equal(factsOrThrow(quiet.sources).effortsFor("claude", "x"), "unknown");
+    } finally {
+      quiet.cli.dispose();
+    }
   }
 });
 
@@ -403,11 +508,12 @@ test("agent names are looked up trimmed and case-folded, because team strings ar
       [JSON.stringify(["--list-models"])]: { stdout: PI_TABLE },
       [JSON.stringify(["--help"])]: { stdout: PI_HELP },
     },
+    claude: { [JSON.stringify(["--help"])]: { stdout: CLAUDE_HELP } },
   });
   try {
     const facts = factsOrThrow(sources);
     assert.deepEqual(listedModels(facts, " Pi "), ["testllm/one", "tinyllm/tiny-7b"]);
-    assert.deepEqual(facts.effortsFor(" CLAUDE ", "whatever"), [...CLAUDE_EFFORT_NAMES]);
+    assert.deepEqual(facts.effortsFor(" CLAUDE ", "whatever"), ["low", "medium", "high", "xhigh", "max"]);
   } finally {
     cli.dispose();
   }

@@ -3,9 +3,9 @@
 // A team file is shared through git and read on other machines, so the bytes an
 // export writes must carry no private key, token, credential pair, URL
 // credentials, email or ssh target, IP address, home-directory path or bot-folder
-// path. Before any write, the scrubber scans the strings that travel - the lead's
-// and every member's `instructions`, `whenToUse` and `notFor` - and reports each
-// match by class and count. The export refuses until every match is removed or
+// path. Before any write, the scrubber scans every string that travels - the
+// team's description, the lead's and every member's text, names and ids, and every
+// fallback's `when` - and reports each match by class and count. The export refuses until every match is removed or
 // explicitly accepted by the owner.
 //
 // Three rules the scrubber holds itself:
@@ -216,22 +216,30 @@ export function exportAllowed(report: ScrubReport, accepted: readonly ScrubAccep
 }
 
 /**
- * The strings an export carries, named by their dotted position (brief 146-149):
- * the lead's instructions and each member's instructions, `whenToUse` and `notFor`.
- * Values are scanned as the author wrote them; nothing here trims (amendment 58).
+ * Every string an export carries, named by its dotted position the way the
+ * validator names paths (`team.description`, `members.0.whenToUse`,
+ * `fallbacks.0.for.1`). The walk is over the value, not over a list of known keys:
+ * a team file that leaves the machine carries every string in it, so every string
+ * is scanned, and a field added to the schema later is scanned without anyone
+ * remembering to list it (amendment 59; brief 140-146 says what must be caught, not
+ * what may be skipped). Values are scanned as the author wrote them; nothing here
+ * trims (amendment 58).
  */
-export function scrubFieldsOf(team: {
-  lead?: { instructions?: string };
-  members?: { instructions?: string; whenToUse?: string; notFor?: string }[];
-}): ScrubField[] {
+export function scrubFieldsOf(team: unknown): ScrubField[] {
   const fields: ScrubField[] = [];
-  const lead = team.lead;
-  if (lead?.instructions !== undefined) fields.push({ path: "lead.instructions", text: lead.instructions });
-  (team.members ?? []).forEach((member, index) => {
-    for (const key of ["instructions", "whenToUse", "notFor"] as const) {
-      const value = member[key];
-      if (value !== undefined) fields.push({ path: `members.${index}.${key}`, text: value });
+  const walk = (node: unknown, path: string): void => {
+    if (typeof node === "string") {
+      if (path !== "") fields.push({ path, text: node });
+      return;
     }
-  });
+    if (Array.isArray(node)) {
+      node.forEach((each, index) => walk(each, path === "" ? String(index) : `${path}.${index}`));
+      return;
+    }
+    if (node !== null && typeof node === "object") {
+      for (const [key, value] of Object.entries(node)) walk(value, path === "" ? key : `${path}.${key}`);
+    }
+  };
+  walk(team, "");
   return fields;
 }

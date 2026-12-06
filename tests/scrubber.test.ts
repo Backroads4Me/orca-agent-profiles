@@ -28,7 +28,8 @@ import {
   type ScrubReport,
 } from "../src/shared/scrubber.ts";
 import { botFolderLiteral, chars, exportRules, matchRules, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
-import { validateTeam, CURRENT_SCHEMA_VERSION } from "../src/shared/schema.ts";
+import { validateTeam, CURRENT_SCHEMA_VERSION, teamFileSchema } from "../src/shared/schema.ts";
+import { PRESETS } from "../src/shared/presets.ts";
 import { gateRules, scanText, sharedRules, wordRules, type HostFacts } from "../dev/privacy-gate.ts";
 import { fakeCli } from "../dev/fake-cli.ts";
 import { corpusEntries, PROSE_CORPUS } from "./prose-corpus.ts";
@@ -429,25 +430,157 @@ test("scrubFieldsOf carries exactly the travelling fields of a real validated te
   const data = result.data;
 
   const fields = scrubFieldsOf(data);
-  // Exactly these, in this order, with the texts as the author wrote them: the
-  // validator's data is untrimmed (amendment 58) and so is what the scrubber sees.
-  assert.deepEqual(fields, [
-    { path: "lead.instructions", text: team.lead.instructions },
-    { path: "members.0.instructions", text: team.members[0]!.instructions },
-    { path: "members.0.whenToUse", text: team.members[0]!.whenToUse },
-    { path: "members.0.notFor", text: team.members[0]!.notFor },
-    { path: "members.1.whenToUse", text: team.members[1]!.whenToUse },
-  ]);
+  // Every string the team carries, each once, with the text as the author wrote it:
+  // the validator's data is untrimmed (amendment 58) and so is what the scrubber sees.
+  assert.equal(new Set(fields.map((field) => field.path)).size, fields.length, "each field once");
+  assert.deepEqual(Object.fromEntries(fields.map((field) => [field.path, field.text])), {
+    "team.name": "Scrub team",
+    "team.description": "A team built to be scrubbed.",
+    "lead.name": "Lead",
+    "lead.bot": "lead-bot",
+    "lead.agent": "pi",
+    "lead.instructions": team.lead.instructions,
+    "members.0.name": "Builder",
+    "members.0.whenToUse": team.members[0]!.whenToUse,
+    "members.0.notFor": team.members[0]!.notFor,
+    "members.0.instructions": team.members[0]!.instructions,
+    "members.0.agent": "pi",
+    "members.1.name": "Reviewer",
+    "members.1.whenToUse": team.members[1]!.whenToUse,
+    "members.1.agent": "pi",
+  });
 
   // And the whole path, data to report, finds each planted value at its field.
   const report = scrubFields(fields, host);
   assert.deepEqual(
     report.findings.map((finding) => `${finding.path}:${finding.rule}`),
-    ["lead.instructions:ipv4 address", "members.0.instructions:macOS home path", "members.0.whenToUse:api token"],
+    ["lead.instructions:ipv4 address", "members.0.whenToUse:api token", "members.0.instructions:macOS home path"],
   );
   // The digest is of the untrimmed text, so trimming in a surface would stale it.
   assert.equal(report.findings[0]!.digest, fieldDigest(team.lead.instructions));
   assert.notEqual(report.findings[0]!.digest, fieldDigest(team.lead.instructions.trim()));
+});
+
+/** A zod schema node, read through the internal definition zod 4 exposes on every schema. */
+type SchemaNode = { _zod: { def: Record<string, unknown> & { type: string } } };
+
+/**
+ * Every string leaf the team schema allows, as a dotted path with `0` for an array
+ * element. Read from the schema itself, so a field added later is in this list
+ * without anyone writing it here. A schema node of a kind this walk does not know
+ * fails the test rather than hiding the fields under it.
+ */
+function stringLeaves(node: SchemaNode, path = "", out: string[] = [], words: string[] = []): string[] {
+  const def = node._zod.def;
+  const at = (key: string) => (path === "" ? key : `${path}.${key}`);
+  switch (def.type) {
+    case "object":
+      for (const [key, child] of Object.entries(def["shape"] as Record<string, SchemaNode>)) stringLeaves(child, at(key), out, words);
+      break;
+    case "array":
+      stringLeaves(def["element"] as SchemaNode, at("0"), out, words);
+      break;
+    case "optional":
+    case "nullable":
+    case "default":
+      stringLeaves(def["innerType"] as SchemaNode, path, out, words);
+      break;
+    case "pipe":
+      stringLeaves(def["in"] as SchemaNode, path, out, words);
+      break;
+    case "string":
+      out.push(path);
+      break;
+    case "enum":
+      words.push(path); // a fixed word: carried and scanned, but it cannot hold a secret
+      break;
+    case "number":
+    case "boolean":
+    case "literal":
+    case "never":
+      break; // no free text: a number, a flag, a fixed word, or a key that holds nothing
+    default:
+      throw new Error(`the field walk does not know a "${def.type}" schema node at ${path}; teach it before trusting it`);
+  }
+  return out;
+}
+
+/** A value for every key the schema allows, optional ones included, all clean. */
+function sampleOf(node: SchemaNode): unknown {
+  const def = node._zod.def;
+  switch (def.type) {
+    case "object": {
+      const value: Record<string, unknown> = {};
+      for (const [key, child] of Object.entries(def["shape"] as Record<string, SchemaNode>)) {
+        if (child._zod.def.type === "optional" && (child._zod.def["innerType"] as SchemaNode)._zod.def.type === "never") continue;
+        value[key] = sampleOf(child);
+      }
+      return value;
+    }
+    case "array":
+      return [sampleOf(def["element"] as SchemaNode)];
+    case "optional":
+    case "nullable":
+    case "default":
+      return sampleOf(def["innerType"] as SchemaNode);
+    case "pipe":
+      return sampleOf(def["in"] as SchemaNode);
+    case "string":
+      return "plain words";
+    case "number":
+      return 1;
+    case "boolean":
+      return true;
+    case "enum":
+      return Object.values(def["entries"] as Record<string, string>)[0];
+    default:
+      throw new Error(`no sample for a "${def.type}" schema node`);
+  }
+}
+
+/** Set the value at a dotted path, numeric segments indexing arrays. */
+function setAt(root: unknown, path: string, value: string): void {
+  const segments = path.split(".");
+  let node = root as Record<string, unknown>;
+  for (const segment of segments.slice(0, -1)) node = node[segment] as Record<string, unknown>;
+  node[segments.at(-1)!] = value;
+}
+
+test("a secret planted in any string field the team schema allows is reported at that field", () => {
+  // Amendment 59: every travelling field is scrubbed. The fields come from the schema,
+  // so a field added to the team shape is planted here too, and a scrubber walk that
+  // misses it fails this test instead of letting the field travel unscanned.
+  const words: string[] = [];
+  const leaves = stringLeaves(teamFileSchema as unknown as SchemaNode, "", [], words);
+  // The walk itself is sound: it reaches the nested and repeated free text.
+  for (const expected of ["team.description", "lead.instructions", "members.0.whenToUse", "members.0.folders.0", "members.0.fallback.when", "fallbacks.0.when", "fallbacks.0.for.0"]) {
+    assert.ok(leaves.includes(expected), `the schema walk missed ${expected}`);
+  }
+  assert.ok(leaves.length >= 30, `the schema walk found only ${leaves.length} string fields`);
+
+  const clean = sampleOf(teamFileSchema as unknown as SchemaNode);
+  assert.deepEqual(scrubFields(scrubFieldsOf(clean), host).summary(), [], "the clean sample is clean");
+  assert.deepEqual(
+    scrubFieldsOf(clean).map((field) => field.path).sort(),
+    [...leaves, ...words].sort(),
+    "the scrubber carries every string the team holds: the free text and the fixed words",
+  );
+
+  for (const leaf of leaves) {
+    const team = structuredClone(clean);
+    setAt(team, leaf, `see ${GH_TOKEN} here`);
+    const findings = scrubFields(scrubFieldsOf(team), host).findings.map((finding) => `${finding.path}:${finding.rule}`);
+    assert.deepEqual(findings, [`${leaf}:api token`], `a secret in ${leaf} must be reported there, and only there`);
+  }
+});
+
+test("the shipped teams export clean, names, ids and all", () => {
+  // Scrubbing every string must not make the plugin's own presets unexportable.
+  for (const preset of PRESETS) {
+    const fields = scrubFieldsOf(preset.team);
+    assert.ok(fields.length > 20, `${preset.id} carries its strings`);
+    assert.deepEqual(scrubFields(fields, host).summary(), [], `${preset.id} must export clean`);
+  }
 });
 
 test("scrubFieldsOf skips absent fields and carries nothing else of the team", () => {

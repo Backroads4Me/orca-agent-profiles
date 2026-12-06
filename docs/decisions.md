@@ -204,22 +204,32 @@ and unparseable output each answer `failed` with the reason, and a model nothing
 about answers `"unknown"` per D39. `agy models` puts its progress line on stderr when
 stdout is not a TTY and on stdout when it is, and its entries arrive as `id<TAB>label`
 on stdout either way; the parser reads stdout only and skips the progress line wherever
-it appears, so an empty or broken `agy models` is a failure, never a silence. An
-antigravity model's efforts are the `-low`, `-medium`, `-high` and `-xhigh` suffixes its
-listed ids carry (brief 297-299); a base id with no suffixed entry answers `"unknown"`,
-including when no listed id carries a suffix at all. The wider `--effort` set `agy --help`
-documents is about the CLI, not about any model, so it is never offered as a model's list.
-Every host command runs with a timeout (`HOST_COMMAND_TIMEOUT_MS`, 15 seconds) so a hung
-`agy models` cannot stall the plugin worker, and a failed answer carries the command's
-trimmed stderr, because "not signed in" is the line an owner can act on and an exit code
-is not. The gather of installed agents carries a reason when that list itself fails,
-because an empty `installedAgents` would read as "nothing is installed" and turn a broken
-CLI into refusals on every member instead of unverified host checks. Slice S4 answers the
-`claude` source without shelling out to the binary: `unlistable` for listing, and the
-`--effort` names `claude --help` documents. Parsing the `--model` alias examples
-`claude --help` prints, as labelled suggestions, belongs to S10 (amendment 24); S4 ships
-no alias list and runs no `claude --help`.
-Status: accepted, amendments 24 and 57.
+it appears, so an empty or broken `agy models` is a failure, never a silence. Efforts
+follow D51. Every host command, the Orca CLI's included, runs through one runner with a
+timeout (`HOST_COMMAND_TIMEOUT_MS`, 15 seconds) so a hung `agy models` cannot stall the
+plugin worker, and a failed answer carries the command's trimmed stderr, because "not
+signed in" is the line an owner can act on and an exit code is not. The gather of
+installed agents carries a reason when that list itself fails, because an empty
+`installedAgents` would read as "nothing is installed" and turn a broken CLI into refusals
+on every member instead of unverified host checks. The `claude` source lists without
+shelling out (`unlistable`); its efforts are asked of `claude --help` per D51. Parsing the
+`--model` alias examples `claude --help` prints, as labelled suggestions, belongs to S10
+(amendment 24); S4 ships no alias list.
+Status: accepted, amendments 24, 57 and 60.
+
+**D51 - every effort list is what a binary said when asked; no effort vocabulary is a constant.**
+A list of efforts is an assertion about a model, and a wrong one refuses a valid effort and blocks
+Import and Install, so the plugin offers only lists a binary printed at run time (amendment 60).
+`pi` efforts come from the `--thinking` line of `pi --help`, for a model the table marks as
+thinking. An antigravity model's efforts are the `-low`, `-medium`, `-high` and `-xhigh` suffixes
+its listed ids carry (brief 297-299); a bare id listed among suffixed ones answers `"unknown"`,
+because the listing encodes efforts as suffixes and gave it none. When no listed id carries a
+suffix at all, the `--effort` levels `agy --help` prints answer, asked once. `claude` efforts are
+the `--effort` levels `claude --help` prints, asked once; listing never runs it. `parseEffortNames`
+reads the parenthesised list on the `--effort` line or its continuation line, pipe-separated as
+`agy` prints it or comma-separated as `claude` does (spike 3b). Help that names no list, or a help
+command that fails, answers `"unknown"` per D39, never a list and never `[]`.
+Status: accepted, amendments 57 and 60.
 
 **D40 - `lead.bot` is a slug, and `team.name` has to survive being slugged.**
 `lead.bot` selects a bot folder, so it is confined to `LEAD_BOT_PATTERN`: lowercase letters, digits and
@@ -335,6 +345,12 @@ Status: accepted, amendment 38.
 
 
 **D45 - the scrubber and the privacy gate run one rule list with one scan.**
+The scrubber scans every string a team file carries, at its dotted path: `team.description`,
+names, ids, the lead's and members' text, `folders`, and every fallback's `when` and `for`
+(amendment 59). Brief 140-146 says what must be caught, not which fields may be skipped, and a
+team file that leaves the machine carries all of them. `scrubFieldsOf` walks the value rather than
+a list of known keys, and `tests/scrubber.test.ts` plants a secret in every string leaf it reads
+from the team schema itself, so a field added to the schema later is tested without being listed.
 `src/shared/secret-rules.ts` holds the classes of brief 140-146 once - private key, token prefixes,
 the HTTP Authorization value, credential pairs, URL userinfo, email and ssh targets, IPv4, the
 bot folder, the owner's home and the generic unix, macOS and windows home roots - as
@@ -415,6 +431,24 @@ accepted class, or moving another member's text into the slot changes the digest
 acceptance resolves nothing and the finding blocks again. The digest identifies the text without
 carrying it, so a report or a log that holds it holds no matched value. An acceptance of
 `{ path, rule }` alone does not type-check, because that acceptance would survive an edit.
+Status: proposed.
+
+**D50 - known limits of the scrubber.**
+Three shapes sit outside what the scrubber can judge, each because closing it would flag ordinary
+prose or cannot be done from shape alone. Two get through; the third is flagged though it is not a
+secret. They are the scrubber's documented boundary.
+- A token whose body is split by a line break, such as `sk-` plus half a token on one line and
+  the other half on the next, is not joined. Joining lines in front of issuer prefixes would build
+  matches out of adjacent words, which is why the gate also keeps secret shapes off its seams fold.
+  A value split from its key or scheme (`api_key:` then the value on the next line) is caught.
+- A field whose whole text is a low-entropy secret, such as a bare IPv4 address and nothing else,
+  can be confirmed from its D49 digest by guessing candidates: a hash of a guessable input is
+  guessable. The digest carries no part of the value, and prose around the value puts guessing
+  out of reach.
+- A four-part version string whose parts are all 0 to 255, such as a release number of the form
+  `1.4.28.<n>` written after the word `release`, reports as an ipv4 address unless a `v` or the
+  word `version` introduces it. Shape alone cannot tell such a version from an address; the owner
+  accepts the finding. (This file cannot spell the example out: the privacy gate reads it too.)
 Status: proposed.
 
 **D20 - the privacy gate derives its host facts at run time.**
