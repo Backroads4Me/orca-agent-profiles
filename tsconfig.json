@@ -4,6 +4,7 @@
     "noEmit": true,
     "strict": true,
     "moduleResolution": "bundler",
+    "erasableSyntaxOnly": true,
     "jsx": "react-jsx",
     "jsxImportSource": "orca",
     "typeRoots": ["./node_modules/@types", "./.orca/types"],

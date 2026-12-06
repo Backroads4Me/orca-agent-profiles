@@ -444,6 +444,30 @@ test("an agent that cannot list models turns its model unverified with the reaso
   assert.ok(entry, `expected members.2.model unverified, got ${JSON.stringify(result.unverified)}`);
   assert.equal(entry.rule, "model");
   assert.equal(entry.message, "could not check on this host: agy models exited 1");
+
+  // The failed branch must not stop at the model: a member carrying a model AND an
+  // effort against a failed listing and `effortsFor` answering "unknown" keeps both
+  // questions open (ruling 55). An early return after the model entry would pass
+  // every other test in this file.
+  const dead: HostFacts = {
+    installedAgents: ["pi", "antigravity", "claude", "silent"],
+    modelListing: () => ({ state: "failed", reason: "agy models exited 1" }),
+    effortsFor: () => "unknown",
+  };
+  const both = validateTeam(
+    withMember(base(), 2, { ...researcher(), agent: "silent", model: "hosted-model", effort: "turbo" }),
+    dead,
+  );
+  assert.deepEqual(both.issues, [], "a failed listing and an unknown effort set refuse nothing outright");
+  const modelEntry = both.unverified.find((each) => each.path === "members.2.model");
+  assert.ok(modelEntry, `the model stays unverified: ${JSON.stringify(both.unverified)}`);
+  assert.equal(modelEntry.rule, "model");
+  assert.equal(modelEntry.reason, "agy models exited 1");
+  const effortEntry = both.unverified.find((each) => each.path === "members.2.effort");
+  assert.ok(effortEntry, `the effort stays unverified too, not folded into the model entry: ${JSON.stringify(both.unverified)}`);
+  assert.equal(effortEntry.rule, "effort");
+  assert.match(effortEntry.reason, /nothing says which efforts agent "silent" accepts with model "hosted-model"/);
+  assert.equal(gateBlocked(both, "import"), true, "unverified entries block the import gate");
 });
 
 test("an effort outside the efforts the model accepts is refused, and an unknown set is unverified", () => {
@@ -485,7 +509,17 @@ test("a disabled member is exempt from the host layer unless the caller asks (br
   assert.equal(issueAt(validateTeam(team, host(), { checkDisabledMembers: true }), "members.0.agent").layer, "host");
 
   const hidden = withMember(base(), 0, { ...architect(), agent: "", enabled: false });
-  assert.deepEqual(validateTeam(hidden, host()).unverified, [], "a hidden member with no agent is not unverified either");
+  // A hidden member with no agent reports nothing: the incomplete rule that would
+  // fire for a visible one is skipped with it, so `issues` and `unverified` are
+  // both empty and the import gate stands down. Asserting only `unverified` here
+  // would be tautological: an unchosen agent never reaches that list anyway.
+  const hiddenResult = validateTeam(hidden, host());
+  assert.deepEqual(hiddenResult.issues, [], "a hidden member with no agent is not reported at all");
+  assert.deepEqual(hiddenResult.unverified, [], "and asks the host nothing");
+  assert.equal(gateBlocked(hiddenResult, "import"), false, "so the import gate lets the team through");
+  const checkedHidden = validateTeam(hidden, host(), { checkDisabledMembers: true });
+  assert.equal(issueAt(checkedHidden, "members.0.agent").layer, "incomplete", "checked, the same member reports its unchosen agent");
+  assert.equal(gateBlocked(checkedHidden, "import"), true, "and the import gate refuses it");
 });
 
 test("a member that is disabled keeps every structure rule", () => {

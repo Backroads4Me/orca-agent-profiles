@@ -6,7 +6,7 @@
   "description": "An Orca plugin for defining agent profiles and teams, led by a configurable lead bot.",
   "license": "MIT",
   "engines": {
-    "node": ">=20.6"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "setup": "sh dev/orca-cli.sh plugin types .",

@@ -76,7 +76,7 @@ function withoutTesting<T>(body: () => T): T {
  */
 function browserReachableSharedModules(): string[] {
   return readdirSync(join(repoRoot, "src/shared"))
-    .filter((name) => name.endsWith(".ts") && name !== "paths-node.ts")
+    .filter((name) => name.endsWith(".ts") && !["paths-node.ts", "cli.ts", "model-sources.ts"].includes(name))
     .sort();
 }
 
@@ -109,7 +109,7 @@ test("the modules the panel and the editor reach build for the browser", () => {
   const shared = browserReachableSharedModules();
   assert.deepEqual(
     shared,
-    ["paths.ts", "presets.ts", "schema.ts"],
+    ["flags.ts", "paths.ts", "presets.ts", "schema.ts", "scrubber.ts", "secret-rules.ts"],
     "every module in src/shared except the Node half is browser-reachable; a new one belongs in this check",
   );
   const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");
@@ -315,7 +315,10 @@ test("ORCA_USER_DATA_PATH is protected too, and is never where the stable copy g
     assert.ok(protectedRoots().includes(tree.dir), "the Electron profile directory is protected while it is named");
     withTesting(() => assert.throws(() => assertTestSafePath(join(tree.dir, "plugin-data")), /live host folder/));
     // The stable copy never follows that variable, which is the mistake amendment 25 forbids.
-    const stable = resolveStableCopyDir({ orcaRoot: join(homedir(), ORCA_ROOT_DIR_NAME) });
+    // The no-argument call is the one that exercises `defaultRoots()`; without the testing
+    // guard the tripwire stands down, so the call answers instead of throwing when
+    // `APS_TESTING` is set in the ambient environment.
+    const stable = withoutTesting(() => resolveStableCopyDir());
     assert.ok(!stable.startsWith(tree.dir), `${stable} must not sit in the Electron profile`);
     assert.match(stable, /\.orca\/scripts\/agent-profiles$/);
   } finally {

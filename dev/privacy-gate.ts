@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
+import { botFolderLiteral, chars, escapeRe, pathRe, SECRET_RULES as SHARED_SECRET_RULES } from "../src/shared/secret-rules.ts";
 
 /** What a rule matched, with the file and the line it matched on. */
 export type Finding = { file: string; line: number; rule: string; via: "line" | "text" };
@@ -41,30 +42,13 @@ export type HostFacts = {
   models: string[];
 };
 
-/**
- * Assemble a forbidden literal from code points.
- *
- * A literal written out here, or as adjacent fragments joined at run time, would be
- * reconstructed by the normalised scan and the gate would fail on its own source.
- * Code points survive both scans because no separator is removed to form a word.
- */
-export function chars(...codePoints: number[]): string {
-  return String.fromCodePoint(...codePoints);
-}
-
-function escapeRe(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-}
-
-/**
- * A path-shaped literal that matches in any spelling: forward or back slash, single or
- * doubled. It is anchored so a longer word is not caught, and it never requires a
- * trailing separator, so a root at the end of a line still matches.
- */
-function pathRe(literal: string): RegExp {
-  const body = escapeRe(literal).replace(/\//g, String.raw`[/\\]{1,2}`);
-  return new RegExp(String.raw`(?<![\w~.-])${body}(?![\w-])`, "i");
-}
+// `chars`, `escapeRe` and `pathRe` come from `src/shared/secret-rules.ts`, the one
+// set of secret-shape rules shared with the export scrubber, so the gate and the
+// scrubber cannot drift into two divergent rule sets. The forbidden literals are
+// assembled from code points there: a literal written out, or as adjacent fragments
+// joined at run time, would be reconstructed by the normalised scan and the gate
+// would fail on its own source.
+export { chars };
 
 /** A bare word that must match whole and case-insensitively, but never inside a longer word. */
 function wordRe(word: string): RegExp {
@@ -87,7 +71,7 @@ const BOT_NAME = chars(114, 117, 115, 116, 121);
 const HOME_UNIX = chars(47, 104, 111, 109, 101);
 const HOME_MAC = chars(47, 85, 115, 101, 114, 115);
 const HOME_WINDOWS = chars(67, 58, 47, 85, 115, 101, 114, 115);
-const BOT_FOLDER = chars(126, 47, 46, 111, 114, 99, 97, 47, 98, 111, 116, 115);
+const BOT_FOLDER = botFolderLiteral();
 
 /**
  * Identity rules. Each has a positive and a negative case in tests/privacy.test.ts;
@@ -124,79 +108,18 @@ export function identityRules(facts: HostFacts): Rule[] {
 }
 
 /**
- * Secret rules. These read the shape of a value, so they run on raw lines only: the
- * normalisation that joins split names destroys the structure these depend on.
+ * Secret rules, from the one set in `src/shared/secret-rules.ts` that the export
+ * scrubber runs too. These read the shape of a value, so they run on raw lines
+ * only: the normalisation that joins split names destroys the structure these
+ * depend on. Sharing the set is what stops the two consumers of these classes
+ * drifting into divergent rule shapes.
  */
-export const SECRET_RULES: Rule[] = [
-  {
-    name: "private key",
-    scope: "secret",
-    folds: [],
-    // A PEM private key block. The marker is assembled from code points so this file
-    // never carries a line a key scanner would flag.
-    pattern: new RegExp(chars(45, 45, 45, 45, 45) + "BEGIN [A-Z ]*" + chars(80, 82, 73, 86, 65, 84, 69) + " KEY" + chars(45, 45, 45, 45, 45)),
-  },
-  {
-    // Each issuer's prefix with the separator it really prints (`sk-`, `sk_live_`,
-    // `ghp_`, `xoxb-`, `ya29.`), or a fixed-length body where the issuer uses no
-    // separator (`AKIA`, `AIza`). A bare prefix followed by any long word would also
-    // match camelCase identifiers such as `skipEmptyWhenToUse`, which the plugin's own
-    // schema is full of.
-    name: "api token",
-    scope: "secret",
-    folds: [],
-    pattern: new RegExp(
-      [
-        String.raw`\bsk-[A-Za-z0-9_-]{16,}`,
-        String.raw`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`,
-        String.raw`\bgh[pousr]_[A-Za-z0-9]{20,}`,
-        String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}`,
-        String.raw`\bxox[abprs]-[A-Za-z0-9-]{10,}`,
-        String.raw`\bAKIA[0-9A-Z]{16}\b`,
-        String.raw`\bAIza[0-9A-Za-z_-]{35}`,
-        String.raw`\bya29\.[0-9A-Za-z_-]{20,}`,
-      ].join("|"),
-    ),
-  },
-  {
-    name: "credential pair",
-    scope: "secret",
-    folds: [],
-    pattern: new RegExp(
-      String.raw`\b(password|passwd|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|bearer)\b["']?\s*[:=]\s*["']?[A-Za-z0-9+/_=-]{12,}`,
-      "i",
-    ),
-  },
-  {
-    name: "ipv4 address",
-    scope: "secret",
-    folds: [],
-    pattern: new RegExp(String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`),
-  },
-  {
-    // Userinfo in a URL authority, a user and an optional password between the
-    // scheme's `//` and an at sign, carries an account and often a password. Only the
-    // authority counts: an at sign after the first `/`, `?` or `#` belongs to the path
-    // or query, as in a registry URL for a scoped package, and is not a credential.
-    name: "url credentials",
-    scope: "secret",
-    folds: [],
-    pattern: new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@]+@`),
-  },
-  {
-    // A local part, an at sign and a host. A host with no dot is a valid ssh target, so
-    // the domain needs no dot, and a path after the host, as in an `ssh://` URL, still
-    // leaves a target. The first host label must hold a letter, so a pinned package
-    // spec (a name, an at sign, a version) is not read as an address; an IP host is the
-    // ipv4 rule's to catch. The match may not stop inside a longer word.
-    name: "email or ssh target",
-    scope: "secret",
-    folds: [],
-    pattern: new RegExp(
-      String.raw`\b[A-Za-z0-9._%+-]+@(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?![\w-])`,
-    ),
-  },
-];
+export const SECRET_RULES: Rule[] = SHARED_SECRET_RULES.map((rule) => ({
+  name: rule.name,
+  pattern: rule.pattern,
+  scope: "secret",
+  folds: [],
+}));
 
 /**
  * Two folds, because the tricks that hide a name differ from the tricks that hide a

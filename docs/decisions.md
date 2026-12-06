@@ -111,6 +111,15 @@ S8 keeps each shipped file under the limit by minifying, by building against `zo
 the schema out of the panel's bundle; `tests/paths.test.ts` asserts that ceiling in both shapes with the
 options the build really uses, so the size is measured by a gate and not by guesswork.
 Status: proposed. The slice brief says "import it bare"; the host makes that impossible, so this needs the owner's blessing.
+
+**D47 - the Node floor is `>=22.18.0`, and non-erasable TypeScript fails the compile.**
+The test suite runs the TypeScript sources directly under Node's type stripping, which is unflagged
+only from 22.18.0 and 23.6.0; below the floor a run dies with `ERR_UNKNOWN_FILE_EXTENSION` naming
+the imported `.ts` file, an error no one would connect to the Node version. `engines.node` states
+the version that runs the suite, so the mismatch is a refused install rather than a mystery.
+`tsconfig.json` sets `erasableSyntaxOnly`, so `enum`, parameter properties and namespaces - the
+constructs stripping cannot erase - are refused by `npx tsc -p .` instead of surfacing at test time.
+Status: proposed.
 ## Schema and validation
 
 **D9 - validation is two layers, and unverified blocks the destructive paths.**
@@ -187,6 +196,17 @@ the agent itself reports no effort levels for that model, and `"unknown"` for a 
 say about; `tests/schema.test.ts` pins the difference, and that the refusal reads `accepts no effort
 levels` rather than ending on an empty list, which reads as a formatting bug to whoever has to act on it.
 Status: proposed. S4 implements the probe against this.
+
+**D46 - the sources keep the three listing states apart, and a failed gather is not an empty install.**
+`src/shared/model-sources.ts` answers D9's three states from the host commands. Only an agent that
+lists nothing at all is `unlistable`, and that is `claude` alone; a missing binary, a non-zero exit
+and unparseable output each answer `failed` with the reason, and a model nothing has said anything
+about answers `"unknown"` per D39. `agy` lists despite its progress line on stdout, so an empty or
+broken `agy models` is a failure, never a silence. The gather of installed agents carries a reason
+when that list itself fails, because an empty `installedAgents` would read as "nothing is installed"
+and turn a broken CLI into refusals on every member instead of unverified host checks. The `claude`
+source is answered without shelling out to the binary.
+Status: proposed.
 
 **D40 - `lead.bot` is a slug, and `team.name` has to survive being slugged.**
 `lead.bot` selects a bot folder, so it is confined to `LEAD_BOT_PATTERN`: lowercase letters, digits and
@@ -300,6 +320,17 @@ be a second destructive path for the same effect. The scrubber must reach zero u
 before the save opens.
 Status: accepted, amendment 38.
 
+
+**D45 - the scrubber and the privacy gate read one secret-shape file.**
+`src/shared/secret-rules.ts` holds the classes of brief 140-146 once - private key, token prefixes,
+credential pairs, URL userinfo, addresses, IPv4 - and `dev/privacy-gate.ts` maps them into its rule
+list while `src/shared/scrubber.ts` maps them into findings. `tests/scrubber.test.ts` pins the two
+consumers to the shared patterns, so an export can never pass a weaker shape set than the committed
+files already had to pass. The scrubber reports field path, class and count and never echoes a
+match, and it refuses export until every match is removed or accepted, which is D17's condition.
+The rules match only secret shapes: sentences naming an agent, a model tier or a role are the team's
+prose and survive untouched.
+Status: proposed.
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
 every `ORCA_*` would break the call rather than protect it. Orca's session variables are dropped,
@@ -313,6 +344,24 @@ then `orca-ide` on `PATH`; never a bare `orca`.**
 second step; the first stays for tests and direct runs. On Linux a bare `orca` is the screen reader.
 The npm scripts resolve it the same way through `dev/orca-cli.sh`.
 Status: accepted, amendment 40.
+
+**D43 - the Node CLI module is the single truth for resolution; `dev/orca-cli.sh` is pinned to it.**
+`src/shared/cli.ts` implements D19 and is what the plugin code calls; `dev/orca-cli.sh` stays what
+the npm scripts run, so neither can be deleted without breaking the other's user. A test runs both
+over the same fixture trees across the whole matrix - env command, home binary, PATH binary, none -
+and requires the same executable, forwarding the arguments whole, and the same loud failure where
+nothing is there. Neither implementation may choose a bare `orca`, and a named `ORCA_CLI_COMMAND`
+that cannot run fails there rather than falling through to the next candidate: silent fallback would
+point the plugin at a different Orca than the caller named.
+Status: proposed.
+
+**D44 - a JSON command that went wrong names which of the four ways it went wrong.**
+`runOrcaJson` distinguishes did not run (a spawn failure, which no exit code imitates), exited
+non-zero (with the code), answered with non-JSON, and answered `ok: false` (with the host's own
+error text). A host fact reporting `failed` carries one of these reasons, because "the host could
+not answer" without the why is not a line an owner can act on. Resolution failure is a throw, not an
+envelope: it means the environment is wrong, not that this question failed.
+Status: proposed.
 
 **D20 - the privacy gate derives its host facts at run time.**
 The account name, the host name, the home directory and every model value in the generated

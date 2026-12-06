@@ -117,3 +117,102 @@ test("setAnswers leaves another command's queue where it was", () => {
     cli.dispose();
   }
 });
+
+// ------------------------------------------------- reset, responder, stderr, calls, env
+// Each harness half the earlier slices depend on gets a case that fails when the
+// half breaks: forgetting calls, installing and removing a responder, carrying
+// stderr, parsing several logged calls, and stripping the plugin's own variables.
+
+test("reset forgets the recorded calls and restarts a queue from its first answer", () => {
+  const key = JSON.stringify(["models"]);
+  const cli = fakeCli({ agy: { [key]: [{ stdout: "first\n" }, { stdout: "second\n" }] } });
+  try {
+    assert.deepEqual(run(cli, "agy", ["models"]), { status: 0, stdout: "first\n" });
+    assert.deepEqual(cli.calls(), [{ command: "agy", args: ["models"] }]);
+
+    cli.reset();
+    assert.deepEqual(cli.calls(), [], "reset must empty the call log");
+
+    // The counter lives beside the log: if reset left it behind, this call would
+    // be answered "second" and the queue would exhaust a call early.
+    assert.deepEqual(run(cli, "agy", ["models"]), { status: 0, stdout: "first\n" }, "reset must rewind queue counters");
+    assert.deepEqual(run(cli, "agy", ["models"]), { status: 0, stdout: "second\n" });
+    assert.deepEqual(run(cli, "agy", ["models"]), { status: 127, stdout: "" });
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a responder decides at call time, owns stdout and the exit code, and comes off again", () => {
+  const cli = fakeCli({ pi: { [JSON.stringify(["--plan"])]: { stdout: "from the table\n" } } });
+  try {
+    cli.responder("pi", `printf 'decided:%s\\n' "$1"; exit 5`);
+    const answered = spawnSync(join(cli.dir, "pi"), ["--plan"], { env: cli.env, encoding: "utf8" });
+    assert.equal(answered.status, 5, "the responder's exit code is the stand-in's");
+    assert.equal(answered.stdout, "decided:--plan\n", "the responder receives the argv and owns stdout");
+    assert.deepEqual(cli.calls(), [{ command: "pi", args: ["--plan"] }], "a call answered by a responder is still logged");
+
+    cli.responder("pi", null);
+    assert.deepEqual(run(cli, "pi", ["--plan"]), { status: 0, stdout: "from the table\n" }, "taking the responder off restores the table");
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("an answer's stderr reaches the child's stderr channel, kept apart from stdout", () => {
+  const cli = fakeCli({
+    pi: { [JSON.stringify(["--both"])]: { stdout: "out\n", stderr: "err\n", exit: 4 } },
+  });
+  try {
+    const out = spawnSync(join(cli.dir, "pi"), ["--both"], { env: cli.env, encoding: "utf8" });
+    assert.equal(out.status, 4);
+    assert.equal(out.stdout, "out\n");
+    assert.equal(out.stderr, "err\n", "a plugin that reads only stdout must still see the failure text");
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("calls parses several logged calls, in order, with empty and spaced arguments apart", () => {
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(["a"])]: { stdout: "1\n" },
+      [JSON.stringify(["b", "", "two words"])]: { stdout: "2\n" },
+    },
+    pi: { [JSON.stringify(["--m"])]: { stdout: "3\n" } },
+  });
+  try {
+    assert.equal(run(cli, "orca-ide", ["a"]).status, 0);
+    assert.equal(run(cli, "pi", ["--m"]).status, 0);
+    assert.equal(run(cli, "orca-ide", ["b", "", "two words"]).status, 0);
+    assert.deepEqual(cli.calls(), [
+      { command: "orca-ide", args: ["a"] },
+      { command: "pi", args: ["--m"] },
+      { command: "orca-ide", args: ["b", "", "two words"] },
+    ]);
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("the child env carries no APS_*, ORCA_* or FAKE_* variable, whatever the parent has", () => {
+  // The variables are set on this process before the harness snapshots it, which
+  // is exactly how a real worker's environment would carry them.
+  const names = ["APS_TESTING", "APS_STUFF", "ORCA_SESSION_ID", "ORCA_USER_DATA_PATH", "FAKE_LEAK"];
+  for (const name of names) process.env[name] = "should-not-travel";
+  const cli = fakeCli();
+  try {
+    for (const name of names) {
+      assert.ok(!(name in cli.env), `${name} reached the stand-in env`);
+    }
+    // And a stand-in asked about its own environment says the same: the strip is
+    // in the env the child runs with, not only in the object the test can inspect.
+    cli.responder("pi", "env | sed -n '/^\\(APS\\|ORCA\\|FAKE\\)_/p'");
+    const out = spawnSync(join(cli.dir, "pi"), ["check"], { env: cli.env, encoding: "utf8" });
+    assert.equal(out.status, 0);
+    assert.equal(out.stdout, "", `the child saw: ${out.stdout}`);
+  } finally {
+    for (const name of names) delete process.env[name];
+    cli.dispose();
+  }
+});
