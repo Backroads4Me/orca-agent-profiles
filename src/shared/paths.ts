@@ -85,15 +85,21 @@ export function teamFileName(name: string): string {
 /**
  * Whether a `folders` entry names a path inside the repository (brief 338).
  *
- * A leading `/`, `~` or `\`, a drive root and an interior `..` all leave it, and so does
- * an empty entry. One trailing separator is tolerated, since `docs/` means `docs`.
+ * A leading `/`, `~` or `\`, a drive-absolute or drive-relative path, an empty entry and
+ * an interior `..` all leave it, as does any spelling of the repository itself: `.`,
+ * `./` and `.\` name no path inside it. One trailing separator is otherwise tolerated,
+ * since `docs/` means `docs`.
  */
 export function isRelativeFolderPath(entry: string): boolean {
   const value = entry.trim();
-  if (value === "" || value === "." || value === "./") return false;
+  if (value === "") return false;
   if (value.startsWith("/") || value.startsWith("~") || value.startsWith("\\")) return false;
-  if (/^[A-Za-z]:[\\/]/.test(value)) return false;
+  // "C:foo" is Windows drive-relative: it resolves under whatever that drive's current
+  // directory happens to be, which is outside the repository as often as not.
+  if (/^[A-Za-z]:/.test(value)) return false;
   const body = value.endsWith("/") || value.endsWith("\\") ? value.slice(0, -1) : value;
+  // ".", "./" and ".\" all end up here, and none of them names a path inside the repo.
+  if (body === "" || body === ".") return false;
   return body.split(/[\\/]/).every((segment) => segment !== "" && segment !== "..");
 }
 

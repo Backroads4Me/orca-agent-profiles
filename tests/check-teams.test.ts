@@ -91,7 +91,15 @@ test("a file that is not JSON fails the run instead of stopping the checker", ()
     tree.write("broken.team.json", "{ not json\n");
     const each = run(["--local", tree.dir]);
     assert.equal(each.status, 1, each.out);
-    assert.match(each.out, /broken\.team\.json: \d+ structure issue/);
+    const lines = each.out.split("\n");
+    const reported = lines.filter((line) => line.includes("broken.team.json"));
+    assert.equal(reported.length, 1, `one line says the whole thing:\n${each.out}`);
+    assert.match(reported[0] ?? "", /^FAIL local\/broken\.team\.json: .*is not valid JSON$/);
+    // The file is not handed to the validator dressed up as a team, so no rule gets to
+    // invent a report about an object nobody wrote.
+    const at = lines.findIndex((line) => line.includes("broken.team.json"));
+    const under = lines[at + 1] ?? "";
+    assert.ok(!under.startsWith("     "), `nothing is reported underneath it: ${under}`);
     assert.match(each.out, /starter-five \(Starter team\): structure clean/, "the presets are still checked beside a broken local file");
   } finally {
     tree.remove();
@@ -135,4 +143,6 @@ test("checkAll and parseArgs are importable without printing, for a caller that 
   assert.throws(() => parseArgs(["--local"]), /needs a directory/);
   assert.equal(checkAll({ localDir: `${repoRoot}/no-such-folder` }), 0, "the presets alone are enough to pass");
 });
+
+
 

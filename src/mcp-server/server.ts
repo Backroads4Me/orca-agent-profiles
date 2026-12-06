@@ -1,7 +1,8 @@
 // The build entry for dist/mcp-server.mjs: the stdio MCP server the plugin
 // contributes. Slice S7 replaces the empty tool set below with `list_profiles` and
-// `get_profile`, both reading the one shared schema, and adds the ownership header
-// the stable copy carries.
+// `get_profile`, both reading the one shared schema, and resolves the team file inside
+// this server. Installing the stable copy and stamping and enforcing its amendment 26
+// ownership header belong to the worker's mcp-copy module (S6, D38), not to this file.
 //
 // This module imports node: builtins only, so the bundle stays one file an agent can
 // launch with `node <path>` and no install step. The manifest launches it through a

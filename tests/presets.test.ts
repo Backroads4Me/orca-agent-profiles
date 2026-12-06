@@ -216,13 +216,38 @@ test("changing a preset after a copy was taken leaves the copy alone", () => {
 });
 
 test("editing a copy does not reach back into the preset", () => {
+  // Captured rather than hardcoded: teardown puts back whatever the shipped preset held
+  // when the test started. Restoring a string copied from `presets.ts` leaves the shipped
+  // singleton rewritten by the test whenever that file changes, and stays green only
+  // because the literal happens to match today.
+  const shipped = structuredClone(REFERENCE_TEAM.team);
   const copy = copyPreset(REFERENCE_TEAM);
-  copy.members[0].whenToUse = "A locally edited purpose that the shipped preset must never show.";
-  copy.members.push({ name: "Added", whenToUse: "A role the owner added to their own copy only.", agent: "pi", writes: false });
   try {
+    copy.members[0].whenToUse = "A locally edited purpose that the shipped preset must never show.";
+    if (copy.members[0].folders) copy.members[0].folders.push("src/added-by-the-copy/");
+    else copy.members[0].folders = ["src/added-by-the-copy/"];
+    copy.members.push({ name: "Added", whenToUse: "A role the owner added to their own copy only.", agent: "pi", writes: false });
+    if (copy.fallbacks?.[0]) copy.fallbacks[0].for.push("Someone else entirely");
+
+    // The copy really did change, so the three assertions below cannot pass by editing nothing.
+    assert.ok(copy.members[0].folders?.includes("src/added-by-the-copy/"), "the copy's folders were edited");
+    assert.equal(copy.fallbacks?.[0]?.for.includes("Someone else entirely"), true, "the copy's fallback was edited");
+
     assert.notEqual(REFERENCE_TEAM.team.members[0].whenToUse, copy.members[0].whenToUse);
     assert.equal(REFERENCE_TEAM.team.members.length, 9, "the shipped roster stays at nine");
+    // The nested structures are what a shallow copy actually breaks on: a shared array
+    // would gain the copy's edit here, in the shipped preset, not in the copy.
+    assert.deepEqual(
+      REFERENCE_TEAM.team.members[0].folders,
+      shipped.members[0].folders,
+      "a copied member's folders are not the preset's array",
+    );
+    assert.deepEqual(
+      REFERENCE_TEAM.team.fallbacks?.[0].for,
+      shipped.fallbacks?.[0].for,
+      "a copied fallback's `for` list is not the preset's array",
+    );
   } finally {
-    REFERENCE_TEAM.team.members[0].whenToUse = "Independent review of a pinned commit or a diff, on a different model from the one that wrote the change. Intended for a strong hosted model.";
+    REFERENCE_TEAM.team = shipped;
   }
 });

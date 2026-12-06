@@ -22,8 +22,8 @@ import { PRESETS, type Preset } from "../src/shared/presets.ts";
 import { TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-
-type Subject = { label: string; team: unknown };
+/** One team the checker reports on, or the one true thing to say about a file it could not read. */
+type Subject = { label: string; team: unknown; parseError?: string };
 
 /** The preset teams, labelled with the id a report can be read against. */
 function presetSubjects(presets: readonly Preset[]): Subject[] {
@@ -40,8 +40,11 @@ function localSubjects(dir: string): { subjects: Subject[]; present: boolean } {
       const path = join(dir, name);
       try {
         return { label: `local/${name}`, team: JSON.parse(readFileSync(path, "utf8")) as unknown };
-      } catch (error) {
-        return { label: `local/${name}`, team: { unreadable: String(error) } };
+      } catch {
+        // A file that is not JSON has no fields to report on, so it gets the one true
+        // sentence rather than a placeholder team: handing the validator an object nobody
+        // wrote prints five schema errors about a file that only has a syntax problem.
+        return { label: `local/${name}`, team: undefined, parseError: `${path} is not valid JSON` };
       }
     });
   return { subjects, present: true };
@@ -58,6 +61,11 @@ function report(label: string, issues: ValidationIssue[], unverified: Unverified
   for (const issue of structure) console.log(`     ${issue.path}: ${issue.message}`);
   for (const issue of host) console.log(`     ${issue.path}: ${issue.message}`);
   for (const entry of unverified) console.log(`  ?  ${entry.path}: ${entry.message}`);
+}
+
+/** A file that is not JSON is reported once, as the syntax problem it is. */
+function reportParseFailure(label: string, message: string): void {
+  console.log(`FAIL ${label}: ${message}`);
 }
 
 /** Parse the arguments this tool accepts; anything else is a usage error. */
@@ -83,6 +91,11 @@ export function checkAll(options: { localDir: string }): number {
   const subjects = [...presetSubjects(PRESETS), ...local.subjects];
   let failures = 0;
   for (const subject of subjects) {
+    if (subject.parseError !== undefined) {
+      reportParseFailure(subject.label, subject.parseError);
+      failures += 1;
+      continue;
+    }
     const result = validateTeam(subject.team);
     // The save gate is what a structure failure means here: everything the checker refuses
     // is a structure issue, and the host layer is only ever reported.

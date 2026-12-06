@@ -7,11 +7,12 @@
 // nothing else notices until a panel build breaks in a later slice.
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { buildSync } from "esbuild";
 
 import { tempTree } from "../dev/fixtures.ts";
 import {
@@ -67,22 +68,98 @@ function withoutTesting<T>(body: () => T): T {
 
 // ---------------------------------------------------------------- the browser-safe half
 
-test("the modules the panel and the editor import name no Node built-in", () => {
-  // The panel and the custom editor are bundled for `platform: browser`; a `node:` import
-  // in anything they can reach fails those builds, and the worker build never notices.
-  for (const file of ["src/shared/paths.ts", "src/shared/schema.ts", "src/shared/presets.ts"]) {
-    const source = readFileSync(join(repoRoot, file), "utf8");
-    // Only an import counts: the header comment names the built-ins it is forbidden to use.
-    assert.ok(!/(?:^|[^A-Za-z])(?:import|export)\b[^;\n]*["']node:[^"']*["']/.test(source), `${file} must not import a Node built-in: it is reachable from a browser bundle`);
-    assert.ok(!/^\s*(?:import|export)[^\n]*from\s+["'][a-z]["']?\//m.test(source), `${file} must not reach for an absolute module`);
-    assert.ok(!/\brequire\(/.test(source), `${file} must not use require`);
+/**
+ * The shared modules the panel and the custom editor can reach: everything in
+ * `src/shared` but the Node half, read from the folder so a new module cannot land
+ * there and quietly escape the browser check below.
+ */
+function browserReachableSharedModules(): string[] {
+  return readdirSync(join(repoRoot, "src/shared"))
+    .filter((name) => name.endsWith(".ts") && name !== "paths-node.ts")
+    .sort();
+}
+
+/** The esbuild call `build.mjs` makes for the panel and the editor, run in memory. */
+function browserBundleOptions(contents: string): Parameters<typeof buildSync>[0] {
+  return {
+    stdin: { contents, resolveDir: repoRoot, sourcefile: "browser-safety-probe.ts", loader: "ts" },
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    write: false,
+    external: ["orca", "orca/*"],
+    logLevel: "silent",
+  };
+}
+
+test("the modules the panel and the editor reach build for the browser", () => {
+  // `build.mjs` bundles the components panel and the custom editor for
+  // `platform: browser`, so one Node import anywhere they can reach fails both bundles
+  // while the worker build keeps passing and the break surfaces a slice late. This runs
+  // that same build in memory, so the check is the build and not a regex about it: a
+  // multiline `import { homedir } from "node:os"`, a bare `"fs"`, `"fs/promises"` and an
+  // absolute specifier all fail here, which is what an import pattern cannot promise.
+  const shared = browserReachableSharedModules();
+  assert.deepEqual(
+    shared,
+    ["paths.ts", "presets.ts", "schema.ts"],
+    "every module in src/shared except the Node half is browser-reachable; a new one belongs in this check",
+  );
+  const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");
+
+  let bundle: string;
+  try {
+    const outputs = buildSync(browserBundleOptions(entry)).outputFiles ?? [];
+    assert.equal(outputs.length, 1, "the shared modules must bundle to one file");
+    bundle = outputs[0]?.text ?? "";
+  } catch (error) {
+    const detail =
+      error !== null && typeof error === "object" && "errors" in error
+        ? JSON.stringify((error as { errors?: { text: string }[] }).errors)
+        : String(error);
+    assert.fail(`the panel and the editor cannot bundle these modules: ${detail}`);
   }
-  // The other half is the one allowed to, and the scan above is only worth running because it does.
+  // The build did the work rather than returning an empty stub: the schema's zod is in there.
+  assert.ok(bundle.length > 100_000, `the bundle carries the schema and zod, not a stub (${bundle.length} bytes)`);
+  assert.match(bundle, /unrecognized_keys/, "the bundle really contains the shared schema");
+
+  // The Node half is excluded from the entry above, so the only thing stopping the
+  // browser-reachable modules pulling it in is this: it is a relative import, which
+  // esbuild would follow into `node:os`, so naming it here is the same ban stated once.
+  for (const module of shared) {
+    assert.doesNotMatch(
+      readFileSync(join(repoRoot, "src/shared", module), "utf8"),
+      /from\s+["']\.\/paths-node/,
+      `${module} must not reach the Node half: it is inside the panel and editor bundles`,
+    );
+  }
+
+  // The other half is the one allowed to import Node, and the ban above is only worth
+  // running because it does: without this the split could be vacuous, with neither half
+  // importing anything Node.
   const nodeSource = readFileSync(join(repoRoot, "src/shared/paths-node.ts"), "utf8");
   assert.match(nodeSource, /from "node:os"/, "the Node half is where os.homedir lives");
   assert.match(nodeSource, /from "node:path"/, "and where node:path lives");
 });
 
+test("the browser build this test relies on actually bites", () => {
+  // Without this row the test above could pass because esbuild was never asked to fail.
+  // Each form below is one the regex guard let through.
+  const mustNotBuild = [
+    'import {\n  homedir,\n} from "node:os";\nexport const h = homedir();\n',
+    'import fs from "fs";\nexport const f = fs;\n',
+    'import { readFile } from "fs/promises";\nexport const r = readFile;\n',
+    'import { thing } from "/absolute/thing.js";\nexport const t = thing;\n',
+  ];
+  for (const contents of mustNotBuild) {
+    assert.throws(
+      () => buildSync(browserBundleOptions(contents)),
+      `a browser bundle must not resolve ${JSON.stringify(contents.slice(0, 40))}`,
+    );
+  }
+  // And the ordinary case still builds, so `assert.throws` is not passing on a broken call.
+  assert.doesNotThrow(() => buildSync(browserBundleOptions('export const ok = 1;\n')));
+});
 test("the stable copy's location is one set of segments, spelled the same two ways", () => {
   assert.deepEqual([...STABLE_COPY_DIR_SEGMENTS], [ORCA_ROOT_DIR_NAME, ...STABLE_COPY_SEGMENTS]);
   assert.deepEqual([...MCP_SERVER_SEGMENTS], [ORCA_ROOT_DIR_NAME, ...STABLE_COPY_SEGMENTS, MCP_SERVER_FILE]);
@@ -123,7 +200,7 @@ test("only a path inside the repository is a folder a member may change", () => 
   for (const relative of ["src/", "docs", "a/b", "./src", "src/deep/nested", "a-b_c.d"]) {
     assert.equal(isRelativeFolderPath(relative), true, `${relative} is inside the repository`);
   }
-  for (const outside of ["", "   ", ".", "./", "/etc/passwd", "~/notes", "\\\\server\\share", "../outside", "src/../..", "D:\\Windows\\system32", "c:/windows"]) {
+  for (const outside of ["", "   ", ".", "./", ".\\", "C:foo", "C:/foo", "/etc/passwd", "~/notes", "\\\\server\\share", "../outside", "src/../..", "D:\\Windows\\system32", "c:/windows"]) {
     assert.equal(isRelativeFolderPath(outside), false, `${JSON.stringify(outside)} leaves the repository`);
   }
 });

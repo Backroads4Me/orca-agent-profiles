@@ -44,18 +44,31 @@ const relativePath = z.string();
 
 const selectionSchema = z.enum(["auto", "named-only"]);
 
+/**
+ * A name or a word that has to say something.
+ *
+ * `z.string().min(1)` alone accepts `"   "`, and that is enough to break a team: names
+ * are compared trimmed and case-insensitively, so two members named `"   "` and `" "`
+ * both collapse to `""`, are not duplicates of each other, and cannot be named by a
+ * `fallbacks.i.for` entry. The blank is refused where it is written, not quietly
+ * accepted and then compared away.
+ */
+function requiredText(label: string) {
+  return z.string().refine((value) => value.trim() !== "", { error: `${label} is blank; it has to say something` });
+}
+
 export const memberFallbackSchema = z
   .object({
     agent: z.string(),
     model: z.string().optional(),
     effort: z.string().optional(),
-    when: z.string().min(1),
+    when: requiredText("a fallback's when"),
   })
   .strict();
 
 export const memberSchema = z
   .object({
-    name: z.string().min(1),
+    name: requiredText("a member's name"),
     whenToUse: z.string(),
     notFor: z.string().optional(),
     /** `""` is a valid value here: a shipped starter leaves the choice to the host (amendment 5). */
@@ -77,7 +90,7 @@ export const memberSchema = z
 
 export const leadSchema = z
   .object({
-    name: z.string().min(1),
+    name: requiredText("the lead's name"),
     bot: z.string().regex(LEAD_BOT_PATTERN, "must be a slug: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters"),
     /** `""` is valid for the same reason a member may carry it: a starter ships no agent. */
     agent: z.string(),
@@ -101,7 +114,7 @@ export const teamFallbackSchema = z
     agent: z.string(),
     model: z.string().optional(),
     effort: z.string().optional(),
-    when: z.string().min(1),
+    when: requiredText("a fallback's when"),
   })
   .strict();
 
@@ -110,7 +123,7 @@ const teamShapeSchema = z
   .object({
     schemaVersion: z.number().int().positive(),
     team: z.object({ name: z.string().min(1), description: z.string().optional() }).strict(),
-    preset: z.object({ id: z.string().min(1), name: z.string().min(1) }).strict().optional(),
+    preset: z.object({ id: requiredText("a preset id"), name: requiredText("a preset name") }).strict().optional(),
     lead: leadSchema,
     members: z.array(memberSchema).min(1),
     fallbacks: z.array(teamFallbackSchema).optional(),
@@ -171,7 +184,7 @@ export type ValidationGate = "save" | "import" | "install";
 
 export type ValidateOptions = {
   /**
-   * Check the host rules of a member with `enabled: false` too. Off by default: brief 137
+   * Check the host rules of a member with `enabled: false` too. Off by default: brief 150-151
    * settles an unresolved profile by remapping it or disabling it, so a hidden member is
    * not a reason to refuse an import.
    */

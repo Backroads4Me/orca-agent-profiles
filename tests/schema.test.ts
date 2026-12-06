@@ -14,8 +14,10 @@ import {
   gateBlocked,
   gateIssues,
   leadSchema,
+  memberFallbackSchema,
   memberSchema,
   structureRules,
+  teamFallbackSchema,
   teamFileSchema,
   validateTeam,
   whenToUseProblem,
@@ -356,6 +358,20 @@ test("an unrecognized key and a rule violation in one member are both reported",
   const reported = paths(validateTeam(team, host()));
   assert.ok(reported.includes("members.0.stray"), JSON.stringify(reported));
   assert.ok(reported.includes("members.0.folders"), JSON.stringify(reported));
+
+  // The exported schema is the other half of that contract: a caller holding a parsed team
+  // reads `teamFileSchema`, not `validateTeam`. It sees zod's own list, where an
+  // unrecognized key arrives on the object that holds it with the key named in `keys`,
+  // and the rule violation still arrives at its own dotted path: neither hides the other.
+  const refused = teamFileSchema.safeParse(team);
+  if (refused.success) assert.fail("an unrecognized key with a rule violation must not parse");
+  const issues = refused.success ? [] : refused.error.issues;
+  const stray = issues.find((issue) => issue.code === "unrecognized_keys");
+  assert.ok(stray !== undefined && (stray.keys ?? []).includes("stray"), `the exported schema has to name the key: ${JSON.stringify(issues.map((issue) => issue.path.join(".")))}`);
+  assert.ok(
+    issues.map((issue) => issue.path.join(".")).includes("members.0.folders"),
+    "the exported schema carries the rules too, so D31 holds for a caller holding a parsed team",
+  );
 });
 
 test("zod 4 skips a member's rules once one of its fields failed, and validateTeam does not (amendment 9)", () => {
@@ -398,7 +414,14 @@ test("a model the agent does not list is refused, and a model from an unlistable
   assert.equal(wrong.layer, "host");
   assert.match(wrong.message, /not listed for agent "pi"/);
 
-  assertClean(validateTeam(withMember(base(), 2, { ...researcher(), agent: "claude", model: "anything-at-all" }), host()));
+  // Amendment 3 is the state that must be neither a refusal nor a question: an entry in
+  // `unverified` here would block Import and Install for every claude member on every
+  // host, which is the opposite of what the brief asks for.
+  const unlistable = validateTeam(withMember(base(), 2, { ...researcher(), agent: "claude", model: "anything-at-all", effort: "high" }), host());
+  assert.deepEqual(unlistable.issues, [], "a claude model is never refused for being unlisted");
+  assert.deepEqual(unlistable.unverified, [], `an unlistable agent answers the question, so nothing is left unverified: ${JSON.stringify(unverifiedPaths(unlistable))}`);
+  assert.equal(gateBlocked(unlistable, "import"), false, "an unlistable agent's member must still import");
+  assert.equal(gateBlocked(unlistable, "install"), false, "and still install");
 });
 
 test("an agent that cannot list models turns its model unverified with the reason, never a refusal", () => {
@@ -437,7 +460,7 @@ test("the lead's model is never host-checked, because it is intended rather than
   assert.ok(!unverifiedPaths(validateTeam(team)).includes("lead.model"), "an intended model is never checked and never unverified");
 });
 
-test("a disabled member is exempt from the host layer unless the caller asks (brief 137)", () => {
+test("a disabled member is exempt from the host layer unless the caller asks (brief 150-151)", () => {
   const team = withMember(base(), 0, { ...architect(), agent: "ghost", enabled: false });
   assertClean(validateTeam(team, host()), "a hidden member must not block an import");
   assert.equal(issueAt(validateTeam(team, host(), { checkDisabledMembers: true }), "members.0.agent").layer, "host");
@@ -544,4 +567,92 @@ test("the schema reaches zod the one way the host loader accepts (D37)", () => {
   const zod = specifiers.filter((specifier) => specifier.includes("zod"));
   assert.deepEqual(zod, ["../../node_modules/zod/index.js"], "the schema names zod in exactly one place, and not bare");
   assert.ok(existsSync(new URL(zod[0], schema)), "the pinned package is where that relative path says it is");
+});
+
+// -------------------------------------------------- blank text (round-1 review finding)
+
+test("a name or a word of only whitespace is refused at the path it was written at", () => {
+  const team = base();
+  team.members[0] = { ...architect(), name: "   " };
+  team.members[1] = { ...engineer(), name: " " };
+  team.members[2] = { ...researcher(), fallback: { agent: "pi", when: "\t" } };
+  team.lead = { ...base().lead, name: "  " };
+  team.fallbacks = [{ for: ["Researcher"], agent: "pi", when: " " }];
+  team.preset = { id: "  ", name: " " };
+
+  const result = validateTeam(team, host());
+  const reported = new Map(result.issues.map((issue) => [issue.path, issue.message]));
+  for (const path of [
+    "members.0.name",
+    "members.1.name",
+    "members.2.fallback.when",
+    "lead.name",
+    "fallbacks.0.when",
+    "preset.id",
+    "preset.name",
+  ]) {
+    assert.ok(reported.has(path), `${path} must be refused rather than accepted and compared away: ${JSON.stringify([...reported.keys()])}`);
+  }
+  assert.equal(gateBlocked(result, "save"), true, "a blank name is a structure issue, so Save refuses it");
+});
+
+test("names that differ only in whitespace are the same name, and are reported as duplicates", () => {
+  const duplicate = issueAt(validateTeam(withMember(base(), 2, { ...researcher(), name: " Engineer " }), host()), "members.2.name");
+  assert.equal(duplicate.layer, "structure");
+  assert.match(duplicate.message, /used by another member/);
+
+  const againstLead = issueAt(validateTeam(withMember(base(), 2, { ...researcher(), name: " lead " }), host()), "members.2.name");
+  assert.match(againstLead.message, /lead's name/);
+});
+
+test("a blank name cannot be reached through the reusable member and lead schemas either", () => {
+  assert.ok(!memberSchema.safeParse({ ...architect(), name: "   " }).success, "a member named with spaces must not parse");
+  assert.ok(!leadSchema.safeParse({ ...base().lead, name: " " }).success, "a lead named with a space must not parse");
+  assert.ok(!memberFallbackSchema.safeParse({ agent: "pi", when: "  " }).success, "a fallback with a blank when must not parse");
+  assert.ok(!teamFallbackSchema.safeParse({ for: ["Researcher"], agent: "pi", when: "  " }).success, "and the same for a team fallback");
+});
+
+// ------------------------------------------- the host slots a reviewer found unchecked
+
+test("a member fallback's model and effort are host-checked at their own paths (amendment 4)", () => {
+  const wrongModel = validateTeam(
+    withMember(base(), 1, { ...engineer(), fallback: { agent: "pi", model: "not-a-model", when: "The first choice is busy." } }),
+    host(),
+  );
+  assert.equal(issueAt(wrongModel, "members.1.fallback.model").layer, "host");
+  assert.match(issueAt(wrongModel, "members.1.fallback.model").message, /not listed for agent "pi"/);
+
+  const wrongEffort = validateTeam(
+    withMember(base(), 1, { ...engineer(), fallback: { agent: "pi", model: "local-model", effort: "maximal", when: "The first choice is busy." } }),
+    host(),
+  );
+  assert.equal(issueAt(wrongEffort, "members.1.fallback.effort").layer, "host");
+  assert.match(issueAt(wrongEffort, "members.1.fallback.effort").message, /accepts low, high/);
+});
+
+test("a team fallback's model and effort are host-checked at their own paths (amendment 4)", () => {
+  const team = { ...base(), fallbacks: [{ for: ["Researcher"], agent: "pi", model: "not-a-model", effort: "maximal", when: "The hosted runtime is unreachable." }] };
+  const result = validateTeam(team, host());
+  assert.equal(issueAt(result, "fallbacks.0.model").layer, "host");
+  assert.match(issueAt(result, "fallbacks.0.model").message, /not listed for agent "pi"/);
+  assert.equal(issueAt(result, "fallbacks.0.effort").layer, "host");
+  assert.match(issueAt(result, "fallbacks.0.effort").message, /accepts low, high/);
+});
+
+// ---------------------------------------------------------------- the install gate alone
+
+test("Install refuses a structure failure on its own, with nothing unverified", () => {
+  const result = validateTeam(withMember(base(), 2, { ...researcher(), name: "Engineer" }), host());
+  assert.deepEqual(unverifiedPaths(result), [], "the host answered every question, so this is a structure-only failure");
+  assert.ok(result.issues.some((issue) => issue.layer === "structure"), JSON.stringify(paths(result)));
+  assert.equal(gateBlocked(result, "install"), true);
+  assert.equal(gateBlocked(result, "import"), true);
+});
+
+test("Install refuses a host failure on its own, with nothing unverified", () => {
+  const result = validateTeam(withMember(base(), 2, { ...researcher(), agent: "ghost", model: undefined }), host());
+  assert.deepEqual(unverifiedPaths(result), [], "an agent that is not installed answers for itself, so nothing is left unverified");
+  assert.equal(issueAt(result, "members.2.agent").layer, "host");
+  assert.equal(gateBlocked(result, "install"), true);
+  assert.equal(gateIssues(result, "save").length, 0, "and Save still says nothing about it (amendment 6)");
 });

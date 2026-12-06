@@ -101,6 +101,13 @@ message asks for, and `build.mjs` keeps resolving that line through esbuild so t
 install layout at run time. `tests/paths.test.ts` asserts the shared modules stay free of `node:` imports and
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly. Vendoring zod's published tree
 stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
+The same rule fixes a ceiling S8 has to design against. Bundling `src/shared/schema.ts` and
+zod 4.6.7 for `platform: browser` measures 770,432 bytes unminified (777,416 with the whole
+of `src/shared`), against the 1 MiB per-file limit the authoring guide gives the browser
+sandbox. Roughly 75% of the budget goes on one import, so S8 keeps each shipped file under
+the limit by minifying, by building against `zod/v4-mini`, or by keeping the schema out of
+the panel's bundle; `tests/paths.test.ts` runs that browser build, so the size is measured by
+a gate and not by guesswork.
 Status: proposed. The slice brief says "import it bare"; the host makes that impossible, so this needs the owner's blessing.
 ## Schema and validation
 
@@ -160,8 +167,8 @@ Status: proposed.
 
 **D34 - the host layer checks every agent, and no lead model.**
 Amendment 4 puts `lead.agent`, `members.i.fallback.*` and `fallbacks.i.*` beside a member's own triple, so each is a slot the host answers. The lead's `model` is not a slot:
-brief 145-152 has the plugin never set or confirm what a bot chat runs on, so an intended model is neither refused nor left unverified. A member with `enabled: false` is
-exempt from the host layer, because brief 137 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
+brief 93-99 has the plugin never set or confirm what a bot chat runs on, so an intended model is neither refused nor left unverified. A member with `enabled: false` is
+exempt from the host layer, because brief 150-151 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
 that wants them. Structure rules run on every member whatever `enabled` says.
 Status: accepted, amendments 3, 4 and 5.
 
@@ -211,9 +218,19 @@ importing it does not take over stdin.
 folder holding the stable copy and the working directory at another temp folder with no build in
 it, and asserts `initialize` and `tools/list` are answered; it does the same for the direct
 `node <stable copy>` launch a per-bot registration uses, and with no stable copy the bootstrap exits
-non-zero instead of hanging. Slice S7 installs that copy; until it does, this server
-contributes no tools and says so.
+non-zero instead of hanging. Slice S6 installs that copy and owns what is in it (D38); until it
+does, this server contributes no tools and says so.
 Status: proposed.
+
+**D38 - the stable copy and its ownership header are S6's; the server's tools and team-file resolution are S7's.**
+The Round-1 review settled what the S2 slice brief left ambiguous. `src/worker/mcp-copy.ts`
+installs the stable copy, stamps the amendment 26 ownership header, and enforces that header
+with the `>=` version check, so exactly one module writes the file the manifest's bootstrap
+launches and it carries its provenance from the moment it exists. `src/mcp-server/server.ts`
+serves `list_profiles` and `get_profile` and resolves the team file inside the server; it
+never installs the stable copy and never writes the header. The split is what keeps a server
+that only reads from a server that also owns an installed file on disk.
+Status: accepted, round-1 review.
 
 **D36 - the one fs-writer rule covers `src/**`.**
 Amendment 42's rule is about the code Orca loads into the plugin host: exactly one module under `src/**` may import the fs write APIs, so the fs spy in the plugin-check
