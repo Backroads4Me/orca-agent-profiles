@@ -746,8 +746,10 @@ test("every test file that can reach the CLI layer loads the harness, so it runs
   const cliModule = join(repoRoot, "src", "shared", "cli.ts");
   const harness = [join(repoRoot, "dev", "fixtures.ts"), join(repoRoot, "dev", "fake-cli.ts")];
   const testsDir = join(repoRoot, "tests");
+  const testFilePattern = /\.test\.tsx?$/;
+  assert.ok(testFilePattern.test("panel.test.tsx"), "the import walk includes .test.tsx files alongside .test.ts");
   const reaching: string[] = [];
-  for (const name of readdirSync(testsDir).filter((file) => file.endsWith(".test.ts"))) {
+  for (const name of readdirSync(testsDir).filter((file) => testFilePattern.test(file))) {
     const graph = importGraph(join(testsDir, name));
     if (!graph.has(cliModule)) continue;
     reaching.push(name);
@@ -861,6 +863,41 @@ test("under test mode, a run cannot walk around the refusal by omitting PATH (am
     assert.equal(runCli("orca-ide", ["who"], { env: cli.env }).stdout, "stand-in\n");
   } finally {
     cli.dispose();
+  }
+
+  // Empty PATH segments must be ignored by findOnPath AND runCli must execute the
+  // vetted path rather than handing the bare name to execvp (which reads "" as CWD).
+  const decoyDir = existsSync("/usr/bin/true") ? "/usr/bin" : existsSync("/bin/true") ? "/bin" : undefined;
+  assert.ok(decoyDir !== undefined, "a system true binary exists for the empty-PATH-segment proof");
+  const pathTree = tempTree("aps-cli-empty-seg-");
+  const before = process.cwd();
+  try {
+    shim(pathTree, "fake/true", "FAKE_RAN");
+    shim(pathTree, "decoy/true", "CWD_DECOY");
+    const fakeDir = join(pathTree.dir, "fake");
+    const home = join(pathTree.dir, "home");
+
+    process.chdir(decoyDir);
+    assert.equal(
+      runCli("true", [], { env: { HOME: home, PATH: `:${fakeDir}` } }).stdout.trim(),
+      "FAKE_RAN",
+      "runCli executes the vetted temp stand-in rather than letting execvp read empty PATH segment as system CWD",
+    );
+
+    process.chdir(join(pathTree.dir, "decoy"));
+    assert.throws(
+      () => runCli("true", [], { env: { HOME: home, PATH: ":" } }),
+      LiveHostRefusedError,
+      "findOnPath skips empty segments even when CWD sits inside temp",
+    );
+    assert.equal(
+      runCli("true", [], { env: { HOME: home, PATH: `:${fakeDir}` } }).stdout.trim(),
+      "FAKE_RAN",
+      "findOnPath skips leading empty segment rather than picking CWD decoy inside temp",
+    );
+  } finally {
+    process.chdir(before);
+    pathTree.remove();
   }
 });
 

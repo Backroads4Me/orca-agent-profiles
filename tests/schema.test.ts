@@ -858,3 +858,46 @@ test("a disabled member is exempt from its fallback's host rules too (brief 150-
   );
   assert.equal(issueAt(checked, "members.2.fallback.agent").layer, "host");
 });
+
+test("slot validation trims agent, model and effort and case-folds agent (amendment 75)", () => {
+  // Team-file strings stay untrimmed on parse (D52), so checkSlot compares them through
+  // `slotValue`/`slotListed` just like launchFlags and gatherHostFacts.
+  const padded = base();
+  padded.lead = { ...padded.lead, agent: " PI " };
+  padded.members[0] = { ...architect(), agent: " pi " };
+  padded.members[1] = {
+    ...engineer(),
+    agent: " Pi ",
+    model: " local-model ",
+    effort: " high ",
+    fallback: { agent: " PI ", model: " other-model ", effort: " low ", when: "Fallback slot." },
+  };
+  padded.members[2] = { ...researcher(), agent: " AntiGravity ", model: " hosted-model " };
+  padded.fallbacks = [{ for: ["Researcher"], agent: " pi ", model: " local-model ", effort: " low ", when: "Team fallback." }];
+
+  const paddedHost = host({
+    installed: [" PI ", " AntiGravity ", "claude"],
+    listings: {
+      pi: { state: "listed", models: [" local-model ", " other-model "] },
+      antigravity: { state: "listed", models: [" hosted-model "] },
+    },
+  });
+  const ok = validateTeam(padded, paddedHost);
+  assertClean(ok, "a team carrying padded or mixed-case agent, model and effort validates");
+  assert.deepEqual(unverifiedPaths(ok), []);
+  assert.equal(gateBlocked(ok, "import"), false);
+  assert.equal(gateBlocked(ok, "install"), false);
+  assert.equal(ok.data?.members[1]?.agent, " Pi ", "data stays untrimmed (D52)");
+
+  const bad = validateTeam(
+    withMember(base(), 1, { ...engineer(), agent: " pi ", model: " not-a-model ", effort: " maximal " }),
+    host(),
+  );
+  assert.match(issueAt(bad, "members.1.model").message, /model "not-a-model" is not listed for agent "pi"/);
+
+  const badEffort = validateTeam(
+    withMember(base(), 1, { ...engineer(), agent: " pi ", model: " local-model ", effort: " maximal " }),
+    host(),
+  );
+  assert.match(issueAt(badEffort, "members.1.effort").message, /effort "maximal" is not one agent "pi" accepts/);
+});

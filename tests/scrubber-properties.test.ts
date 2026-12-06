@@ -70,7 +70,10 @@ test(`P1: no sample of ordinary English blocks, in the scrubber or the gate (see
   assert.ok(reach(/(?:password|secret|token|api.key): \S/i) > 1000, "a credential word, a colon and a word");
   assert.ok(reach(/\bbearer \S/i) > 500 && reach(/\bbasic \S/i) > 500, "a scheme word followed by a word");
   assert.ok(reach(/\bsk[-_]\S/i) > 500 && reach(/sk_(?:live|test)_/i) > 50 && reach(/github_pat_/i) > 50, "issuer prefixes spelled from words");
-  assert.ok(reach(/[A-Za-z]{20}/) > 1000, "long words after those prefixes");
+  // Amendment 73: the long words must sit straight after a prefix, not merely somewhere
+  // in the sentence, or a clean run proves nothing about the issuer bodies.
+  assert.ok(reach(/(?:sk_(?:org_)?(?:live|test)_|github_pat_|sk-ant-|sk-proj-|sk-)[A-Za-z]{20,}/i) > 1000, "a long word straight after a word-spelled prefix");
+  assert.ok(reach(/sk_(?:live|test)_[A-Za-z]{20,}/i) > 100 && reach(/github_pat_[A-Za-z]{20,}/i) > 100 && reach(/sk-ant-[A-Za-z]{20,}/i) > 100, "after each prefix");
   assert.ok(possible > 1000, `the possible tier fires on L (${possible} findings): L is not a sanitised language`);
 });
 
@@ -94,6 +97,20 @@ type Random = () => number;
 const pick = <T>(random: Random, list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
 const draw = (random: Random, alphabet: string, length: number): string =>
   Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)]!).join("");
+
+/**
+ * A body for a row whose claimed shape needs a digit or a symbol (amendment 73): drawn
+ * from the issuer's alphabet, then, only if the draw is letters alone, one character
+ * is redrawn as a digit. D50 states the measured share of real bodies that are letters
+ * alone, which is the part of the published format the definite tier does not claim.
+ */
+function withEvidence(random: Random, body: string): string {
+  if (/[^A-Za-z]/.test(body)) return body;
+  const at = Math.floor(random() * body.length);
+  return body.slice(0, at) + draw(random, "0123456789", 1) + body.slice(at + 1);
+}
+/** `withEvidence` over a fresh draw. */
+const evidenced = (random: Random, alphabet: string, length: number): string => withEvidence(random, draw(random, alphabet, length));
 
 /**
  * A body for a row whose claimed shape includes a strong run: drawn from the issuer's
@@ -183,40 +200,86 @@ const ROWS: Record<string, Row> = {
   "github-classic": {
     class: "api token",
     contexts: "token",
-    samples: (r) => [`${pick(r, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])}${draw(r, BASE62, 36)}`, `${pick(r, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])}${draw(r, BASE62, 20)}`],
+    samples: (r) => [
+      `${pick(r, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])}${evidenced(r, BASE62, 36)}`,
+      `${pick(r, ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])}${evidenced(r, BASE62, 20)}`,
+      `${pick(r, ["ghp-", "gho-", "ghs-"])}${evidenced(r, BASE62, 36)}`,
+    ],
+  },
+  "github-installation-jwt": {
+    class: "api token",
+    contexts: "token",
+    samples: (r) => [`ghs_${draw(r, "0123456789", 1 + Math.floor(r() * 9))}_${jwt(r, 43)}`, `ghs_${draw(r, "0123456789", 1 + Math.floor(r() * 9))}_${jwt(r, 86)}`],
   },
   "github-fine-grained": {
     class: "api token",
     contexts: "token",
-    samples: (r) => [`github_pat_${withStrongRun(r, `${draw(r, BASE62, 22)}_${draw(r, BASE62, 59)}`)}`, `github_pat_${strongToken(r, 20)}`],
+    samples: (r) => [`github_pat_${withStrongRun(r, `${draw(r, BASE62, 22)}_${draw(r, BASE62, 59)}`)}`, `github_pat_${strongToken(r, 20)}`, `github-pat-${strongToken(r, 20)}`],
   },
-  "gitlab-pat": { class: "api token", contexts: "token", samples: (r) => [`glpat-${draw(r, `${BASE62}-_`, 20)}`, `glpat-${draw(r, `${BASE62}-_`, 26)}`] },
-  "aws-access-key": { class: "api token", contexts: "token", samples: (r) => [`AKIA${draw(r, UPPER_DIGITS, 16)}`, `ASIA${draw(r, UPPER_DIGITS, 16)}`] },
-  "google-api-key": { class: "api token", contexts: "token", samples: (r) => [`AIza${draw(r, BASE64URL, 35)}`] },
-  "google-oauth-token": { class: "api token", contexts: "token", samples: (r) => [`ya29.${draw(r, BASE64URL, 20)}`, `ya29.${draw(r, BASE64URL, 120)}`] },
+  "gitlab-token": {
+    class: "api token",
+    contexts: "token",
+    samples: (r) => {
+      const prefix = pick(r, ["glpat", "gloas", "gldt", "glrt", "glrtr", "glcbt", "gljsrt", "glptt", "glft", "glimt", "glagent", "glwt", "glsoat", "glffct"]);
+      return [`${prefix}-${evidenced(r, `${BASE62}-_`, 20)}`, `${prefix}-${evidenced(r, `${BASE62}-_`, 26)}`, `glpat_${evidenced(r, BASE62, 20)}`];
+    },
+  },
+  "aws-access-key": {
+    class: "api token",
+    contexts: "token",
+    samples: (r) => {
+      const prefix = pick(r, ["AKIA", "ASIA", "ABIA", "ACCA"]);
+      return [`${prefix}${evidenced(r, UPPER_DIGITS, 16)}`, `${prefix}${evidenced(r, UPPER_DIGITS, 12)}`, `${prefix}${evidenced(r, UPPER_DIGITS, 12 + Math.floor(r() * 113))}`];
+    },
+  },
+  "google-api-key": { class: "api token", contexts: "token", samples: (r) => [`AIza${evidenced(r, BASE64URL, 35)}`] },
+  "google-oauth-token": {
+    class: "api token",
+    contexts: "token",
+    samples: (r) => [`ya29.${evidenced(r, BASE64URL, 20)}`, `ya29.${evidenced(r, BASE64URL, 120)}`, `ya29.c.${evidenced(r, BASE64URL, 140)}`],
+  },
   "slack-token": {
     class: "api token",
     contexts: "token",
     samples: (r) => [
-      `${pick(r, ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"])}${draw(r, "0123456789", 12)}-${draw(r, "0123456789", 13)}-${draw(r, BASE62, 24)}`,
-      `${pick(r, ["xoxb-", "xoxp-"])}${draw(r, `${BASE62}-`, 20)}`,
+      `${pick(r, ["xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xoxe.xoxb-", "xoxe.xoxp-"])}${draw(r, "0123456789", 12)}-${draw(r, "0123456789", 13)}-${draw(r, BASE62, 24)}`,
+      `${pick(r, ["xapp-", "xoxe.xapp-"])}1-A${draw(r, UPPER_DIGITS, 10)}-${draw(r, "0123456789", 13)}-${draw(r, "0123456789abcdef", 64)}`,
+      `${pick(r, ["xwfp-", "xoxe-"])}1-${evidenced(r, `${BASE62}-`, 40)}`,
+      `${pick(r, ["xoxb-", "xoxp-", "xoxb_"])}${evidenced(r, `${BASE62}-`, 20)}`,
     ],
   },
   "stripe-secret-key": {
     class: "api token",
     contexts: "token",
-    samples: (r) => [`sk_${pick(r, ["live", "test"])}_${strongToken(r, 24)}`, `sk_${pick(r, ["live", "test"])}_${strongToken(r, 99)}`, `sk_live_${strongToken(r, 20)}`],
+    samples: (r) => [
+      `sk_${pick(r, ["live", "test", "org_live", "org_test", "org"])}_${strongToken(r, 24)}`,
+      `sk_${pick(r, ["live", "test"])}_${strongToken(r, 99)}`,
+      `sk_live_${strongToken(r, 20)}`,
+      `sk-org-live-${strongToken(r, 24)}`,
+    ],
   },
-  "stripe-restricted-key": { class: "api token", contexts: "token", samples: (r) => [`rk_${pick(r, ["live", "test"])}_${draw(r, BASE62, 24)}`, `rk_live_${draw(r, BASE62, 20)}`] },
+  "stripe-restricted-key": {
+    class: "api token",
+    contexts: "token",
+    samples: (r) => [`rk_${pick(r, ["live", "test"])}_${evidenced(r, BASE62, 24)}`, `rk_live_${evidenced(r, BASE62, 20)}`, `rk-live-${evidenced(r, BASE62, 24)}`],
+  },
   "openai-key": {
     class: "api token",
     contexts: "token",
-    samples: (r) => [`sk-${strongToken(r, 48)}`, `sk-${strongToken(r, 20)}`, `sk-proj-${withStrongRun(r, draw(r, BASE64URL, 156))}`, `sk-svcacct-${withStrongRun(r, draw(r, BASE64URL, 74))}`],
+    samples: (r) => [
+      `sk-${strongToken(r, 48)}`,
+      `sk-${strongToken(r, 20)}`,
+      `sk_${strongToken(r, 20)}`,
+      `sk-proj-${withStrongRun(r, draw(r, BASE64URL, 156))}`,
+      `sk_proj_${strongToken(r, 24)}`,
+      `sk-svcacct-${withStrongRun(r, draw(r, BASE64URL, 74))}`,
+      `sk-admin-${withStrongRun(r, draw(r, BASE64URL, 74))}`,
+    ],
   },
   "anthropic-key": {
     class: "api token",
     contexts: "token",
-    samples: (r) => [`sk-ant-api03-${withStrongRun(r, draw(r, BASE64URL, 93))}AA`, `sk-ant-${strongToken(r, 20)}`],
+    samples: (r) => [`sk-ant-api03-${withStrongRun(r, draw(r, BASE64URL, 93))}AA`, `sk-ant-${strongToken(r, 20)}`, `sk_ant_${strongToken(r, 20)}`],
   },
   "private-key": {
     class: "private key",
@@ -224,7 +287,10 @@ const ROWS: Record<string, Row> = {
     samples: (r) => {
       const label = pick(r, ["", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ", "PKCS8 ", "PGP "]);
       const tail = label === "PGP " ? " BLOCK" : "";
-      const fence = (word: string) => `${DASHES}${word} ${label}${PRIVATE} KEY${tail}${DASHES}`;
+      const name = pick(r, [`${label}${PRIVATE} KEY${tail}`, "PGP SECRET KEY BLOCK"]);
+      // A lowercased fence is still a key (RFC 7468 labels are uppercase by convention only).
+      const cased = r() < 0.25 ? name.toLowerCase() : name;
+      const fence = (word: string) => `${DASHES}${r() < 0.25 ? word.toLowerCase() : word} ${cased}${DASHES}`;
       const body = Array.from({ length: 3 }, () => draw(r, `${BASE62}+/`, 64)).join("\n");
       return [fence("BEGIN"), `${fence("BEGIN")}\n${body}\n${fence("END")}`, fence("END")];
     },

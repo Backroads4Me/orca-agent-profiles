@@ -4,13 +4,20 @@
 // A rule here may block on its own, so its match must be something ordinary prose
 // cannot produce (amendment 62). Every rule needs at least one of:
 //
-//   - an issuer prefix no English word spells, glued to a run of the issuer's
-//     alphabet (`ghp_`, `glpat-`, `xoxb-`, `AKIA`, `AIza`, `ya29.`, `rk_live_`);
+//   - an issuer prefix no English word spells, glued to at least 20 characters of the
+//     issuer's alphabet holding a digit or a symbol (`ghp_`, `glpat-`, `xoxb-`, `AKIA`,
+//     `AIza`, `ya29.`, `rk_live_`): a body of letters alone is a word, and a word
+//     after a prefix is a sentence about the prefix (amendment 73);
 //   - for a prefix English words can spell (`sk-`, `sk_live_`, `github_pat_`), a run
 //     of 20 letters and digits holding a digit, which prose never writes;
-//   - a whole format: a private-key fence, or a three-segment JWT;
+//   - a whole format: a private-key fence, or a three-segment JWT whose first two
+//     segments decode to JSON objects;
 //   - machine syntax: a quote, an `=` with no space on either side, a `://user:pass@`
 //     authority, `+` or `=` inside a Base64 value, or the decode of HTTP Basic.
+//
+// A value that is a placeholder (`changeme`, `$VAR`, `<key>`, a mask) is never the
+// evidence either (amendment 72): the definite rule refuses it, and the scrubber's
+// possible tier still shows it, so a placeholder is visible and never blocks.
 //
 // Capitalisation, a digit on its own, a colon followed by a word and any entropy
 // score are never the evidence. `tests/scrubber-properties.test.ts` holds this as a
@@ -78,21 +85,48 @@ export function hasStrongRun(text: string): boolean {
 }
 
 /**
- * A value that names where a secret lives rather than being one: a `$X` or `${X}`
- * reference, a `<x>` slot, a mask with no letter or digit (`***`, `...`), a capitals
- * snake-case name (`YOUR_API_KEY`), a pure number or a boolean.
+ * The words documentation writes where a credential goes. A short list on purpose: a
+ * value it names is demoted to the possible tier, never dropped, so a real secret that
+ * happens to be spelled `changeme` is still shown to the owner (amendment 72).
+ */
+const PLACEHOLDER_WORDS = new Set(["changeme", "default", "none", "null", "env", "optional", "example", "placeholder", "redacted"]);
+
+/**
+ * A value that names where a secret lives, or stands in for one, rather than being
+ * one (amendment 72): a `$X`, `${X}`, `%X%` or `{{ x }}` reference, a `<x>` slot, a
+ * mask with no letter or digit (`***`) or of one repeated character (`xxxxxxxx`), a
+ * `your...` name, a capitals name (`TOKEN`, `YOUR_API_KEY`), a pure number, a boolean,
+ * or one of the placeholder words. A definite rule refuses such a value; the
+ * scrubber's possible tier reports it.
  */
 export function isPlaceholder(value: string): boolean {
   const text = value.trim();
   return (
     text === "" ||
     text.startsWith("$") ||
+    /^%[A-Za-z_][A-Za-z0-9_]*%$/.test(text) ||
+    /^\{\{[^{}]*\}\}$/.test(text) ||
     /^<[^<>]*>$/.test(text) ||
     !/[A-Za-z0-9]/.test(text) ||
-    /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(text) ||
+    /^([A-Za-z0-9])\1*$/.test(text) ||
+    /^your/i.test(text) ||
+    // A capitals name has letters, and digits only inside an underscore segment, so
+    // `API_KEY_2` is a name while `HUNTER2XYZ` is not.
+    /^[A-Z]+(?:_[A-Z0-9]+)*$/.test(text) ||
     /^\d+(?:\.\d+)*$/.test(text) ||
-    /^(?:true|false)$/i.test(text)
+    /^(?:true|false)$/i.test(text) ||
+    PLACEHOLDER_WORDS.has(text.toLowerCase())
   );
+}
+
+/**
+ * Whether an issuer token's body is a mask rather than a draw from the issuer's
+ * alphabet: a run of eight or more of one character (`xxxxxxxx`, `00000000`), or a
+ * `your` segment (`xoxe-1-Your-Refresh-Token`, the shape issuer documentation shows).
+ * A random body holds neither except with negligible probability.
+ */
+function isMaskedBody(body: string): boolean {
+  return /([A-Za-z0-9])\1{7}/.test(body) || /(?:^|[-_.])your(?:[-_.]|$)/i.test(body);
 }
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -139,9 +173,33 @@ export function framedBase64(value: string): boolean {
   return value.length >= 20 && /[+=]/.test(value) && decodeBase64(value) !== null;
 }
 
-/** A JSON Web Token (RFC 7519): three Base64url segments, the first two opening a JSON object. */
+/** A JSON Web Token by shape (RFC 7519): three Base64url segments, the first two opening a JSON object. */
 const JWT_SOURCE = String.raw`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`;
 const JWT_WHOLE = new RegExp(`^${JWT_SOURCE}$`);
+
+/** One Base64url segment (RFC 7515 section 2) decoded and parsed as a JSON object, or undefined. */
+function base64urlObject(segment: string): Record<string, unknown> | undefined {
+  const standard = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const bytes = decodeBase64(standard + "=".repeat((4 - (standard.length % 4)) % 4));
+  if (bytes === null) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes)));
+  } catch {
+    return undefined;
+  }
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Whether a JWT-shaped string is a whole token: its header decodes to a JSON object
+ * naming an `alg` (RFC 7515 section 4.1.1 makes it required) and its claims to a JSON
+ * object (RFC 7519 section 7.2). `eyJa.eyJb.sig` has the shape and is a fragment.
+ */
+export function isJwt(text: string): boolean {
+  const [header = "", claims = ""] = text.split(".");
+  return typeof base64urlObject(header)?.["alg"] === "string" && base64urlObject(claims) !== undefined;
+}
 
 /** The `-----` that fences a PEM block, and the word PRIVATE, assembled: see chars(). */
 const PEM_DASHES = chars(45, 45, 45, 45, 45);
@@ -151,43 +209,87 @@ const PRIVATE = chars(80, 82, 73, 86, 65, 84, 69);
 const TOKEN_START = String.raw`(?<![A-Za-z0-9_])`;
 
 /**
- * Issuer prefixes no English word spells, each glued to at least 20 characters of
- * its issuer's alphabet; AWS and Google API keys at their fixed published lengths.
+ * One issuer's token: the prefix, the body in the issuer's alphabet, and what the body
+ * must show to be definite.
+ *
+ *   - `body`: a digit or a symbol somewhere in the body (amendment 73). The prefix is
+ *     spelled by no English word, so only a sentence about the prefix puts a word
+ *     after it, and a word is letters alone.
+ *   - `strong run`: the prefix can be spelled from English words under compounding
+ *     (`sk`, `org`, `live`, `test`, `github`, `pat`, `ant`), so the body must hold a
+ *     run of 20 letters and digits with a digit inside it.
+ *   - `jwt`: the body is a whole JWT.
+ *
+ * A masked body (`isMaskedBody`) is never definite. `wordBody` is the shape the
+ * scrubber's possible tier reads after a spelled prefix, where the definite body is
+ * open-ended.
  */
-const UNIQUE_ISSUER_SOURCE = [
-  String.raw`gh[pousr]_[A-Za-z0-9]{20,}`,
-  String.raw`glpat-[A-Za-z0-9_-]{20,}`,
-  String.raw`xox[abprs]-[A-Za-z0-9-]{20,}`,
-  String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])`,
-  String.raw`AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`,
-  String.raw`ya29\.[A-Za-z0-9_-]{20,}`,
-  String.raw`rk_(?:live|test)_[A-Za-z0-9]{20,}`,
-].join("|");
+type Issuer = { prefix: string; body: string; evidence: "body" | "strong run" | "jwt"; wordBody?: string };
 
 /**
- * Issuer prefixes English words can spell under kebab or snake compounding (`sk`,
- * `live`, `test`, `github`, `pat`, `ant`). The body must hold a strong run, checked
- * by the rule's confirm. `sk-` takes any `<word>-` segments before the body, which
- * covers `sk-proj-`, `sk-ant-api03-`, `sk-svcacct-` and `sk-admin-` alike.
+ * The claimed issuers, in alternation order. Each prefix also takes the wrong one of
+ * `-` and `_` as its separator, the way a hand-copied token gets mistyped. D50's
+ * coverage table gives each its source.
  */
-const COMPOSABLE_ISSUER_SOURCE = [
-  String.raw`sk-[A-Za-z0-9_-]+`,
-  String.raw`sk_(?:live|test)_[A-Za-z0-9]+`,
-  String.raw`github_pat_[A-Za-z0-9_]+`,
-].join("|");
+const ISSUERS: readonly Issuer[] = [
+  // GitHub's stateless installation token, `ghs_`, the app id, `_`, then a JWT. First,
+  // so a long app id is not read as an opaque `ghs_` body.
+  { prefix: String.raw`ghs_[A-Za-z0-9]+_`, body: JWT_SOURCE, evidence: "jwt" },
+  { prefix: String.raw`gh[pousr][_-]`, body: String.raw`[A-Za-z0-9]{20,}`, evidence: "body" },
+  { prefix: String.raw`gl(?:pat|oas|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct)[-_]`, body: String.raw`[A-Za-z0-9_-]{20,}`, evidence: "body" },
+  { prefix: String.raw`(?:xoxe\.)?(?:xox[abeprs]|xapp|xwfp)[-_]`, body: String.raw`[A-Za-z0-9-]{20,}`, evidence: "body" },
+  // An access key id is 16 to 128 characters with its prefix (IAM API, AccessKey).
+  { prefix: "(?:AKIA|ASIA|ABIA|ACCA)", body: String.raw`[A-Z0-9]{12,124}(?![A-Za-z0-9])`, evidence: "body" },
+  { prefix: "AIza", body: String.raw`[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`, evidence: "body" },
+  // Service-account tokens carry dot segments after the prefix (`ya29.c.`).
+  { prefix: String.raw`ya29\.`, body: String.raw`(?:[A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]{20,}`, evidence: "body" },
+  { prefix: String.raw`rk[-_](?:live|test)[-_]`, body: String.raw`[A-Za-z0-9]{20,}`, evidence: "body" },
+  // `sk_org_` / `sk_live_` / `sk_test_` sit before generic `sk-` so Stripe keys keep
+  // their stricter `[A-Za-z0-9]+` body; every prefix accepts swapped `-` and `_`.
+  { prefix: String.raw`sk[-_](?:org[-_](?:(?:live|test)[-_])?|(?:live|test)[-_])`, body: String.raw`[A-Za-z0-9]+`, evidence: "strong run", wordBody: String.raw`[A-Za-z0-9]{20,}` },
+  // `sk-` takes any `<word>-` segments before the body, which covers `sk-proj-`,
+  // `sk-ant-api03-`, `sk-svcacct-` and `sk-admin-` alike.
+  { prefix: String.raw`sk[-_]`, body: String.raw`[A-Za-z0-9_-]+`, evidence: "strong run", wordBody: String.raw`(?:[A-Za-z0-9]+[-_])*[A-Za-z0-9]{20,}` },
+  { prefix: String.raw`github[-_]pat[-_]`, body: String.raw`[A-Za-z0-9_-]+`, evidence: "strong run", wordBody: String.raw`(?:[A-Za-z0-9]+[-_])*[A-Za-z0-9]{20,}` },
+];
 
-const ISSUER_TOKEN = new RegExp(`${TOKEN_START}(?:${UNIQUE_ISSUER_SOURCE}|(?<composable>${COMPOSABLE_ISSUER_SOURCE}))`);
+/** Every issuer as one alternation, each body captured as `b<index>` so a confirm knows whose it is. */
+const ISSUER_SOURCE = ISSUERS.map((issuer, index) => `${issuer.prefix}(?<b${index}>${issuer.body})`).join("|");
+const ISSUER_TOKEN = new RegExp(`${TOKEN_START}(?:${ISSUER_SOURCE})`);
+const ISSUER_WHOLE = new RegExp(`^(?:${ISSUER_SOURCE})$`);
+
+/** Whether an issuer candidate carries its issuer's evidence. */
+function issuerEvidence(match: RegExpExecArray): boolean {
+  const groups = match.groups ?? {};
+  const index = ISSUERS.findIndex((_, at) => groups[`b${at}`] !== undefined);
+  const issuer = ISSUERS[index];
+  const body = groups[`b${index}`];
+  if (issuer === undefined || body === undefined) return false;
+  if (issuer.evidence === "jwt") return isJwt(body);
+  if (isMaskedBody(body)) return false;
+  return issuer.evidence === "strong run" ? hasStrongRun(body) : /[^A-Za-z]/.test(body);
+}
 
 /** Whether a value is, as a whole, an issuer token this module claims. */
 function isIssuerToken(value: string): boolean {
-  const match = new RegExp(`^(?:${UNIQUE_ISSUER_SOURCE}|(?<composable>${COMPOSABLE_ISSUER_SOURCE}))$`).exec(value);
-  if (match === null) return false;
-  return match.groups?.["composable"] === undefined || hasStrongRun(value);
+  const match = ISSUER_WHOLE.exec(value);
+  return match !== null && issuerEvidence(match);
+}
+
+/**
+ * An issuer prefix glued to 20 or more characters of its alphabet, with no evidence
+ * required: the shape the scrubber's possible tier reports when the definite rule
+ * refused it, so a letters-only body (`rk_live_internationalization`, or a real key
+ * that drew no digit) or a masked one is shown and never blocks (amendments 72, 73).
+ */
+export function issuerPrefixRe(): RegExp {
+  const loose = ISSUERS.filter((issuer) => issuer.evidence !== "jwt").map((issuer) => `${issuer.prefix}${issuer.wordBody ?? issuer.body}`);
+  return new RegExp(`${TOKEN_START}(?:${loose.join("|")})`);
 }
 
 /** What a Bearer value has to be: a JWT, an issuer token, a strong run, or framed Base64. */
 function bearerCredential(value: string): boolean {
-  return JWT_WHOLE.test(value) || isIssuerToken(value) || hasStrongRun(value) || framedBase64(value);
+  return (JWT_WHOLE.test(value) && isJwt(value)) || isIssuerToken(value) || hasStrongRun(value) || framedBase64(value);
 }
 
 /**
@@ -208,13 +310,16 @@ export const SECRET_RULES: readonly SecretRule[] = [
     name: "private key",
     plural: "private keys",
     tier: "definite",
-    // A fence whose label ends in PRIVATE KEY or PRIVATE KEY BLOCK, with any label in
-    // capitals and digits before it (RFC 7468, RFC 4880, OpenSSH). With its matching
-    // END fence the whole block is one span; a lone END fence is a finding of its own.
+    // A fence whose label ends in PRIVATE KEY or PRIVATE KEY BLOCK, with any label of
+    // letters, digits and spaces before it (RFC 7468, RFC 4880, OpenSSH), or GnuPG's
+    // PGP SECRET KEY BLOCK. In any case: RFC 7468 labels are formally uppercase, and a
+    // lowercased key is still a key. With its matching END fence the whole block is one
+    // span; a lone END fence is a finding of its own.
     pattern: new RegExp(
-      `${PEM_DASHES}BEGIN ([A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?)${PEM_DASHES}` +
+      `${PEM_DASHES}BEGIN ([A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?|PGP SECRET KEY BLOCK)${PEM_DASHES}` +
         `(?:(?:(?!${PEM_DASHES})[\\s\\S])*${PEM_DASHES}END \\1${PEM_DASHES})?` +
-        `|${PEM_DASHES}END [A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?${PEM_DASHES}`,
+        `|${PEM_DASHES}END (?:[A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?|PGP SECRET KEY BLOCK)${PEM_DASHES}`,
+      "i",
     ),
   },
   {
@@ -222,13 +327,14 @@ export const SECRET_RULES: readonly SecretRule[] = [
     plural: "api tokens",
     tier: "definite",
     pattern: ISSUER_TOKEN,
-    confirm: (match) => match.groups?.["composable"] === undefined || hasStrongRun(match[0]),
+    confirm: issuerEvidence,
   },
   {
     name: "json web token",
     plural: "json web tokens",
     tier: "definite",
     pattern: new RegExp(String.raw`(?<![A-Za-z0-9_-])${JWT_SOURCE}`),
+    confirm: (match) => isJwt(match[0]),
   },
   {
     name: "authorization header",
@@ -237,7 +343,8 @@ export const SECRET_RULES: readonly SecretRule[] = [
     // With the header name written out, the value after an optional scheme word must
     // be a credential by shape: a JWT, an issuer token, a strong run, framed Base64,
     // or a Basic pair. With only the scheme word, Bearer needs the first four and
-    // Basic needs the pair. A word after the name or the scheme is never enough.
+    // Basic needs the pair. A word after the name or the scheme is never enough, and
+    // neither is a placeholder.
     pattern: new RegExp(
       String.raw`(?<![A-Za-z0-9_-])(?:(?<header>authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?|(?<scheme>bearer|basic)\s+["']?)(?<value>[A-Za-z0-9._~+/=-]+)`,
       "i",
@@ -245,6 +352,7 @@ export const SECRET_RULES: readonly SecretRule[] = [
     confirm: (match) => {
       const groups = match.groups ?? {};
       const value = valueBody(groups["value"] ?? "");
+      if (isPlaceholder(value)) return false;
       if (groups["header"] !== undefined) return bearerCredential(value) || basicCredential(value);
       if ((groups["scheme"] ?? "").toLowerCase() === "basic") return basicCredential(value);
       return bearerCredential(value);
@@ -255,9 +363,9 @@ export const SECRET_RULES: readonly SecretRule[] = [
     plural: "credential pairs",
     tier: "definite",
     // A credential key with a quoted value of any characters after `:` or `=`, or with
-    // a value glued to `=` with no space on either side. Placeholders name where the
-    // secret lives and are not one. A key followed by a colon and a bare word is not
-    // this rule's: that is the scrubber's possible `credential value`.
+    // a value glued to `=` with no space on either side. A placeholder names where the
+    // secret lives and is not one; it and a key followed by a colon and a bare word
+    // are the scrubber's possible `credential value`, never this rule's.
     pattern: new RegExp(
       `${CREDENTIAL_KEY_SOURCE}` +
         String.raw`(?:["']?\s*[:=]\s*(?<quote>["'])(?<quoted>(?:(?!\k<quote>)[^\n])+)\k<quote>|=(?<glued>[^\s"'<>=][^\s"'<>]*))`,
@@ -275,7 +383,8 @@ export const SECRET_RULES: readonly SecretRule[] = [
     tier: "definite",
     // A password in a URL authority: a user, a colon and a password between the
     // scheme's `//` and an at sign (RFC 3986 3.2.1). Only the
-    // authority counts: an at sign after the first `/`, `?` or `#` is path or query.
+    // authority counts: an at sign after the first `/`, `?` or `#` is path or query. A
+    // placeholder password is the scrubber's possible `url userinfo`.
     pattern: new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:(?<password>[^\s/?#@]+)@`),
     confirm: (match) => !isPlaceholder(match.groups?.["password"] ?? ""),
   },

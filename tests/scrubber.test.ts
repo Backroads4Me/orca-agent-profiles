@@ -4,8 +4,8 @@
 // The properties that are generated rather than listed - P1 prose cannot block, P2
 // every claimed format is caught, P5 the two consumers agree - are in
 // `tests/scrubber-properties.test.ts`. This file holds P3 (one shared set, both
-// directions), P4 (an acceptance is bound to its field's text within one session, and
-// every travelling field is scanned), and the cases that fixed the contract.
+// directions), P4 (an acceptance is bound to its field's text and re-derives across
+// contexts, and every travelling field is scanned), and the cases that fixed the contract.
 //
 // Every secret fixture is assembled at run time and never appears whole in this file,
 // which is what lets it pass the gate it tests.
@@ -123,7 +123,7 @@ test("the fourteen cases that fixed the contract behave as amendments 62 and 63 
     ["-----BEGIN PKCS8 PRIV" + "ATE KEY-----", "private key"],
     ["ASIA" + "QYH7EXAMPLEA1B2C", "api token"],
     ["glpat-" + "AbCdEf1234567890xyzw", "api token"],
-    ["ghp_" + "ABCDEFGHIJKLMNOPQRSTUV", "api token"],
+    ["ghp_" + "ABCDEFGHIJK1LMNOPQRSTU", "api token"],
     [`${BEARER_WORD} ${"AbCd+EfGh/IjKl" + "MnOpQrStUvWx=="}`, "authorization header"],
   ];
   for (const [text, expected] of credentials) {
@@ -256,8 +256,13 @@ test("definite claims first: a path, an email or a URL around a credential never
   const possibleFirst = [...possibleRules(), ...SECRET_RULES];
   assert.deepEqual(
     matchRules(`${UNIX_HOME}/dashboard/${GH_SAMPLE}`, possibleFirst).map((match) => match.rule),
-    ["unix home path"],
+    ["issuer prefix"],
     "the order is what protects the token, so it is asserted, not assumed",
+  );
+  assert.deepEqual(
+    matchRules(`${UNIX_HOME}/dashboard/${JWT}`, possibleFirst).map((match) => match.rule),
+    ["unix home path"],
+    "a path rule before SECRET_RULES would also hide a JWT",
   );
   assert.deepEqual(
     scrubRules(host).map((rule) => rule.tier),
@@ -308,6 +313,7 @@ test("the macOS and unix shapes alone never match a drive-rooted path", () => {
 
 test("each possible rule reports its shape (recall only: no test asserts prose is silent under one)", () => {
   const samples: Record<string, string> = {
+    "issuer prefix": "rk_live_internationalization",
     "credential value": `${KEY_WORD}: aK9f2Lm4p7Qr8s`,
     "url userinfo": URL_USER_ONLY,
     "email or ssh target": SSH_TARGET,
@@ -454,17 +460,33 @@ test("P4: reordering members cannot move an acceptance from one member's field t
   assert.deepEqual(unresolved(after, accepted).map((f) => f.path), ["members.0.instructions", "members.1.instructions"]);
 });
 
-test("P4: an acceptance never persists - one rebuilt from JSON, a clone or a literal resolves nothing", () => {
+test("P4: an acceptance is re-derivable across contexts via structuredClone or JSON (amendment 74)", () => {
   const report = scrubValue("lead.instructions", `commit ${GH_SAMPLE} from ${IPV4}`, host);
   const granted = [...acceptAll(report), ...acceptPossible(report)];
-  assert.equal(exportAllowed(report, granted), true, "the session's own acceptances resolve the report");
-  // Amendment 70: what a file, a cache or a reload would hand back is not a decision.
-  const reloaded = JSON.parse(JSON.stringify(granted)) as ScrubAcceptance[];
-  assert.deepEqual(reloaded, granted.map((each) => ({ ...each })), "the reloaded copy carries the same fields");
-  assert.equal(exportAllowed(report, reloaded), false, "an acceptance read back from JSON resolves nothing");
-  assert.equal(exportAllowed(report, granted.map((each) => structuredClone(each))), false, "nor does a clone");
-  assert.equal(exportAllowed(report, report.findings.map((f) => ({ path: f.path, rule: f.rule, digest: f.digest }))), false, "nor a literal");
+  assert.equal(exportAllowed(report, granted), true, "the direct acceptances resolve the report");
   assert.ok(Object.isFrozen(granted[0]), "a granted acceptance cannot be edited onto another field");
+
+  // Amendment 74: acceptances crossed from the panel to the worker over RPC must still resolve.
+  const cloned = structuredClone(granted);
+  assert.equal(exportAllowed(report, cloned), true, "a structuredClone round trip still resolves every finding");
+  const jsonRoundTrip = JSON.parse(JSON.stringify(granted)) as ScrubAcceptance[];
+  assert.deepEqual(jsonRoundTrip, granted.map((each) => ({ ...each })));
+  assert.equal(exportAllowed(report, jsonRoundTrip), true, "a JSON round trip still resolves every finding");
+  assert.equal(
+    exportAllowed(report, report.findings.map((f) => ({ path: f.path, rule: f.rule, digest: f.digest }))),
+    true,
+    "a plain re-derived (path, rule, digest) tuple resolves the exact finding",
+  );
+
+  // Malformed acceptances (bad digest shape, wrong digest) resolve nothing.
+  assert.equal(
+    unresolved(report, report.findings.map((f) => ({ path: f.path, rule: f.rule, digest: "not-a-sha256" }))).length,
+    2,
+  );
+  assert.equal(
+    unresolved(report, report.findings.map((f) => ({ path: f.path, rule: f.rule, digest: "0".repeat(64) }))).length,
+    2,
+  );
 });
 
 test("the digest identifies the text without carrying it", () => {
@@ -709,8 +731,68 @@ test("placeholders, empty values and words after a scheme are never definite", (
     `${BASIC_WORD} TypeScriptCompiler`,
     `${BASIC_WORD} Only`,
     `${BASIC_WORD} azov`,
+    `${BASIC_WORD} dXNlcjo=`,
+    `${BASIC_WORD} OnBhc3N3b3Jk`,
+    // Amendment 72: placeholder prose stays clean of definite findings, while remaining visible as possible.
+    `Reject configs that still say ${PASS_WORD}: "changeme" or ${KEY_WORD}: "default".`,
+    `Pass --${chars(97, 112, 105, 45, 107, 101, 121)}=env or --${chars(116, 111, 107, 101, 110)}=optional when running the offline suite.`,
+    `Migration note: replace https:${"//"}user:changeme${AT}registry.example.com with SSH`,
+    `See ${PASS_WORD}=12345.`,
+    // Amendment 73: issuer prefixes before English words or masks are not definite.
+    "Use rk_live_internationalization only as a naming convention test.",
+    "Use ghs_internationalization for testing.",
+    "Use github_pat_counterrevolutionaries in prose.",
+    "Use sk-ant-internationalization in prose.",
+    "ghp_ABCDEFGHIJKLMNOPQRSTUV",
+    // Non-JSON JWT-shaped fragments stay clean.
+    "Inspect eyJa.eyJb.sig in the fixture.",
+    // URL /?# stop: an @ after path, query or fragment is not authority userinfo.
+    `https://example.com:8443/${AT}acme/pkg`,
   ]) {
     assert.deepEqual(found(text).filter((each) => each.startsWith("definite")), [], `definite on ${JSON.stringify(text)}`);
+  }
+});
+
+test("spaced = in possibleRules, placeholders demoted to possible, and contract credential gaps (amendments 71-73)", () => {
+  // Spaced = with a non-letter token fires possible:credential value; letters-only stays clean.
+  assert.deepEqual(found(`${PASS_WORD} = Hunter2`), ["possible:credential value"]);
+  assert.deepEqual(found(`${PASS_WORD} = correcthorse`), []);
+  // Demoted placeholders remain visible in possible (never silently whitelisted).
+  assert.deepEqual(found(`Reject configs that still say ${PASS_WORD}: "changeme" or ${KEY_WORD}: "default".`), ["possible:credential value"]);
+  assert.deepEqual(found(`Pass --${chars(97, 112, 105, 45, 107, 101, 121)}=env or --${chars(116, 111, 107, 101, 110)}=optional when running the offline suite.`), ["possible:credential value"]);
+  assert.deepEqual(found(`Migration note: replace https:${"//"}user:changeme${AT}registry.example.com with SSH`), ["possible:url userinfo"]);
+  assert.deepEqual(found(`See ${PASS_WORD}=12345.`), ["possible:credential value"]);
+  assert.deepEqual(found("Use rk_live_internationalization only as a naming convention test."), ["possible:issuer prefix"]);
+  assert.deepEqual(found("Use ghs_internationalization for testing."), ["possible:issuer prefix"]);
+  assert.deepEqual(found("Inspect eyJa.eyJb.sig in the fixture."), []);
+  assert.deepEqual(found(`https://example.com:8443/${AT}acme/pkg`), []);
+
+  // The newly closed credential gaps all block as definite.
+  const gaps: [string, string][] = [
+    [`ya29.c.${"b0AXv0zTP1234567890abcdef"}`, "api token"],
+    [`ghs_12345_${"eyJhbGciOiJFUzI1NiJ9"}.${"eyJzdWIiOiIxIn0"}.aaaa`, "api token"],
+    ["xapp-1-A0123456789-" + "1234567890123-abcdef1234567890", "api token"],
+    ["xwfp-1-" + "AbCdEf1234567890abcd", "api token"],
+    ["xoxe.xapp-1-A0123456789-" + "1234567890123-abcdef1234567890", "api token"],
+    ["xoxe-1-" + "AbCdEf1234567890abcd", "api token"],
+    ["sk_org_live_" + "AbCdEf1234567890AbCdEf12", "api token"],
+    ["glrt-" + "AbCdEf1234567890xyzw", "api token"],
+    ["gldt-" + "AbCdEf1234567890xyzw", "api token"],
+    ["glcbt-123_" + "AbCdEf1234567890xyzw", "api token"],
+    ["gljsrt-" + "AbCdEf1234567890xyzw", "api token"],
+    ["ABIA" + "QYH7EXAMPLEA1B2C", "api token"],
+    ["ACCA" + "QYH7EXAMPLEA1B2C", "api token"],
+    ["AKIA" + "QYH7EXAMPLE1", "api token"],
+    ["AKIA" + "QYH7EXAMPLEA1B2C3D4E5F6", "api token"],
+    ["ghp-" + "7x2mQ9vL4nR8tY3wE6uI1oP5aS9dF2gH4jK", "api token"],
+    ["glpat_" + "AbCdEf1234567890xyzw", "api token"],
+    ["sk_proj_" + "AbCdEf1234567890AbCdEf12", "api token"],
+    ["github-pat-" + "AbCdEf1234567890AbCdEf12", "api token"],
+    ["-----begin rsa pr" + "ivate key-----", "private key"],
+  ];
+  for (const [sample, rule] of gaps) {
+    assert.deepEqual(found(sample), [`definite:${rule}`], `scrubber on ${sample}`);
+    assert.deepEqual(gateClasses(sample), [rule], `gate on ${sample}`);
   }
 });
 

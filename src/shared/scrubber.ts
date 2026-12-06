@@ -14,8 +14,9 @@
 //     directory, a bot's folder, the host name and the user name. Each is accepted
 //     one at a time, per field and class.
 //   - `possible`: a shape ordinary text can also have - a generic home path, an
-//     email or ssh target, URL userinfo, an IPv4-shaped number, a credential key
-//     followed by a colon and a token. Listed with its count, and accepted together
+//     email or ssh target, URL userinfo, an IPv4-shaped number, an issuer prefix
+//     before a word or a mask, a credential key followed by a colon and a token, and
+//     a placeholder where a credential would go. Listed with its count, and accepted together
 //     by one owner action (`acceptPossible`). A false positive here is expected and
 //     is not a defect; these rules are kept simple on purpose.
 //
@@ -26,9 +27,10 @@
 //     text, never the matched value: it is shown to a human and may be logged.
 //   - An acceptance names the field, the class and the field text's digest, so
 //     editing the field, adding a second match, or moving another member's text into
-//     the slot leaves it stale. Acceptances live only in this module's memory for
-//     the export session (amendment 70): one rebuilt from JSON, a file or a cache
-//     resolves nothing.
+//     the slot leaves it stale. An acceptance is plain data, re-derivable from those
+//     three values, so it still resolves after crossing from the panel to the worker
+//     (amendment 74); it lives in the export session's memory and is never written
+//     (amendment 70).
 //
 // The scrubber shares exactly the credential formats with the privacy gate; its
 // locator rules differ from the gate's on purpose and are not folded, because the
@@ -38,7 +40,16 @@
 // scrubs against are supplied by the caller.
 
 import { botFolderPathRe, emailOrSshRe, ipv4Re, macHomeRe, pathRe, unixHomeRe, urlUserinfoRe, windowsHomeRe, wordRe } from "./locators.ts";
-import { CREDENTIAL_KEY_SOURCE, matchRules, SECRET_RULES, valueBody, type RuleTier, type SecretRule } from "./secret-rules.ts";
+import {
+  CREDENTIAL_KEY_SOURCE,
+  isPlaceholder,
+  issuerPrefixRe,
+  matchRules,
+  SECRET_RULES,
+  valueBody,
+  type RuleTier,
+  type SecretRule,
+} from "./secret-rules.ts";
 
 /** One string the export carries, named by where it sits in the team file. */
 export type ScrubField = { path: string; text: string };
@@ -65,8 +76,9 @@ export type ScrubFinding = {
 
 /**
  * A finding the owner has decided is not private: this class, on this field, in this
- * exact field text. Only `acceptFinding` and `acceptPossible` make one, and only
- * those this module made in the current session resolve anything (amendment 70).
+ * exact field text. `acceptFinding` and `acceptPossible` make one; it is plain data,
+ * so it resolves in any JavaScript context that holds the same report (amendment 74),
+ * and it is never persisted (amendment 70).
  */
 export type ScrubAcceptance = {
   readonly path: string;
@@ -111,18 +123,38 @@ export function hostFactRules(host: ScrubHost): SecretRule[] {
 /**
  * The possible tier (amendment 63): shapes ordinary text can also have. No precision
  * heuristic is added to these; their false positives cost the owner one keypress.
- * `credential value` is a credential key met by a colon or a spaced `=` and a single
- * unquoted token holding a digit or a symbol, which a password can be and so can a
- * version or a kebab-case name.
+ *
+ *   - `issuer prefix`: an issuer prefix glued to 20 or more characters that carry no
+ *     evidence - a letters-only body, which is a word or a real key that drew no
+ *     digit, or a mask (amendment 73).
+ *   - `credential value`: a credential key with a value the definite rule refused,
+ *     which is a placeholder (a quoted `changeme`, a glued `env`; amendment 72),
+ *     or a key met by a colon or a spaced `=` and a single unquoted token holding a
+ *     digit or a symbol, which a password can be and so can a version or a
+ *     kebab-case name.
  */
 export function possibleRules(): SecretRule[] {
   return [
+    { name: "issuer prefix", plural: "issuer prefixes", tier: "possible", pattern: issuerPrefixRe() },
     {
       name: "credential value",
       plural: "credential values",
       tier: "possible",
-      pattern: new RegExp(`${CREDENTIAL_KEY_SOURCE}["']?(?:\\s*:\\s*|\\s+=\\s*|\\s*=\\s+)(?<value>[^\\s"'<>]+)`, "i"),
-      confirm: (match) => /[^A-Za-z]/.test(valueBody(match.groups?.["value"] ?? "")),
+      pattern: new RegExp(
+        `${CREDENTIAL_KEY_SOURCE}(?<close>["']?)(?<separator>\\s*[:=]\\s*)` +
+          `(?:(?<quote>["'])(?<quoted>(?:(?!\\k<quote>)[^\\n])+)\\k<quote>|(?<value><[^<>\\n]*>|[^\\s"'<>]+))`,
+        "i",
+      ),
+      confirm: (match) => {
+        const groups = match.groups ?? {};
+        // The definite rule claims every quoted or glued value that is not a
+        // placeholder first, so what reaches here in those frames is a placeholder.
+        if (groups["quoted"] !== undefined) return true;
+        const value = valueBody(groups["value"] ?? "");
+        if (value === "") return false;
+        if (groups["close"] === "" && groups["separator"] === "=") return true;
+        return /[^A-Za-z]/.test(value) || isPlaceholder(value);
+      },
     },
     { name: "url userinfo", plural: "url userinfo", tier: "possible", pattern: urlUserinfoRe() },
     { name: "email or ssh target", plural: "email or ssh targets", tier: "possible", pattern: emailOrSshRe() },
@@ -261,20 +293,20 @@ export function scrubValue(path: string, text: string, host: ScrubHost): ScrubRe
 }
 
 /**
- * The acceptances this module made in this session. Membership is what makes an
- * acceptance count: an object rebuilt from JSON, a file, a cache or a spread is not
- * in here, so no persisted or forged decision resolves a finding (amendment 70).
+ * An acceptance: frozen, so one cannot be edited onto another field after it is made.
+ * Nothing here writes it anywhere; amendment 70 keeps acceptances in the export
+ * session's memory, and the digest makes one stale the moment its field changes.
  */
-const granted = new WeakSet<ScrubAcceptance>();
-
 function grant(path: string, rule: string, digest: string): ScrubAcceptance {
-  const acceptance = Object.freeze({ path, rule, digest });
-  granted.add(acceptance);
-  return acceptance;
+  return Object.freeze({ path, rule, digest });
 }
 
-/** The acceptance an owner gives for one finding: its field, its class, its exact text. */
-export function acceptFinding(finding: ScrubFinding): ScrubAcceptance {
+/**
+ * The acceptance an owner gives for one finding: its field, its class, its exact text.
+ * It is plain data, re-derivable from those three values alone, so a panel can make
+ * it and a worker can honour it after it crossed a structured clone (amendment 74).
+ */
+export function acceptFinding(finding: Pick<ScrubFinding, "path" | "rule" | "digest">): ScrubAcceptance {
   return grant(finding.path, finding.rule, finding.digest);
 }
 
@@ -290,15 +322,24 @@ export function acceptPossible(report: ScrubReport, rule?: string): ScrubAccepta
     .map(acceptFinding);
 }
 
+/** Whether a value has an acceptance's shape: three strings, the digest a SHA-256 hex digest. */
+function isAcceptance(value: unknown): value is ScrubAcceptance {
+  if (value === null || typeof value !== "object") return false;
+  const { path, rule, digest } = value as Record<string, unknown>;
+  return typeof path === "string" && typeof rule === "string" && typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest);
+}
+
 /**
  * What still blocks the export once the owner's acceptances are taken into
  * account. The export runs only when this is empty: every match removed, or
  * explicitly accepted as "this class on this field, in this text, is not private"
- * (D17: the save opens with zero unresolved matches). An acceptance whose digest no
- * longer matches the field is stale, and one this session did not grant is nothing.
+ * (D17: the save opens with zero unresolved matches). An acceptance resolves the
+ * finding whose path, class and digest it names exactly, in whichever JavaScript
+ * context it was made (amendment 74); one whose digest no longer matches the field is
+ * stale and resolves nothing.
  */
 export function unresolved(report: ScrubReport, accepted: readonly ScrubAcceptance[] = []): ScrubFinding[] {
-  const live = accepted.filter((each) => granted.has(each));
+  const live = accepted.filter(isAcceptance);
   return report.findings.filter(
     (finding) => !live.some((each) => each.path === finding.path && each.rule === finding.rule && each.digest === finding.digest),
   );

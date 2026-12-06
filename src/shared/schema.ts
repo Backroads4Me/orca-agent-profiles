@@ -26,6 +26,7 @@
 import { z } from "../../node_modules/zod/index.js";
 
 import { isRelativeFolderPath, slugSegment } from "./paths.ts";
+import { slotListed, slotValue } from "./slots.ts";
 
 /** The only `schemaVersion` this build writes, and the newest one it reads. */
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -217,12 +218,6 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** Set when a value is present and says something, which is what a host rule can act on. */
-function filled(value: unknown): string | undefined {
-  const value_ = text(value);
-  return value_ && value_.trim() !== "" ? value_ : undefined;
-}
-
 /** Why a `whenToUse` cannot be chosen by, or `undefined` when it can (brief 337, D11). */
 export function whenToUseProblem(value: string): string | undefined {
   const trimmed = value.trim();
@@ -320,10 +315,10 @@ export function structureRules(input: unknown): StructureIssue[] {
       });
     }
 
-    if (filled(member.effort) && !filled(member.model)) {
+    if (slotValue("effort", member.effort) !== undefined && slotValue("model", member.model) === undefined) {
       issues.push({ path: at("effort"), message: "an effort is only meaningful together with a model" });
     }
-    if (isRecord(member.fallback) && filled(member.fallback.effort) && !filled(member.fallback.model)) {
+    if (isRecord(member.fallback) && slotValue("effort", member.fallback.effort) !== undefined && slotValue("model", member.fallback.model) === undefined) {
       issues.push({ path: at("fallback.effort"), message: "an effort is only meaningful together with a model" });
     }
 
@@ -350,7 +345,7 @@ export function structureRules(input: unknown): StructureIssue[] {
         }
       });
     }
-    if (filled(entry.effort) && !filled(entry.model)) {
+    if (slotValue("effort", entry.effort) !== undefined && slotValue("model", entry.model) === undefined) {
       issues.push({ path: at("effort"), message: "an effort is only meaningful together with a model" });
     }
   });
@@ -395,7 +390,8 @@ function couldNotCheck(reason: string): string {
  */
 function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: ValidationIssue[], unverified: UnverifiedEntry[]): void {
   if (slot.skip) return;
-  const agent = filled(slot.agent);
+  // Every value is compared the way every other consumer compares it (amendment 75).
+  const agent = slotValue("agent", slot.agent);
   if (agent === undefined) {
     // An unset agent is the team's own text, not a question for this machine: it is refused
     // by Import and Install whether or not host facts exist, and by Save never. The model and
@@ -405,8 +401,8 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
     return;
   }
 
-  const model = filled(slot.model);
-  const effort = filled(slot.effort);
+  const model = slotValue("model", slot.model);
+  const effort = slotValue("effort", slot.effort);
 
   // Nothing was answered, so every question this slot would ask stays a question.
   if (host === undefined) {
@@ -418,7 +414,7 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
     return;
   }
 
-  if (!host.installedAgents.includes(agent)) {
+  if (!slotListed("agent", host.installedAgents, agent)) {
     const reason = `agent "${agent}" is not installed on this host`;
     issues.push({ path: `${slot.path}.agent`, message: reason, layer: "host" });
     // One entry for the slot. A model or an effort has nothing to be checked against now,
@@ -431,7 +427,7 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
 
   const listing = host.modelListing(agent);
   if (listing.state === "listed") {
-    if (!listing.models.includes(model)) {
+    if (!slotListed("model", listing.models, model)) {
       issues.push({ path: `${slot.path}.model`, message: `model "${model}" is not listed for agent "${agent}"`, layer: "host" });
     }
   } else if (listing.state === "failed") {
@@ -448,7 +444,7 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
       reason: `nothing says which efforts agent "${agent}" accepts with model "${model}"`,
       message: couldNotCheck(`nothing says which efforts agent "${agent}" accepts with model "${model}"`),
     });
-  } else if (!efforts.includes(effort)) {
+  } else if (!slotListed("effort", efforts, effort)) {
     // An empty list is an answer, not a silence: the agent says this model takes no effort
     // at all, which reads differently from "nothing says" above (D39).
     const accepted = efforts.length === 0 ? "no effort levels" : efforts.join(", ");

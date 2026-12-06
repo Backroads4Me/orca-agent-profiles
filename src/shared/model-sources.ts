@@ -29,6 +29,7 @@
 
 import type { HostFacts, ModelListing } from "./schema.ts";
 import { launchFlags } from "./flags.ts";
+import { slotValue } from "./slots.ts";
 import {
   noExitText,
   OrcaCliNotFoundError,
@@ -408,7 +409,7 @@ export function gatherHostFacts(
 
   const byAgent = new Map<string, AgentModelSource>();
   const sourceFor = (agent: string): AgentModelSource | undefined => {
-    const wanted = agent.trim().toLowerCase(); // team-file strings arrive untrimmed (amendment 58)
+    const wanted = slotValue("agent", agent) ?? ""; // team-file strings arrive untrimmed (amendment 58)
     const existing = byAgent.get(wanted);
     if (existing) return existing;
     const created =
@@ -435,9 +436,9 @@ export function gatherHostFacts(
     effortsFor(agent, model) {
       const source = sourceFor(agent);
       if (source === undefined) return "unknown";
-      // Both halves are trimmed: team-file strings arrive untrimmed (amendment 58),
-      // and an untrimmed model would miss its row in a table that was parsed clean.
-      return source.effortsFor(model.trim());
+      // The model is compared the way the validator compares it (amendment 75): an
+      // untrimmed model would miss its row in a table that was parsed clean.
+      return source.effortsFor(slotValue("model", model) ?? "");
     },
   };
   return facts;

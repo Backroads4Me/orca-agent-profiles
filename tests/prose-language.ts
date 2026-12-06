@@ -15,8 +15,16 @@
 //
 // The word list is seeded by the prose corpus, so the language sits where real
 // guidance sits, and it carries every English word a definite rule mentions -
-// including `sk`, `live`, `test`, `github`, `pat` and `ant`, which spell the
-// composable issuer prefixes - plus the longest words in the language.
+// including `sk`, `org`, `live`, `test`, `github`, `pat` and `ant`, which spell the
+// composable issuer prefixes - plus the longest words in the language, placed straight
+// after those prefixes often.
+//
+// The other issuer prefixes (`rk_live_`, `ghp_`, `glpat-`, `xoxb-`, `AKIA`, `ya29.`)
+// are spelled by no English word, so they are not words of L and the generator never
+// writes them: ordinary English cannot reach them at all. A sentence that names one
+// on purpose, followed by a word (`rk_live_internationalization`), is still not
+// definite, because a body of letters alone carries no evidence (amendment 73); that
+// is held by `tests/scrubber.test.ts`, not by P1.
 //
 // No dependency: a 32-bit seeded generator, so a failure names a seed that replays it.
 
@@ -38,7 +46,7 @@ export function seeded(seed: number): () => number {
 export const RULE_WORDS = [
   "password", "secret", "token", "key", "api", "access", "private", "client",
   "authorization", "bearer", "basic", "digest", "begin", "end", "block",
-  "sk", "live", "test", "github", "pat", "ant", "proj", "admin",
+  "sk", "live", "test", "github", "pat", "ant", "proj", "admin", "org",
   "version", "home", "users", "orca", "bots", "asia",
 ] as const;
 
@@ -100,8 +108,12 @@ export function proseGenerator(seed: number): () => string {
     const joiner = pick(["-", "_", "/"]);
     const parts = Array.from({ length: 2 + integer(3) }, part);
     // Put the words that spell issuer prefixes first often, so `sk-...`, `sk_live_...`
-    // and `github_pat_...` compounds really occur.
-    if (random() < 0.3) parts.unshift(...pick([["sk"], ["sk", "live"], ["sk", "test"], ["github", "pat"], ["sk", "ant"], ["sk", "proj"]]));
+    // and `github_pat_...` compounds really occur, and half the time put a long word
+    // straight after the prefix, which is the boundary amendment 73 draws.
+    if (random() < 0.3) {
+      const prefix = pick([["sk"], ["sk", "live"], ["sk", "test"], ["sk", "org", "live"], ["github", "pat"], ["sk", "ant"], ["sk", "proj"]]);
+      parts.unshift(...prefix, ...(random() < 0.5 ? [pick(LONG_WORDS)] : []));
+    }
     if (random() < 0.3) parts.push(pick(LONG_WORDS));
     return parts.join(joiner);
   };

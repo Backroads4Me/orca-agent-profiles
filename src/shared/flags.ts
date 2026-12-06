@@ -15,6 +15,8 @@
 // An agent with no row is a hard error, never an empty launch: an empty argv would
 // start the agent with none of the team's choices applied.
 
+import { slotValue } from "./slots.ts";
+
 /** How one agent's own CLI receives the team's model and effort choices. */
 export type AgentLaunchFlags = {
   /** The Orca agent id, as `orca-ide agent installed --json` reports it. */
@@ -52,12 +54,12 @@ export class UnknownAgentError extends Error {
 }
 
 /**
- * The row for `agent`. The comparison trims and case-folds because team-file strings
- * reach callers untrimmed (amendment 58): an author's stray space or capital must not
- * turn a known agent into an unknown one, and Orca's agent ids are lower case.
+ * The row for `agent`, compared through `slotValue` (amendment 75): team-file strings
+ * reach callers untrimmed (amendment 58), so an author's stray space or capital must
+ * not turn a known agent into an unknown one, and Orca's agent ids are lower case.
  */
 export function launchFlags(agent: string): AgentLaunchFlags {
-  const wanted = agent.trim().toLowerCase();
+  const wanted = slotValue("agent", agent);
   const row = AGENT_LAUNCH_FLAGS.find((each) => each.agent === wanted);
   if (row === undefined) throw new UnknownAgentError(agent);
   return row;
@@ -80,14 +82,14 @@ export function launchArgv(
   choices: { model?: string; effort?: string },
 ): string[] {
   const row = launchFlags(agent);
-  const model = choices.model?.trim();
-  const effort = choices.effort?.trim();
-  if (effort !== undefined && effort !== "" && (model === undefined || model === "")) {
+  const model = slotValue("model", choices.model);
+  const effort = slotValue("effort", choices.effort);
+  if (effort !== undefined && model === undefined) {
     throw new Error(`agent-profiles: an effort is only meaningful together with a model (agent "${agent}")`);
   }
   const argv: string[] = [];
-  if (model !== undefined && model !== "") argv.push(...flagValue(row.modelFlag, row.modelPrefix, model));
-  if (effort !== undefined && effort !== "") argv.push(...flagValue(row.effortFlag, row.effortPrefix, effort));
+  if (model !== undefined) argv.push(...flagValue(row.modelFlag, row.modelPrefix, model));
+  if (effort !== undefined) argv.push(...flagValue(row.effortFlag, row.effortPrefix, effort));
   return argv;
 }
 
@@ -106,13 +108,13 @@ export function workerStartArgv(
 ): string[] {
   const row = launchFlags(agent);
   const argv = ["orchestration", "worker-start", "--agent", row.agent];
-  const model = choices.model?.trim();
-  const effort = choices.effort?.trim();
-  if (effort !== undefined && effort !== "" && (model === undefined || model === "")) {
+  const model = slotValue("model", choices.model);
+  const effort = slotValue("effort", choices.effort);
+  if (effort !== undefined && model === undefined) {
     throw new Error(`agent-profiles: an effort is only meaningful together with a model (agent "${agent}")`);
   }
-  if (model !== undefined && model !== "") argv.push("--model", model);
-  if (effort !== undefined && effort !== "") argv.push("--effort", effort);
+  if (model !== undefined) argv.push("--model", model);
+  if (effort !== undefined) argv.push("--effort", effort);
   argv.push(...extra);
   return argv;
 }

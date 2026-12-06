@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 707,867 bytes in the panel's shape and 747,348 in the editor's, against
+for `platform: browser` measures 732,100 bytes in the panel's shape and 772,029 in the editor's, against
 the 1 MiB per-file limit the authoring guide gives the browser sandbox. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
@@ -274,12 +274,15 @@ Status: accepted, amendments 5 and 55.
 team with structure, host or incomplete violations. So the presence of `data` says the file is a
 team, not that it may be saved, imported or installed: that question is the gate's, and a surface
 asks `gateBlocked(result, gate)` for it. The strings in `data` are the author's, untrimmed, so
-matching a member name, an agent id, a model id or a `fallbacks[].for[]` entry means trimming and
-case-folding (`launchFlags`, `gatherHostFacts`), and the scrubber scans and digests them as written
-(D45, D49). `tests/schema.test.ts` pins `data` present beside a refusing gate for a host failure
-and an unchosen agent, and an untrimmed name coming back untrimmed; `tests/flags.test.ts` and
-`tests/model-sources.test.ts` pin the trimmed, folded lookups.
-Status: accepted, amendment 58.
+matching a member name, an agent id, a model id, an effort or a `fallbacks[].for[]` entry means
+trimming and case-folding where appropriate: `src/shared/slots.ts` (`slotValue`, `slotListed`) is
+the single shared helper for `agent` (trimmed, lower case), `model` and `effort` (trimmed) across
+`checkSlot`, `launchFlags`, `launchArgv`, `workerStartArgv` and `gatherHostFacts`, and the scrubber
+scans and digests strings as written (D45, D49). `tests/schema.test.ts` pins `data` present beside
+a refusing gate for a host failure and an unchosen agent, an untrimmed name coming back untrimmed,
+and padded slot values validating cleanly; `tests/flags.test.ts` and `tests/model-sources.test.ts`
+pin the trimmed, folded lookups.
+Status: accepted, amendments 58 and 75.
 
 ## MCP server and stable copy
 
@@ -458,22 +461,27 @@ fails if `childEnv` passes its input through or if `runCli` stops calling it. Ea
 resolution steps requires an executable regular file, which the D43 matrix covers at every step.
 Status: accepted, amendment 67.
 
-**D49 - an accepted finding is bound to the text it was accepted for, and lives only in the export session.**
+**D49 - an accepted finding is bound to the text it was accepted for, resolves in any context, and is never written.**
 A finding carries `digest`, SHA-256 of the domain-separated field text, and an acceptance names
 path, class and that digest (amendment 61). Editing the field, pasting a second match of an
 accepted class, or moving another member's text into the slot changes the digest, so the
 acceptance resolves nothing and the finding blocks again; that holds for a possible-tier
-acceptance as much as a definite one. Acceptances never persist (amendment 70): only
-`acceptFinding` and `acceptPossible` make one, each is frozen and recorded in the scrubber's
-memory, and `unresolved` honours only those, so an acceptance read back from JSON, a file, a cache
-or a reload, a clone or a hand-written literal resolves nothing. The digest therefore never needs
-to be written anywhere, and should not be: a digest of a field whose whole text is a guessable
-secret, such as a bare four-part address and nothing else, can be confirmed by hashing guesses,
-which is a reason the digest stays in memory with the acceptance it guards. A report holds digests
-too, and a surface must not log the report of a field it has not shown the owner.
-`tests/scrubber.test.ts` holds this as P4: an edit, a replay onto another field, a member
-reorder, a JSON round trip, a clone and a literal each leave the finding unresolved.
-Status: accepted, amendments 61 and 70.
+acceptance as much as a definite one. An acceptance is plain data, re-derivable from those three
+values (amendment 74): the panel and the worker are different JavaScript contexts, and an
+acceptance the panel makes must still resolve after it crosses to the worker by a structured
+clone or JSON, so `unresolved` honours any well-formed acceptance - three strings, the digest
+64 hex digits - that names a finding exactly, and nothing else. `acceptFinding` and
+`acceptPossible` make them, frozen. Acceptances never persist (amendment 70), and that is a
+rule for callers rather than a property of the module: nothing in the scrubber writes one, and S11 keeps
+them in the export session's memory. An acceptance written to disk would resolve the same
+unchanged text again, which is the stale "yes" amendment 70 forbids, and a digest of a field whose
+whole text is a guessable secret, such as a bare four-part address and nothing else, can be
+confirmed by hashing guesses, which is a second reason the digest stays in memory. A report holds
+digests too, and a surface must not log the report of a field it has not shown the owner.
+`tests/scrubber.test.ts` holds this as P4: an edit, a replay onto another field and a member
+reorder each leave the finding unresolved, and acceptances passed through `structuredClone` and a
+JSON round trip still resolve exactly the findings they name.
+Status: accepted, amendments 61, 70 and 74.
 
 **D50 - what the scrubber claims: definite formats, possible shapes, and what is not claimed.**
 A rule may block an export on its own only when its match is something ordinary prose cannot
@@ -489,77 +497,138 @@ entropy score are never blocking evidence.
 
 *Definite, shared with the gate (P2: each row is generated at its published length and at the
 rule's floor, placed in every context, and must be exactly one finding of its class in both
-consumers; the test reads this table, so a row and its generator cannot drift apart):*
+consumers; the test reads this table, so a row and its generator cannot drift apart).* The last
+column either quotes the page that was fetched and read (amendment 71), or says **scanner-observed**
+and where the shape was seen, or says that nobody publishes one. Every prefix also takes the other
+one of `-` and `_` as its separator, which no issuer issues and a hand-copied token gets.
 
-| Row | Class | Issuer | Shape | Published source |
+| Row | Class | Issuer | Shape | Source, as read |
 |---|---|---|---|---|
-| `github-classic` | api token | GitHub | `gh` and one of `p o u s r`, `_`, then 20 or more of `[A-Za-z0-9]`; issued with 36 | GitHub Docs, "About authentication to GitHub", GitHub's token formats; GitHub Blog, "Behind GitHub's new authentication token formats" (2021) |
-| `github-fine-grained` | api token | GitHub | `github_pat_` then a body holding a strong run; issued as 22, `_`, 59 of `[A-Za-z0-9]` | GitHub Docs, "About authentication to GitHub", GitHub's token formats |
-| `gitlab-pat` | api token | GitLab | `glpat-` then 20 or more of `[A-Za-z0-9_-]` | GitLab Docs, "GitLab token overview", personal access token prefix |
-| `aws-access-key` | api token | AWS | `AKIA` or `ASIA` then exactly 16 of `[A-Z0-9]` | AWS IAM User Guide, "IAM identifiers", unique ID prefixes |
-| `google-api-key` | api token | Google | `AIza` then exactly 35 of `[A-Za-z0-9_-]` | Google publishes no format; the shape is the one public secret scanners (gitleaks, GitHub secret scanning) match |
-| `google-oauth-token` | api token | Google | `ya29.` then 20 or more of `[A-Za-z0-9_-]` | Google Identity OAuth 2.0 documentation, access token examples; no length is published |
-| `slack-token` | api token | Slack | `xox` and one of `a b p r s`, `-`, then 20 or more of `[A-Za-z0-9-]` | Slack API documentation, "Token types" |
-| `stripe-secret-key` | api token | Stripe | `sk_live_` or `sk_test_` then a body holding a strong run; issued with 24 or 99 of `[A-Za-z0-9]` | Stripe Docs, "API keys" |
-| `stripe-restricted-key` | api token | Stripe | `rk_live_` or `rk_test_` then 20 or more of `[A-Za-z0-9]` | Stripe Docs, "API keys", restricted keys |
-| `openai-key` | api token | OpenAI | `sk-`, any `<word>-` segments (`proj-`, `svcacct-`, `admin-`), then a body holding a strong run | OpenAI API reference, "Authentication" |
-| `anthropic-key` | api token | Anthropic | `sk-ant-` (issued as `sk-ant-api03-`) then a body holding a strong run | Anthropic API documentation, API keys |
-| `private-key` | private key | PEM, OpenPGP, OpenSSH | a five-dash fence around `BEGIN <label> PRIVATE KEY` or `BEGIN <label> PRIVATE KEY BLOCK`, the label any `[A-Z0-9 ]*`; with its matching END fence the block is one finding, and a lone END fence is one too | RFC 7468; RFC 4880 section 6.2; OpenSSH `PROTOCOL.key` |
-| `json-web-token` | json web token | any issuer | `eyJ` and Base64url, a dot, `eyJ` and Base64url, a dot, an optional signature, anywhere in the text | RFC 7519; RFC 7515 compact serialization |
-| `authorization-header` | authorization header | HTTP | the header name, `:` or `=`, an optional scheme word, then a JWT, an issuer token, a strong run, Base64 of 20 or more carrying `+` or `=`, or a Basic pair | RFC 9110 section 11.6.2 |
-| `bearer-value` | authorization header | HTTP | the scheme word `Bearer`, then a JWT, an issuer token, a strong run, or Base64 of 20 or more carrying `+` or `=` | RFC 6750 |
-| `basic-value` | authorization header | HTTP | the scheme word `Basic`, then canonical Base64 of 8 or more characters decoding to printable `user:pass` with text on both sides of the colon | RFC 7617 |
-| `credential-pair-quoted` | credential pair | none | an identifier ending in `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `access_key`, `private_key` or `secret_key`, `:` or `=`, then a quoted value of any characters | this repository, amendment 62c |
-| `credential-pair-glued` | credential pair | none | the same key, `=` with no space on either side, then an unquoted value | this repository, amendment 62c |
-| `url-credentials` | url credentials | URI | a scheme, `://`, a user, a colon and a password before the authority's at sign | RFC 3986 section 3.2.1 |
+| `github-classic` | api token | GitHub | `gh` and one of `p o u s r`, `_`, then 20 or more of `[A-Za-z0-9]` holding a digit; issued as 36 | GitHub Docs [G1] lists the prefixes in a table ("Personal access token (classic) `ghp_`", "OAuth access token `gho_`", "User access token for a GitHub App `ghu_`", "Installation access token for a GitHub App `ghs_`", "Refresh token for a GitHub App `ghr_`") and publishes no length. GitHub Blog [G2] gives the body: 30 random Base62 characters ("... * 30 = 178") and "A 32 bit checksum in the last 6 digits of each token", "all without changing the token length" |
+| `github-installation-jwt` | api token | GitHub | `ghs_`, an app id of `[A-Za-z0-9]`, `_`, then a whole JWT (see `json-web-token`) | GitHub Docs [G1]: "a stateless format (`ghs_APPID_JWT`) to all newly minted GitHub App installation tokens"; GitHub changelog [G3]: "a stateless JWT-format token has two dots" and "is longer (~520 characters)". No app id alphabet is published |
+| `github-fine-grained` | api token | GitHub | `github_pat_` then a body holding a strong run; seen as 82 of `[A-Za-z0-9_]` (22, `_`, 59) | GitHub Docs [G1] publishes the prefix only ("Fine-grained personal access token `github_pat_`"). Scanner-observed: the gitleaks default rules [S1] match `github_pat_\w{82}` |
+| `gitlab-token` | api token | GitLab | one of `glpat- gloas- gldt- glrt- glrtr- glcbt- gljsrt- glptt- glft- glimt- glagent- glwt- glsoat- glffct-`, then 20 or more of `[A-Za-z0-9_-]` holding a digit or a symbol | GitLab Docs [L1], "Token prefixes", lists every prefix in the shape column ("Personal access token `glpat-`", "Deploy token `gldt-`", "Runner authentication token `glrt-` or `glrtr-`", "CI/CD Job token `glcbt-`", "Job-scoped runner token `gljsrt-`", and the rest) and says "With the exception of Personal Access tokens, these prefixes cannot be configured"; it publishes no body. GitLab Docs [L2] says of a token created in the Rails console: "The token must be 20 characters long." |
+| `aws-access-key` | api token | AWS | `AKIA`, `ASIA`, `ABIA` or `ACCA`, then 12 to 124 of `[A-Z0-9]` holding a digit, so 16 to 128 in all; issued as 16 after the prefix | AWS IAM User Guide [A1], "Understanding unique ID prefixes": "`AKIA` Access key", "`ASIA` Temporary (AWS STS) access key IDs", "`ABIA` AWS STS service bearer token", "`ACCA` Context-specific credential"; no length. AWS IAM API Reference [A2], `AccessKeyId`: "Minimum length of 16. Maximum length of 128. Pattern: `[\w]+`". The uppercase alphabet is scanner-observed: gitleaks [S1] matches `[A-Z2-7]{16}` after the prefix |
+| `google-api-key` | api token | Google | `AIza` then exactly 35 of `[A-Za-z0-9_-]` holding a digit or a symbol | Google publishes no format: the page read [O2] writes `API_KEY` throughout. Scanner-observed: gitleaks [S1] matches `AIza[\w-]{35}` |
+| `google-oauth-token` | api token | Google | `ya29.`, any `<segment>.` segments, then 20 or more of `[A-Za-z0-9_-]` holding a digit or a symbol | Google's OAuth 2.0 overview [O3] carries no `ya29.` example; Google Play Developer API, "Authorization" [O1], shows two `access_token` examples, each `ya29.` followed by 41 Base64url characters, and publishes no length. The dotted form (`ya29.c.` and a body) is scanner-observed from service-account OAuth token output and appears on no Google page read |
+| `slack-token` | api token | Slack | `xoxb-`, `xoxp-`, `xapp-`, `xwfp-`, `xoxe-`, `xoxe.` before any of them, or the legacy `xoxa- xoxr- xoxs-`, then 20 or more of `[A-Za-z0-9-]` holding a digit or a symbol | Slack Docs [K1]: "Bot token strings begin with `xoxb-`", "User token strings begin with `xoxp-`", "App-level token strings begin with `xapp-`", "Workflow token strings begin with `xwfp-`", "Rotating app-level token strings begin with `xoxe.xapp-`", and an example `xoxp-111-222-333-` followed by 32 hex digits. Slack Docs [K2] shows a rotating access token as `xoxe.xoxb-1-...` and a refresh token as `xoxe-1-...`. Legacy `xoxa-`, `xoxr-` and `xoxs-` are on neither page; they are scanner-observed in gitleaks [S1] |
+| `stripe-secret-key` | api token | Stripe | `sk_live_`, `sk_test_`, `sk_org_`, `sk_org_live_` or `sk_org_test_`, then a body holding a strong run; issued with 24 or 99 of `[A-Za-z0-9]` | Stripe Docs [T1]: live keys "start with `pk_live_`, `rk_live_`, and `sk_live_.`", test keys "start with `pk_test_` ... `rk_test_` ... and `sk_test_`", "Organization API key `sk_org_...`"; Stripe Docs [T2]: "Organization API keys are prefixed `sk_org`" and "support sandboxes and live mode". No body length or alphabet is published; scanner-observed in gitleaks [S1] (`[a-zA-Z0-9]{10,99}`) and issued keys at 24 or 99 |
+| `stripe-restricted-key` | api token | Stripe | `rk_live_` or `rk_test_` then 20 or more of `[A-Za-z0-9]` holding a digit | Stripe Docs [T1], as above, and "Restricted API key (RAK) `rk_...`"; [T2]: "There's no `rk_org` prefix." No body length or alphabet is published; `[a-zA-Z0-9]{10,99}` is scanner-observed in gitleaks [S1] |
+| `openai-key` | api token | OpenAI | `sk-`, any `<word>-` segments (`proj-`, `svcacct-`, `admin-`), then a body holding a strong run | OpenAI API reference [P1] shows `"redacted_value": "sk-abc...def"`, and [P2] shows `"value": "sk-admin-1234abcd"`. Neither overview nor reference publishes full key shapes; `sk-proj-`, `sk-svcacct-` and `T3BlbkFJ` bodies are scanner-observed in gitleaks [S1] |
+| `anthropic-key` | api token | Anthropic | `sk-ant-` then a body holding a strong run; issued as `sk-ant-api03-` | Anthropic API overview [N2] publishes no prefix; Anthropic Docs [N1] shows an `export` of `ANTHROPIC_API_KEY` set to `"sk-ant-..."` and publishes no body length or version infix. `sk-ant-api03-` and `sk-ant-admin01-` with 93 `[a-zA-Z0-9_-]` characters and `AA` are scanner-observed in gitleaks [S1] |
+| `private-key` | private key | PEM, OpenPGP, OpenSSH | a five-dash fence around `BEGIN <label> PRIVATE KEY`, `BEGIN <label> PRIVATE KEY BLOCK` or `BEGIN PGP SECRET KEY BLOCK`, the label any `[A-Za-z0-9 ]*`, in any case; with its matching END fence the block is one finding, and a lone END fence is one too | RFC 7468 section 2 [R1] shows a five-dash fence around `BEGIN PRIVATE KEY` and says "Labels are formally case-sensitive, uppercase"; the scanner reads any case, because a lowercased key is still a key. RFC 4880 section 6.2 [R2]: "BEGIN PGP PRIVATE KEY BLOCK   Used for armoring private keys." and "PGP 2.x generates the header "BEGIN PGP SECRET KEY BLOCK"". GnuPG source [R3] lists `"BEGIN PGP SECRET KEY BLOCK"` (`/* only used by pgp2 */`). OpenSSH source [R4] defines `MARK_BEGIN` as a five-dash fence around `BEGIN OPENSSH PRIVATE KEY`, while `PROTOCOL.key` describes only the binary `openssh-key-v1` format |
+| `json-web-token` | json web token | any issuer | `eyJ` and Base64url, a dot, `eyJ` and Base64url, a dot, an optional signature, anywhere in the text, whose header decodes to a JSON object naming `alg` and whose claims decode to a JSON object | RFC 7519 section 7.2 [R5]; RFC 7515 sections 3.1 and 4.1.1 [R6] |
+| `authorization-header` | authorization header | HTTP | the header name, `:` or `=`, an optional scheme word, then a JWT, an issuer token, a strong run, Base64 of 20 or more carrying `+` or `=`, or a Basic pair, never a placeholder | RFC 9110 section 11.6.2 [R7]; `=` after the name is this repository's addition |
+| `bearer-value` | authorization header | HTTP | the scheme word `Bearer`, then a JWT, an issuer token, a strong run, or Base64 of 20 or more carrying `+` or `=` | RFC 6750 [R8]; the strong run and the `+` or `=` are this repository's precision rules |
+| `basic-value` | authorization header | HTTP | the scheme word `Basic`, then canonical Base64 of 8 or more characters decoding to printable `user:pass` with text on both sides of the colon | RFC 7617 [R9], which allows an empty user or password; requiring both and eight characters is this repository's precision rule |
+| `credential-pair-quoted` | credential pair | none | an identifier ending in `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `access_key`, `private_key` or `secret_key`, `:` or `=`, then a quoted value of any characters that is not a placeholder | this repository, amendments 62c and 72 |
+| `credential-pair-glued` | credential pair | none | the same key, `=` with no space on either side, then an unquoted value that is not a placeholder | this repository, amendments 62c and 72 |
+| `url-credentials` | url credentials | URI | a scheme, `://`, a user, a colon and a password that is not a placeholder, before the authority's at sign; an at sign after the first `/`, `?` or `#` is not the authority's | RFC 3986 section 3.2.1 [R10] |
 
-Placeholders are never a credential: a `$X` or `${X}` reference, a `<x>` slot, a value with no
-letter or digit (`***`), a capitals snake-case name, a pure number, a boolean. The prefixes in
-`stripe-secret-key`, `github-fine-grained`, `openai-key` and `anthropic-key` can be spelled from
-English words under compounding (`sk`, `live`, `test`, `github`, `pat`, `ant`), so each needs a
-strong run, the way amendment 62 requires one for bare `sk-`; the other prefixes are spelled by no
-word and need only 20 characters. Bare Basic is the one rule decided by decoding rather than by
-syntax: the one dictionary word whose decode is printable with a colon inside it has four letters,
-and 500,000 random two-word slash compounds produced none, so the eight-character floor holds it
-out of L by measurement, not by construction.
+Pages fetched and read for the table, by the tag it cites:
+[G1] `https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github`;
+[G2] `https://blog.github.com/engineering/platform-security/behind-githubs-new-authentication-token-formats/`;
+[G3] `https://blog.github.com/changelog/2026-05-15-github-app-installation-tokens-per-request-override-header/`;
+[L1] `https://docs.gitlab.com/security/tokens/`;
+[L2] `https://docs.gitlab.com/user/profile/personal_access_tokens/`;
+[A1] `https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html`;
+[A2] `https://docs.aws.amazon.com/IAM/latest/APIReference/API_AccessKey.html`;
+[O1] `https://developers.google.com/android-publisher/authorization`;
+[O2] `https://docs.cloud.google.com/docs/authentication/api-keys-use`;
+[O3] `https://developers.google.com/identity/protocols/oauth2`;
+[K1] `https://docs.slack.dev/authentication/tokens/`;
+[K2] `https://docs.slack.dev/authentication/using-token-rotation/`;
+[T1] `https://docs.stripe.com/keys`;
+[T2] `https://docs.stripe.com/keys/organization-api-keys`;
+[P1] `https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/api_keys/methods/list`;
+[P2] `https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/admin_api_keys/methods/create`;
+[N1] `https://platform.claude.com/docs/en/get-api-key`;
+[N2] `https://platform.claude.com/docs/en/api/overview`;
+[R1] `https://www.rfc-editor.org/rfc/rfc7468.txt`;
+[R2] `https://www.rfc-editor.org/rfc/rfc4880.txt`;
+[R3] `https://raw.githubusercontent.com/gpg/gnupg/master/g10/armor.c`;
+[R4] `https://raw.githubusercontent.com/openssh/openssh-portable/master/sshkey.c` and `https://raw.githubusercontent.com/openssh/openssh-portable/master/PROTOCOL.key`;
+[R5] `https://www.rfc-editor.org/rfc/rfc7519.txt`;
+[R6] `https://www.rfc-editor.org/rfc/rfc7515.txt`;
+[R7] `https://www.rfc-editor.org/rfc/rfc9110.txt`;
+[R8] `https://www.rfc-editor.org/rfc/rfc6750.txt`;
+[R9] `https://www.rfc-editor.org/rfc/rfc7617.txt`;
+[R10] `https://www.rfc-editor.org/rfc/rfc3986.txt`;
+[S1] `https://raw.githubusercontent.com/gitleaks/gitleaks/master/config/gitleaks.toml`.
+
+A placeholder is never a credential (amendment 72): a `$X`, `${X}`, `%X%` or `{{ x }}` reference,
+a `<x>` slot, a value with no letter or digit (`***`) or of one repeated character, a `your...`
+name, a capitals name (`TOKEN`, `YOUR_API_KEY`), a pure number, a boolean, or one of `changeme`,
+`default`, `none`, `null`, `env`, `optional`, `example`, `placeholder` and `redacted`. An issuer
+body is a mask when it holds a run of eight of one character or a `your` segment. A placeholder is
+demoted, not dropped: the definite rule refuses it and the scrubber's possible tier lists it, so a
+real secret that happens to be spelled `changeme` is still in front of the owner, and the word list
+cannot whitelist anything silently.
+An issuer body is not a word (amendment 73): after a prefix no English word spells, the body must
+hold a digit or a symbol, so `rk_live_internationalization` and `ghs_internationalization` are not
+definite. The prefixes in `stripe-secret-key`, `github-fine-grained`, `openai-key` and
+`anthropic-key` can be spelled from English words under compounding (`sk`, `org`, `live`, `test`,
+`github`, `pat`, `ant`), so each needs a strong run, the way amendment 62 requires one for bare
+`sk-`. Bare Basic is the one rule decided by decoding rather than by syntax: the one dictionary
+word whose decode is printable with a colon inside it has four letters, and 500,000 random
+two-word slash compounds produced none, so the eight-character floor holds it out of L by
+measurement, not by construction.
 
 *Definite, the scrubber's own:* the owner's home directory as given, a bot's folder (the Orca bot
 folder followed by a segment, under any root), the host name and the user name when the caller
 supplies them (three characters or more, `localhost` excluded). Each is an exact host fact.
 
 *Possible, the scrubber's own:* generic unix, macOS and windows home paths, email and ssh targets,
-URL userinfo without a password, IPv4-shaped text, and a credential key met by a colon or a spaced
-`=` and an unquoted single token holding a digit or a symbol (`credential value`). These are shapes
-ordinary text also has, so their false positives - a version read as an address, a route read as a
-home path - are expected and are not defects; they carry no precision heuristic and have recall
-tests only (amendment 67). Each is listed as `path: N possible <class>` and cleared together by one
-owner action, `acceptPossible(report)`, or one class at a time with `acceptPossible(report, class)`.
-Whether that one action satisfies brief 145's "removes or accepts each one" is a reading of the
-brief, reported to the owner (amendment 68) rather than settled here.
+URL userinfo that is not a password or whose password is a placeholder, IPv4-shaped text, an
+issuer prefix glued to 20 or more characters that carry no evidence (`issuer prefix`: a
+letters-only body, which is a word or a real key that drew no digit, or a mask), and a credential
+key with a value the definite rule refused - a quoted or glued placeholder - or met by a colon or a
+spaced `=` and an unquoted single token holding a digit or a symbol or being a placeholder
+(`credential value`). These are shapes ordinary text also has, so their false positives - a
+version read as an address, a route read as a home path - are expected and are not defects; they
+carry no precision heuristic and have recall tests only (amendment 67). Each is listed as
+`path: N possible <class>` and cleared together by one owner action, `acceptPossible(report)`, or
+one class at a time with `acceptPossible(report, class)`. Whether that one action satisfies brief
+145's "removes or accepts each one" is a reading of the brief, reported to the owner (amendment 68)
+rather than settled here.
+
+*Not claimed by the definite tier, and listed as possible instead:* the share of real issuer
+bodies that are letters alone or, under a word-spelled prefix, hold no strong run. Computed for a
+uniform draw: 0.18% of 36-character GitHub bodies, 2.97% at the 20-character floor, 1.57% of
+20-character GitLab bodies, 0.55% of 16-character AWS bodies (2.01% at the 12-character floor), 0.07% of Google API key bodies,
+1.47% of 24-character restricted Stripe bodies; measured over 200,000 random bodies each, 1.49% of
+24-character Stripe secret bodies, 0.38% of 93-character Anthropic bodies, 0.02% of 48-character
+OpenAI bodies, 0.0005% of 82-character GitHub fine-grained bodies, and none of the 99-character Stripe bodies.
 
 *Not claimed, by either tier:*
 - a password or secret in prose with no frame (`the password is` and a word), or after a key and a
-  colon as a word with no digit or symbol, which is not even possible;
+  colon as a word with no digit or symbol that is not a placeholder, which is not even possible;
+- a letters-only value after a key and a spaced `=` (`password = correcthorse`);
 - a key name outside the list above (`pwd`, `passphrase`, `credentials`, `auth`);
 - a secret with no issuer prefix and no key name: an AWS secret access key on its own, a random
   string, a hex digest;
 - a Bearer or Authorization value with no strong run and no `+` or `=` (unpadded Base64 of letters,
   about 0.36% of random 32-character base62 values), and any opaque value after `Bearer` that is
   shorter than 20 characters;
-- the share of real bodies, under a word-spelled prefix, that hold no strong run: measured over
-  200,000 random bodies each, 1.47% of 24-character Stripe bodies, 0.38% of 93-character Anthropic
-  bodies, 0.02% of 48-character OpenAI bodies, and none of the 99-character Stripe or 82-character
-  GitHub fine-grained bodies;
 - a Basic credential shorter than eight Base64 characters, or one whose colon is first or last;
 - a token or key split by a line break or a space, or a private key with neither fence;
+- a Slack token with fewer than 20 characters after its prefix, such as the pre-2016 example
+  `xoxp-111-222-333-d6bc76` on Slack's own page [K1] (18), and the legacy `xoxo-` prefix gitleaks
+  [S1] lists, which spells an English word;
+- Stripe's `sk_prod_` and `rk_prod_`, which gitleaks [S1] lists and Stripe's pages [T1, T2] do not;
+- GitLab session cookies (`_gitlab_session=`, [L1]), which carry no prefix of their own, and a
+  routable `glpat-` token whose first segment is shorter than 20 characters;
+- a JWT-shaped string whose segments do not decode to JSON (`eyJa.eyJb.sig`), which is a fragment;
+- a private key outside a five-dash fence naming `PRIVATE KEY` or `SECRET KEY BLOCK`, such as a
+  PuTTY `.ppk` file, which has no fence at all;
 - an issuer outside the table: npm, PyPI, Hugging Face, Azure, DigitalOcean, Twilio, SendGrid,
-  Discord, Telegram and every other;
+  Discord, Telegram, Cloudflare, Supabase, Vercel, Linear, Grafana, age keys and every other;
 - IPv6 addresses, in either tier.
 
-*Definite outside L, by design:* a quoted value after a credential key always blocks, so prose that
-quotes a phrase after a key word and a colon is a definite finding the owner removes or accepts,
-and a placeholder spelled outside the list (`changeme` in quotes) is the same.
-Status: accepted, amendments 62-70.
+*Definite outside L, by design:* a quoted value after a credential key always blocks unless it is a
+placeholder, so prose that quotes a phrase after a key word and a colon (the word `secret`, a
+colon, and a quoted three-word motto) is a definite finding the owner removes or accepts.
+Status: accepted, amendments 62-75.
 
 **D20 - the privacy gate derives its host facts at run time.**
 The account name, the host name, the home directory and every model value in the generated

@@ -239,26 +239,52 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: [`${FACTS.models[0]}extra`, `zz${FACTS.models[0]}`],
   },
   "private key": {
-    must: [`${DASHES}BEGIN RSA PRIVATE KEY${DASHES}`],
+    must: [
+      `${DASHES}BEGIN RSA PRIVATE KEY${DASHES}`,
+      `${DASHES}begin rsa private key${DASHES}`,
+      `${DASHES}BEGIN PGP SECRET KEY BLOCK${DASHES}`,
+    ],
     mustNot: ["BEGIN RSA KEY", "a key marker"],
   },
   "api token": {
-    // A prefix no English word spells needs only 20 characters of its alphabet; a
-    // prefix words can spell (`sk`, `live`, `github`, `pat`) needs a 20-character
-    // run of letters and digits with a digit inside it.
+    // A prefix no English word spells needs at least 20 characters of its alphabet with a
+    // digit or symbol (amendment 73); a prefix words can spell (`sk`, `org`, `live`,
+    // `test`, `github`, `pat`, `ant`) needs a strong run of 20 letters and digits with a digit.
     must: [
       `sk-${"Ab3".repeat(7)}`,
       `sk-proj-${"Ab3".repeat(7)}`,
+      `sk_proj_${"Ab3".repeat(7)}`,
       `sk_live_${"Ab3".repeat(7)}`,
-      `ghp_${"Bc4".repeat(7)}`,
-      `ghp_${"b".repeat(24)}`,
+      `sk_org_live_${"Ab3".repeat(7)}`,
+      `sk-org-live-${"Ab3".repeat(7)}`,
+      `sk_ant_${"Ab3".repeat(7)}`,
+      `ghp_${"Bc4".repeat(8)}`,
+      `ghp-${"Bc4".repeat(7)}`,
+      `ghs_12345_${"eyJhbGciOiJFUzI1NiJ9"}.${"eyJzdWIiOiIxIn0"}.aaaa`,
       `github_pat_${"Bc4".repeat(8)}`,
-      `glpat-${"d".repeat(20)}`,
-      `xoxb-${"1".repeat(20)}`,
-      `AKIA${"C".repeat(16)}`,
-      `ASIA${"C".repeat(16)}`,
-      `AIza${"D".repeat(35)}`,
+      `github-pat-${"Bc4".repeat(8)}`,
+      `glpat-${"d9A".repeat(7)}`,
+      `glpat_${"d9A".repeat(7)}`,
+      `glrt-${"Ab3".repeat(7)}`,
+      `gldt-${"Ab3".repeat(7)}`,
+      `glcbt-123_${"Ab3".repeat(7)}`,
+      `gljsrt-${"Ab3".repeat(7)}`,
+      `xoxb-${"1234567890-".repeat(2)}`,
+      `xoxb_${"1234567890".repeat(2)}`,
+      `xapp-1-A${"0123456789"}-${"1234567890123"}-${"abcdef1234567890"}`,
+      `xwfp-1-${"Ab3".repeat(7)}`,
+      `xoxe.xapp-1-${"Ab3".repeat(7)}`,
+      `xoxe-1-${"Ab3".repeat(7)}`,
+      `AKIA${"C7".repeat(8)}`,
+      `AKIA${"C7".repeat(6)}`,
+      `AKIA${"C7".repeat(12)}`,
+      `ASIA${"C7".repeat(8)}`,
+      `ABIA${"C7".repeat(8)}`,
+      `ACCA${"C7".repeat(8)}`,
+      `AIza${"D9".repeat(17)}x`,
       `ya29.${"Ef5".repeat(7)}`,
+      `ya29.c.${"Ef5".repeat(7)}`,
+      `rk-live-${"Ab3".repeat(7)}`,
     ],
     mustNot: [
       `sk${"A".repeat(20)}`,
@@ -267,7 +293,18 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       "sk-only-lowercase-words-here",
       "sk-build-phase-2-runner",
       `sk_live_${"internationalization"}`,
+      `sk-ant-${"internationalization"}`,
       `github_pat_${"counterrevolutionaries"}`,
+      `rk_live_${"internationalization"}`,
+      `ghs_${"internationalization"}`,
+      `ghp_${"b".repeat(24)}`,
+      `glpat-${"d".repeat(20)}`,
+      `xoxb-${"1".repeat(20)}`,
+      `xoxe-1-Your-Refresh-Token`,
+      `AKIA${"C".repeat(16)}`,
+      `AKIA${"C7".repeat(5)}A`,
+      `AIza${"D".repeat(35)}`,
+      `ghs_12345_${"eyJa"}.${"eyJb"}.sig`,
       `xoxb-${"1".repeat(12)}`,
       "the sk prefix",
       "skiing",
@@ -292,6 +329,9 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `${chars(97, 112, 105, 95, 107, 101, 121)} = "YOUR_API_KEY"`,
       `${chars(97, 112, 105, 95, 107, 101, 121)} = "$API_KEY_2"`,
       `${chars(97, 112, 105, 95, 107, 101, 121)} = aK9f2Lm4p7Qr8s`,
+      `${chars(112, 97, 115, 115, 119, 111, 114, 100)}: "changeme"`,
+      `--${chars(97, 112, 105, 45, 107, 101, 121)}=env`,
+      `See ${chars(112, 97, 115, 115, 119, 111, 114, 100)}=12345.`,
     ],
   },
   "authorization header": {
@@ -321,6 +361,9 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       "Checks bearer token-validation rules.",
       `${chars(66, 97, 115, 105, 99)} TypeScriptCompiler`,
       `${chars(66, 97, 115, 105, 99)} Only`,
+      `${chars(66, 97, 115, 105, 99)} dXNlcjo=`,
+      `${chars(66, 97, 115, 105, 99)} OnBhc3N3b3Jk`,
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 101, 97, 114, 101, 114)} changeme`,
       `${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
     ],
   },
@@ -356,7 +399,11 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: [
       `ssh://bob${AT}myhost/repo`,
       `https://alice:\${PASSWORD}${AT}corp${chars(46)}internal/repo`,
+      `https://user:changeme${AT}registry${chars(46)}example${chars(46)}com`,
       "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+      `https://example${chars(46)}com:8443/${AT}acme/pkg`,
+      `https://example${chars(46)}com:8443?user=${AT}acme`,
+      `https://example${chars(46)}com:8443#user=${AT}acme`,
       `https://example${chars(46)}com:8443/x`,
     ],
   },
@@ -399,6 +446,32 @@ test("a shared rule's finding names the line its match starts on, also across a 
   const text = ["first line", "second line", `${key}:`, '  "aK9f2Lm4p7Qr8s"', `ip ${["10", "20", "30", "40"].join(chars(46))}`].join("\n");
   const found = scanText("x", text, RULES).map((finding) => `${finding.line}:${finding.rule}`);
   assert.deepEqual(found, ["3:credential pair", "5:ipv4 address"]);
+
+  // Authorization: and Basic ... split across a line break still report line 1 (header line).
+  const basicSplit = `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}:\n  ${chars(66, 97, 115, 105, 99)} ${"dXNlcjpw" + "YXNz"}`;
+  assert.deepEqual(
+    scanText("x", basicSplit, RULES).map((finding) => `${finding.line}:${finding.rule}`),
+    ["1:authorization header"],
+  );
+});
+
+test("the gate's spelling fold catches paths split across a backslash line continuation", () => {
+  const splitPaths: [string, string][] = [
+    [`${HOME_UNIX}/${BACKSLASH}\nsomeone/x`, "unix home path"],
+    [`${HOME_MAC}/${BACKSLASH}\nSomeone`, "macOS home path"],
+    [`${DRIVE}Users/${BACKSLASH}\nbob`, "windows home path"],
+    [`${chars(126, 47, 46, 111, 114, 99, 97, 47)}${BACKSLASH}\n${chars(98, 111, 116, 115)}`, "bot folder path"],
+    [`${HOME_UNIX.slice(0, 3)}${BACKSLASH}\n${HOME_UNIX.slice(3)}/${FACTS.account.slice(0, 3)}${BACKSLASH}\n${FACTS.account.slice(3)}/.orca/x`, "home directory"],
+  ];
+  const noFolds = RULES.map((rule) => ({ ...rule, folds: [] }));
+  for (const [text, expected] of splitPaths) {
+    assert.deepEqual(scanText("x.ts", text, noFolds), [], `raw scan alone cannot see split ${expected}`);
+    const hits = scanText("x.ts", text, RULES);
+    assert.ok(
+      hits.some((finding) => finding.rule === expected && finding.via === "text" && finding.line === 1),
+      `spelling fold missed ${expected} in ${JSON.stringify(text)}: ${JSON.stringify(hits)}`,
+    );
+  }
 });
 
 test("the account rule reads a name in prose and ignores the same letters inside a word", () => {
