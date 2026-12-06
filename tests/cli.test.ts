@@ -27,10 +27,12 @@ import {
   resolveOrcaCli,
   runCli,
   runOrcaJson,
+  readEnvelope,
 } from "../src/shared/cli.ts";
 import { isTestMode, protectedRoots } from "../src/shared/paths-node.ts";
 import { fakeCli } from "../dev/fake-cli.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { importSpecifiers, relativeImports } from "./import-graph.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const RESOLVER = join(repoRoot, "dev", "orca-cli.sh");
@@ -532,6 +534,16 @@ test("a command that never started is a reason of its own, not an exit code", ()
   }
 });
 
+test("an ok:false error with only a code reports the code, and one with neither says the host failed", () => {
+  const answer = (error: unknown, exit = 1) => readEnvelope(["agent", "installed", "--json"], { exit, stdout: JSON.stringify({ ok: false, error }), stderr: "" });
+  assert.deepEqual(answer({ code: "E_NOT_SIGNED_IN" }), { ok: false, reason: "orca-ide agent installed --json: E_NOT_SIGNED_IN (exited 1)" });
+  assert.deepEqual(answer({ code: "E_NOT_SIGNED_IN", message: "" }), { ok: false, reason: "orca-ide agent installed --json: E_NOT_SIGNED_IN (exited 1)" }, "an empty message is no message");
+  assert.deepEqual(answer({ code: "E_X", message: "sign in first" }, 0), { ok: false, reason: "orca-ide agent installed --json: E_X: sign in first" });
+  assert.deepEqual(answer({}), { ok: false, reason: "orca-ide agent installed --json: the host reported a failure (exited 1)" });
+  assert.deepEqual(answer({ code: 7 }), { ok: false, reason: "orca-ide agent installed --json: the host reported a failure (exited 1)" }, "a code that is not a string says nothing");
+  assert.deepEqual(answer(undefined), { ok: false, reason: "orca-ide agent installed --json: the host reported a failure (exited 1)" });
+});
+
 test("an ok:false envelope with a plain-string error still carries its message", () => {
   const cli = fakeCli({
     "orca-ide": { [JSON.stringify(["old"])]: { stdout: '{"ok":false,"error":"the old shape"}\n' } },
@@ -610,6 +622,16 @@ test("the Node resolver and dev/orca-cli.sh agree on every case of the matrix", 
         makeDir(tree, "elsewhere/cli");
         shim(tree, "bin/orca-ide", "path");
         return resolutionEnv(tree, { ORCA_CLI_COMMAND: join(tree.dir, "elsewhere", "cli") });
+      },
+      expect: "fails",
+    },
+    {
+      name: "a bare-name named command fails in both, even with that name on PATH",
+      setup: (tree) => {
+        // `exec` would have found it on PATH; both refuse a bare name instead.
+        shim(tree, "home/.local/bin/orca-ide", "home");
+        shim(tree, "bin/orca-ide", "path");
+        return resolutionEnv(tree, { ORCA_CLI_COMMAND: "orca-ide" });
       },
       expect: "fails",
     },
@@ -709,8 +731,8 @@ function importGraph(entry: string, seen = new Set<string>()): Set<string> {
   if (seen.has(entry) || !existsSync(entry)) return seen;
   seen.add(entry);
   const source = readFileSync(entry, "utf8");
-  for (const match of source.matchAll(/(?:from|import)\s+"(\.{1,2}\/[^"]+)"/g)) {
-    importGraph(join(dirname(entry), match[1]!), seen);
+  for (const specifier of relativeImports(source)) {
+    importGraph(join(dirname(entry), specifier), seen);
   }
   return seen;
 }
@@ -777,33 +799,125 @@ test("under test mode, neither resolution nor a run reaches a program outside th
   }
 });
 
-test("a harness child never carries a real home, Orca state or profile path (S4 merge condition)", () => {
-  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["--probe"])]: { stdout: "probe\n" } } });
+test("a harness child never carries a real home, Orca state or profile path, seen from inside the child (S4 merge condition)", () => {
+  // The parent env is seeded with the real home and every protected root, under the
+  // names a real session or shell carries them. The child prints the environment it
+  // really got, so this fails if `childEnv` passes its input through or if `runCli`
+  // hands the child anything but `childEnv`'s answer.
+  const cli = fakeCli({});
   try {
-    const result = runCli(join(cli.dir, "orca-ide"), ["--probe"], {
-      env: {
-        PATH: cli.dir,
-        HOME: cli.home,
-        ORCA_USER_DATA_PATH: "/tmp/aps-fake-profile",
-        ORCA_SESSION_ID: "session-1",
-      },
-    });
-    assert.equal(result.exit, 0);
-    const child = childEnv({
-      PATH: cli.dir,
-      HOME: cli.home,
-      ORCA_USER_DATA_PATH: "/tmp/aps-fake-profile",
-      ORCA_SESSION_ID: "session-1",
-    });
+    cli.responder("orca-ide", "env; exit 0");
     const realHome = homedir();
-    for (const value of Object.values(child)) {
-      if (typeof value !== "string") continue;
-      for (const root of protectedRoots()) {
-        assert.ok(!value.includes(root), `a protected root must never reach a child: ${root}`);
-      }
+    const roots = protectedRoots();
+    const profile = join(cli.dir, "profile");
+    const seeded: Record<string, string | undefined> = {
+      ...cli.env,
+      // A system PATH only: the harness's own PATH may name directories under the real home.
+      PATH: `${cli.dir}:/usr/bin:/bin`,
+      ORCA_USER_DATA_PATH: profile,
+      XDG_CONFIG_HOME: join(realHome, ".config"),
+      ORCA_SESSION_ID: "session-must-not-travel",
+      REAL_HOME: realHome,
+      ...Object.fromEntries(roots.map((root, at) => [`APS_PROTECTED_ROOT_${at}`, root])),
+    };
+    const result = runCli(join(cli.dir, "orca-ide"), ["--print"], { env: seeded });
+    assert.equal(result.exit, 0);
+    const lines = result.stdout.split("\n").filter((line) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(line));
+    const received = new Map(lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+    // The working directory is the shell's own, not something the parent passed.
+    received.delete("PWD");
+    received.delete("OLDPWD");
+    assert.ok(roots.length >= 3, "the seed carries the protected roots");
+    for (const [name, value] of received) {
+      assert.ok(!value.includes(realHome), `${name} carries the real home into the child`);
+      for (const root of roots) assert.ok(!value.includes(root), `${name} carries the protected root ${root} into the child`);
     }
-    assert.ok(!result.stdout.includes(realHome));
+    assert.equal(received.get("HOME"), cli.home, "the child's HOME is the temp home");
+    assert.equal(received.get("ORCA_USER_DATA_PATH"), profile, "the profile selector is the one the caller chose");
+    assert.ok(!received.has("REAL_HOME") && !received.has("XDG_CONFIG_HOME") && !received.has("ORCA_SESSION_ID"));
   } finally {
     cli.dispose();
   }
+});
+
+test("under test mode, a run cannot walk around the refusal by omitting PATH (amendment 67)", () => {
+  const tree = tempTree("aps-cli-nopath-");
+  try {
+    const home = join(tree.dir, "home");
+    // Each of these once fell through to the platform's default search and ran the
+    // live /usr/bin copy. Each is a refusal now: nothing the env names resolves them.
+    for (const env of [{ HOME: home }, { HOME: home, PATH: "" }, { HOME: home, PATH: ":" }, {}]) {
+      assert.throws(() => runCli("true", [], { env }), LiveHostRefusedError, `true under ${JSON.stringify(env)}`);
+      assert.throws(() => runCli("sh", ["-c", "exit 0"], { env }), LiveHostRefusedError, `sh under ${JSON.stringify(env)}`);
+    }
+    assert.throws(() => runCli("true", [], { env: { HOME: home } }), /bare name true/);
+  } finally {
+    tree.remove();
+  }
+  // A bare name the env's PATH resolves to a stand-in still runs, and the stand-in is
+  // what runs: the path that was vetted is the path that is executed.
+  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["who"])]: { stdout: "stand-in\n" } } });
+  try {
+    assert.equal(runCli("orca-ide", ["who"], { env: cli.env }).stdout, "stand-in\n");
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a bare-name ORCA_CLI_COMMAND is refused by both resolvers, even with that file in the working directory", () => {
+  const tree = tempTree("aps-cli-barename-");
+  const before = process.cwd();
+  try {
+    shim(tree, "orca-ide", "cwd");
+    shim(tree, "bin/orca-ide", "path");
+    const env = { HOME: join(tree.dir, "home"), PATH: join(tree.dir, "bin"), ORCA_CLI_COMMAND: "orca-ide" };
+    process.chdir(tree.dir);
+    assert.throws(() => resolveOrcaCli(env), OrcaCliNotFoundError, "Node would otherwise have taken the file in the working directory");
+    const shell = spawnSync("/bin/sh", [RESOLVER], { env, encoding: "utf8" });
+    assert.equal(shell.status, 127, "the shell would otherwise have exec'd the PATH copy");
+    assert.equal(shell.stdout, "");
+    assert.match(shell.stderr, /must name the CLI by path/);
+  } finally {
+    process.chdir(before);
+    tree.remove();
+  }
+});
+
+test("dev/orca-cli.sh forwards every argument whole at each of its three steps, as the Node layer does", () => {
+  // Spaces, an empty argument, a glob, quotes, a dollar sign, a tab and a newline:
+  // an unquoted $@ at any step splits, drops or expands one of these.
+  const args = ["two words", "", "*", `a"b'c`, "$HOME", "--flag=x y", "tab\there", "new\nline", "-n", "--"];
+  const printer = "#!/bin/sh\nprintf '%s\\0' \"$@\"\n";
+  for (const step of ["env", "home", "path"] as const) {
+    const tree = tempTree("aps-cli-args-");
+    try {
+      let env: Record<string, string>;
+      if (step === "env") env = resolutionEnv(tree, { ORCA_CLI_COMMAND: tree.write("elsewhere/cli", printer, 0o755) });
+      else {
+        tree.write(step === "home" ? "home/.local/bin/orca-ide" : "bin/orca-ide", printer, 0o755);
+        env = resolutionEnv(tree);
+      }
+      const shell = spawnSync("/bin/sh", [RESOLVER, ...args], { env, encoding: "utf8", cwd: tree.dir });
+      assert.equal(shell.status, 0, `${step}: ${shell.stderr}`);
+      assert.deepEqual(shell.stdout.split("\0").slice(0, -1), args, `${step}: dev/orca-cli.sh changed an argument`);
+      assert.deepEqual(runCli(resolveOrcaCli(env), args, { env }).stdout.split("\0").slice(0, -1), args, `${step}: the Node layer changed an argument`);
+    } finally {
+      tree.remove();
+    }
+  }
+});
+
+test("the import walk reads every form a module loads another with", () => {
+  const source = [
+    'import { a } from "./double.ts";',
+    "import { b } from './single.ts';",
+    "import type { C } from \"./types.ts\";",
+    'import "./side-effect.ts";',
+    "export * from './re-export.ts';",
+    "const lazy = await import('./dynamic.ts');",
+    "const late = await import(\n  \u0060./template.ts\u0060\n);",
+    'import zod from "zod";',
+  ].join("\n");
+  assert.deepEqual(importSpecifiers(source), ["./double.ts", "./single.ts", "./types.ts", "./side-effect.ts", "./re-export.ts", "./dynamic.ts", "./template.ts", "zod"]);
+  assert.deepEqual(relativeImports(source).length, 7);
 });

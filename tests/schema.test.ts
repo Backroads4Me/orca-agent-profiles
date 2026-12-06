@@ -27,6 +27,7 @@ import {
   type ValidationIssue,
   type ValidationResult,
 } from "../src/shared/schema.ts";
+import { importSpecifiers } from "./import-graph.ts";
 
 /** A member the lead can choose, long enough to say something with. */
 const GOOD_WHEN = "Reads the repository before proposing a design, and cites the files it looked at.";
@@ -617,10 +618,25 @@ test("a rule inside a list reports a numeric path segment, not a string of digit
 test("the schema reaches zod the one way the host loader accepts (D37)", () => {
   const schema = new URL("../src/shared/schema.ts", import.meta.url);
   const source = readFileSync(schema, "utf8");
-  const specifiers = [...source.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
+  const specifiers = importSpecifiers(source);
   const zod = specifiers.filter((specifier) => specifier.includes("zod"));
   assert.deepEqual(zod, ["../../node_modules/zod/index.js"], "the schema names zod in exactly one place, and not bare");
   assert.ok(existsSync(new URL(zod[0], schema)), "the pinned package is where that relative path says it is");
+
+  // Amendment 52's duty: the relative path holds only under an exact pin, a committed
+  // lockfile, zod's own exports map naming the same file, and the module's depth.
+  const root = new URL("../", import.meta.url);
+  const pinned = (JSON.parse(readFileSync(new URL("package.json", root), "utf8")) as { devDependencies: Record<string, string> }).devDependencies["zod"];
+  assert.match(pinned ?? "", /^\d+\.\d+\.\d+$/, "zod is pinned exactly, with no range");
+  const lock = JSON.parse(readFileSync(new URL("package-lock.json", root), "utf8")) as { packages: Record<string, { version?: string }> };
+  assert.equal(lock.packages["node_modules/zod"]?.version, pinned, "the committed lockfile pins the same zod");
+  const installed = JSON.parse(readFileSync(new URL("node_modules/zod/package.json", root), "utf8")) as {
+    version: string;
+    exports: Record<string, { import?: string }>;
+  };
+  assert.equal(installed.version, pinned, "the installed zod is the pinned one");
+  assert.equal(installed.exports["."]?.import, "./index.js", "zod's exports map still resolves a bare import to the file the schema names");
+  assert.equal(new URL(zod[0]!, schema).href, new URL("node_modules/zod/index.js", root).href, "the schema still sits two folders below the root");
 });
 
 // ---------------------------------------------------------------- text that has to say something
@@ -726,6 +742,21 @@ test("validateTeam hands back the parsed team, so no surface re-parses (amendmen
   assert.deepEqual(parsed, team, "and it is the same team, field for field");
   team.team.name = "Renamed after the fact";
   assert.equal(parsed.team.name, "Local first team", "editing the input afterwards does not reach what came back");
+});
+
+test("data comes back for a team the gates refuse, untrimmed, so callers gate on gateBlocked (amendment 58)", () => {
+  // A host failure and an incomplete member both leave the shape parsed: `data` is there
+  // while the gates refuse, so a caller that read "data present" as "importable" would
+  // import a refused team.
+  const refused = validateTeam(withMember(base(), 2, { ...researcher(), agent: "ghost", model: undefined }), host());
+  assert.ok(refused.data !== undefined, "the shape parsed, so data is present");
+  assert.equal(gateBlocked(refused, "install"), true, "and the gate still refuses it");
+  const unchosen = validateTeam(withMember(base(), 2, { ...researcher(), agent: "" }), host());
+  assert.ok(unchosen.data !== undefined && gateBlocked(unchosen, "import"), "an incomplete member also carries data");
+  // The strings are the author's, untrimmed: matching a name means trimming and folding.
+  const spaced = base();
+  spaced.members[0] = { ...architect(), name: "  Architect  " };
+  assert.equal(validateTeam(spaced, host()).data?.members[0]?.name, "  Architect  ");
 });
 
 test("a team that does not parse comes back with no team at all (amendment 54)", () => {

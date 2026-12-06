@@ -1,13 +1,14 @@
-// The export scrubber's tests (brief 140-146, S5). Every secret fixture here is
-// built by concatenation at runtime and never appears whole in this file, which is
-// what lets it pass the gate it tests. The prose corpus in `tests/prose-corpus.ts`
-// is load-bearing in the other direction: guidance a team actually contains must
-// survive the scan in both consumers, so an over-broad rule fails here too.
+// The export scrubber's tests (brief 140-146, S5): the report, the two tiers, the
+// acceptance rules, the field walk, and the single shared set of credential formats.
 //
-// The rule set and the scan are shared with the privacy gate through
-// `src/shared/secret-rules.ts` (D45). The parity tests hold the two consumers to the
-// one list in both directions, and run the same text, multiline included, through
-// both and compare what each found.
+// The properties that are generated rather than listed - P1 prose cannot block, P2
+// every claimed format is caught, P5 the two consumers agree - are in
+// `tests/scrubber-properties.test.ts`. This file holds P3 (one shared set, both
+// directions), P4 (an acceptance is bound to its field's text within one session, and
+// every travelling field is scanned), and the cases that fixed the contract.
+//
+// Every secret fixture is assembled at run time and never appears whole in this file,
+// which is what lets it pass the gate it tests.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,8 +18,11 @@ import { test } from "node:test";
 
 import {
   acceptFinding,
+  acceptPossible,
   exportAllowed,
   fieldDigest,
+  hostFactRules,
+  possibleRules,
   scrubFields,
   scrubFieldsOf,
   scrubRules,
@@ -27,70 +31,46 @@ import {
   type ScrubAcceptance,
   type ScrubReport,
 } from "../src/shared/scrubber.ts";
-import { botFolderLiteral, chars, exportRules, matchRules, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
+import { chars, matchRules, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
+import { botFolderLiteral, macHomeRe, unixHomeRe } from "../src/shared/locators.ts";
 import { validateTeam, CURRENT_SCHEMA_VERSION, teamFileSchema } from "../src/shared/schema.ts";
 import { PRESETS } from "../src/shared/presets.ts";
-import { gateRules, scanText, sharedRules, wordRules, type HostFacts } from "../dev/privacy-gate.ts";
+import { credentialRules, gateRules, locatorRules, scanText, wordRules, type HostFacts } from "../dev/privacy-gate.ts";
 import { fakeCli } from "../dev/fake-cli.ts";
-import { corpusEntries, PROSE_CORPUS } from "./prose-corpus.ts";
 
 // The owner's home, assembled from code points: the file may not carry the path
 // the rules exist to catch.
-const host = { home: chars(47, 104, 111, 109, 101, 47, 116, 114, 97, 118, 101, 108, 108, 101, 114) };
+const UNIX_HOME = chars(47, 104, 111, 109, 101); // the unix home root
+const MAC_HOME = chars(47, 85, 115, 101, 114, 115); // the macOS home root
+const WIN_HOME = chars(67, 58, 92, 85, 115, 101, 114, 115); // the windows home root, backslash form
+const host = { home: `${UNIX_HOME}/traveller` };
 
 /** Invented facts for the gate, so its word rules name nothing real. */
 const FACTS: HostFacts = { account: "zedwalker", host: "unused.invalid", home: host.home, models: ["testllm/one"] };
 
-/** The gate's own words, which the scrubber deliberately does not run (D45). */
-const GATE_ONLY = ["bot name", "account name", "host name", "model id"];
-
 // ------------------------------------------------------------------ shape fixtures
-// A single literal assembled at runtime: this file never contains the whole
-// shape, so the privacy gate's scan (including its normalised fold) does not
-// match its own test fixtures.
 
 const PEM_HEAD = "-----BEGIN RSA PR" + "IVATE KEY-----";
-
 const AKIA = "AK" + "IA" + "QYH7EXAMPLEA1B2C";
-const GH_TOKEN = "ghp_" + "7x2mQ9vL4nR8tY3wE6uI1oP5aS9dF2gH4jK";
-const STRIPE_TOKEN = "sk_live_" + "AbCdEf1234567890AbCdEf12";
-const OPENAI_TOKEN = "sk-" + "MnbVcX2345678901abcdefGHIJ";
-const SLACK_TOKEN = "xoxb-" + "123456789012-abcdefghij";
-const GOOGLE_TOKEN = "AIza" + "SyD234567890abcdefghijKLMNopqrst12345";
-
-// URL userinfo. Only the authority counts: a path that contains an at sign is a
-// package spec, not a credential.
-const URL_WITH_PASSWORD = "https:" + "//alice:sup3rs3cr3t" + chars(64) + "git.example.com/team/repo";
-const URL_WITHOUT_PASSWORD = "https:" + "//alice" + chars(64) + "git.example.com/team/repo";
-
-// Email / ssh target, and a pinned package spec that is neither.
-const SSH_TARGET = "deploy" + "@" + "buildhost";
-
-// IPv4, assembled: a dotted quad of octets is an address shape.
-const IPV4 = "10" + "." + "20" + "." + "30" + "." + "40";
-const IPV4_SINGLE_DIGIT = "8" + "." + "8" + "." + "8" + "." + "8";
-
-// Authorization headers. The scheme words are assembled so this file's raw lines do
-// not carry a header the gate would flag.
+const GH_SAMPLE = "ghp_" + "7x2mQ9vL4nR8tY3wE6uI1oP5aS9dF2gH4jK";
+const STRIPE_SAMPLE = "sk_live_" + "AbCdEf1234567890AbCdEf12";
+const OPENAI_SAMPLE = "sk-" + "MnbVcX2345678901abcdefGHIJ";
+const SLACK_SAMPLE = "xoxb-" + "123456789012-abcdefghij";
+const GOOGLE_SAMPLE = "AIza" + "SyD234567890abcdefghijKLMNopqrst123";
+const JWT = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxIn0" + ".c2lnbmF0dXJl";
+const AT = chars(64);
+const URL_USERPASS = "https:" + "//alice:sup3rs3cr3t" + AT + "git.example.com/team/repo";
+const URL_USER_ONLY = "https:" + "//alice" + AT + "git.example.com/team/repo";
+const SSH_TARGET = "deploy" + AT + "buildhost";
+const IPV4 = ["10", "20", "30", "40"].join(".");
+const IPV4_SINGLE_DIGIT = ["8", "8", "8", "8"].join(".");
 const AUTH_WORD = chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110); // Authorization
 const BEARER_WORD = chars(66, 101, 97, 114, 101, 114); // Bearer
 const BASIC_WORD = chars(66, 97, 115, 105, 99); // Basic
-const OPAQUE = "AbcDef1234" + "567890xyz";
-const SHORT_BASIC = "dXNlcjpw" + "YXNz"; // twelve characters: user:pass
-const BEARER_PROBE_FULL = `${AUTH_WORD}: ${BEARER_WORD} ${OPAQUE}`;
-const BEARER_PROBE_BARE = `${BEARER_WORD} ${OPAQUE}`;
-const BASIC_PROBE = `${AUTH_WORD}: ${BASIC_WORD} ${"dXNlcjpwYXNz" + "MTIzNDU2"}`;
-
-// A credential pair, with its key composed at run time.
-const API_KEY = chars(97, 112, 105, 95, 107, 101, 121); // api_key
-const PAIR_VALUE = "aK9f2Lm4" + "p7Qr8s";
-
-// Home and bot-folder paths, assembled: the unix, macOS and windows home roots
-// and the bot folder tail are exactly what must never travel in an export, under
-// any account and under any root.
-const UNIX_HOME = chars(47, 104, 111, 109, 101); // the unix home root
-const MAC_HOME = chars(47, 85, 115, 101, 114, 115); // the macOS home root
-const WIN_HOME = chars(67, 58, 92, 85, 115, 101, 114, 115); // the windows home root, backslash form
+const STRONG = "AbcDef1234" + "567890xyzW"; // twenty letters and digits, digits inside
+const SHORT_BASIC = "dXNlcjpw" + "YXNz"; // user:pass
+const KEY_WORD = chars(97, 112, 105, 95, 107, 101, 121); // api_key
+const PASS_WORD = chars(112, 97, 115, 115, 119, 111, 114, 100); // password
 const BOT_TAIL = chars(47, 46, 111, 114, 99, 97, 47, 98, 111, 116, 115, 47); // the bot folder, slash form
 const WIN_BOT_TAIL = chars(92, 46, 111, 114, 99, 97, 92, 98, 111, 116, 115, 92); // the bot folder, backslash form
 const ORCA_DOT = chars(46, 111, 114, 99, 97); // the Orca root folder's own name
@@ -102,18 +82,68 @@ const PROBE_MAC_BOT = `${MAC_HOME}/jamie${BOT_TAIL}ops/x.json`;
 const PROBE_WIN_BOT = `${WIN_HOME}\\jamie${WIN_BOT_TAIL}ops`;
 const PROBE_SERVICE_BOT = `${chars(47, 111, 112, 116, 47, 115, 118, 99)}${BOT_TAIL}ops/x.json`;
 
-/** The classes a report found for one value, in report order. */
-function classes(text: string): string[] {
-  return scrubValue("lead.instructions", text, host).findings.map((finding) => finding.rule);
+/** `tier:class` for each finding a report made for one value, in report order. */
+function found(text: string): string[] {
+  return scrubValue("lead.instructions", text, host).findings.map((finding) => `${finding.tier}:${finding.rule}`);
 }
 
 /** The classes the gate found for one text, deduplicated, in rule order. */
 function gateClasses(text: string): string[] {
-  const found = new Set(scanText("x", text, gateRules(FACTS)).map((finding) => finding.rule));
+  const hits = new Set(scanText("x", text, gateRules(FACTS)).map((finding) => finding.rule));
   return gateRules(FACTS)
     .map((rule) => rule.name)
-    .filter((name, at, all) => found.has(name) && all.indexOf(name) === at);
+    .filter((name, at, all) => hits.has(name) && all.indexOf(name) === at);
 }
+
+// ------------------------------------------------------------------ the fourteen cases
+
+test("the fourteen cases that fixed the contract behave as amendments 62 and 63 rule", () => {
+  // Blocked by the rules this contract replaced, though nothing in them is secret.
+  const innocent: [string, string[]][] = [
+    ["Authorization: Required on every call.", []],
+    ["Password: Required for production deploys.", []],
+    ["The secret: TypeScript enforces every schema rule.", []],
+    ["Run the sk-build-phase-2-runner verification step.", []],
+    [`Version: ${["1", "4", "28", "0"].join(".")} is the minimum supported.`, ["possible:ipv4 address"]],
+    [`Navigate to ${UNIX_HOME}/dashboard or ${UNIX_HOME}/settings in the UI.`, ["possible:unix home path"]],
+  ];
+  for (const [text, expected] of innocent) {
+    const report = scrubValue("members.2.instructions", text, host);
+    assert.deepEqual(report.findings.map((finding) => `${finding.tier}:${finding.rule}`), expected, JSON.stringify(text));
+    // None of them blocks once the owner takes the one possible-tier action.
+    assert.equal(exportAllowed(report, acceptPossible(report)), true, `${JSON.stringify(text)} is cleared by acceptPossible`);
+  }
+  assert.deepEqual(scrubValue("members.2.instructions", innocent[5]![0], host).summary(), ["members.2.instructions: 2 possible unix home paths"]);
+
+  // Missed by the rules this contract replaced, though every one is a credential.
+  const credentials: [string, string][] = [
+    [`${PASS_WORD} = "correct.horse.123"`, "credential pair"],
+    [`${KEY_WORD} = "my secret passphrase"`, "credential pair"],
+    ["-----BEGIN PGP PRIV" + "ATE KEY BLOCK-----", "private key"],
+    ["-----BEGIN PKCS8 PRIV" + "ATE KEY-----", "private key"],
+    ["ASIA" + "QYH7EXAMPLEA1B2C", "api token"],
+    ["glpat-" + "AbCdEf1234567890xyzw", "api token"],
+    ["ghp_" + "ABCDEFGHIJKLMNOPQRSTUV", "api token"],
+    [`${BEARER_WORD} ${"AbCd+EfGh/IjKl" + "MnOpQrStUvWx=="}`, "authorization header"],
+  ];
+  for (const [text, expected] of credentials) {
+    const report = scrubValue("members.2.instructions", text, host);
+    assert.deepEqual(report.findings.map((finding) => `${finding.tier}:${finding.rule}`), [`definite:${expected}`], JSON.stringify(text));
+    // The possible-tier action never clears a definite finding.
+    assert.equal(exportAllowed(report, acceptPossible(report)), false, `${JSON.stringify(text)} still blocks after acceptPossible`);
+    // And the gate, which shares the format, blocks it too.
+    assert.deepEqual(gateClasses(text), [expected], `the gate on ${JSON.stringify(text)}`);
+  }
+  // The control the round-4 review measured beside them is still caught.
+  assert.deepEqual(found("sk-" + "AbCdEf12345678901234567890"), ["definite:api token"]);
+});
+
+test("the consultant's own probes are possible findings, and an unquoted short password is too", () => {
+  assert.deepEqual(found(`Use the model pi${AT}vllm for drafts.`), ["possible:email or ssh target"]);
+  assert.deepEqual(found(`git clone git${AT}github.com:org/repo.git`), ["possible:email or ssh target"]);
+  // Amendment 63: a credential key, a colon and a token with a digit is possible, not definite.
+  assert.deepEqual(found(`Use ${PASS_WORD}: Hunter2 only in tests.`), ["possible:credential value"]);
+});
 
 // ------------------------------------------------------------------------ report
 
@@ -131,42 +161,41 @@ test("a clean team produces an empty report", () => {
   assert.deepEqual(report.summary(), []);
 });
 
-test("secret shapes are reported by class, field and count - never by value", () => {
+test("findings are reported by class, tier, field and count - never by value", () => {
   const fields = [
     { path: "lead.instructions", text: `paste ${PEM_HEAD} here` },
     { path: "members.0.whenToUse", text: `use ${AKIA} for aws` },
-    { path: "members.1.notFor", text: `never commit ${GH_TOKEN}` },
-    { path: "members.1.whenToUse", text: `token ${STRIPE_TOKEN}` },
-    { path: "members.1.instructions", text: `token ${OPENAI_TOKEN}` },
-    { path: "members.2.instructions", text: `hook ${SLACK_TOKEN} up` },
-    { path: "members.2.whenToUse", text: `key ${GOOGLE_TOKEN}` },
-    { path: "members.2.notFor", text: `fetch ${URL_WITH_PASSWORD}` },
+    { path: "members.1.notFor", text: `never commit ${GH_SAMPLE}` },
+    { path: "members.1.whenToUse", text: `token ${STRIPE_SAMPLE}` },
+    { path: "members.1.instructions", text: `token ${OPENAI_SAMPLE}` },
+    { path: "members.2.instructions", text: `hook ${SLACK_SAMPLE} up` },
+    { path: "members.2.whenToUse", text: `key ${GOOGLE_SAMPLE}` },
+    { path: "members.2.notFor", text: `fetch ${URL_USERPASS}` },
+    { path: "members.3.notFor", text: `send ${JWT} along` },
     { path: "members.3.instructions", text: `mail ${SSH_TARGET} first` },
     { path: "members.3.whenToUse", text: `reach ${IPV4} directly` },
   ];
   const report = scrubFields(fields, host);
   assert.deepEqual(
-    report.findings.map((finding) => `${finding.path}:${finding.rule}:${finding.count}`),
+    report.findings.map((finding) => `${finding.path}:${finding.tier}:${finding.rule}:${finding.count}`),
     [
-      "lead.instructions:private key:1",
-      "members.0.whenToUse:api token:1",
-      "members.1.notFor:api token:1",
-      "members.1.whenToUse:api token:1",
-      "members.1.instructions:api token:1",
-      "members.2.instructions:api token:1",
-      "members.2.whenToUse:api token:1",
+      "lead.instructions:definite:private key:1",
+      "members.0.whenToUse:definite:api token:1",
+      "members.1.notFor:definite:api token:1",
+      "members.1.whenToUse:definite:api token:1",
+      "members.1.instructions:definite:api token:1",
+      "members.2.instructions:definite:api token:1",
+      "members.2.whenToUse:definite:api token:1",
       // The password-bearing URL is url credentials, once: its userinfo is not also
-      // an email address, because one span is one class.
-      "members.2.notFor:url credentials:1",
-      "members.3.instructions:email or ssh target:1",
-      "members.3.whenToUse:ipv4 address:1",
+      // url userinfo or an email address, because one span is one class.
+      "members.2.notFor:definite:url credentials:1",
+      "members.3.notFor:definite:json web token:1",
+      "members.3.instructions:possible:email or ssh target:1",
+      "members.3.whenToUse:possible:ipv4 address:1",
     ],
   );
-
-  // The report never carries the matched text: it is shown to a human and may be
-  // logged, and an echo would make the scrubber itself the leak.
   const rendered = JSON.stringify(report) + report.summary().join("\n");
-  for (const secret of [PEM_HEAD, AKIA, GH_TOKEN, STRIPE_TOKEN, OPENAI_TOKEN, SLACK_TOKEN, GOOGLE_TOKEN, URL_WITH_PASSWORD, IPV4]) {
+  for (const secret of [PEM_HEAD, AKIA, GH_SAMPLE, STRIPE_SAMPLE, OPENAI_SAMPLE, SLACK_SAMPLE, GOOGLE_SAMPLE, URL_USERPASS, JWT, IPV4]) {
     assert.ok(!rendered.includes(secret.slice(0, 10)), `the report leaked ${secret.slice(0, 6)}...`);
   }
 });
@@ -174,239 +203,293 @@ test("secret shapes are reported by class, field and count - never by value", ()
 test("report.counts sums each class across every field, and only classes that matched", () => {
   const report = scrubFields(
     [
-      { path: "lead.instructions", text: `${IPV4} and ${IPV4_SINGLE_DIGIT}, then ${GH_TOKEN}` },
+      { path: "lead.instructions", text: `${IPV4} and ${IPV4_SINGLE_DIGIT}, then ${GH_SAMPLE}` },
       { path: "members.0.whenToUse", text: `again ${IPV4}` },
       { path: "members.0.notFor", text: "nothing to see here" },
-      { path: "members.1.instructions", text: `${STRIPE_TOKEN} ${OPENAI_TOKEN} ${AKIA}` },
+      { path: "members.1.instructions", text: `${STRIPE_SAMPLE} ${OPENAI_SAMPLE} ${AKIA}` },
     ],
     host,
   );
   assert.deepEqual(report.counts, { "ipv4 address": 3, "api token": 4 });
-  // The counts agree with the findings they summarise.
   const summed: Record<string, number> = {};
   for (const finding of report.findings) summed[finding.rule] = (summed[finding.rule] ?? 0) + finding.count;
   assert.deepEqual(report.counts, summed);
   assert.equal(report.clean, false);
 });
 
+test("the summary says path, count, tier and class, pluralised the way English words pluralise", () => {
+  const report = scrubValue(
+    "lead.instructions",
+    `use ${IPV4} then ${IPV4_SINGLE_DIGIT}; fetch ${URL_USERPASS} and ${URL_USERPASS.replace("alice", "bob")}; commit ${AKIA} and ${GH_SAMPLE}; clone ${URL_USER_ONLY}`,
+    host,
+  );
+  const lines = report.summary();
+  assert.ok(lines.includes("lead.instructions: 2 possible ipv4 addresses"), lines.join("|"));
+  assert.ok(lines.includes("lead.instructions: 2 url credentials"), lines.join("|"));
+  assert.ok(lines.includes("lead.instructions: 2 api tokens"), lines.join("|"));
+  assert.ok(lines.includes("lead.instructions: 1 possible url userinfo"), lines.join("|"));
+  assert.deepEqual(scrubValue("lead.notFor", `reach ${IPV4}`, host).summary(), ["lead.notFor: 1 possible ipv4 address"]);
+});
+
+test("scrubValue scans a single string", () => {
+  const report = scrubValue("name", AKIA, host);
+  assert.deepEqual(report.findings, [{ path: "name", rule: "api token", tier: "definite", count: 1, digest: fieldDigest(AKIA) }]);
+});
+
 test("secretRule answers the named shared rule and refuses a name it does not have", () => {
   for (const rule of SECRET_RULES) assert.equal(secretRule(rule.name), rule);
-  assert.equal(secretRule("ipv4 address").plural, "ipv4 addresses");
   assert.throws(() => secretRule("no such class"), /no secret rule named "no such class"/);
-  // A path class is not a secret rule: it depends on the home and comes from pathShapeRules.
+  // A locator class is not a shared rule: each consumer builds its own.
+  assert.throws(() => secretRule("ipv4 address"), /no secret rule named/);
   assert.throws(() => secretRule("home directory"), /no secret rule named/);
 });
 
-test("the shapes the round-1 probe proved the scrubber missed are reported, one class per path", () => {
-  const probes: [string, string[]][] = [
-    [BEARER_PROBE_FULL, ["authorization header"]],
-    [BEARER_PROBE_BARE, ["authorization header"]],
-    [BASIC_PROBE, ["authorization header"]],
-    [PROBE_MAC_BOT, ["bot folder path"]],
-    [PROBE_WIN_BOT, ["bot folder path"]],
-    [PROBE_OTHER_UNIX, ["unix home path"]],
-    [PROBE_SERVICE_BOT, ["bot folder path"]],
-  ];
-  for (const [probe, expected] of probes) {
-    assert.deepEqual(classes(probe), expected, `probe ${JSON.stringify(probe)}`);
-  }
+// --------------------------------------------------------------- tiers and claim order
+
+test("definite claims first: a path, an email or a URL around a credential never hides it", () => {
+  // P3 as the ruling states it, on the consultant's own falsifiers.
+  assert.deepEqual(found(`${UNIX_HOME}/dashboard/${GH_SAMPLE}`), ["definite:api token"]);
+  assert.deepEqual(found(`user${AT}${GH_SAMPLE}.example`), ["definite:api token"]);
+  assert.deepEqual(found(`https://example.com/v1/${AKIA}?page=2`), ["definite:api token"]);
+  assert.deepEqual(found(`${PASS_WORD}: ${GH_SAMPLE}`), ["definite:api token"], "a possible credential value never absorbs a token");
+  // Reordering the scrubber's rules so a possible rule claims first would hide it.
+  const possibleFirst = [...possibleRules(), ...SECRET_RULES];
+  assert.deepEqual(
+    matchRules(`${UNIX_HOME}/dashboard/${GH_SAMPLE}`, possibleFirst).map((match) => match.rule),
+    ["unix home path"],
+    "the order is what protects the token, so it is asserted, not assumed",
+  );
+  assert.deepEqual(
+    scrubRules(host).map((rule) => rule.tier),
+    [...scrubRules(host).filter((rule) => rule.tier === "definite"), ...scrubRules(host).filter((rule) => rule.tier === "possible")].map((rule) => rule.tier),
+    "every definite rule precedes every possible rule",
+  );
 });
 
-test("two token prefixes in one field count as two tokens", () => {
-  const report = scrubValue("lead.instructions", `use ${STRIPE_TOKEN} and ${OPENAI_TOKEN}`, host);
-  assert.equal(report.findings.find((finding) => finding.rule === "api token")?.count, 2);
+test("the exact host facts are definite, and a short or generic name is not a fact", () => {
+  const full = { home: host.home, hostName: "zz-buildbox-9", userName: "zedwalker" };
+  assert.deepEqual(scrubValue("f", `${host.home}/projects/team`, full).findings.map((f) => `${f.tier}:${f.rule}`), ["definite:home directory"]);
+  assert.deepEqual(scrubValue("f", "run it on zz-buildbox-9 tonight", full).findings.map((f) => `${f.tier}:${f.rule}`), ["definite:host name"]);
+  assert.deepEqual(scrubValue("f", "ask Zedwalker first", full).findings.map((f) => `${f.tier}:${f.rule}`), ["definite:user name"]);
+  assert.deepEqual(scrubValue("f", "the zedwalkers club", full).findings, [], "a name is matched whole");
+  assert.deepEqual(hostFactRules({ home: "", hostName: "localhost", userName: "ab" }).map((rule) => rule.name), ["bot folder path"]);
+  // A bot's own folder under any root is definite; the folder named alone is prose about the plugin.
+  assert.deepEqual(found(PROBE_SERVICE_BOT), ["definite:bot folder path"]);
+  assert.deepEqual(found(`${botFolderLiteral()}/someone-else`), ["definite:bot folder path"]);
+  assert.deepEqual(found(`Install copies into ${botFolderLiteral()} for you.`), []);
 });
-
-test("url userinfo counts, but a path with an at sign and a pinned package spec do not", () => {
-  assert.deepEqual(classes(URL_WITH_PASSWORD), ["url credentials"]);
-  assert.deepEqual(classes(URL_WITHOUT_PASSWORD), ["url credentials"]);
-  assert.deepEqual(classes("https:" + "//registry.example.com/@acme/utils/-/utils-1.2.3.tgz"), []);
-  assert.deepEqual(classes(`pin acme-utils${chars(64)}2.1.0`), []);
-});
-
-test("a dotted quad of octets is an address; a part over 255 or a version context makes it a version", () => {
-  assert.deepEqual(classes(`reach ${IPV4}`), ["ipv4 address"]);
-  // Single-digit octets must match too: a real address like a public resolver.
-  assert.deepEqual(classes(`reach ${IPV4_SINGLE_DIGIT}`), ["ipv4 address"]);
-  assert.deepEqual(classes(`edge ${["255", "255", "255", "255"].join(".")}.`), ["ipv4 address"], "255 is an octet");
-  assert.deepEqual(classes(`edge ${["256", "1", "1", "1"].join(".")}`), [], "256 is not an octet");
-  assert.deepEqual(classes("Target Orca version 1.4.286.0 or higher"), []);
-  assert.deepEqual(classes(`release ${["1", "4", "28", "0"].join(".")}`), ["ipv4 address"], "four octets with no version context is an address");
-  assert.deepEqual(classes(`version ${["1", "4", "28", "0"].join(".")}`), []);
-  assert.deepEqual(classes(`v${IPV4}`), []);
-  assert.deepEqual(classes(`build ${IPV4}.5`), [], "a five-part number is a version");
-});
-
-// ------------------------------------------------------------------ one path, one class
 
 test("one path is one class: a windows path is never also a macOS path, and an owner sees one line", () => {
-  assert.deepEqual(classes(PROBE_WIN), ["windows home path"]);
-  assert.deepEqual(classes(PROBE_WIN.replace(/\\/g, "/")), ["windows home path"], "the slash spelling too");
-  assert.deepEqual(classes(`${"D"}:${MAC_HOME}/jamie`), ["windows home path"], "on any drive letter");
-  assert.deepEqual(classes(PROBE_MAC), ["macOS home path"]);
+  assert.deepEqual(found(PROBE_WIN), ["possible:windows home path"]);
+  assert.deepEqual(found(PROBE_WIN.replace(/\\/g, "/")), ["possible:windows home path"], "the slash spelling too");
+  assert.deepEqual(found(`${"D"}:${MAC_HOME}/jamie`), ["possible:windows home path"], "on any drive letter");
+  assert.deepEqual(found(PROBE_MAC), ["possible:macOS home path"]);
+  assert.deepEqual(found(PROBE_OTHER_UNIX), ["possible:unix home path"]);
   // The owner's home under the unix root is the owner's home, not also a unix path.
-  assert.deepEqual(classes(`${host.home}/projects/team`), ["home directory"]);
+  assert.deepEqual(found(`${host.home}/projects/team`), ["definite:home directory"]);
   // A bot folder under any root is the bot folder, once.
-  assert.deepEqual(classes(`${host.home}${BOT_TAIL}ops`), ["bot folder path"]);
-  assert.deepEqual(classes(`${botFolderLiteral()}/someone-else`), ["bot folder path"]);
-  // Two separate paths are two findings of their classes.
-  const two = scrubValue("lead.instructions", `${PROBE_WIN} and ${PROBE_MAC}`, host);
-  assert.deepEqual(two.summary(), ["lead.instructions: 1 windows home path", "lead.instructions: 1 macOS home path"]);
-
-  // What an owner deciding on the windows path sees, and what accepting it does: the
-  // one line, and the export opens. A phantom second class would keep it shut.
+  assert.deepEqual(found(`${host.home}${BOT_TAIL}ops`), ["definite:bot folder path"]);
+  assert.deepEqual(found(PROBE_MAC_BOT), ["definite:bot folder path"]);
+  assert.deepEqual(found(PROBE_WIN_BOT), ["definite:bot folder path"]);
   const report = scrubValue("members.0.instructions", `notes in ${PROBE_WIN}`, host);
-  assert.deepEqual(report.summary(), ["members.0.instructions: 1 windows home path"]);
-  assert.equal(exportAllowed(report, report.findings.map(acceptFinding)), true);
+  assert.deepEqual(report.summary(), ["members.0.instructions: 1 possible windows home path"]);
+  assert.equal(exportAllowed(report, acceptPossible(report)), true);
 });
 
-test("the macOS and unix rules alone never match a drive-rooted path", () => {
-  // Not only the claim order: each rule is itself one class, so a surface that runs
-  // a single rule, or a future reordering, still cannot read a windows path as macOS.
-  const alone = (name: string) => exportRules(host.home).filter((rule) => rule.name === name);
+test("the macOS and unix shapes alone never match a drive-rooted path", () => {
   for (const text of [PROBE_WIN, PROBE_WIN.replace(/\\/g, "/"), `${"d"}:${MAC_HOME}/jamie`, `C:${UNIX_HOME}/jamie`]) {
-    assert.deepEqual(matchRules(text, alone("macOS home path")), [], `macOS on ${JSON.stringify(text)}`);
-    assert.deepEqual(matchRules(text, alone("unix home path")), [], `unix on ${JSON.stringify(text)}`);
+    assert.deepEqual(matchRules(text, [{ name: "mac", pattern: macHomeRe() }]), [], `macOS on ${JSON.stringify(text)}`);
+    assert.deepEqual(matchRules(text, [{ name: "unix", pattern: unixHomeRe() }]), [], `unix on ${JSON.stringify(text)}`);
   }
-  // A host-prefixed path is not a drive: an scp-style target still reads as a home path.
-  assert.equal(matchRules(`buildhost:${UNIX_HOME}/jamie/x`, alone("unix home path")).length, 1);
+  assert.equal(matchRules(`buildhost:${UNIX_HOME}/jamie/x`, [{ name: "unix", pattern: unixHomeRe() }]).length, 1);
 });
 
-test("a bare account root, an API route and an elided path name nobody", () => {
-  assert.deepEqual(classes(`the ${UNIX_HOME} route`), []);
-  assert.deepEqual(classes("GET /users/42/profile"), []);
-  assert.deepEqual(classes(`${WIN_HOME}\\...`), []);
-  assert.deepEqual(classes(`${UNIX_HOME}/<user>/projects`), []);
-});
+// ------------------------------------------------- possible tier: recall only (amendment 67)
 
-// ------------------------------------------------------------------ the prose corpus
-
-test("every entry of the adversarial prose corpus is clean in the scrubber and in the gate", () => {
-  const entries = corpusEntries();
-  assert.ok(entries.length >= 50, "the corpus is a corpus, not a sample");
-  // The round-2 probe strings are in it verbatim.
-  for (const verbatim of [
-    "Handles basic implementations.",
-    "Does basic troubleshooting.",
-    "Checks bearer token-validation rules.",
-    "Implements token-bucket rate limiting; never log api_key: environment-variable.",
-    "Target Orca version 1.4.286.0 or higher",
-  ]) {
-    assert.ok(PROSE_CORPUS["round-2 probe"]!.includes(verbatim), `the corpus is missing ${JSON.stringify(verbatim)}`);
-  }
-  for (const { kind, text } of entries) {
-    // Each entry as every field kind an export carries.
-    for (const path of ["lead.instructions", "members.0.instructions", "members.0.whenToUse", "members.0.notFor"]) {
-      const report = scrubValue(path, text, host);
-      assert.deepEqual(report.summary(), [], `${kind}: the scrubber flagged ${JSON.stringify(text)}`);
-    }
-    // And through the gate's shared rules and its word rules with invented facts.
-    assert.deepEqual(gateClasses(text), [], `${kind}: the gate flagged ${JSON.stringify(text)}`);
-  }
-  // The corpus as one field, so the whole-text scan cannot join two entries into a match.
-  assert.deepEqual(scrubValue("lead.instructions", entries.map((entry) => entry.text).join("\n"), host).summary(), []);
-});
-
-// ------------------------------------------------------------- secrets both must catch
-
-test("secrets prose lacks are caught by both consumers, short Basic and values split across lines included", () => {
-  const cases: [string, string][] = [
-    [`${AUTH_WORD}: ${BASIC_WORD} ${SHORT_BASIC}`, "authorization header"],
-    [`send ${BASIC_WORD} ${SHORT_BASIC} upstream`, "authorization header"],
-    [`${AUTH_WORD}:\n  ${BEARER_WORD} ${OPAQUE}`, "authorization header"],
-    [`${BEARER_WORD}\n${OPAQUE}`, "authorization header"],
-    [`${AUTH_WORD}: ${BASIC_WORD}\n${SHORT_BASIC}`, "authorization header"],
-    // With the header name written out, a credential from eight characters counts.
-    [`${AUTH_WORD}: ${"aB3dE5f" + "G7h"}`, "authorization header"],
-    // A scheme after the header name is not the credential: the value after it is,
-    // whether or not it is a Base64 pair.
-    [`${AUTH_WORD}: ${BASIC_WORD} ${"aB3dE5f" + "G7h"}`, "authorization header"],
-    [`${API_KEY}:\n  ${PAIR_VALUE}`, "credential pair"],
-    [`${API_KEY} =\n"correct-horse-battery"`, "credential pair"],
-    [`${API_KEY}: ${PAIR_VALUE}`, "credential pair"],
-    [`the ${"pass" + "word"} = "correct-horse-battery"`, "credential pair"],
-    // A refused candidate must not swallow a real one that starts inside it: the first
-    // scheme word is followed by prose, the second by the token.
-    [`${BEARER_WORD} ${BEARER_WORD.toLowerCase()} ${OPAQUE}`, "authorization header"],
-  ];
-  for (const [text, expected] of cases) {
-    assert.deepEqual(classes(text), [expected], `scrubber on ${JSON.stringify(text)}`);
-    assert.deepEqual(gateClasses(text), [expected], `gate on ${JSON.stringify(text)}`);
-  }
-});
-
-test("the gate and the scrubber agree on multiline text: one scanning model", () => {
-  // The same texts through both consumers, compared class for class. A consumer that
-  // scanned line by line would miss a value on the line after its key while the other
-  // found it; both scan whole text, so they agree.
-  const texts = [
-    `${API_KEY}:\n${PAIR_VALUE}`,
-    `${AUTH_WORD}:\n${BEARER_WORD}\n${OPAQUE}`,
-    `${PEM_HEAD}\nMIIEow\n`,
-    `reach\n${IPV4}\nthen ${SSH_TARGET}`,
-    `first line\n${PROBE_WIN}\n${PROBE_MAC}\n${host.home}/x`,
-    `${URL_WITH_PASSWORD}\n${GH_TOKEN}`,
-    "basic\nsetup and the bearer\nof news",
-    `${API_KEY}:\nenvironment-variable`,
-  ];
-  for (const text of texts) {
-    const scrubbed = [...new Set(classes(text))].sort();
-    const gated = gateClasses(text).filter((name) => !GATE_ONLY.includes(name)).sort();
-    assert.deepEqual(gated, scrubbed, `the consumers disagree on ${JSON.stringify(text)}`);
-  }
-});
-
-// ---------------------------------------------------------------------- gate parity
-
-test("the gate and the scrubber run one rule list, in both directions, rule for rule", () => {
-  // The rule objects themselves: name, pattern source, flags and confirm check, in
-  // claim order. A rule added to, dropped from or reshaped in either consumer alone
-  // breaks the equality from that side.
-  const shape = (rules: readonly { name: string; pattern: RegExp; confirm?: unknown }[]) =>
-    rules.map((rule) => ({ name: rule.name, source: rule.pattern.source, flags: rule.pattern.flags, confirm: rule.confirm }));
-  const canonical = shape(exportRules(host.home));
-  assert.deepEqual(shape(scrubRules(host)), canonical, "the scrubber's rules are the export rules");
-  assert.deepEqual(shape(sharedRules(host.home)), canonical, "the gate's shared rules are the export rules");
-  assert.deepEqual(
-    shape(gateRules(FACTS).filter((rule) => rule.shared)),
-    canonical,
-    "the gate runs every export rule as a shared rule, and no other",
-  );
-
-  // Every gate rule that is not shared is one of the gate's own identity words. A
-  // secret shape slipped into the gate's own list fails here, from the gate's side.
-  const own = gateRules(FACTS).filter((rule) => !rule.shared);
-  assert.deepEqual(own, wordRules(FACTS));
-  for (const rule of own) {
-    assert.ok(GATE_ONLY.includes(rule.name), `the gate runs "${rule.name}", which the scrubber does not`);
-    assert.equal(rule.confirm, undefined);
-  }
-});
-
-test("every shared rule fires on its sample in both consumers, and no rule lacks a sample", () => {
+test("each possible rule reports its shape (recall only: no test asserts prose is silent under one)", () => {
   const samples: Record<string, string> = {
-    "private key": PEM_HEAD,
-    "api token": GH_TOKEN,
-    "authorization header": BEARER_PROBE_FULL,
-    "credential pair": `${API_KEY}: ${PAIR_VALUE}`,
-    "url credentials": URL_WITHOUT_PASSWORD,
+    "credential value": `${KEY_WORD}: aK9f2Lm4p7Qr8s`,
+    "url userinfo": URL_USER_ONLY,
     "email or ssh target": SSH_TARGET,
     "ipv4 address": IPV4,
-    "bot folder path": PROBE_SERVICE_BOT,
-    "home directory": `${host.home}/x`,
     "windows home path": PROBE_WIN,
     "macOS home path": PROBE_MAC,
     "unix home path": PROBE_OTHER_UNIX,
   };
-  const names = exportRules(host.home).map((rule) => rule.name);
-  assert.deepEqual(Object.keys(samples).sort(), [...names].sort(), "a sample per rule, and a rule per sample");
-  for (const name of names) {
-    assert.deepEqual(classes(samples[name]!), [name], `the scrubber on the ${name} sample`);
-    assert.deepEqual(gateClasses(samples[name]!), [name], `the gate on the ${name} sample`);
+  assert.deepEqual(possibleRules().map((rule) => rule.name).sort(), Object.keys(samples).sort(), "a sample per possible rule");
+  for (const [name, sample] of Object.entries(samples)) assert.deepEqual(found(sample), [`possible:${name}`], name);
+  assert.ok(possibleRules().every((rule) => rule.tier === "possible"));
+});
+
+// -------------------------------------------- P3: one shared set, checked both directions
+
+test("P3: the definite credential set and the shared set are one set, in the scrubber and in the gate", () => {
+  // From the shared side: every shared rule object runs in both consumers, in order.
+  const scrubberCredentials = scrubRules(host).filter((rule) => SECRET_RULES.includes(rule));
+  assert.deepEqual(scrubberCredentials, [...SECRET_RULES], "the scrubber runs every shared rule object");
+  assert.deepEqual(
+    credentialRules().map((rule) => [rule.name, rule.pattern, rule.confirm]),
+    SECRET_RULES.map((rule) => [rule.name, rule.pattern, rule.confirm]),
+    "the gate's credential rules are the shared rule objects, one for one",
+  );
+  assert.deepEqual(
+    gateRules(FACTS).filter((rule) => rule.kind === "credential").map((rule) => rule.pattern),
+    SECRET_RULES.map((rule) => rule.pattern),
+    "the gate runs every shared rule",
+  );
+  assert.ok(SECRET_RULES.every((rule) => rule.tier === "definite"), "every shared rule is definite");
+
+  // From each consumer's side: every rule is a shared rule or one of that consumer's own,
+  // named here. A credential added to one consumer only lands in neither list and fails.
+  const scrubberOwn = ["bot folder path", "home directory", "host name", "user name", ...possibleRules().map((rule) => rule.name)];
+  for (const rule of scrubRules({ ...host, hostName: "zz-buildbox-9", userName: "zedwalker" })) {
+    assert.ok(SECRET_RULES.includes(rule) || scrubberOwn.includes(rule.name), `the scrubber runs "${rule.name}", which is neither shared nor its own`);
+  }
+  for (const rule of scrubRules(host).filter((each) => each.tier === "definite" && !SECRET_RULES.includes(each))) {
+    assert.ok(["bot folder path", "home directory", "host name", "user name"].includes(rule.name), `"${rule.name}" blocks in the scrubber alone`);
+  }
+  const gateOwn = [...wordRules(FACTS), ...locatorRules(FACTS.home)];
+  for (const rule of gateRules(FACTS)) {
+    if (rule.kind === "credential") {
+      assert.ok(SECRET_RULES.some((shared) => shared.pattern === rule.pattern), `the gate runs a credential "${rule.name}" that is not shared`);
+    } else {
+      assert.ok(gateOwn.some((own) => own.name === rule.name && own.pattern.source === rule.pattern.source), `the gate runs "${rule.name}", which is neither shared nor its own`);
+    }
+  }
+  assert.deepEqual(
+    locatorRules(FACTS.home).map((rule) => rule.name),
+    ["bot folder path", "home directory", "windows home path", "macOS home path", "unix home path", "url userinfo", "email or ssh target", "ipv4 address"],
+    "the gate's own locator set, named so a credential cannot hide in it",
+  );
+  assert.deepEqual(wordRules(FACTS).map((rule) => rule.name), ["bot name", "account name", "host name", "model id"]);
+});
+
+// ------------------------------------------------------- P4: acceptance, in one session
+
+/** Accept every finding of a report, the way an owner clicking each line would. */
+function acceptAll(report: ScrubReport): ScrubAcceptance[] {
+  return report.findings.map(acceptFinding);
+}
+
+test("export is blocked until every finding is removed or accepted", () => {
+  const report = scrubValue("lead.instructions", `${PEM_HEAD}\n${IPV4}`, host);
+  assert.equal(exportAllowed(report), false);
+  assert.equal(exportAllowed(report, []), false);
+  assert.deepEqual(unresolved(report, []), report.findings);
+  const [key, address] = report.findings;
+  assert.ok(key !== undefined && address !== undefined);
+  assert.equal(exportAllowed(report, acceptAll(report)), true);
+  assert.deepEqual(unresolved(report, [acceptFinding(key)]), [address]);
+  // The possible-tier action clears the address and leaves the key.
+  assert.deepEqual(unresolved(report, acceptPossible(report)), [key]);
+});
+
+test("acceptPossible accepts every possible finding, or one possible class, and never a definite one", () => {
+  const report = scrubFields(
+    [
+      { path: "members.0.instructions", text: `reach ${IPV4} or ${SSH_TARGET}; commit ${GH_SAMPLE}` },
+      { path: "members.1.instructions", text: `notes in ${PROBE_MAC}` },
+    ],
+    host,
+  );
+  const all = acceptPossible(report);
+  assert.deepEqual(all.map((each) => `${each.path}:${each.rule}`), [
+    "members.0.instructions:email or ssh target",
+    "members.0.instructions:ipv4 address",
+    "members.1.instructions:macOS home path",
+  ]);
+  assert.deepEqual(unresolved(report, all).map((f) => `${f.path}:${f.rule}`), ["members.0.instructions:api token"]);
+  assert.deepEqual(acceptPossible(report, "ipv4 address").map((each) => each.rule), ["ipv4 address"]);
+  assert.deepEqual(acceptPossible(report, "api token"), [], "a class filter cannot reach a definite finding");
+});
+
+test("an acceptance matches its field, its class and its text exactly, and nothing else", () => {
+  const report = scrubFields(
+    [
+      { path: "lead.instructions", text: `reach ${IPV4} with ${GH_SAMPLE}` },
+      { path: "members.0.whenToUse", text: `token ${STRIPE_SAMPLE}` },
+      { path: "members.1.whenToUse", text: `token ${OPENAI_SAMPLE}` },
+    ],
+    host,
+  );
+  assert.equal(report.findings.length, 4);
+  const at = (path: string, rule: string) => report.findings.find((f) => f.path === path && f.rule === rule)!;
+  const left = (accepted: ScrubAcceptance[]) => unresolved(report, accepted).map((f) => `${f.path}:${f.rule}`);
+
+  // Each acceptance below is granted by this session, so only its fields decide.
+  const leadToken = at("lead.instructions", "api token");
+  assert.equal(left([acceptFinding({ ...leadToken, rule: "email or ssh target" })]).length, 4, "the wrong class");
+  assert.deepEqual(left([acceptFinding(leadToken)]), ["lead.instructions:ipv4 address", "members.0.whenToUse:api token", "members.1.whenToUse:api token"]);
+  // P4: an acceptance replayed onto a different field carries the old field's digest.
+  assert.equal(left([acceptFinding({ ...at("members.0.whenToUse", "api token"), path: "members.1.whenToUse" })]).length, 4, "replayed onto another field");
+  assert.equal(left([acceptFinding({ ...leadToken, digest: "" })]).length, 4, "no text bound");
+  assert.equal(exportAllowed(report, acceptAll(report)), true);
+});
+
+test("P4: editing a field after accepting it invalidates the acceptance, in both tiers", () => {
+  const original = `use ${GH_SAMPLE} in the fixture, from ${IPV4}`;
+  const accepted = acceptAll(scrubValue("lead.instructions", original, host));
+  assert.equal(exportAllowed(scrubValue("lead.instructions", original, host), accepted), true);
+
+  const pasted = scrubValue("lead.instructions", `${original}, and ${STRIPE_SAMPLE} for prod`, host);
+  assert.deepEqual(pasted.summary(), ["lead.instructions: 2 api tokens", "lead.instructions: 1 possible ipv4 address"]);
+  assert.equal(exportAllowed(pasted, accepted), false, "an acceptance cannot cover a secret added after it");
+  assert.equal(unresolved(pasted, accepted).length, 2, "the possible acceptance went stale with the edit too");
+
+  const swapped = scrubValue("lead.instructions", original.replace(GH_SAMPLE, STRIPE_SAMPLE), host);
+  assert.equal(exportAllowed(swapped, accepted), false, "an acceptance is about the text accepted, not the class");
+  assert.equal(exportAllowed(scrubValue("lead.instructions", `${original}.`, host), accepted), false, "a one-character edit asks again");
+  // And acceptPossible on the stale report does not bring the definite one back.
+  assert.equal(exportAllowed(pasted, [...accepted, ...acceptPossible(pasted)]), false);
+});
+
+test("P4: reordering members cannot move an acceptance from one member's field to another's", () => {
+  const first = { instructions: `use ${GH_SAMPLE} for the demo` };
+  const second = { instructions: `use ${STRIPE_SAMPLE} in prod` };
+  const before = scrubFields(scrubFieldsOf({ members: [first, second] }), host);
+  const accepted = [acceptFinding(before.findings[0]!)];
+  assert.equal(before.findings[0]!.path, "members.0.instructions");
+  assert.deepEqual(unresolved(before, accepted).map((f) => f.path), ["members.1.instructions"]);
+  const after = scrubFields(scrubFieldsOf({ members: [second, first] }), host);
+  assert.deepEqual(unresolved(after, accepted).map((f) => f.path), ["members.0.instructions", "members.1.instructions"]);
+});
+
+test("P4: an acceptance never persists - one rebuilt from JSON, a clone or a literal resolves nothing", () => {
+  const report = scrubValue("lead.instructions", `commit ${GH_SAMPLE} from ${IPV4}`, host);
+  const granted = [...acceptAll(report), ...acceptPossible(report)];
+  assert.equal(exportAllowed(report, granted), true, "the session's own acceptances resolve the report");
+  // Amendment 70: what a file, a cache or a reload would hand back is not a decision.
+  const reloaded = JSON.parse(JSON.stringify(granted)) as ScrubAcceptance[];
+  assert.deepEqual(reloaded, granted.map((each) => ({ ...each })), "the reloaded copy carries the same fields");
+  assert.equal(exportAllowed(report, reloaded), false, "an acceptance read back from JSON resolves nothing");
+  assert.equal(exportAllowed(report, granted.map((each) => structuredClone(each))), false, "nor does a clone");
+  assert.equal(exportAllowed(report, report.findings.map((f) => ({ path: f.path, rule: f.rule, digest: f.digest }))), false, "nor a literal");
+  assert.ok(Object.isFrozen(granted[0]), "a granted acceptance cannot be edited onto another field");
+});
+
+test("the digest identifies the text without carrying it", () => {
+  const text = `deploy with ${STRIPE_SAMPLE}`;
+  const report = scrubValue("lead.instructions", text, host);
+  const digest = report.findings[0]!.digest;
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(digest, fieldDigest(text));
+  assert.notEqual(fieldDigest(text), fieldDigest(`${text} `));
+  const rendered = JSON.stringify(report) + JSON.stringify(acceptAll(report));
+  for (let at = 0; at + 8 <= STRIPE_SAMPLE.length; at += 4) {
+    assert.ok(!rendered.includes(STRIPE_SAMPLE.slice(at, at + 8)), "the report carries part of the secret");
   }
 });
 
-// -------------------------------------------------------------------- scrubFieldsOf
+test("the digest is SHA-256 of the domain-separated field text, at every padding boundary", () => {
+  assert.equal(fieldDigest("abc"), "67fc73cfa3436ede55c370c5b1d4e3df15f21f4add9f122f62733d6271afec95");
+  const prefix = "agent-profiles scrub field v1\0";
+  for (const length of [0, 1, 25, 26, 27, 34, 35, 90, 91, 200]) {
+    const text = "e\u00e9\u2713".repeat(length).slice(0, length);
+    assert.equal(fieldDigest(text), createHash("sha256").update(prefix + text, "utf8").digest("hex"), `length ${length}`);
+  }
+});
+
+// -------------------------------------------- P4: every travelling field is scanned
 
 test("scrubFieldsOf carries exactly the travelling fields of a real validated team, untrimmed", () => {
   const team = {
@@ -416,7 +499,7 @@ test("scrubFieldsOf carries exactly the travelling fields of a real validated te
     members: [
       {
         name: "Builder",
-        whenToUse: `  Writes the change and reports what it touched, using ${GH_TOKEN}.  `,
+        whenToUse: `  Writes the change and reports what it touched, using ${GH_SAMPLE}.  `,
         notFor: "\tNever deploys to production.\n",
         instructions: `Keep notes under ${PROBE_MAC}.`,
         agent: "pi",
@@ -427,11 +510,7 @@ test("scrubFieldsOf carries exactly the travelling fields of a real validated te
   };
   const result = validateTeam(team);
   assert.ok(result.data !== undefined, `the team parsed: ${JSON.stringify(result.issues)}`);
-  const data = result.data;
-
-  const fields = scrubFieldsOf(data);
-  // Every string the team carries, each once, with the text as the author wrote it:
-  // the validator's data is untrimmed (amendment 58) and so is what the scrubber sees.
+  const fields = scrubFieldsOf(result.data);
   assert.equal(new Set(fields.map((field) => field.path)).size, fields.length, "each field once");
   assert.deepEqual(Object.fromEntries(fields.map((field) => [field.path, field.text])), {
     "team.name": "Scrub team",
@@ -449,16 +528,29 @@ test("scrubFieldsOf carries exactly the travelling fields of a real validated te
     "members.1.whenToUse": team.members[1]!.whenToUse,
     "members.1.agent": "pi",
   });
-
-  // And the whole path, data to report, finds each planted value at its field.
   const report = scrubFields(fields, host);
   assert.deepEqual(
     report.findings.map((finding) => `${finding.path}:${finding.rule}`),
     ["lead.instructions:ipv4 address", "members.0.whenToUse:api token", "members.0.instructions:macOS home path"],
   );
-  // The digest is of the untrimmed text, so trimming in a surface would stale it.
   assert.equal(report.findings[0]!.digest, fieldDigest(team.lead.instructions));
   assert.notEqual(report.findings[0]!.digest, fieldDigest(team.lead.instructions.trim()));
+});
+
+test("scrubFieldsOf skips absent fields, carries nothing else, and walks a cycle once", () => {
+  assert.deepEqual(scrubFieldsOf({}), []);
+  assert.deepEqual(scrubFieldsOf({ lead: {}, members: [{}] }), []);
+  assert.deepEqual(scrubFieldsOf({ lead: { instructions: "" } }), [{ path: "lead.instructions", text: "" }]);
+  // An in-memory object that contains itself must not recurse without end, and its
+  // strings are still carried once along each path that reaches them.
+  const lead: Record<string, unknown> = { instructions: `commit ${GH_SAMPLE}` };
+  lead["self"] = lead;
+  const team = { lead, members: [lead] };
+  const fields = scrubFieldsOf(team);
+  assert.deepEqual(fields.map((field) => field.path), ["lead.instructions", "members.0.instructions"]);
+  // A shared, acyclic object reached twice is carried at both paths.
+  const shared = { when: "always" };
+  assert.deepEqual(scrubFieldsOf({ a: shared, b: shared }).map((field) => field.path), ["a.when", "b.when"]);
 });
 
 /** A zod schema node, read through the internal definition zod 4 exposes on every schema. */
@@ -546,13 +638,11 @@ function setAt(root: unknown, path: string, value: string): void {
   node[segments.at(-1)!] = value;
 }
 
-test("a secret planted in any string field the team schema allows is reported at that field", () => {
+test("P4: a secret planted in any string field the team schema allows is reported at that field", () => {
   // Amendment 59: every travelling field is scrubbed. The fields come from the schema,
-  // so a field added to the team shape is planted here too, and a scrubber walk that
-  // misses it fails this test instead of letting the field travel unscanned.
+  // so a field added to the team shape is planted here too.
   const words: string[] = [];
   const leaves = stringLeaves(teamFileSchema as unknown as SchemaNode, "", [], words);
-  // The walk itself is sound: it reaches the nested and repeated free text.
   for (const expected of ["team.description", "lead.instructions", "members.0.whenToUse", "members.0.folders.0", "members.0.fallback.when", "fallbacks.0.when", "fallbacks.0.for.0"]) {
     assert.ok(leaves.includes(expected), `the schema walk missed ${expected}`);
   }
@@ -565,17 +655,15 @@ test("a secret planted in any string field the team schema allows is reported at
     [...leaves, ...words].sort(),
     "the scrubber carries every string the team holds: the free text and the fixed words",
   );
-
   for (const leaf of leaves) {
     const team = structuredClone(clean);
-    setAt(team, leaf, `see ${GH_TOKEN} here`);
+    setAt(team, leaf, `see ${GH_SAMPLE} here`);
     const findings = scrubFields(scrubFieldsOf(team), host).findings.map((finding) => `${finding.path}:${finding.rule}`);
     assert.deepEqual(findings, [`${leaf}:api token`], `a secret in ${leaf} must be reported there, and only there`);
   }
 });
 
-test("the shipped teams export clean, names, ids and all", () => {
-  // Scrubbing every string must not make the plugin's own presets unexportable.
+test("the shipped teams export with no definite finding, names, ids and all", () => {
   for (const preset of PRESETS) {
     const fields = scrubFieldsOf(preset.team);
     assert.ok(fields.length > 20, `${preset.id} carries its strings`);
@@ -583,150 +671,55 @@ test("the shipped teams export clean, names, ids and all", () => {
   }
 });
 
-test("scrubFieldsOf skips absent fields and carries nothing else of the team", () => {
-  assert.deepEqual(scrubFieldsOf({}), []);
-  assert.deepEqual(scrubFieldsOf({ lead: {}, members: [{}] }), []);
-  // A blank string is still a field: it is carried, and the scan skips it as clean.
-  assert.deepEqual(scrubFieldsOf({ lead: { instructions: "" } }), [{ path: "lead.instructions", text: "" }]);
-});
+// ------------------------------------------------- both consumers, same credential text
 
-// ---------------------------------------------------------------------- acceptance
-
-/** Accept every finding of a report, the way an owner clicking each line would. */
-function acceptAll(report: ScrubReport): ScrubAcceptance[] {
-  return report.findings.map(acceptFinding);
-}
-
-test("export is blocked until every finding is removed or accepted", () => {
-  const report = scrubValue("lead.instructions", `${PEM_HEAD}\n${IPV4}`, host);
-  assert.equal(exportAllowed(report), false);
-  assert.equal(exportAllowed(report, []), false);
-  assert.deepEqual(unresolved(report, []), report.findings);
-
-  const [key, address] = report.findings;
-  assert.ok(key !== undefined && address !== undefined);
-  assert.equal(exportAllowed(report, acceptAll(report)), true);
-  assert.deepEqual(unresolved(report, [acceptFinding(key)]), [address]);
-});
-
-test("an acceptance matches its field, its class and its text exactly, and nothing else", () => {
-  const report = scrubFields(
-    [
-      { path: "lead.instructions", text: `reach ${IPV4} with ${GH_TOKEN}` },
-      { path: "members.0.whenToUse", text: `token ${STRIPE_TOKEN}` },
-      { path: "members.1.whenToUse", text: `token ${OPENAI_TOKEN}` },
-    ],
-    host,
-  );
-  assert.equal(report.findings.length, 4);
-  const at = (path: string, rule: string) => report.findings.find((f) => f.path === path && f.rule === rule)!;
-  const left = (accepted: ScrubAcceptance[]) => unresolved(report, accepted).map((f) => `${f.path}:${f.rule}`);
-
-  // The wrong class on a path with a finding resolves nothing.
-  const leadToken = acceptFinding(at("lead.instructions", "api token"));
-  assert.equal(left([{ ...leadToken, rule: "email or ssh target" }]).length, 4);
-  // One class on one field leaves the other class there and the class elsewhere.
-  assert.deepEqual(left([leadToken]), ["lead.instructions:ipv4 address", "members.0.whenToUse:api token", "members.1.whenToUse:api token"]);
-  // Another field's acceptance, moved to this path, carries that field's digest.
-  assert.equal(left([{ ...acceptFinding(at("members.0.whenToUse", "api token")), path: "members.1.whenToUse" }]).length, 4);
-  // An acceptance with the right field and class but no text bound to it is nothing.
-  assert.equal(left([{ path: "lead.instructions", rule: "api token", digest: "" }]).length, 4);
-  // Everything, each for its own text: the export opens.
-  assert.equal(exportAllowed(report, acceptAll(report)), true);
-});
-
-test("editing an accepted field stales its acceptance, including pasting a second secret of the accepted class", () => {
-  const original = `use ${GH_TOKEN} in the fixture`;
-  const accepted = acceptAll(scrubValue("lead.instructions", original, host));
-  assert.equal(exportAllowed(scrubValue("lead.instructions", original, host), accepted), true);
-
-  // The same class pasted in a second time: the class is accepted, this text is not.
-  const pasted = scrubValue("lead.instructions", `${original}, and ${STRIPE_TOKEN} for prod`, host);
-  assert.deepEqual(pasted.summary(), ["lead.instructions: 2 api tokens"]);
-  assert.equal(exportAllowed(pasted, accepted), false, "an acceptance cannot cover a secret added after it");
-
-  // The accepted token swapped for a different one, same class, same count.
-  const swapped = scrubValue("lead.instructions", original.replace(GH_TOKEN, STRIPE_TOKEN), host);
-  assert.deepEqual(swapped.summary(), ["lead.instructions: 1 api token"]);
-  assert.equal(exportAllowed(swapped, accepted), false, "an acceptance is about the text accepted, not the class");
-
-  // Even a one-character edit elsewhere in the field asks again.
-  assert.equal(exportAllowed(scrubValue("lead.instructions", `${original}.`, host), accepted), false);
-});
-
-test("reordering members cannot move an acceptance from one member's field to another's", () => {
-  const first = { instructions: `use ${GH_TOKEN} for the demo` };
-  const second = { instructions: `use ${STRIPE_TOKEN} in prod` };
-  const before = scrubFields(scrubFieldsOf({ members: [first, second] }), host);
-  // The owner accepts only the first member's demo token.
-  const accepted = [acceptFinding(before.findings[0]!)];
-  assert.equal(before.findings[0]!.path, "members.0.instructions");
-  assert.deepEqual(unresolved(before, accepted).map((f) => f.path), ["members.1.instructions"]);
-
-  // Swapped: the prod token now sits at members.0, where the acceptance's path points.
-  const after = scrubFields(scrubFieldsOf({ members: [second, first] }), host);
-  assert.deepEqual(
-    unresolved(after, accepted).map((f) => f.path),
-    ["members.0.instructions", "members.1.instructions"],
-    "the prod token at the accepted path is not accepted, and the demo token moved away from its acceptance",
-  );
-});
-
-test("the digest identifies the text without carrying it", () => {
-  const text = `deploy with ${STRIPE_TOKEN}`;
-  const report = scrubValue("lead.instructions", text, host);
-  const digest = report.findings[0]!.digest;
-  assert.match(digest, /^[0-9a-f]{64}$/);
-  assert.equal(digest, fieldDigest(text));
-  assert.notEqual(fieldDigest(text), fieldDigest(`${text} `));
-  // Neither the digest nor anything else in the report holds any run of the secret.
-  const rendered = JSON.stringify(report) + JSON.stringify(acceptAll(report));
-  for (let at = 0; at + 8 <= STRIPE_TOKEN.length; at += 4) {
-    assert.ok(!rendered.includes(STRIPE_TOKEN.slice(at, at + 8)), "the report carries part of the secret");
+test("credentials split from their key or scheme by a line break are caught by both consumers", () => {
+  const cases: [string, string][] = [
+    [`${AUTH_WORD}: ${BASIC_WORD} ${SHORT_BASIC}`, "authorization header"],
+    [`send ${BASIC_WORD} ${SHORT_BASIC} upstream`, "authorization header"],
+    [`${AUTH_WORD}:\n  ${BEARER_WORD} ${STRONG}`, "authorization header"],
+    [`${BEARER_WORD}\n${STRONG}`, "authorization header"],
+    [`${AUTH_WORD}: ${BASIC_WORD}\n${SHORT_BASIC}`, "authorization header"],
+    [`${AUTH_WORD}: ${STRONG}`, "authorization header"],
+    [`${KEY_WORD} =\n"correct-horse-battery"`, "credential pair"],
+    [`the ${PASS_WORD}="correct horse battery"`, "credential pair"],
+    [`${KEY_WORD}=aK9f2Lm4p7Qr8s`, "credential pair"],
+    // A refused candidate must not swallow a real one that starts inside it.
+    [`${BEARER_WORD} ${BEARER_WORD.toLowerCase()} ${STRONG}`, "authorization header"],
+  ];
+  for (const [text, expected] of cases) {
+    assert.deepEqual(found(text), [`definite:${expected}`], `scrubber on ${JSON.stringify(text)}`);
+    assert.deepEqual(gateClasses(text), [expected], `gate on ${JSON.stringify(text)}`);
   }
 });
 
-test("the digest is SHA-256 of the domain-separated field text, at every padding boundary", () => {
-  // A fixed vector pins the framing; node:crypto pins the algorithm across the block
-  // and padding boundaries a hand-written SHA-256 gets wrong.
-  assert.equal(fieldDigest("abc"), "67fc73cfa3436ede55c370c5b1d4e3df15f21f4add9f122f62733d6271afec95");
-  const prefix = "agent-profiles scrub field v1\0";
-  for (const length of [0, 1, 25, 26, 27, 34, 35, 90, 91, 200]) {
-    const text = "e\u00e9\u2713".repeat(length).slice(0, length);
-    assert.equal(fieldDigest(text), createHash("sha256").update(prefix + text, "utf8").digest("hex"), `length ${length}`);
+test("placeholders, empty values and words after a scheme are never definite", () => {
+  for (const text of [
+    `${KEY_WORD} = "YOUR_API_KEY"`,
+    `${KEY_WORD} = "$API_KEY"`,
+    `${KEY_WORD} = "\${API_KEY}"`,
+    `${KEY_WORD} = "<your key>"`,
+    `${KEY_WORD} = "***"`,
+    `${KEY_WORD} = ""`,
+    `${KEY_WORD}=12345`,
+    `${KEY_WORD}=true`,
+    `${KEY_WORD}=\${TOKEN}`,
+    `https:${"//"}alice:\${PASSWORD}${AT}git.example.com`,
+    `${BEARER_WORD} token`,
+    `${BASIC_WORD} TypeScriptCompiler`,
+    `${BASIC_WORD} Only`,
+    `${BASIC_WORD} azov`,
+  ]) {
+    assert.deepEqual(found(text).filter((each) => each.startsWith("definite")), [], `definite on ${JSON.stringify(text)}`);
   }
-});
-
-// ----------------------------------------------------------------------- summary
-
-test("the summary says path, count and class, pluralised the way English words pluralise", () => {
-  const report = scrubValue(
-    "lead.instructions",
-    `use ${IPV4} then ${IPV4_SINGLE_DIGIT}; fetch ${URL_WITH_PASSWORD} and ${URL_WITHOUT_PASSWORD}; commit ${AKIA} and ${GH_TOKEN}`,
-    host,
-  );
-  const lines = report.summary();
-  assert.ok(lines.includes("lead.instructions: 2 ipv4 addresses"), lines.join("|"));
-  assert.ok(lines.includes("lead.instructions: 2 url credentials"), lines.join("|"));
-  assert.ok(lines.includes("lead.instructions: 2 api tokens"), lines.join("|"));
-  assert.deepEqual(scrubValue("lead.notFor", `reach ${IPV4}`, host).summary(), ["lead.notFor: 1 ipv4 address"]);
-});
-
-test("scrubValue scans a single string", () => {
-  const report = scrubValue("name", AKIA, host);
-  assert.deepEqual(report.findings, [{ path: "name", rule: "api token", count: 1, digest: fieldDigest(AKIA) }]);
 });
 
 // ------------------------------------------------------------------- protected roots
 
 test("scrubbing and exporting never touch a real home, a bot folder or ~/.orca (S4 merge condition)", () => {
-  // Scrubbing is pure string work: a report is built and consumed, and no Orca
-  // root appears under either the temp home the harness runs in or anywhere the
-  // harness places its stand-ins.
-  const report = scrubFields([{ path: "lead", text: `commit ${GH_TOKEN}` }], host);
+  const report = scrubFields([{ path: "lead", text: `commit ${GH_SAMPLE}` }], host);
   assert.equal(report.findings.length, 1);
   assert.equal(exportAllowed(report, acceptAll(report)), true);
-
   const cli = fakeCli({});
   try {
     const listing = readdirSync(cli.dir).sort();

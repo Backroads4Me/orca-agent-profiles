@@ -15,12 +15,19 @@
 // The file list is `git ls-files` plus the non-ignored working-tree files, so a
 // violation cannot hide in an untracked file or in a file type the scan does not
 // know. Binary content is detected by a NUL byte, not by extension.
+//
+// The gate shares exactly one thing with the export scrubber: the definite credential
+// formats in `src/shared/secret-rules.ts` (amendment 64). Its locator rules are its
+// own and block, because it runs unattended over text a developer can reword and
+// defends against names and paths split or concatenated on purpose; the scrubber
+// asks an owner about prose they wrote and does not block on those shapes (D45).
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { chars, escapeRe, exportRules, matchRules, pathShapeRules, type SecretRule } from "../src/shared/secret-rules.ts";
+import { botFolderPathRe, emailOrSshRe, ipv4Re, macHomeRe, pathRe, unixHomeRe, urlUserinfoRe, windowsHomeRe, wordRe } from "../src/shared/locators.ts";
+import { chars, matchRules, SECRET_RULES as SHARED_SECRET_RULES, type SecretRule } from "../src/shared/secret-rules.ts";
 
 /**
  * What a rule matched, with the file and the line it matched on. `via` is `line` for
@@ -31,13 +38,18 @@ export type Finding = { file: string; line: number; rule: string; via: "line" | 
 export type Rule = {
   name: string;
   pattern: RegExp;
-  scope: "identity" | "secret";
-  /** The folds this rule may run under. Secret shapes run on the raw text only. */
+  /**
+   * `credential`: a shared definite format, run over whole raw text. `locator`: the
+   * gate's own path, address and userinfo shapes, run over whole raw text and, for
+   * paths, over the spelling fold. `word`: an identity word, run line by line and
+   * under both folds.
+   */
+  kind: "credential" | "locator" | "word";
+  /** `identity` rules are what `AGENTS.md` is exempt from; `everywhere` rules are not. */
+  scope: "identity" | "everywhere";
+  /** The folds this rule may run under. Credential formats run on the raw text only. */
   folds: Fold[];
-  /** A shared export rule: scanned over the whole raw text by `matchRules`, as the
-   *  scrubber scans a field, rather than line by line. */
-  shared: boolean;
-  /** The shared rule's positive signal, run by `matchRules`. */
+  /** A credential format's evidence check, run by `matchRules`. */
   confirm?: SecretRule["confirm"];
 };
 
@@ -50,71 +62,68 @@ export type HostFacts = {
   models: string[];
 };
 
-// `chars`, `escapeRe` and `pathRe` come from `src/shared/secret-rules.ts`, the one
-// set of secret-shape rules shared with the export scrubber, so the gate and the
-// scrubber cannot drift into two divergent rule sets. The forbidden literals are
-// assembled from code points there: a literal written out, or as adjacent fragments
-// joined at run time, would be reconstructed by the normalised scan and the gate
-// would fail on its own source.
 export { chars };
-
-/** A bare word that must match whole and case-insensitively, but never inside a longer word. */
-function wordRe(word: string): RegExp {
-  return new RegExp(String.raw`\b${escapeRe(word)}\b`, "i");
-}
-
 
 /** A rule over a whole word: matched on raw lines and under both folds. */
 function wordRule(name: string, word: string): Rule {
-  return { name, pattern: wordRe(word), scope: "identity", folds: ["spelling", "seams"], shared: false };
+  return { name, pattern: wordRe(word), kind: "word", scope: "identity", folds: ["spelling", "seams"] };
 }
-
-/** The path classes, by name: identity rules, which `AGENTS.md` is exempt from. */
-const PATH_RULE_NAMES = new Set(pathShapeRules("").map((rule) => rule.name).concat("home directory"));
 
 /**
- * The export rule set from `src/shared/secret-rules.ts`, exactly as the scrubber runs
- * it and in the same claim order. Secret shapes run on the raw text only, because the
- * normalisation that joins split names destroys the structure they depend on; the path
- * classes also run under the spelling fold, which rejoins a path split by a line
- * continuation.
+ * The shared credential formats as gate rules, one for one and in the same order,
+ * with the same pattern and confirm objects. They read the shape of a value, so they
+ * run on the raw text only: the normalisation that joins split names destroys the
+ * structure they depend on. The parity test holds this list to `secret-rules.ts`.
  */
-export function sharedRules(home: string): Rule[] {
-  return exportRules(home).map((rule) => {
-    const path = PATH_RULE_NAMES.has(rule.name);
-    return {
-      name: rule.name,
-      pattern: rule.pattern,
-      ...(rule.confirm !== undefined ? { confirm: rule.confirm } : {}),
-      scope: path ? ("identity" as const) : ("secret" as const),
-      folds: path ? (["spelling"] as Fold[]) : [],
-      shared: true,
-    };
-  });
+export function credentialRules(): Rule[] {
+  return SHARED_SECRET_RULES.map((rule) => ({
+    name: rule.name,
+    pattern: rule.pattern,
+    kind: "credential" as const,
+    scope: "everywhere" as const,
+    folds: [],
+    ...(rule.confirm !== undefined ? { confirm: rule.confirm } : {}),
+  }));
 }
 
-// The bot's name, assembled from code points: see chars(). The path classes come
-// from the shared builder in `src/shared/secret-rules.ts`, the same one the export
-// scrubber runs (D45).
+/**
+ * The gate's own locator rules, all blocking: the bot folder under any Orca root, the
+ * developer's own home, the generic unix, macOS and windows account roots, then URL
+ * userinfo, email and ssh targets, and IPv4. The path classes also run under the
+ * spelling fold, which rejoins a path split by a line continuation or spelled with
+ * doubled or back slashes. Claim order makes one path one class, and URL userinfo
+ * claims before an address, so an ssh URL with a user is one finding.
+ */
+export function locatorRules(home: string): Rule[] {
+  const path = (name: string, pattern: RegExp): Rule => ({ name, pattern, kind: "locator", scope: "identity", folds: ["spelling"] });
+  const raw = (name: string, pattern: RegExp): Rule => ({ name, pattern, kind: "locator", scope: "everywhere", folds: [] });
+  const rules: Rule[] = [path("bot folder path", botFolderPathRe(false))];
+  if (home.trim() !== "") rules.push(path("home directory", pathRe(home.trim())));
+  rules.push(
+    path("windows home path", windowsHomeRe()),
+    path("macOS home path", macHomeRe()),
+    path("unix home path", unixHomeRe()),
+    raw("url userinfo", urlUserinfoRe()),
+    raw("email or ssh target", emailOrSshRe()),
+    // A four-part number introduced as a version is not an address here. That is a
+    // precision choice the gate makes for the repository's own text, where it blocks;
+    // the scrubber's possible tier takes no such heuristic (amendment 63).
+    raw("ipv4 address", new RegExp(String.raw`(?<!\bversions?\s{1,3})` + ipv4Re().source, "i")),
+  );
+  return rules;
+}
+
+// The bot's name, assembled from code points: see chars().
 const BOT_NAME = chars(114, 117, 115, 116, 121);
 
-/**
- * Identity rules. Each has a positive and a negative case in tests/privacy.test.ts;
- * a rule with no failing test is not implemented.
- */
+/** Identity rules: the gate's words and its path classes. */
 export function identityRules(facts: HostFacts): Rule[] {
-  return [
-    ...wordRules(facts),
-    // The owner's own home, the generic account roots and the bot folder, in any
-    // spelling: one builder serves the gate and the scrubber, so an export can
-    // never pass a weaker path set than the committed files had to pass.
-    ...sharedRules(facts.home).filter((rule) => rule.scope === "identity"),
-  ];
+  return [...wordRules(facts), ...locatorRules(facts.home).filter((rule) => rule.scope === "identity")];
 }
 
 /**
- * The gate's own rules, which the scrubber does not run: words that identify this
- * machine and its owner. Every other gate rule is a shared export rule.
+ * The gate's identity words, which the scrubber does not run in this form: words that
+ * identify this machine and its owner.
  */
 export function wordRules(facts: HostFacts): Rule[] {
   const rules: Rule[] = [wordRule("bot name", BOT_NAME)];
@@ -137,20 +146,12 @@ export function wordRules(facts: HostFacts): Rule[] {
 }
 
 /**
- * Secret rules, from the one set in `src/shared/secret-rules.ts` that the export
- * scrubber runs too. These read the shape of a value, so they run on the raw text
- * only: the normalisation that joins split names destroys the structure these
- * depend on. Sharing the set is what stops the two consumers of these classes
- * drifting into divergent rule shapes.
- */
-export const SECRET_RULES: Rule[] = sharedRules("").filter((rule) => rule.scope === "secret");
-
-/**
- * Every rule the gate runs over a committed file: its own identity words, then the
- * shared export rule set in the scrubber's claim order.
+ * Every rule the gate runs over a committed file: its identity words, the shared
+ * credential formats, then its own locators. Credentials claim before locators, so a
+ * path or an address can never absorb a credential's span.
  */
 export function gateRules(facts: HostFacts): Rule[] {
-  return [...wordRules(facts), ...sharedRules(facts.home)];
+  return [...wordRules(facts), ...credentialRules(), ...locatorRules(facts.home)];
 }
 
 /**
@@ -239,18 +240,18 @@ function lineOf(text: string): (offset: number) => number {
 }
 
 /**
- * Every finding in one file's text. The shared export rules run over the whole raw
- * text through `matchRules`, the scan the scrubber runs on a field, so the two
- * consumers agree on text that spans lines. The gate's own words run on each raw
- * line. Then every rule that allows a fold runs again on the folded text, so a name
- * or a path that is split rather than written is still found. Binary content is
- * skipped on a NUL byte, not an extension.
+ * Every finding in one file's text. The credential and locator rules run together over
+ * the whole raw text through `matchRules`, the scan the scrubber runs on a field, so
+ * the two consumers agree on credential text that spans lines and credentials claim
+ * before locators. The gate's words run on each raw line. Then every rule that allows
+ * a fold runs again on the folded text, so a name or a path that is split rather than
+ * written is still found. Binary content is skipped on a NUL byte, not an extension.
  */
 export function scanText(file: string, text: string, rules: Rule[]): Finding[] {
   if (text.includes("\0")) return []; // Binary content carries no name to find.
   const findings: Finding[] = [];
-  const shared = rules.filter((rule) => rule.shared);
-  const words = rules.filter((rule) => !rule.shared);
+  const shared = rules.filter((rule) => rule.kind !== "word");
+  const words = rules.filter((rule) => rule.kind === "word");
 
   const rawLine = lineOf(text);
   for (const match of matchRules(text, shared)) {
@@ -267,10 +268,10 @@ export function scanText(file: string, text: string, rules: Rule[]): Finding[] {
   for (const fold of ["spelling", "seams"] as const) {
     const folded = normalise(text, fold);
     const allowed = rules.filter((each) => each.folds.includes(fold));
-    // The shared rules run together, so the folded text keeps one class per span as
+    // The path locators run together, so the folded text keeps one class per span as
     // the raw text does; each word rule runs on its own, since a name is never a span
     // another word could claim.
-    const passes = [allowed.filter((rule) => rule.shared), ...allowed.filter((rule) => !rule.shared).map((rule) => [rule])];
+    const passes = [allowed.filter((rule) => rule.kind !== "word"), ...allowed.filter((rule) => rule.kind === "word").map((rule) => [rule])];
     for (const pass of passes) {
       for (const match of matchRules(folded.text, pass)) {
         findings.push({ file, line: folded.lineAt[match.start] ?? 1, rule: match.rule, via: "text" });
@@ -353,7 +354,7 @@ export function scanRepo(options: {
   const findings: Finding[] = [];
   for (const file of files) {
     if (IDENTITY_EXEMPT.includes(file)) {
-      findings.push(...scanReadFile(options.repoRoot, file, SECRET_RULES));
+      findings.push(...scanReadFile(options.repoRoot, file, rules.filter((rule) => rule.scope === "everywhere")));
       continue;
     }
     findings.push(...scanReadFile(options.repoRoot, file, rules));

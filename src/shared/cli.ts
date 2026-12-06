@@ -23,8 +23,11 @@
 // Under `APS_TESTING` this module refuses the live host: resolution refuses the real
 // home directory before it probes anything there, and neither resolution nor a run
 // will hand back or execute a program outside the system temp directory, where every
-// test stand-in lives. A test that forgot to point the env at its stand-ins stops at
-// the mistake instead of running the real `orca-ide`, `pi`, `agy` or `claude`.
+// test stand-in lives. A run resolves a bare name through the given env's `PATH` only
+// and executes the path it resolved, so omitting `PATH` refuses the run instead of
+// falling through to the platform's default search. A test that forgot to point the
+// env at its stand-ins stops at the mistake instead of running the real `orca-ide`,
+// `pi`, `agy` or `claude`.
 
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -152,7 +155,10 @@ export function resolveOrcaCli(env: Env = process.env): string {
 /** The three steps, each requiring an executable regular file. */
 function chooseCandidate(candidates: CliCandidates, env: Env): string {
   if (candidates.envCommand !== undefined) {
-    if (isExecutable(candidates.envCommand)) return candidates.envCommand;
+    // A named command is a path. A bare name would be looked up differently here (a
+    // file in the working directory) and by `exec` in `dev/orca-cli.sh` (PATH), so
+    // both refuse it rather than disagree; neither ever searches for it.
+    if (candidates.envCommand.includes("/") && isExecutable(candidates.envCommand)) return candidates.envCommand;
     throw new OrcaCliNotFoundError(candidates);
   }
 
@@ -241,20 +247,32 @@ export type RunOptions = {
 };
 
 /**
+ * Under `APS_TESTING`, the program a run may execute, resolved and vetted (amendment
+ * 67): a path as given, a bare name through the given env's `PATH` and nowhere else.
+ * A missing or empty `PATH` resolves nothing, and a name nothing resolves is refused
+ * rather than handed to the platform's default search, which would find the live
+ * `/usr/bin` copy. The resolved path is what runs, so the vetted program and the
+ * executed one are the same file.
+ */
+function vettedProgram(command: string, env: Env): string {
+  const program = command.includes("/") ? command : findOnPath(command, env);
+  if (program === undefined) {
+    throw new LiveHostRefusedError(`a run was handed the bare name ${command}, which the env's PATH does not resolve to a stand-in`);
+  }
+  refuseLiveProgram(program, "a run would execute");
+  return program;
+}
+
+/**
  * Run `command` with `args` through `execFile`, `shell: false`, argv arrays only, and
  * the D18 child env. A non-zero exit is a result, not an exception, so the caller
  * can tell `exited 1` from `never started`; a spawn failure and a timeout are the
  * two ways to get `exit: null`, each with its own reason.
  */
 export function runCli(command: string, args: readonly string[], opts: RunOptions = {}): CliResult {
-  if (isTestMode()) {
-    // The same lookup exec makes: a path as given, a bare name through the child's PATH.
-    // A name found nowhere is left to fail as ENOENT, which runs nothing.
-    const program = command.includes("/") ? command : findOnPath(command, opts.env ?? process.env);
-    if (program !== undefined) refuseLiveProgram(program, "a run would execute");
-  }
+  const program = isTestMode() ? vettedProgram(command, opts.env ?? process.env) : command;
   try {
-    const stdout = execFileSync(command, [...args], {
+    const stdout = execFileSync(program, [...args], {
       env: childEnv(opts.env ?? process.env) as NodeJS.ProcessEnv,
       encoding: "utf8",
       shell: false,

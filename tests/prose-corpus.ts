@@ -1,11 +1,13 @@
 // The adversarial prose corpus: guidance a team file really carries, written to sit
-// as close to each secret class as ordinary English gets. Every entry must scan clean
-// in both consumers of the shared rules, the export scrubber and the privacy gate;
-// `tests/scrubber.test.ts` asserts it. A rule loosened until it fires on prose fails
-// there, on the entry it fired on.
+// as close to each secret class as ordinary English gets. It seeds the word list of
+// the P1 generator (`tests/prose-language.ts`), so generated prose sits where real
+// guidance sits, and `tests/scrubber-properties.test.ts` asserts that no entry
+// produces a definite finding in either consumer. A possible finding on an entry is
+// expected and is not a failure (amendment 66): the corpus is seed material, not the
+// guarantee.
 //
 // The entries are written out whole, not assembled, so the privacy gate's scan of the
-// committed tree reads them too: this file passing the gate is part of the proof.
+// committed tree reads them too.
 
 /** Entries by the kind of near miss they are, so a failure names what it hit. */
 export const PROSE_CORPUS: Readonly<Record<string, readonly string[]>> = {

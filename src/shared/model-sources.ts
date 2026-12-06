@@ -103,8 +103,11 @@ const AGY_EFFORT_SUFFIXES = ["-low", "-medium", "-high", "-xhigh"] as const;
 
 /**
  * The `--effort` level names from a CLI's `--help` text, or null when it names none.
- * The list sits in parentheses on the `--effort` line or on a continuation line under
- * it, separated by pipes or commas: `agy --help` prints
+ * Only an option definition counts: a line that starts, after indentation and an
+ * optional short flag (`-e, `), with `--effort`. A sentence elsewhere that mentions
+ * `--effort (optional)` is prose, not the option. The list sits in parentheses on
+ * that line or on a continuation line under it, separated by pipes or commas, and
+ * holds at least two names: `agy --help` prints
  * `--effort  Reasoning effort for the current CLI session (low|medium|high|xhigh|max)`
  * and `claude --help` prints `--effort <level>  Effort level for the current session`
  * with `(low, medium, high, xhigh, max)` on the next line (spike 3b). Null answers
@@ -113,7 +116,7 @@ const AGY_EFFORT_SUFFIXES = ["-low", "-medium", "-high", "-xhigh"] as const;
 export function parseEffortNames(helpText: string): string[] | null {
   const lines = helpText.split(/\r?\n/);
   for (const [at, line] of lines.entries()) {
-    if (!/(?:^|\s)--effort\b/.test(line)) continue;
+    if (!/^\s*(?:-[A-Za-z],\s*)?--effort\b/.test(line)) continue;
     // This line, then continuation lines until the next option starts.
     const candidates = [line];
     for (const next of lines.slice(at + 1, at + 3)) {
@@ -123,7 +126,7 @@ export function parseEffortNames(helpText: string): string[] | null {
     for (const candidate of candidates) {
       for (const group of candidate.matchAll(/\(([^()]*)\)/g)) {
         const names = group[1]!.split(/[|,]/).map((name) => name.trim());
-        if (names.length > 0 && names.every((name) => /^[a-z]+$/.test(name))) return names;
+        if (names.length >= 2 && names.every((name) => /^[a-z]+$/.test(name))) return names;
       }
     }
   }

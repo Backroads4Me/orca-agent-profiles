@@ -1,49 +1,63 @@
 // The export scrubber (brief 140-146, S5).
 //
 // A team file is shared through git and read on other machines, so the bytes an
-// export writes must carry no private key, token, credential pair, URL
-// credentials, email or ssh target, IP address, home-directory path or bot-folder
-// path. Before any write, the scrubber scans every string that travels - the
+// export writes must carry no credential and nothing that names the owner or their
+// machine. Before any write, the scrubber scans every string that travels - the
 // team's description, the lead's and every member's text, names and ids, and every
-// fallback's `when` - and reports each match by class and count. The export refuses until every match is removed or
-// explicitly accepted by the owner.
+// fallback's `when` - and reports each match by class, tier and count. The export
+// refuses until every finding is removed or accepted by the owner.
 //
-// Three rules the scrubber holds itself:
+// Findings come in two tiers (amendments 62-64, D50):
 //
-//   - A report carries class, field path, count and a digest of the field text,
-//     never the matched value. The report is shown to a human and may be logged;
-//     echoing a match would make the scrubber itself the leak.
-//   - An acceptance is about the text it was given for. It names the field, the
-//     class and the field text's digest, so editing the field, adding a second
-//     match of an accepted class, or moving another member's text into the slot
-//     leaves the acceptance stale and the finding unresolved.
-//   - The rule set and the scan are the shared ones in `secret-rules.ts`, the same
-//     ones the privacy gate runs, so the two consumers cannot drift into divergent
-//     shapes. `tests/scrubber.test.ts` pins the gate and the scrubber against each
-//     other in both directions.
+//   - `definite`: something ordinary prose cannot produce. The shared credential
+//     formats in `secret-rules.ts`, and the exact host facts: the owner's home
+//     directory, a bot's folder, the host name and the user name. Each is accepted
+//     one at a time, per field and class.
+//   - `possible`: a shape ordinary text can also have - a generic home path, an
+//     email or ssh target, URL userinfo, an IPv4-shaped number, a credential key
+//     followed by a colon and a token. Listed with its count, and accepted together
+//     by one owner action (`acceptPossible`). A false positive here is expected and
+//     is not a defect; these rules are kept simple on purpose.
 //
-// The prose in those fields is the team's guidance and must survive: sentences
-// naming an agent, a model tier, a role, an algorithm or a version are not secrets,
-// and `tests/prose-corpus.ts` is the corpus every rule must stay silent on.
+// Rules the scrubber holds itself:
 //
-// Browser-safe: this module imports nothing but its rule set, and the home
-// directory it scrubs is supplied by the caller.
+//   - Definite rules claim first, so a possible rule never absorbs or hides one.
+//   - A report carries class, tier, field path, count and a digest of the field
+//     text, never the matched value: it is shown to a human and may be logged.
+//   - An acceptance names the field, the class and the field text's digest, so
+//     editing the field, adding a second match, or moving another member's text into
+//     the slot leaves it stale. Acceptances live only in this module's memory for
+//     the export session (amendment 70): one rebuilt from JSON, a file or a cache
+//     resolves nothing.
+//
+// The scrubber shares exactly the credential formats with the privacy gate; its
+// locator rules differ from the gate's on purpose and are not folded, because the
+// owner is not hiding text from themselves (amendment 64).
+//
+// Browser-safe: this module imports only the rule modules, and the host facts it
+// scrubs against are supplied by the caller.
 
-import { exportRules, matchRules, type SecretRule } from "./secret-rules.ts";
+import { botFolderPathRe, emailOrSshRe, ipv4Re, macHomeRe, pathRe, unixHomeRe, urlUserinfoRe, windowsHomeRe, wordRe } from "./locators.ts";
+import { CREDENTIAL_KEY_SOURCE, matchRules, SECRET_RULES, valueBody, type RuleTier, type SecretRule } from "./secret-rules.ts";
 
 /** One string the export carries, named by where it sits in the team file. */
 export type ScrubField = { path: string; text: string };
 
-/** The host facts the path rules need. No reading of the environment here. */
+/** The host facts the definite locator rules need. No reading of the environment here. */
 export type ScrubHost = {
   /** The user's home directory, as an absolute path. */
   home: string;
+  /** This machine's host name, when the caller knows it. */
+  hostName?: string;
+  /** The account's user name, when the caller knows it. */
+  userName?: string;
 };
 
-/** One rule's matches inside one field: class, where, how many, and which text. Never what. */
+/** One rule's matches inside one field: class, tier, where, how many, and which text. Never what. */
 export type ScrubFinding = {
   path: string;
   rule: string;
+  tier: RuleTier;
   count: number;
   /** `fieldDigest` of the whole field text the finding was made in. */
   digest: string;
@@ -51,12 +65,13 @@ export type ScrubFinding = {
 
 /**
  * A finding the owner has decided is not private: this class, on this field, in this
- * exact field text. Build one from a finding with `acceptFinding`.
+ * exact field text. Only `acceptFinding` and `acceptPossible` make one, and only
+ * those this module made in the current session resolve anything (amendment 70).
  */
 export type ScrubAcceptance = {
-  path: string;
-  rule: string;
-  digest: string;
+  readonly path: string;
+  readonly rule: string;
+  readonly digest: string;
 };
 
 /** What a scan found, with the report a surface shows before anything is removed. */
@@ -66,13 +81,65 @@ export type ScrubReport = {
   counts: Record<string, number>;
   /** Whether the scan found nothing, which is the state a save may skip. */
   clean: boolean;
-  /** Human-readable lines of `path: N class`; never carries a matched value. */
+  /** Human-readable lines of `path: N [possible ]class`; never carries a matched value. */
   summary(): string[];
 };
 
-/** Every rule the scrubber runs, in claim order: the shared export rule set. */
+/** A host name or user name too short or too generic to identify anyone. */
+function identifyingWord(word: string | undefined): string | undefined {
+  const trimmed = word?.trim() ?? "";
+  return trimmed.length >= 3 && trimmed.toLowerCase() !== "localhost" ? trimmed : undefined;
+}
+
+/**
+ * The exact host facts (amendment 62d): definite, because text matching them is this
+ * owner's machine whatever sentence it sits in. A bot folder followed by a bot's own
+ * folder claims before the home directory, so a bot folder under the home reads as
+ * one finding of the bot folder.
+ */
+export function hostFactRules(host: ScrubHost): SecretRule[] {
+  const rules: SecretRule[] = [{ name: "bot folder path", plural: "bot folder paths", tier: "definite", pattern: botFolderPathRe(true) }];
+  const home = host.home.trim();
+  if (home !== "") rules.push({ name: "home directory", plural: "home directories", tier: "definite", pattern: pathRe(home) });
+  const hostName = identifyingWord(host.hostName);
+  if (hostName !== undefined) rules.push({ name: "host name", plural: "host names", tier: "definite", pattern: wordRe(hostName) });
+  const userName = identifyingWord(host.userName);
+  if (userName !== undefined) rules.push({ name: "user name", plural: "user names", tier: "definite", pattern: wordRe(userName) });
+  return rules;
+}
+
+/**
+ * The possible tier (amendment 63): shapes ordinary text can also have. No precision
+ * heuristic is added to these; their false positives cost the owner one keypress.
+ * `credential value` is a credential key met by a colon or a spaced `=` and a single
+ * unquoted token holding a digit or a symbol, which a password can be and so can a
+ * version or a kebab-case name.
+ */
+export function possibleRules(): SecretRule[] {
+  return [
+    {
+      name: "credential value",
+      plural: "credential values",
+      tier: "possible",
+      pattern: new RegExp(`${CREDENTIAL_KEY_SOURCE}["']?(?:\\s*:\\s*|\\s+=\\s*|\\s*=\\s+)(?<value>[^\\s"'<>]+)`, "i"),
+      confirm: (match) => /[^A-Za-z]/.test(valueBody(match.groups?.["value"] ?? "")),
+    },
+    { name: "url userinfo", plural: "url userinfo", tier: "possible", pattern: urlUserinfoRe() },
+    { name: "email or ssh target", plural: "email or ssh targets", tier: "possible", pattern: emailOrSshRe() },
+    { name: "ipv4 address", plural: "ipv4 addresses", tier: "possible", pattern: ipv4Re() },
+    { name: "windows home path", plural: "windows home paths", tier: "possible", pattern: windowsHomeRe() },
+    { name: "macOS home path", plural: "macOS home paths", tier: "possible", pattern: macHomeRe() },
+    { name: "unix home path", plural: "unix home paths", tier: "possible", pattern: unixHomeRe() },
+  ];
+}
+
+/**
+ * Every rule the scrubber runs, in claim order: the shared credential formats, then
+ * the host facts, then the possible tier. Definite before possible is what keeps a
+ * possible span from absorbing a definite one.
+ */
 export function scrubRules(host: ScrubHost): SecretRule[] {
-  return [...exportRules(host.home)];
+  return [...SECRET_RULES, ...hostFactRules(host), ...possibleRules()];
 }
 
 // SHA-256 (FIPS 180-4), written out because this module must run in the panel's
@@ -143,8 +210,9 @@ export function fieldDigest(text: string): string {
 }
 
 /**
- * Scan the strings an export carries. Each finding says the class, the field, the
- * count and the field text's digest; the matched text appears nowhere in the result.
+ * Scan the strings an export carries. Each finding says the class, its tier, the
+ * field, the count and the field text's digest; the matched text appears nowhere in
+ * the result.
  */
 export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): ScrubReport {
   const rules = scrubRules(host);
@@ -162,7 +230,7 @@ export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): Scr
     for (const rule of rules) {
       const count = perRule.get(rule.name);
       if (count === undefined) continue;
-      findings.push({ path: field.path, rule: rule.name, count, digest });
+      findings.push({ path: field.path, rule: rule.name, tier: rule.tier, count, digest });
       counts[rule.name] = (counts[rule.name] ?? 0) + count;
     }
   }
@@ -173,11 +241,12 @@ export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): Scr
     clean: findings.length === 0,
     summary() {
       // The class word comes from the rule's own plural, so two matches of
-      // `ipv4 address` read as `2 ipv4 addresses`, not `2 ipv4 addresss`. This is
-      // the line a person decides on before accepting an export.
+      // `ipv4 address` read as `2 possible ipv4 addresses`. This is the line a person
+      // decides on before accepting an export, and it says which tier it is.
       return findings.map((finding) => {
         const word = finding.count === 1 ? finding.rule : pluralByRule.get(finding.rule) ?? `${finding.rule}s`;
-        return `${finding.path}: ${finding.count} ${word}`;
+        const tier = finding.tier === "possible" ? "possible " : "";
+        return `${finding.path}: ${finding.count} ${tier}${word}`;
       });
     },
   };
@@ -185,15 +254,40 @@ export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): Scr
 
 /**
  * Scan one value the export carries, under the same report contract as
- * `scrubFields`: class and count, never the match.
+ * `scrubFields`: class, tier and count, never the match.
  */
 export function scrubValue(path: string, text: string, host: ScrubHost): ScrubReport {
   return scrubFields([{ path, text }], host);
 }
 
+/**
+ * The acceptances this module made in this session. Membership is what makes an
+ * acceptance count: an object rebuilt from JSON, a file, a cache or a spread is not
+ * in here, so no persisted or forged decision resolves a finding (amendment 70).
+ */
+const granted = new WeakSet<ScrubAcceptance>();
+
+function grant(path: string, rule: string, digest: string): ScrubAcceptance {
+  const acceptance = Object.freeze({ path, rule, digest });
+  granted.add(acceptance);
+  return acceptance;
+}
+
 /** The acceptance an owner gives for one finding: its field, its class, its exact text. */
 export function acceptFinding(finding: ScrubFinding): ScrubAcceptance {
-  return { path: finding.path, rule: finding.rule, digest: finding.digest };
+  return grant(finding.path, finding.rule, finding.digest);
+}
+
+/**
+ * The acceptances for every possible finding of a report, the one owner action that
+ * clears the possible tier (amendment 63), or for one possible class when `rule` is
+ * given (amendment 68's per-class reading). Definite findings are never included.
+ * Each acceptance is bound to its own field's text, like any other.
+ */
+export function acceptPossible(report: ScrubReport, rule?: string): ScrubAcceptance[] {
+  return report.findings
+    .filter((finding) => finding.tier === "possible" && (rule === undefined || finding.rule === rule))
+    .map(acceptFinding);
 }
 
 /**
@@ -201,12 +295,12 @@ export function acceptFinding(finding: ScrubFinding): ScrubAcceptance {
  * account. The export runs only when this is empty: every match removed, or
  * explicitly accepted as "this class on this field, in this text, is not private"
  * (D17: the save opens with zero unresolved matches). An acceptance whose digest no
- * longer matches the field is stale and resolves nothing.
+ * longer matches the field is stale, and one this session did not grant is nothing.
  */
 export function unresolved(report: ScrubReport, accepted: readonly ScrubAcceptance[] = []): ScrubFinding[] {
+  const live = accepted.filter((each) => granted.has(each));
   return report.findings.filter(
-    (finding) =>
-      !accepted.some((each) => each.path === finding.path && each.rule === finding.rule && each.digest === finding.digest),
+    (finding) => !live.some((each) => each.path === finding.path && each.rule === finding.rule && each.digest === finding.digest),
   );
 }
 
@@ -221,24 +315,26 @@ export function exportAllowed(report: ScrubReport, accepted: readonly ScrubAccep
  * `fallbacks.0.for.1`). The walk is over the value, not over a list of known keys:
  * a team file that leaves the machine carries every string in it, so every string
  * is scanned, and a field added to the schema later is scanned without anyone
- * remembering to list it (amendment 59; brief 140-146 says what must be caught, not
- * what may be skipped). Values are scanned as the author wrote them; nothing here
- * trims (amendment 58).
+ * remembering to list it (amendment 59). Values are scanned as the author wrote them;
+ * nothing here trims (amendment 58). An object that contains itself is walked once
+ * along each path: a cycle holds no string the first visit did not already reach.
  */
 export function scrubFieldsOf(team: unknown): ScrubField[] {
   const fields: ScrubField[] = [];
+  const onPath = new Set<object>();
   const walk = (node: unknown, path: string): void => {
     if (typeof node === "string") {
       if (path !== "") fields.push({ path, text: node });
       return;
     }
+    if (node === null || typeof node !== "object" || onPath.has(node)) return;
+    onPath.add(node);
     if (Array.isArray(node)) {
       node.forEach((each, index) => walk(each, path === "" ? String(index) : `${path}.${index}`));
-      return;
-    }
-    if (node !== null && typeof node === "object") {
+    } else {
       for (const [key, value] of Object.entries(node)) walk(value, path === "" ? key : `${path}.${key}`);
     }
+    onPath.delete(node);
   };
   walk(team, "");
   return fields;

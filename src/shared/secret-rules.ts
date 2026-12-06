@@ -1,30 +1,33 @@
-// The one set of secret-shape rules, and the one way of running them, shared by the
-// export scrubber (`scrubber.ts`) and the privacy gate (`dev/privacy-gate.ts`).
+// The definite credential formats, and the one way of running a rule set, shared by
+// the export scrubber (`scrubber.ts`) and the privacy gate (`dev/privacy-gate.ts`).
 //
-// Both consumers call `matchRules` over whole text, never line by line, so a value
-// written on the line after its key is found by both or by neither. Keeping the rules
-// and the scan in one module is what stops the two consumers drifting apart, which is
-// how a scrubber silently loses a class it used to cover.
+// A rule here may block on its own, so its match must be something ordinary prose
+// cannot produce (amendment 62). Every rule needs at least one of:
 //
-// A rule is a candidate pattern plus, where prose can share the candidate's shape, a
-// `confirm` check for the positive signal prose lacks: a token's mix of digits and
-// letter cases, Base64 that decodes to a `user:pass` pair, an explicit header name, a
-// quoted value, an octet no larger than 255, an account segment under a home root.
-// The words `basic`, `bearer`, `secret` and `password` appear in ordinary guidance;
-// the signal is what a secret carries and a sentence does not.
+//   - an issuer prefix no English word spells, glued to a run of the issuer's
+//     alphabet (`ghp_`, `glpat-`, `xoxb-`, `AKIA`, `AIza`, `ya29.`, `rk_live_`);
+//   - for a prefix English words can spell (`sk-`, `sk_live_`, `github_pat_`), a run
+//     of 20 letters and digits holding a digit, which prose never writes;
+//   - a whole format: a private-key fence, or a three-segment JWT;
+//   - machine syntax: a quote, an `=` with no space on either side, a `://user:pass@`
+//     authority, `+` or `=` inside a Base64 value, or the decode of HTTP Basic.
 //
-// One span of text is one finding. Rules run in the order `exportRules` lists them,
-// and a match that overlaps a span an earlier rule already claimed is dropped, so a
-// password-bearing URL is url credentials and not also an email address, and a path is
-// one path class however many roots it contains. An owner deciding on a report never
-// has to accept a second class for text they already accepted.
+// Capitalisation, a digit on its own, a colon followed by a word and any entropy
+// score are never the evidence. `tests/scrubber-properties.test.ts` holds this as a
+// property (P1): a generator over ordinary English, the rules' own words included,
+// never produces a match.
 //
-// This module is browser-safe: it imports nothing. It is part of the panel's graph
-// because the export flow runs the scrubber from a panel control press.
+// Only these formats are shared. Locator and identity rules (paths, email, IPv4, a
+// host's names) are each consumer's own and differ on purpose (amendment 64, D45);
+// their shape builders live in `locators.ts`.
 //
-// Every forbidden marker this file has to carry is assembled from code points, the
-// way `dev/privacy-gate.ts` does it, so neither the raw scan nor the normalised scan
-// reconstructs a secret shape from the rule definition itself.
+// One span of text is one finding. Rules claim spans in the order a consumer lists
+// them, and a match overlapping a span an earlier rule claimed is dropped. Both
+// consumers put these rules first, so no locator rule can absorb a credential.
+//
+// Browser-safe: this module imports nothing. Every forbidden marker it carries is
+// assembled from code points, so the gate's scan of this file does not rebuild a
+// secret shape from the rule definition itself.
 
 /** Assemble a forbidden literal from code points. */
 export function chars(...codePoints: number[]): string {
@@ -36,47 +39,23 @@ export function escapeRe(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
-/** The rest of a path after a matched root: anything up to whitespace or a quote. */
-const PATH_TAIL = String.raw`[^\s"'\x60<>|]*`;
-
 /**
- * A path-shaped literal that matches in any spelling: forward or back slash, single or
- * doubled. It is anchored so a longer word is not caught, and it never requires a
- * trailing separator, so a root at the end of a line still matches. The match runs on
- * to the end of the path, so the whole path is one span.
+ * Whether a finding blocks an export on its own (`definite`), or is listed with its
+ * count and cleared together with the rest of its tier by one owner action
+ * (`possible`, amendments 63 and 68).
  */
-export function pathRe(literal: string): RegExp {
-  const body = escapeRe(literal).replace(/\//g, String.raw`[/\\]{1,2}`);
-  return new RegExp(String.raw`(?<![\w~.-])${body}(?![\w-])${PATH_TAIL}`, "i");
-}
+export type RuleTier = "definite" | "possible";
 
-/**
- * A generic account root followed by an account segment, in any slash spelling. The
- * account segment is the positive signal: a bare root, an API route with a `{id}`
- * placeholder, or a drive root followed by an elision names nobody, while a root plus
- * a name names somebody's account. The drive lookbehind keeps a root from matching
- * the tail of a drive-rooted path, so a windows home path is never also a macOS one.
- */
-function accountRootRe(root: string, flags: string, onAnyDrive = false): RegExp {
-  const drive = onAnyDrive ? "[A-Za-z]:" : "";
-  const body = drive + escapeRe(root).replace(/\//g, String.raw`[/\\]{1,2}`);
-  const notADriveTail = String.raw`(?<!(?:^|[^\w])[A-Za-z]:)`;
-  return new RegExp(
-    String.raw`(?<![\w~.-])${notADriveTail}${body}[/\\]{1,2}[A-Za-z0-9][\w.-]*${PATH_TAIL}`,
-    flags,
-  );
-}
-
-/** One secret-shape rule: a stable class name, the candidate pattern, and its signal. */
+/** One rule: a stable class name, its tier, the candidate pattern, and its evidence. */
 export type SecretRule = {
   /** The class a report shows. Stable: accepted findings are named by it. */
   name: string;
-  /** How the report words the class when more than one matched, so the line a
-   *  user decides on does not read `2 ipv4 addresss`. */
+  /** How the report words the class when more than one matched. */
   plural: string;
-  /** The candidate shape. A `value` named group, when present, is what `confirm` reads. */
+  tier: RuleTier;
+  /** The candidate shape. Named groups, when present, are what `confirm` reads. */
   pattern: RegExp;
-  /** The positive signal a candidate must carry to count; absent, every candidate counts. */
+  /** The machine-syntax evidence a candidate must carry; absent, the shape is the evidence. */
   confirm?: (match: RegExpExecArray) => boolean;
 };
 
@@ -89,29 +68,36 @@ export function valueBody(value: string): string {
 }
 
 /**
- * Whether a value carries the character mix of generated material: a digit beside a
- * letter, or both letter cases. An English word, a kebab-case name, a snake-case
- * placeholder in capitals and a version number all lack it.
+ * Whether text holds a run of at least 20 letters and digits, uninterrupted, with a
+ * digit inside it. Prose never writes one: its words hold no digit, and its numbers
+ * are short or broken by dots. Random issuer bodies of the claimed lengths almost
+ * always do.
  */
-export function mixedToken(value: string): boolean {
-  const digit = /\d/.test(value);
-  const upper = /[A-Z]/.test(value);
-  const lower = /[a-z]/.test(value);
-  return (digit && (upper || lower)) || (upper && lower);
+export function hasStrongRun(text: string): boolean {
+  return /(?<![A-Za-z0-9])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{20,}/.test(text);
 }
 
 /**
- * Whether a token body has the entropy of an issued token: a digit, or both letter
- * cases. Random base62 of the issuers' lengths almost always has both; a prose word
- * after a prefix has neither.
+ * A value that names where a secret lives rather than being one: a `$X` or `${X}`
+ * reference, a `<x>` slot, a mask with no letter or digit (`***`, `...`), a capitals
+ * snake-case name (`YOUR_API_KEY`), a pure number or a boolean.
  */
-function issuedBody(body: string): boolean {
-  return /\d/.test(body) || (/[A-Z]/.test(body) && /[a-z]/.test(body));
+export function isPlaceholder(value: string): boolean {
+  const text = value.trim();
+  return (
+    text === "" ||
+    text.startsWith("$") ||
+    /^<[^<>]*>$/.test(text) ||
+    !/[A-Za-z0-9]/.test(text) ||
+    /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(text) ||
+    /^\d+(?:\.\d+)*$/.test(text) ||
+    /^(?:true|false)$/i.test(text)
+  );
 }
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/** Decode canonical, padded Base64 to bytes, or null when the text is not that. */
+/** Decode canonical Base64 (length a multiple of four) to bytes, or null when it is not that. */
 function decodeBase64(text: string): number[] | null {
   if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return null;
   const bytes: number[] = [];
@@ -129,219 +115,180 @@ function decodeBase64(text: string): number[] | null {
 }
 
 /**
- * Whether a value is the credential of HTTP Basic: canonical Base64 of printable
- * ASCII holding a colon, which is what `user:pass` encodes to. The decode is the
- * signal, so a short credential is caught at any length a pair can have.
+ * Whether a value is an HTTP Basic credential (RFC 7617): canonical Base64 of at least
+ * eight characters decoding to printable ASCII with a colon that has text on both
+ * sides, which is `user:pass`. The eight-character floor and the two-sided colon are
+ * what keep a dictionary word out: the one English word whose decode is printable
+ * with a colon inside it is four letters long.
  */
 export function basicCredential(value: string): boolean {
+  if (value.length < 8) return false;
   const bytes = decodeBase64(value);
-  if (bytes === null || bytes.length < 3) return false;
+  if (bytes === null) return false;
   if (!bytes.every((byte) => byte >= 0x20 && byte < 0x7f)) return false;
-  return bytes.includes(0x3a);
+  const colon = bytes.indexOf(0x3a);
+  return colon > 0 && colon < bytes.length - 1;
 }
 
-/** A JSON Web Token: three Base64url segments, the first two opening a JSON object. */
-const JWT = /^eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*$/;
+/**
+ * Whether a value is canonical Base64 of at least 20 characters carrying `+` or `=`,
+ * the two Base64 characters prose never writes. Unpadded Base64 of letters alone is
+ * indistinguishable from a long word, so it is not claimed here.
+ */
+export function framedBase64(value: string): boolean {
+  return value.length >= 20 && /[+=]/.test(value) && decodeBase64(value) !== null;
+}
 
-/** The `-----` that frames a PEM block, assembled so no scanner sees it here. */
+/** A JSON Web Token (RFC 7519): three Base64url segments, the first two opening a JSON object. */
+const JWT_SOURCE = String.raw`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`;
+const JWT_WHOLE = new RegExp(`^${JWT_SOURCE}$`);
+
+/** The `-----` that fences a PEM block, and the word PRIVATE, assembled: see chars(). */
 const PEM_DASHES = chars(45, 45, 45, 45, 45);
-/** The word PRIVATE, assembled for the same reason. */
 const PRIVATE = chars(80, 82, 73, 86, 65, 84, 69);
 
-/** The issuers' prefixes that take a variable-length body, with their real separators. */
-const ISSUER_PREFIX = /^(?:sk-(?:proj-)?|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|xox[abprs]-|ya29\.)/;
-
-/** A value character for a credential pair: no whitespace, quote, dot or bracket. */
-const PAIR_VALUE = String.raw`[A-Za-z0-9+/_=!@#$%^&*~-]+`;
-
-/** An octet, 0 to 255, with no leading zero that would make it another number. */
-const OCTET = String.raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`;
+/** No letter, digit or underscore before a token: the prefix starts the token. */
+const TOKEN_START = String.raw`(?<![A-Za-z0-9_])`;
 
 /**
- * The secret classes. Names are the vocabulary a scrub report shows and an accepted
- * finding is named by, so they are part of the contract with the surfaces. The order
- * is the claim order: an earlier rule's span wins an overlap.
+ * Issuer prefixes no English word spells, each glued to at least 20 characters of
+ * its issuer's alphabet; AWS and Google API keys at their fixed published lengths.
+ */
+const UNIQUE_ISSUER_SOURCE = [
+  String.raw`gh[pousr]_[A-Za-z0-9]{20,}`,
+  String.raw`glpat-[A-Za-z0-9_-]{20,}`,
+  String.raw`xox[abprs]-[A-Za-z0-9-]{20,}`,
+  String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])`,
+  String.raw`AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`,
+  String.raw`ya29\.[A-Za-z0-9_-]{20,}`,
+  String.raw`rk_(?:live|test)_[A-Za-z0-9]{20,}`,
+].join("|");
+
+/**
+ * Issuer prefixes English words can spell under kebab or snake compounding (`sk`,
+ * `live`, `test`, `github`, `pat`, `ant`). The body must hold a strong run, checked
+ * by the rule's confirm. `sk-` takes any `<word>-` segments before the body, which
+ * covers `sk-proj-`, `sk-ant-api03-`, `sk-svcacct-` and `sk-admin-` alike.
+ */
+const COMPOSABLE_ISSUER_SOURCE = [
+  String.raw`sk-[A-Za-z0-9_-]+`,
+  String.raw`sk_(?:live|test)_[A-Za-z0-9]+`,
+  String.raw`github_pat_[A-Za-z0-9_]+`,
+].join("|");
+
+const ISSUER_TOKEN = new RegExp(`${TOKEN_START}(?:${UNIQUE_ISSUER_SOURCE}|(?<composable>${COMPOSABLE_ISSUER_SOURCE}))`);
+
+/** Whether a value is, as a whole, an issuer token this module claims. */
+function isIssuerToken(value: string): boolean {
+  const match = new RegExp(`^(?:${UNIQUE_ISSUER_SOURCE}|(?<composable>${COMPOSABLE_ISSUER_SOURCE}))$`).exec(value);
+  if (match === null) return false;
+  return match.groups?.["composable"] === undefined || hasStrongRun(value);
+}
+
+/** What a Bearer value has to be: a JWT, an issuer token, a strong run, or framed Base64. */
+function bearerCredential(value: string): boolean {
+  return JWT_WHOLE.test(value) || isIssuerToken(value) || hasStrongRun(value) || framedBase64(value);
+}
+
+/**
+ * The credential key names (amendment 62c): any identifier ending in one of these, in
+ * any case and with `_` or `-` between words, as in `db_password`, `GITHUB_TOKEN`,
+ * `clientSecret` or `--api-key`.
+ */
+export const CREDENTIAL_KEY_SOURCE = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key)`;
+
+/**
+ * The definite credential formats, in claim order. The names are the vocabulary a
+ * scrub report shows and an acceptance is named by. `docs/decisions.md` (D50) lists
+ * each format with its issuer, shape and published source, and
+ * `tests/scrubber-properties.test.ts` generates every row (P2).
  */
 export const SECRET_RULES: readonly SecretRule[] = [
   {
     name: "private key",
     plural: "private keys",
-    // A PEM private key block. The marker is assembled so no file carrying this
-    // rule holds a line a key scanner would flag.
-    pattern: new RegExp(PEM_DASHES + "BEGIN [A-Z ]*" + PRIVATE + " KEY" + PEM_DASHES),
+    tier: "definite",
+    // A fence whose label ends in PRIVATE KEY or PRIVATE KEY BLOCK, with any label in
+    // capitals and digits before it (RFC 7468, RFC 4880, OpenSSH). With its matching
+    // END fence the whole block is one span; a lone END fence is a finding of its own.
+    pattern: new RegExp(
+      `${PEM_DASHES}BEGIN ([A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?)${PEM_DASHES}` +
+        `(?:(?:(?!${PEM_DASHES})[\\s\\S])*${PEM_DASHES}END \\1${PEM_DASHES})?` +
+        `|${PEM_DASHES}END [A-Z0-9 ]*${PRIVATE} KEY(?: BLOCK)?${PEM_DASHES}`,
+    ),
   },
   {
     name: "api token",
     plural: "api tokens",
-    // Each issuer's prefix with the separator it really prints, or a fixed-length
-    // body where the issuer uses no separator (`AKIA`, `AIza`): the fixed length in
-    // the issuer's alphabet is its own signal. A variable-length body must carry a
-    // digit or both letter cases, so a prefix followed by a lowercase phrase is prose.
-    pattern: new RegExp(
-      [
-        String.raw`\bsk-[A-Za-z0-9_-]{16,}`,
-        String.raw`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`,
-        String.raw`\bgh[pousr]_[A-Za-z0-9]{20,}`,
-        String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}`,
-        String.raw`\bxox[abprs]-[A-Za-z0-9-]{10,}`,
-        String.raw`\bAKIA[0-9A-Z]{16}\b`,
-        String.raw`\bAIza[0-9A-Za-z_-]{35}`,
-        String.raw`\bya29\.[0-9A-Za-z_-]{20,}`,
-      ].join("|"),
-    ),
-    confirm: (match) => {
-      const token = match[0];
-      if (!ISSUER_PREFIX.test(token)) return true;
-      return issuedBody(token.replace(ISSUER_PREFIX, ""));
-    },
+    tier: "definite",
+    pattern: ISSUER_TOKEN,
+    confirm: (match) => match.groups?.["composable"] === undefined || hasStrongRun(match[0]),
+  },
+  {
+    name: "json web token",
+    plural: "json web tokens",
+    tier: "definite",
+    pattern: new RegExp(String.raw`(?<![A-Za-z0-9_-])${JWT_SOURCE}`),
   },
   {
     name: "authorization header",
     plural: "authorization headers",
-    // Two forms. With the header name written out, any credential with a token's
-    // character mix counts, from eight characters. With only a scheme word, the
-    // value must prove itself: Bearer needs a JWT or a digit-and-letter token of 16
-    // or more, and Basic needs Base64 that decodes to a `user:pass` pair. The words
-    // `basic` and `bearer` followed by prose carry neither, so guidance survives.
+    tier: "definite",
+    // With the header name written out, the value after an optional scheme word must
+    // be a credential by shape: a JWT, an issuer token, a strong run, framed Base64,
+    // or a Basic pair. With only the scheme word, Bearer needs the first four and
+    // Basic needs the pair. A word after the name or the scheme is never enough.
     pattern: new RegExp(
-      String.raw`\b(?:(?<header>authorization)\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?|(?<scheme>bearer|basic)\s+["']?)(?<value>[A-Za-z0-9._~+/=-]+)`,
+      String.raw`(?<![A-Za-z0-9_-])(?:(?<header>authorization)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?|(?<scheme>bearer|basic)\s+["']?)(?<value>[A-Za-z0-9._~+/=-]+)`,
       "i",
     ),
     confirm: (match) => {
       const groups = match.groups ?? {};
       const value = valueBody(groups["value"] ?? "");
-      if (groups["header"] !== undefined) return value.length >= 8 && mixedToken(value);
-      const scheme = (groups["scheme"] ?? "").toLowerCase();
-      if (scheme === "basic") return basicCredential(value);
-      return JWT.test(value) || (value.length >= 16 && /\d/.test(value) && /[A-Za-z]/.test(value));
+      if (groups["header"] !== undefined) return bearerCredential(value) || basicCredential(value);
+      if ((groups["scheme"] ?? "").toLowerCase() === "basic") return basicCredential(value);
+      return bearerCredential(value);
     },
   },
   {
     name: "credential pair",
     plural: "credential pairs",
-    // A secret's key name, an assignment and a value. A quoted value of eight or more
-    // is a value by construction; an unquoted one must carry a token's character mix,
-    // which an English word or a kebab-case name does not. A `$` reference or a
-    // capitalised placeholder names where the secret lives, not the secret.
+    tier: "definite",
+    // A credential key with a quoted value of any characters after `:` or `=`, or with
+    // a value glued to `=` with no space on either side. Placeholders name where the
+    // secret lives and are not one. A key followed by a colon and a bare word is not
+    // this rule's: that is the scrubber's possible `credential value`.
     pattern: new RegExp(
-      String.raw`\b(?:password|passwd|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)\b["']?\s*[:=]\s*(?<quote>["']?)(?<value>${PAIR_VALUE})\k<quote>`,
+      `${CREDENTIAL_KEY_SOURCE}` +
+        String.raw`(?:["']?\s*[:=]\s*(?<quote>["'])(?<quoted>(?:(?!\k<quote>)[^\n])+)\k<quote>|=(?<glued>[^\s"'<>=][^\s"'<>]*))`,
       "i",
     ),
     confirm: (match) => {
       const groups = match.groups ?? {};
-      const quoted = (groups["quote"] ?? "") !== "";
-      const raw = groups["value"] ?? "";
-      if (raw.startsWith("$")) return false;
-      if (quoted) return raw.length >= 8 && !/^[A-Z0-9_]+$/.test(raw);
-      const value = valueBody(raw);
-      return value.length >= 8 && mixedToken(value);
+      if (groups["quoted"] !== undefined) return !isPlaceholder(groups["quoted"]);
+      return !isPlaceholder(valueBody(groups["glued"] ?? ""));
     },
   },
   {
     name: "url credentials",
     plural: "url credentials",
-    // Userinfo in a URL authority, a user and an optional password between the
-    // scheme's `//` and an at sign, carries an account and often a password. Only
-    // the authority counts: an at sign after the first `/`, `?` or `#` belongs to
-    // the path or query, as in a registry URL for a scoped package, and is not a
-    // credential.
-    pattern: new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@]+@`),
-  },
-  {
-    name: "email or ssh target",
-    plural: "email or ssh targets",
-    // A local part, an at sign and a host. A host with no dot is a valid ssh target,
-    // so the domain needs no dot, and a path after the host, as in an `ssh://` URL,
-    // still leaves a target. The first host label must hold a letter, so a pinned
-    // package spec (a name, an at sign, a version) is not read as an address; an IP
-    // host is the ipv4 rule's to catch. The match may not stop inside a longer word.
-    pattern: new RegExp(
-      String.raw`\b[A-Za-z0-9._%+-]+@(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?![\w-])`,
-    ),
-  },
-  {
-    name: "ipv4 address",
-    plural: "ipv4 addresses",
-    // Four octets of 0 to 255, standing alone: not inside a longer dotted run, not
-    // glued to a word, and not introduced as a version (`v`, `version`). A part over
-    // 255 makes the string a version number, not an address.
-    pattern: new RegExp(
-      String.raw`(?<![\w.-])(?<!\bversions?\s{1,3})${OCTET}(?:\.${OCTET}){3}(?![\w-]|\.\d)`,
-      "i",
-    ),
+    tier: "definite",
+    // A password in a URL authority: a user, a colon and a password between the
+    // scheme's `//` and an at sign (RFC 3986 3.2.1). Only the
+    // authority counts: an at sign after the first `/`, `?` or `#` is path or query.
+    pattern: new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:(?<password>[^\s/?#@]+)@`),
+    confirm: (match) => !isPlaceholder(match.groups?.["password"] ?? ""),
   },
 ] as const;
 
-/** The secret rule by name, so a caller can ask for one rule. Throws on an unknown name. */
+/** The shared rule by name, so a caller can ask for one rule. Throws on an unknown name. */
 export function secretRule(name: string): SecretRule {
   const found = SECRET_RULES.find((rule) => rule.name === name);
   if (found === undefined) throw new Error(`secret-rules: no secret rule named "${name}"`);
   return found;
 }
 
-/** The bot folder under the Orca root, assembled from code points: see chars(). */
-export function botFolderLiteral(): string {
-  return chars(126, 47, 46, 111, 114, 99, 97, 47, 98, 111, 116, 115);
-}
-
-/**
- * The bot-folder rule matches the bots subfolder under any Orca folder root, not
- * just the tilde form: a team file can carry the folder under any absolute root -
- * the owner's home, another account's home, or a service directory. Only a word
- * character before the dot is excluded, so a word that merely ends in the Orca
- * folder's name is not read as one.
- */
-export function botFolderPathRe(): RegExp {
-  return new RegExp(
-    String.raw`(?<![\w.-])` +
-      escapeRe(chars(46, 111, 114, 99, 97)) +
-      String.raw`[/\\]{1,2}` +
-      escapeRe(chars(98, 111, 116, 115)) +
-      String.raw`(?![\w])` +
-      PATH_TAIL,
-    "i",
-  );
-}
-
-/**
- * The path-shaped classes an export must not carry and the committed tree must not
- * hold: the bot folder under any Orca root, the owner's own home directory, and the
- * generic account roots that name somebody else's machine whatever the account is.
- * One builder serves both consumers, which is what keeps an export from passing a
- * weaker path set than the committed files already had to pass (D45).
- *
- * Each match runs to the end of its path, and the claim order makes one path one
- * class: a bot folder under a home directory reports as the bot folder, the owner's
- * home is not also a unix home path, and a drive-rooted windows path is never also a
- * macOS one. The macOS and unix roots are case-sensitive, as those file systems
- * spell them; the windows root is not, and sits on any drive letter.
- */
-export function pathShapeRules(home: string): readonly SecretRule[] {
-  const rules: SecretRule[] = [{ name: "bot folder path", plural: "bot folder paths", pattern: botFolderPathRe() }];
-  const trimmed = home.trim();
-  if (trimmed !== "") rules.push({ name: "home directory", plural: "home directories", pattern: pathRe(trimmed) });
-  rules.push(
-    // Generic roots, assembled from code points: see chars(). An account name under
-    // one of these is somebody's account, so no per-account facts are needed.
-    // The windows root is the profile folder on any drive letter.
-    { name: "windows home path", plural: "windows home paths", pattern: accountRootRe(chars(47, 85, 115, 101, 114, 115), "i", true) },
-    { name: "macOS home path", plural: "macOS home paths", pattern: accountRootRe(chars(47, 85, 115, 101, 114, 115), "") },
-    { name: "unix home path", plural: "unix home paths", pattern: accountRootRe(chars(47, 104, 111, 109, 101), "") },
-  );
-  return rules;
-}
-
-/**
- * Every rule an export is scanned with and the committed tree is gated on, in claim
- * order: the secret shapes, then the path classes. The scrubber runs exactly this
- * list, and the gate runs exactly this list beside its own identity words; the
- * parity test holds both consumers to it in both directions.
- */
-export function exportRules(home: string): readonly SecretRule[] {
-  return [...SECRET_RULES, ...pathShapeRules(home)];
-}
-
-/** What `matchRules` reads from a rule: its name, its pattern and its signal. */
+/** What `matchRules` reads from a rule: its name, its pattern and its evidence check. */
 export type MatchableRule = Pick<SecretRule, "name" | "pattern" | "confirm">;
 
 /** One counted match: which rule, and the span of text it claimed. Never the text. */

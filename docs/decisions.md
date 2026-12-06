@@ -110,7 +110,11 @@ imported `orca` would build for one and fail the other. Roughly 75% of the budge
 S8 keeps each shipped file under the limit by minifying, by building against `zod/v4-mini`, or by keeping
 the schema out of the panel's bundle; `tests/paths.test.ts` asserts that ceiling in both shapes with the
 options the build really uses, so the size is measured by a gate and not by guesswork.
-Status: proposed. The slice brief says "import it bare"; the host makes that impossible, so this needs the owner's blessing.
+The relative path holds only under amendment 52's duty, and `tests/schema.test.ts` fails if any
+part of it changes: zod pinned exactly with no range, the committed lockfile pinning the same
+version, the installed package at that version, zod's own exports map resolving a bare import to
+the `index.js` the schema names, and the schema sitting two folders below the root.
+Status: accepted, amendment 52. The slice brief says "import it bare"; the host makes that impossible.
 
 **D47 - the Node floor is `>=22.18.0`, and non-erasable TypeScript fails the compile.**
 The test suite runs the TypeScript sources directly under Node's type stripping, which is unflagged
@@ -265,6 +269,18 @@ and `tools/check-teams.ts` counts an unchosen value on its own column so the sta
 visible without failing the check.
 Status: accepted, amendments 5 and 55.
 
+**D52 - callers gate on `gateBlocked`, never on whether `data` came back.**
+`validateTeam` returns `data` whenever the shape parsed (D30, amendment 54), and that includes a
+team with structure, host or incomplete violations. So the presence of `data` says the file is a
+team, not that it may be saved, imported or installed: that question is the gate's, and a surface
+asks `gateBlocked(result, gate)` for it. The strings in `data` are the author's, untrimmed, so
+matching a member name, an agent id, a model id or a `fallbacks[].for[]` entry means trimming and
+case-folding (`launchFlags`, `gatherHostFacts`), and the scrubber scans and digests them as written
+(D45, D49). `tests/schema.test.ts` pins `data` present beside a refusing gate for a host failure
+and an unchosen agent, and an untrimmed name coming back untrimmed; `tests/flags.test.ts` and
+`tests/model-sources.test.ts` pin the trimmed, folded lookups.
+Status: accepted, amendment 58.
+
 ## MCP server and stable copy
 
 **D13 - the MCP server is one bundled file with zod inlined.**
@@ -344,37 +360,42 @@ before the save opens.
 Status: accepted, amendment 38.
 
 
-**D45 - the scrubber and the privacy gate run one rule list with one scan.**
+**D45 - the scrubber and the privacy gate share the definite credential formats, and only those.**
 The scrubber scans every string a team file carries, at its dotted path: `team.description`,
 names, ids, the lead's and members' text, `folders`, and every fallback's `when` and `for`
 (amendment 59). Brief 140-146 says what must be caught, not which fields may be skipped, and a
 team file that leaves the machine carries all of them. `scrubFieldsOf` walks the value rather than
-a list of known keys, and `tests/scrubber.test.ts` plants a secret in every string leaf it reads
-from the team schema itself, so a field added to the schema later is tested without being listed.
-`src/shared/secret-rules.ts` holds the classes of brief 140-146 once - private key, token prefixes,
-the HTTP Authorization value, credential pairs, URL userinfo, email and ssh targets, IPv4, the
-bot folder, the owner's home and the generic unix, macOS and windows home roots - as
-`exportRules(home)`, and holds the scan, `matchRules`. `src/shared/scrubber.ts` runs exactly that
-list on each field, and `dev/privacy-gate.ts` runs exactly that list on each committed file beside
-its own identity words (bot name, account, host, model id). Both scan whole text, so a value on
-the line after its key is found by both or by neither. `tests/scrubber.test.ts` holds the two
-consumers to the one list in both directions, rule object for rule object, and runs the same
-multiline text through both and compares what each found.
-A rule matches a secret, not a sentence. Each class whose candidate shape prose can share also
-carries the positive signal prose lacks: a token's character mix (a digit beside a letter, or both
-letter cases) after an issuer prefix or a credential key, an explicit `Authorization` header
-name, Base64 that decodes to a `user:pass` pair for a bare Basic value (which catches a short
-pair at any length), a JWT or a 16-character digit-and-letter value for a bare Bearer, a quoted
-value, octets of 0 to 255 not introduced as a version, and an account segment under a home root.
-`tests/prose-corpus.ts` holds role descriptions, tier sentences, algorithm names, version strings
-and path-like names that sit next to each class; every entry must scan clean in both consumers.
+a list of known keys, walks an object that contains itself once along each path, and
+`tests/scrubber.test.ts` plants a secret in every string leaf it reads from the team schema
+itself, so a field added to the schema later is tested without being listed.
+`src/shared/secret-rules.ts` holds the definite credential formats (amendment 62 a-c, the D50
+coverage table) as `SECRET_RULES`, and the scan, `matchRules`. Both consumers run exactly that set,
+as the same rule objects, over whole raw text, so a value on the line after its key is found by
+both or by neither (amendment 64). `tests/scrubber.test.ts` holds P3: every shared rule object
+runs in each consumer, and every rule each consumer runs is either a shared rule or one of that
+consumer's own named rules, so a credential added to one consumer alone fails from that side.
+`tests/scrubber-properties.test.ts` holds P5: the two return the same shared-format findings on
+the same text, multiline text included.
+Locator and identity rules diverge on purpose. The gate asks whether a publishable repository
+identifies its developer, unattended, over files a developer can reword, and it defends against
+names and paths split or concatenated on purpose, so it blocks on its identity words, the
+developer's home, the bot folder, the generic account roots, URL userinfo, email and ssh targets
+and IPv4, and runs its words and paths under its folds; it also skips a four-part number written
+after `version`, a precision choice it can afford because it blocks only the repository's own
+text. The scrubber asks whether an owner's export carries their credentials or identity, about
+prose the owner cannot reword around a rule: it blocks only on the exact host facts (the owner's
+home, a bot's folder, the host name and the user name), lists the generic shapes as `possible`,
+and does not fold, because the owner is not hiding text from themselves and folding only invents
+matches. The same text can therefore produce different locator findings in the two consumers.
+The shape builders both use live in `src/shared/locators.ts`; what each builds from them is its own.
 One span of text is one finding: rules claim spans in list order and an overlapping match is
-dropped, so a password URL is url credentials and not also an address, and a path is one class
-however many roots it holds, which keeps an owner from accepting one class and being blocked by a
-phantom second. The macOS and unix roots also refuse a drive-rooted path on their own.
-The scrubber reports field path, class, count and a digest of the field text, never a match, and
-it refuses export until every match is removed or accepted, which is D17's condition (D49).
-Status: accepted, S4 round-1 and round-2 reviews.
+dropped. Both consumers list the shared formats first, so no locator absorbs a credential (the
+scrubber also lists its host facts before its possible tier), a password URL is url credentials
+and not also an address, and a path is one class however many roots it holds.
+The scrubber reports field path, class, tier, count and a digest of the field text, never a
+match, and refuses export until every finding is removed or accepted, which is D17's condition
+(D49).
+Status: accepted, amendments 62-69.
 
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
@@ -387,17 +408,24 @@ Status: accepted, amendment 39.
 then `orca-ide` on `PATH`; never a bare `orca`.**
 `ORCA_CLI_COMMAND` is absent from a plugin worker's environment, so the normal path lands on the
 second step; the first stays for tests and direct runs. On Linux a bare `orca` is the screen reader.
-The npm scripts resolve it the same way through `dev/orca-cli.sh`.
+A named `ORCA_CLI_COMMAND` must be a path: a bare name is refused by both resolvers, because Node
+would look for it in the working directory and the shell's `exec` on `PATH`, and two resolvers
+that read one value two ways are not one truth. The npm scripts resolve it the same way through
+`dev/orca-cli.sh`.
 Status: accepted, amendment 40.
 
 **D43 - the Node CLI module is the single truth for resolution; `dev/orca-cli.sh` is pinned to it.**
 `src/shared/cli.ts` implements D19 and is what the plugin code calls; `dev/orca-cli.sh` stays what
 the npm scripts run, so neither can be deleted without breaking the other's user. A test runs both
-over the same fixture trees across the whole matrix - env command, home binary, PATH binary, none -
-and requires the same executable, forwarding the arguments whole, and the same loud failure where
-nothing is there. Neither implementation may choose a bare `orca`, and a named `ORCA_CLI_COMMAND`
-that cannot run fails there rather than falling through to the next candidate: silent fallback would
-point the plugin at a different Orca than the caller named.
+over the same fixture trees across the whole matrix - env command, home binary, PATH binary, none,
+a non-executable file and a directory at each step, an env with no `HOME`, and a bare-name env
+command - and requires the same executable or the same loud failure. A second test passes ten
+arguments through `dev/orca-cli.sh` at each of its three steps - one with a space, an empty one, a
+glob, both quotes, a dollar sign, a tab and a newline - and requires each to arrive whole, then
+runs the same arguments through `runCli` and requires the same; an unquoted `$@` at any step fails
+it. Neither implementation may choose a bare `orca`, and a named `ORCA_CLI_COMMAND` that cannot run
+fails there rather than falling through to the next candidate: silent fallback would point the
+plugin at a different Orca than the caller named.
 Status: accepted, amendment 40.
 
 **D44 - a JSON command that went wrong names which of the four ways it went wrong.**
@@ -411,45 +439,127 @@ reported as a timeout). Resolution failure is a throw, not an envelope: it means
 wrong, not that this question failed.
 Status: accepted, S4 round-1 review.
 
-**D48 - under `APS_TESTING` the CLI layer refuses the live host.**
+**D48 - under `APS_TESTING` the CLI layer refuses the live host, and omitting a variable does not get around it.**
 Loading `dev/fixtures.ts` or `dev/fake-cli.ts` sets `APS_TESTING`. Under it, `resolveOrcaCli`
 refuses an env whose `HOME` is the real home before probing anything there, and neither resolution
 nor `runCli` hands back or executes a program whose real path lies outside the system temp
 directory, where every stand-in lives; the real `orca-ide` resolves into Orca's install folder and
-is refused the same way. A test that forgot to point its env at the stand-ins stops at the mistake.
-`tests/cli.test.ts` proves the guard fires with `/bin/true` as the decoy, which is harmless if the
-guard ever stops firing, and walks every test file's imports to require that any file reaching
-`src/shared/cli.ts` loads the harness. Each of the three resolution steps requires an executable
-regular file, and the matrix that pins `dev/orca-cli.sh` to the Node resolver covers a
-non-executable file and a directory in an earlier `PATH` entry.
-Status: proposed.
+is refused the same way. `runCli` resolves a bare name through the given env's `PATH` and nowhere
+else, refuses a name that resolves to nothing - a missing or empty `PATH` resolves nothing - and
+executes the path it resolved, so the program it vetted is the program that runs and the
+platform's default search is never reached (amendment 67).
+`tests/cli.test.ts` proves each part with decoys that are harmless if the guard stops firing:
+`/bin/true` by path, by a symlink out of temp, by a bare name on a system `PATH`, and `true` and
+`sh` by bare name under an env with no `PATH`, an empty one, `PATH=:` and no env at all. It walks
+every test file's imports - static, side-effect, re-export and dynamic, in any quote - and requires
+that any file reaching `src/shared/cli.ts` loads the harness. It seeds a child's parent env with
+the real home and every protected root and reads the child's own environment back, so the test
+fails if `childEnv` passes its input through or if `runCli` stops calling it. Each of the three
+resolution steps requires an executable regular file, which the D43 matrix covers at every step.
+Status: accepted, amendment 67.
 
-**D49 - an accepted finding is bound to the text it was accepted for.**
+**D49 - an accepted finding is bound to the text it was accepted for, and lives only in the export session.**
 A finding carries `digest`, SHA-256 of the domain-separated field text, and an acceptance names
-path, class and that digest (`acceptFinding`). Editing the field, pasting a second match of an
+path, class and that digest (amendment 61). Editing the field, pasting a second match of an
 accepted class, or moving another member's text into the slot changes the digest, so the
-acceptance resolves nothing and the finding blocks again. The digest identifies the text without
-carrying it, so a report or a log that holds it holds no matched value. An acceptance of
-`{ path, rule }` alone does not type-check, because that acceptance would survive an edit.
-Status: proposed.
+acceptance resolves nothing and the finding blocks again; that holds for a possible-tier
+acceptance as much as a definite one. Acceptances never persist (amendment 70): only
+`acceptFinding` and `acceptPossible` make one, each is frozen and recorded in the scrubber's
+memory, and `unresolved` honours only those, so an acceptance read back from JSON, a file, a cache
+or a reload, a clone or a hand-written literal resolves nothing. The digest therefore never needs
+to be written anywhere, and should not be: a digest of a field whose whole text is a guessable
+secret, such as a bare four-part address and nothing else, can be confirmed by hashing guesses,
+which is a reason the digest stays in memory with the acceptance it guards. A report holds digests
+too, and a surface must not log the report of a field it has not shown the owner.
+`tests/scrubber.test.ts` holds this as P4: an edit, a replay onto another field, a member
+reorder, a JSON round trip, a clone and a literal each leave the finding unresolved.
+Status: accepted, amendments 61 and 70.
 
-**D50 - known limits of the scrubber.**
-Three shapes sit outside what the scrubber can judge, each because closing it would flag ordinary
-prose or cannot be done from shape alone. Two get through; the third is flagged though it is not a
-secret. They are the scrubber's documented boundary.
-- A token whose body is split by a line break, such as `sk-` plus half a token on one line and
-  the other half on the next, is not joined. Joining lines in front of issuer prefixes would build
-  matches out of adjacent words, which is why the gate also keeps secret shapes off its seams fold.
-  A value split from its key or scheme (`api_key:` then the value on the next line) is caught.
-- A field whose whole text is a low-entropy secret, such as a bare IPv4 address and nothing else,
-  can be confirmed from its D49 digest by guessing candidates: a hash of a guessable input is
-  guessable. The digest carries no part of the value, and prose around the value puts guessing
-  out of reach.
-- A four-part version string whose parts are all 0 to 255, such as a release number of the form
-  `1.4.28.<n>` written after the word `release`, reports as an ipv4 address unless a `v` or the
-  word `version` introduces it. Shape alone cannot tell such a version from an address; the owner
-  accepts the finding. (This file cannot spell the example out: the privacy gate reads it too.)
-Status: proposed.
+**D50 - what the scrubber claims: definite formats, possible shapes, and what is not claimed.**
+A rule may block an export on its own only when its match is something ordinary prose cannot
+produce (amendment 62). That is a checkable property, P1: `tests/prose-language.ts` generates the
+prose language L - dictionary words in any capitalisation including every English word a rule
+mentions, numbers, dotted versions, short letter-and-digit words, kebab, snake and slash compounds,
+`Word: Word` pairs and sentence punctuation - seeded by `tests/prose-corpus.ts`, and
+`tests/scrubber-properties.test.ts` requires 20,000 samples to produce no definite finding in the
+scrubber and no shared-format finding in the gate. `APS_P1_SEED` reruns it under another seed.
+A **strong run** below is 20 or more letters and digits, uninterrupted, with a digit inside it:
+L never writes one. Capitalisation, a digit on its own, a colon followed by a word, and any
+entropy score are never blocking evidence.
+
+*Definite, shared with the gate (P2: each row is generated at its published length and at the
+rule's floor, placed in every context, and must be exactly one finding of its class in both
+consumers; the test reads this table, so a row and its generator cannot drift apart):*
+
+| Row | Class | Issuer | Shape | Published source |
+|---|---|---|---|---|
+| `github-classic` | api token | GitHub | `gh` and one of `p o u s r`, `_`, then 20 or more of `[A-Za-z0-9]`; issued with 36 | GitHub Docs, "About authentication to GitHub", GitHub's token formats; GitHub Blog, "Behind GitHub's new authentication token formats" (2021) |
+| `github-fine-grained` | api token | GitHub | `github_pat_` then a body holding a strong run; issued as 22, `_`, 59 of `[A-Za-z0-9]` | GitHub Docs, "About authentication to GitHub", GitHub's token formats |
+| `gitlab-pat` | api token | GitLab | `glpat-` then 20 or more of `[A-Za-z0-9_-]` | GitLab Docs, "GitLab token overview", personal access token prefix |
+| `aws-access-key` | api token | AWS | `AKIA` or `ASIA` then exactly 16 of `[A-Z0-9]` | AWS IAM User Guide, "IAM identifiers", unique ID prefixes |
+| `google-api-key` | api token | Google | `AIza` then exactly 35 of `[A-Za-z0-9_-]` | Google publishes no format; the shape is the one public secret scanners (gitleaks, GitHub secret scanning) match |
+| `google-oauth-token` | api token | Google | `ya29.` then 20 or more of `[A-Za-z0-9_-]` | Google Identity OAuth 2.0 documentation, access token examples; no length is published |
+| `slack-token` | api token | Slack | `xox` and one of `a b p r s`, `-`, then 20 or more of `[A-Za-z0-9-]` | Slack API documentation, "Token types" |
+| `stripe-secret-key` | api token | Stripe | `sk_live_` or `sk_test_` then a body holding a strong run; issued with 24 or 99 of `[A-Za-z0-9]` | Stripe Docs, "API keys" |
+| `stripe-restricted-key` | api token | Stripe | `rk_live_` or `rk_test_` then 20 or more of `[A-Za-z0-9]` | Stripe Docs, "API keys", restricted keys |
+| `openai-key` | api token | OpenAI | `sk-`, any `<word>-` segments (`proj-`, `svcacct-`, `admin-`), then a body holding a strong run | OpenAI API reference, "Authentication" |
+| `anthropic-key` | api token | Anthropic | `sk-ant-` (issued as `sk-ant-api03-`) then a body holding a strong run | Anthropic API documentation, API keys |
+| `private-key` | private key | PEM, OpenPGP, OpenSSH | a five-dash fence around `BEGIN <label> PRIVATE KEY` or `BEGIN <label> PRIVATE KEY BLOCK`, the label any `[A-Z0-9 ]*`; with its matching END fence the block is one finding, and a lone END fence is one too | RFC 7468; RFC 4880 section 6.2; OpenSSH `PROTOCOL.key` |
+| `json-web-token` | json web token | any issuer | `eyJ` and Base64url, a dot, `eyJ` and Base64url, a dot, an optional signature, anywhere in the text | RFC 7519; RFC 7515 compact serialization |
+| `authorization-header` | authorization header | HTTP | the header name, `:` or `=`, an optional scheme word, then a JWT, an issuer token, a strong run, Base64 of 20 or more carrying `+` or `=`, or a Basic pair | RFC 9110 section 11.6.2 |
+| `bearer-value` | authorization header | HTTP | the scheme word `Bearer`, then a JWT, an issuer token, a strong run, or Base64 of 20 or more carrying `+` or `=` | RFC 6750 |
+| `basic-value` | authorization header | HTTP | the scheme word `Basic`, then canonical Base64 of 8 or more characters decoding to printable `user:pass` with text on both sides of the colon | RFC 7617 |
+| `credential-pair-quoted` | credential pair | none | an identifier ending in `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `access_key`, `private_key` or `secret_key`, `:` or `=`, then a quoted value of any characters | this repository, amendment 62c |
+| `credential-pair-glued` | credential pair | none | the same key, `=` with no space on either side, then an unquoted value | this repository, amendment 62c |
+| `url-credentials` | url credentials | URI | a scheme, `://`, a user, a colon and a password before the authority's at sign | RFC 3986 section 3.2.1 |
+
+Placeholders are never a credential: a `$X` or `${X}` reference, a `<x>` slot, a value with no
+letter or digit (`***`), a capitals snake-case name, a pure number, a boolean. The prefixes in
+`stripe-secret-key`, `github-fine-grained`, `openai-key` and `anthropic-key` can be spelled from
+English words under compounding (`sk`, `live`, `test`, `github`, `pat`, `ant`), so each needs a
+strong run, the way amendment 62 requires one for bare `sk-`; the other prefixes are spelled by no
+word and need only 20 characters. Bare Basic is the one rule decided by decoding rather than by
+syntax: the one dictionary word whose decode is printable with a colon inside it has four letters,
+and 500,000 random two-word slash compounds produced none, so the eight-character floor holds it
+out of L by measurement, not by construction.
+
+*Definite, the scrubber's own:* the owner's home directory as given, a bot's folder (the Orca bot
+folder followed by a segment, under any root), the host name and the user name when the caller
+supplies them (three characters or more, `localhost` excluded). Each is an exact host fact.
+
+*Possible, the scrubber's own:* generic unix, macOS and windows home paths, email and ssh targets,
+URL userinfo without a password, IPv4-shaped text, and a credential key met by a colon or a spaced
+`=` and an unquoted single token holding a digit or a symbol (`credential value`). These are shapes
+ordinary text also has, so their false positives - a version read as an address, a route read as a
+home path - are expected and are not defects; they carry no precision heuristic and have recall
+tests only (amendment 67). Each is listed as `path: N possible <class>` and cleared together by one
+owner action, `acceptPossible(report)`, or one class at a time with `acceptPossible(report, class)`.
+Whether that one action satisfies brief 145's "removes or accepts each one" is a reading of the
+brief, reported to the owner (amendment 68) rather than settled here.
+
+*Not claimed, by either tier:*
+- a password or secret in prose with no frame (`the password is` and a word), or after a key and a
+  colon as a word with no digit or symbol, which is not even possible;
+- a key name outside the list above (`pwd`, `passphrase`, `credentials`, `auth`);
+- a secret with no issuer prefix and no key name: an AWS secret access key on its own, a random
+  string, a hex digest;
+- a Bearer or Authorization value with no strong run and no `+` or `=` (unpadded Base64 of letters,
+  about 0.36% of random 32-character base62 values), and any opaque value after `Bearer` that is
+  shorter than 20 characters;
+- the share of real bodies, under a word-spelled prefix, that hold no strong run: measured over
+  200,000 random bodies each, 1.47% of 24-character Stripe bodies, 0.38% of 93-character Anthropic
+  bodies, 0.02% of 48-character OpenAI bodies, and none of the 99-character Stripe or 82-character
+  GitHub fine-grained bodies;
+- a Basic credential shorter than eight Base64 characters, or one whose colon is first or last;
+- a token or key split by a line break or a space, or a private key with neither fence;
+- an issuer outside the table: npm, PyPI, Hugging Face, Azure, DigitalOcean, Twilio, SendGrid,
+  Discord, Telegram and every other;
+- IPv6 addresses, in either tier.
+
+*Definite outside L, by design:* a quoted value after a credential key always blocks, so prose that
+quotes a phrase after a key word and a colon is a definite finding the owner removes or accepts,
+and a placeholder spelled outside the list (`changeme` in quotes) is the same.
+Status: accepted, amendments 62-70.
 
 **D20 - the privacy gate derives its host facts at run time.**
 The account name, the host name, the home directory and every model value in the generated

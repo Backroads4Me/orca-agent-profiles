@@ -10,6 +10,7 @@
 // claude), and every answer arrives through `dev/fake-cli.ts`.
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -163,6 +164,30 @@ test("--effort levels parse from help text in both spellings, and absence is sil
   assert.equal(parseEffortNames(""), null);
 });
 
+test("--effort names come only from an option definition, and one name is not a list", () => {
+  // A sentence that mentions the flag is prose, wherever it sits.
+  assert.equal(parseEffortNames("Pass --effort (optional) to tune reasoning.\n"), null, "a parenthetical in prose is not the option");
+  assert.equal(parseEffortNames("  --model <m>  Model; pair it with --effort (fast|slow)\n"), null, "a list inside another option's line is that option's text");
+  assert.equal(parseEffortNames("  --effort <level>  Effort (optional)\n"), null, "a single name is not a vocabulary");
+  assert.deepEqual(parseEffortNames("  -e, --effort <level>  Effort (low|high)\n"), ["low", "high"], "a short flag before the option is still the option");
+  assert.deepEqual(parseEffortNames("--effort  Effort (low|high)\n"), ["low", "high"], "an option at the start of the line");
+});
+
+test("each listing parser keeps the first occurrence of an id and drops repeats", () => {
+  const pi = parsePiModels("provider  model  thinking\ntestllm  one  yes\ntestllm  one  no\ntinyllm  two  no\ntestllm  one  yes\n");
+  assert.ok(pi);
+  assert.deepEqual(pi.models, ["testllm/one", "tinyllm/two"], "a repeated pi row is one id, in first-seen order");
+  const agy = parseAgyModels("hosted-one-high\tA\nhosted-one\tA\nhosted-one-high\tA\nhosted-one-low\tA\nhosted-two\tB\nhosted-two\tB\n");
+  assert.ok(agy);
+  assert.deepEqual(agy.models, ["hosted-one", "hosted-two"], "a base id folded from several suffixes is one id");
+  assert.deepEqual(agy.efforts.get("hosted-one"), ["high", "low"], "a repeated suffix is one effort");
+  assert.deepEqual(
+    parseInstalledAgents({ agents: [{ id: "pi" }, { id: "claude" }, { id: "pi" }] }),
+    ["pi", "claude"],
+    "a repeated installed agent is one id",
+  );
+});
+
 test("the installed-agent list needs an agents array of ids", () => {
   assert.deepEqual(parseInstalledAgents({ agents: [{ id: "pi" }, { id: "claude" }] }), ["pi", "claude"]);
   assert.equal(parseInstalledAgents({ agents: "pi" }), null);
@@ -227,12 +252,13 @@ test("a broken pi is failed with the reason, never unlistable and never empty", 
     broken.cli.dispose();
   }
 
-  // Missing binary: the only way to a spawn failure is an env whose PATH carries
-  // no pi at all, so an empty directory stands in for PATH.
+  // Missing binary: a spawn failure. Under test mode a bare name nothing resolves is
+  // refused before any spawn (D48), so the stand-in is named by a path in an empty
+  // directory, which is what a resolved-but-deleted binary looks like.
   const missing = tempTree("aps-no-pi-");
   try {
     const orphan = {
-      run: (command: string, args: readonly string[]) => runCli(command, args, { env: { PATH: missing.dir } }),
+      run: (command: string, args: readonly string[]) => runCli(join(missing.dir, command), args, { env: { PATH: missing.dir } }),
       orcaJson: () => ({ ok: true as const, result: { agents: [{ id: "pi" }] } }),
     };
     const facts = factsOrThrow(orphan);
