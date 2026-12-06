@@ -42,6 +42,24 @@ const DRIVE = chars(67, 58, 47); // a drive root, spelled with a slash
 const BACKSLASH = chars(92);
 const BOT_FOLDER = chars(126, 47, 46, 111, 114, 99, 97, 47, 98, 111, 116, 115); // a bot folder
 const DASHES = chars(45, 45, 45, 45, 45);
+const AT = chars(64);
+
+/**
+ * Ordinary camelCase identifiers that begin with a token issuer's letters. The plugin's
+ * own schema is written in names like these, so no secret rule may fire on them.
+ */
+const CAMEL_CASE_IDENTIFIERS = [
+  "skipEmptyWhenToUse",
+  "whenToUse",
+  "skeletonPlaceholderValue",
+  "skillsDispatchFolderPath",
+  "ghostlyComponentRenderer",
+  "ghpagesDeploymentTarget",
+  "AKIAlikeIdentifierName",
+  "AIzaLookalikeButShort",
+  "ya29SomethingWithoutDot",
+  "xoxbWithoutSeparatorHere",
+];
 
 /**
  * Facts that look like a host but are not this one, so a test can assert what a rule
@@ -99,11 +117,15 @@ test("a violation is caught in a css, html, sh and patch file and in an untracke
     tree.write("run.sh", `#!/bin/sh\n# the ${BOT} bot\nexit 0\n`);
     tree.write("change.patch", `--- a/x\n+++ b/x\n+the ${BOT} bot\n`);
     tree.write("tracked.txt", `the ${BOT} bot\n`);
-    tree.write("untracked.txt", `the ${BOT} bot\n`);
     tree.write("ignored/hidden.txt", `the ${BOT} bot\n`);
-    tree.write("blob.css", Buffer.from([0x2f, 0x2a, 0x00, 0x2a, 0x2f, 0x0a])); // NUL: binary
+    // The name sits after the NUL, so only the NUL skip keeps this file quiet.
+    tree.write("blob.css", Buffer.concat([Buffer.from([0x2f, 0x2a, 0x00, 0x2a, 0x2f, 0x0a]), Buffer.from(`the ${BOT} bot\n`)]));
     tree.run("git", ["init", "-q"]);
     tree.run("git", ["add", "-A"]);
+    // Written after `git add`, so only the scan of untracked files can see it.
+    tree.write("untracked.txt", `the ${BOT} bot\n`);
+    assert.equal(tree.run("git", ["ls-files", "--", "untracked.txt"]), "", "the fixture must really be untracked");
+    assert.equal(tree.run("git", ["ls-files", "--", "blob.css"]), "blob.css\n", "the binary fixture is tracked");
 
     const files = collectFiles(tree.dir);
     for (const shipped of ["theme.css", "page.html", "run.sh", "change.patch", "tracked.txt", "untracked.txt"]) {
@@ -117,7 +139,7 @@ test("a violation is caught in a css, html, sh and patch file and in an untracke
       assert.ok(found.includes(shipped), `the bot's name in ${shipped} must be found`);
     }
     assert.ok(!found.includes("ignored/hidden.txt"), "the gate still does not read an ignored file");
-    assert.ok(!found.includes("blob.css"), "binary content yields no name");
+    assert.ok(!found.includes("blob.css"), "binary content yields no name, even one written after the NUL");
   } finally {
     tree.remove();
   }
@@ -135,15 +157,17 @@ test("model ids come from the generated team files on disk, not from git", () =>
     tree.run("git", ["add", "-A"]);
 
     assert.ok(!collectFiles(tree.dir).includes("local/team.team.json"), "git cannot see the generated team file");
+    assert.deepEqual(readHostFacts(tree.dir).models, [FACTS.models[0]], "the host facts carry the model the team file names");
 
-    const hit = scanRepo({ repoRoot: tree.dir, facts: FACTS }).filter((finding) => finding.rule === "model id");
+    // No facts are injected: the gate reads the model from the ignored team file itself.
+    const hit = scanRepo({ repoRoot: tree.dir }).filter((finding) => finding.rule === "model id");
     assert.deepEqual([...new Set(hit.map((finding) => finding.file))], ["src/note.md"], "a committed file repeating a model id must be found");
     assert.deepEqual([...new Set(hit.map((finding) => finding.via))].sort(), ["line", "text"], "both the line scan and the folded scan must see it");
 
     // And the same tree with no mention of the model id is clean, so the rule is not
     // simply reporting every file.
     tree.write("src/note.md", "pick a model for this work\n");
-    assert.deepEqual(scanRepo({ repoRoot: tree.dir, facts: FACTS }), []);
+    assert.deepEqual(scanRepo({ repoRoot: tree.dir }).filter((finding) => finding.rule === "model id"), []);
   } finally {
     tree.remove();
   }
@@ -193,8 +217,24 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: ["BEGIN RSA KEY", "a key marker"],
   },
   "api token": {
-    must: [`sk${"A".repeat(20)}`, `ghp_${"B".repeat(20)}`, `AKIA${"C".repeat(16)}`],
-    mustNot: [`sk${"A".repeat(10)}`, "the sk prefix", "skiing"],
+    must: [
+      `sk-${"A".repeat(20)}`,
+      `sk-proj-${"A".repeat(20)}`,
+      `sk_live_${"A".repeat(20)}`,
+      `ghp_${"B".repeat(20)}`,
+      `github_pat_${"B".repeat(22)}`,
+      `xoxb-${"1".repeat(12)}`,
+      `AKIA${"C".repeat(16)}`,
+      `AIza${"D".repeat(35)}`,
+      `ya29.${"E".repeat(20)}`,
+    ],
+    mustNot: [
+      `sk${"A".repeat(20)}`,
+      `sk-${"A".repeat(10)}`,
+      "the sk prefix",
+      "skiing",
+      ...CAMEL_CASE_IDENTIFIERS,
+    ],
   },
   "credential pair": {
     // The key name is composed at run time: written out, the fixture would trip the
@@ -207,8 +247,34 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: ["1.2.3", "255.255.255"],
   },
   "email or ssh target": {
-    must: [`user${chars(64)}build${chars(46)}example${chars(46)}com`, `ssh user${chars(64)}myhost`, `a${chars(64)}b`],
-    mustNot: ["node_modules/@esbuild/linux-x64", "@types/node", "email me"],
+    must: [
+      `user${AT}build${chars(46)}example${chars(46)}com`,
+      `ssh user${AT}myhost`,
+      `a${AT}b`,
+      `ssh://bob${AT}myhost/repo`,
+      `git clone bob${AT}myhost:repo`,
+    ],
+    mustNot: [
+      "node_modules/@esbuild/linux-x64",
+      "@types/node",
+      "email me",
+      `esbuild${AT}0${chars(46)}28${chars(46)}2`,
+      `node_modules/.pnpm/@esbuild+linux-x64${AT}0${chars(46)}28${chars(46)}2/node_modules`,
+      `a${AT}b_c`,
+    ],
+  },
+  "url credentials": {
+    must: [
+      `https://alice:hunter2${AT}corp${chars(46)}internal/repo`,
+      `ssh://bob${AT}myhost/repo`,
+      `git+https://token${AT}example${chars(46)}com/x${chars(46)}git`,
+    ],
+    mustNot: [
+      "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+      `https://example${chars(46)}com/path?by=a${AT}b`,
+      `https://example${chars(46)}com:8443/x`,
+      `see https://example${chars(46)}com#a${AT}b`,
+    ],
   },
 };
 
@@ -240,6 +306,20 @@ test("the account rule reads a name in prose and ignores the same letters inside
 
   const loud = scanText("x", `the ${FACTS.account} wrote this note`, RULES);
   assert.ok(loud.some((finding) => finding.rule === "account name"));
+});
+
+test("no secret rule fires on camelCase identifiers in ordinary schema code", () => {
+  // The plugin's schema names its fields in camelCase, and some of those names begin
+  // with a token issuer's letters. A rule that fired here would fail the gate on the
+  // plugin's own source.
+  const source = [
+    "const member = z.object({",
+    ...CAMEL_CASE_IDENTIFIERS.map((name) => `  ${name}: z.string().optional(),`),
+    "}).strict();",
+    "if (options.skipEmptyWhenToUse && member.whenToUse === undefined) return;",
+  ].join("\n");
+  const secrets = new Set(SECRET_RULES.map((rule) => rule.name));
+  assert.deepEqual(scanText("member.ts", source, RULES).filter((finding) => secrets.has(finding.rule)).map(describeFinding), []);
 });
 
 // The tests may reach a fresh temp directory and the fake executables inside it, and

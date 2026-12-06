@@ -26,9 +26,8 @@ Status: proposed.
 **D2 - `engines.orca` is `">=1.4.276"`.**
 `engines.orca` must cover the newest `Since` of any field used. The newest here is
 `contributes.mcpServers` at 1.4.276 (D28 keeps that contribution, so it stays the newest);
-`statusBarItems` is 1.4.248, `ui: "components"` is 1.4.246,
-`customEditors` is 1.4.245. It is not `">=1.4.286"`: that is the version installed here, not the
-oldest version the plugin runs on.
+`statusBarItems` is 1.4.248, `ui: "components"` is 1.4.246, `customEditors` is 1.4.245. It is not
+`">=1.4.286"`: that is the version installed here, not the oldest version the plugin runs on.
 Status: proposed.
 
 **D3 - `execution: "trusted-worker"`, `pluginApi: 1`.**
@@ -48,9 +47,9 @@ Status: proposed.
 (browser/esm with `orca` and `orca/*` external) and `dist/team-editor.html` (an IIFE with its
 stylesheet inlined from `src/editor/team-editor.css`, so the frame is one file and needs no network).
 A missing stylesheet or a second bundle output fails the build rather than shipping an unstyled frame.
-Committing bundles is rejected:
-it doubles the review surface and would place generated text inside a file the privacy gate then
-has to scan. The consequence is recorded in the README: validate and check require a build first.
+Committing bundles is rejected: it doubles the review surface and would place generated text inside
+a file the privacy gate then has to scan. The consequence is recorded in the README: validate and
+check require a build first.
 Status: proposed.
 
 **D6 - four devDependencies, each pinned exactly; nothing else.**
@@ -82,6 +81,7 @@ because the panel is a real ES module and needs them. So the frame is written ag
 `jsxFactory` and `jsxFragment` for the frame's own render helpers, or an `orca` external with a
 global shim - rather than discovering it when a `.tsx` file stops building.
 Status: proposed.
+
 ## Schema and validation
 
 **D9 - validation is two layers, and unverified blocks the destructive paths.**
@@ -145,7 +145,6 @@ lead's choice guidance-led, and it is the only defence against model-led selecti
 takes the chosen name and returns the launch settings.
 Status: proposed.
 
-
 **D28 - the contributed MCP server is launched by a bootstrap that resolves the stable copy.**
 Orca launches `contributes.mcpServers` with the agent's working directory, not the plugin folder, so
 `args: ["dist/mcp-server.mjs"]` would resolve against wherever the agent happens to be standing and
@@ -154,13 +153,19 @@ the server would never start. Dropping the contribution and relying on per-bot `
 is what makes the plugin's tools visible under Settings -> MCP servers. So the manifest runs
 `node --input-type=module -e <bootstrap>`, and the bootstrap resolves
 `os.homedir()/.orca/scripts/agent-profiles/mcp-server.mjs` - the stable copy of D14, absolute and
-independent of the launch directory - imports it and calls `main()`. The server module exports
-`main()` and runs it only when it is the process entry, so importing it does not take over stdin.
+independent of the launch directory - imports it and calls `main()`. `src/shared/paths.ts` is the
+single source of that location; the manifest cannot import code, so it spells the same segments out
+and a test fails when the two disagree. The server module exports `main()` and runs it only when it
+is the process entry, comparing real paths so a launch through a symlinked folder still counts, and
+importing it does not take over stdin.
 `tests/mcp-server.test.ts` launches exactly what the manifest says, with `HOME` pointed at a temp
-folder holding the stable copy, and asserts `initialize` and `tools/list` are answered; with no stable
-copy it exits non-zero instead of hanging. Slice S7 installs that copy; until it does, this server
+folder holding the stable copy and the working directory at another temp folder with no build in
+it, and asserts `initialize` and `tools/list` are answered; it does the same for the direct
+`node <stable copy>` launch a per-bot registration uses, and with no stable copy the bootstrap exits
+non-zero instead of hanging. Slice S7 installs that copy; until it does, this server
 contributes no tools and says so.
 Status: proposed.
+
 ## Writing to disk and to the host
 
 **D17 - export goes through `files.saveAs` from a panel control press, with no worker-side fallback
@@ -181,6 +186,7 @@ Status: accepted, amendment 39.
 then `orca-ide` on `PATH`; never a bare `orca`.**
 `ORCA_CLI_COMMAND` is absent from a plugin worker's environment, so the normal path lands on the
 second step; the first stays for tests and direct runs. On Linux a bare `orca` is the screen reader.
+The npm scripts resolve it the same way through `dev/orca-cli.sh`.
 Status: accepted, amendment 40.
 
 **D20 - the privacy gate derives its host facts at run time.**
@@ -212,11 +218,14 @@ Status: proposed.
 effort, with `writes: false`.**
 The source roles file has no Verifier and the brief invents no model for it, so inheriting the
 runtime that already does the local implementation work invents nothing. It is the local
-implementation role specifically: that role is `writes: true`, so the rationale does not describe it
-as a read-only role, and Verifier's own `writes: false` is what makes it the reviewer. Verifier
-comes from one explicit, logged converter step, `--add-member Verifier --guidance-from-preset
-<second starter> --launch-like Engineer`, so its guidance has one source
-(`src/shared/presets.ts`) and the generated `local/README.md` records that it was added and from where.
+implementation role specifically, and that role is `writes: true`, so Verifier takes its launch
+settings and nothing else. Verifier's `writes: false` follows from what Verifier is (brief 6.1): the
+post-run verification role. It runs after the Engineer's commit settles, reproduces bugs and runs
+the build, the tests and browser checks, never writes fixes, which are the Engineer's, and never
+reviews a diff, which is the Reviewer's, a separate role on a separate model. Verifier comes from
+one explicit, logged converter step, `--add-member Verifier --guidance-from-preset <second starter>
+--launch-like Engineer`, so its guidance has one source (`src/shared/presets.ts`) and the generated
+`local/README.md` records that it was added and from where.
 Status: accepted, amendments 11 and 12.
 
 **D24 - the converter drops `lookup`, `about` and `verified` from the team file.**
@@ -237,7 +246,6 @@ Status: proposed.
 Agent ids are not model ids, host names or paths, so the repository's publication rule holds while
 the starter still says which kind of runtime each member is for. Guidance text is written about "the
 owner" and never names a bot or its owner, and each intended tier is stated in words, such as "a
-local model" or "a strong hosted model". With models blank, every member of a hosted-runtime agent
 local model" or "a strong hosted model". The starter says plainly that with models blank, every pi
 member runs pi's default model until a model is chosen. The first starter stays fully blank with its
 five members, and the real exported team is generated into the ignored `local/`. No text from the
@@ -277,5 +285,8 @@ Status: proposed.
 Every test writes under `mkdtempSync(tmpdir())` and shells out only to fake `orca-ide`, `pi`, `agy`
 and `claude` stand-ins written there, whose child env carries a temp `HOME` and none of Orca's
 session variables. No test reads or writes a bot folder, the Orca data folder, or the Orca install,
-and `tests/privacy.test.ts` asserts the harness stays inside its own directory.
+and `tests/privacy.test.ts` asserts the harness stays inside its own directory. A stand-in compares
+every argument of a call, the tenth and later included; a bare answer repeats, while an array is a
+queue at any length and a call past its end exits 127; and rewriting a command's table restarts its
+queues. `tests/fake-cli.test.ts` pins each of these.
 Status: proposed.

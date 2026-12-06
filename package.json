@@ -9,11 +9,11 @@
     "node": ">=20.6"
   },
   "scripts": {
-    "setup": "${ORCA_CLI_COMMAND:-orca-ide} plugin types .",
+    "setup": "sh dev/orca-cli.sh plugin types .",
     "build": "node build.mjs",
     "typecheck": "tsc -p .",
-    "test": "${ORCA_CLI_COMMAND:-orca-ide} plugin test .",
-    "validate": "${ORCA_CLI_COMMAND:-orca-ide} plugin validate . --json"
+    "test": "sh dev/orca-cli.sh plugin test .",
+    "validate": "sh dev/orca-cli.sh plugin validate . --json"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

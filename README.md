@@ -18,7 +18,10 @@ names, so a build must run before the plugin is validated or checked.
 
 The MCP server is launched by `node -e` with a bootstrap that resolves the plugin's stable copy under
 the Orca scripts folder in the user's home, because Orca launches a contributed server with the
-agent's working directory rather than the plugin's folder. See D28 in `docs/decisions.md`.
+agent's working directory rather than the plugin's folder. `src/shared/paths.ts` is the single source
+of that location, and a test fails when the manifest's bootstrap names a different one. See D28 in
+`docs/decisions.md`.
+
 ## Order of commands
 
 ```text
@@ -41,9 +44,10 @@ Exit `2`, `plugin_invalid`, is the failure to fix. Approval is what exits `3`
 (`approval_required`), and it belongs to the commands that load a plugin, which an agent never
 runs: approving is the owner's act, and `--approve` is never passed on their behalf.
 
-Every command above resolves the Orca executable the same way: `$ORCA_CLI_COMMAND` if it is set,
-then `~/.local/bin/orca-ide` on Linux, then `orca-ide` on `PATH`. Never a bare `orca`: on Linux that
-is the screen reader.
+`npm run setup`, `npm test` and `npm run validate` run the Orca executable through
+`dev/orca-cli.sh`, which resolves it as `$ORCA_CLI_COMMAND` if it is set, then
+`~/.local/bin/orca-ide`, where Orca installs it on Linux, then `orca-ide` on `PATH`. Never a bare
+`orca`: on Linux that is the screen reader. `tests/orca-cli.test.ts` runs each step against fakes.
 
 ## No host, home path or model id in a committed file
 

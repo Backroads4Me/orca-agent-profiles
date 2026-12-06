@@ -9,8 +9,9 @@
 // is imported rather than run in that path: `main()` is exported and called only when
 // the module is the entry, which is what keeps importing it from taking over stdin.
 
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const METHOD_NOT_FOUND = -32601;
 const PARSE_ERROR = -32700;
@@ -76,11 +77,20 @@ export function main(): void {
   lines.on("line", handle);
 }
 
-/** True when this file is the process entry, not something imported by the bootstrap. */
+/**
+ * True when this file is the process entry, not something imported by the bootstrap.
+ * Both sides are compared as real paths: Node loads the entry module from its real
+ * path, so `node <link>/mcp-server.mjs` through a symlinked folder still counts as
+ * the entry, while `process.argv[1]` keeps the link.
+ */
 function isEntrypoint(): boolean {
   const entry = process.argv[1];
   if (entry === undefined) return false;
-  return import.meta.url === pathToFileURL(entry).href;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
 
 if (isEntrypoint()) main();

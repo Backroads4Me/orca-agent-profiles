@@ -132,18 +132,30 @@ export const SECRET_RULES: Rule[] = [
     name: "private key",
     scope: "secret",
     folds: [],
-    // A PEM private key block. The marker is assembled from code points so this rule
-    // a line a key scanner would flag.
+    // A PEM private key block. The marker is assembled from code points so this file
+    // never carries a line a key scanner would flag.
     pattern: new RegExp(chars(45, 45, 45, 45, 45) + "BEGIN [A-Z ]*" + chars(80, 82, 73, 86, 65, 84, 69) + " KEY" + chars(45, 45, 45, 45, 45)),
   },
   {
-    // A token prefix needs no separator after it: `sk` immediately followed by the
-    // secret is how real keys are printed.
+    // Each issuer's prefix with the separator it really prints (`sk-`, `sk_live_`,
+    // `ghp_`, `xoxb-`, `ya29.`), or a fixed-length body where the issuer uses no
+    // separator (`AKIA`, `AIza`). A bare prefix followed by any long word would also
+    // match camelCase identifiers such as `skipEmptyWhenToUse`, which the plugin's own
+    // schema is full of.
     name: "api token",
     scope: "secret",
     folds: [],
     pattern: new RegExp(
-      String.raw`\b(?:sk|ghp|gho|ghu|ghs|ghr|github_pat|xox[abprs]|AKIA|AIza|ya29)[A-Za-z0-9_-]{16,}`,
+      [
+        String.raw`\bsk-[A-Za-z0-9_-]{16,}`,
+        String.raw`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`,
+        String.raw`\bgh[pousr]_[A-Za-z0-9]{20,}`,
+        String.raw`\bgithub_pat_[A-Za-z0-9_]{20,}`,
+        String.raw`\bxox[abprs]-[A-Za-z0-9-]{10,}`,
+        String.raw`\bAKIA[0-9A-Z]{16}\b`,
+        String.raw`\bAIza[0-9A-Za-z_-]{35}`,
+        String.raw`\bya29\.[0-9A-Za-z_-]{20,}`,
+      ].join("|"),
     ),
   },
   {
@@ -155,21 +167,36 @@ export const SECRET_RULES: Rule[] = [
       "i",
     ),
   },
-  { name: "ipv4 address", scope: "secret",
-    folds: [], pattern: new RegExp(String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`) },
   {
-    // A host with no dot is a valid ssh target, so the domain needs no dot. A path
-    // segment after the host (`node_modules/@scope/pkg`) is not an address, so the
-    // match may not be followed by a separator or a word character.
+    name: "ipv4 address",
+    scope: "secret",
+    folds: [],
+    pattern: new RegExp(String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`),
+  },
+  {
+    // Userinfo in a URL authority, a user and an optional password between the
+    // scheme's `//` and an at sign, carries an account and often a password. Only the
+    // authority counts: an at sign after the first `/`, `?` or `#` belongs to the path
+    // or query, as in a registry URL for a scoped package, and is not a credential.
+    name: "url credentials",
+    scope: "secret",
+    folds: [],
+    pattern: new RegExp(String.raw`\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@]+@`),
+  },
+  {
+    // A local part, an at sign and a host. A host with no dot is a valid ssh target, so
+    // the domain needs no dot, and a path after the host, as in an `ssh://` URL, still
+    // leaves a target. The first host label must hold a letter, so a pinned package
+    // spec (a name, an at sign, a version) is not read as an address; an IP host is the
+    // ipv4 rule's to catch. The match may not stop inside a longer word.
     name: "email or ssh target",
     scope: "secret",
     folds: [],
     pattern: new RegExp(
-      String.raw`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?![/\w-])`,
+      String.raw`\b[A-Za-z0-9._%+-]+@(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?![\w-])`,
     ),
   },
 ];
-
 
 /**
  * Two folds, because the tricks that hide a name differ from the tricks that hide a

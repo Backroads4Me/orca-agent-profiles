@@ -30,10 +30,11 @@ export type FakeAnswer = { stdout?: string; stderr?: string; exit?: number };
 
 /**
  * The answers for one command. A key is one exact argv, written as JSON, so an argument
- * may hold a space and an empty argument is still an argument. An array answers
- * repeated calls in order. A call past the end of the queue is an unexpected call and
- * exits 127 like any other, so a plugin that calls twice where one was planned fails
- * loudly instead of quietly reusing the last answer.
+ * may hold a space and an empty argument is still an argument. A bare answer repeats on
+ * every matching call. An array, at any length, answers repeated calls in order, and a
+ * call past the end of the queue is an unexpected call and exits 127 like any other, so
+ * a plugin that calls twice where one was planned fails loudly instead of quietly
+ * reusing the last answer.
  */
 export type FakeAnswers = Record<string, FakeAnswer | FakeAnswer[]>;
 
@@ -95,18 +96,24 @@ function printAnswer(answer: FakeAnswer, indent: string): string {
 /** One `if` per registered argv, comparing the argument count and then each argument. */
 function answerBlock(command: FakeCommand, answers: FakeAnswers, counterDir: string): string {
   const blocks: string[] = [];
+  let entry = 0;
   for (const [key, value] of Object.entries(answers)) {
     const argv: unknown = JSON.parse(key);
     if (!Array.isArray(argv) || argv.some((arg) => typeof arg !== "string")) {
       throw new Error(`fakeCli: an answer key must be a JSON array of strings, got ${key}`);
     }
-    const test = [`[ "$#" -eq ${argv.length} ]`, ...argv.map((arg, at) => `[ "$${at + 1}" = ${q(arg)} ]`)].join(" && ");
-    const queue = Array.isArray(value) ? value : [value];
-    if (queue.length === 1) {
-      blocks.push(`if ${test}; then`, printAnswer(queue[0]!, "  "), "fi");
+    // Braced, because POSIX sh reads `$10` as `${1}0`: from the tenth argument on, an
+    // unbraced reference compares the wrong text and the call never matches.
+    const test = [`[ "$#" -eq ${argv.length} ]`, ...argv.map((arg, at) => `[ "\${${at + 1}}" = ${q(arg)} ]`)].join(" && ");
+    entry += 1;
+    // A bare answer repeats on every matching call. An array is a queue at any length,
+    // a one-element array included, so a call past its end exits 127.
+    if (!Array.isArray(value)) {
+      blocks.push(`if ${test}; then`, printAnswer(value, "  "), "fi");
       continue;
     }
-    const counter = join(counterDir, `${command}-${blocks.length}.n`);
+    const queue = value;
+    const counter = join(counterDir, `${command}-${entry}.n`);
     blocks.push(
       `if ${test}; then`,
       `  n=$(cat ${q(counter)} 2>/dev/null || echo 0); n=$((n + 1)); printf '%s' "$n" > ${q(counter)}`,
@@ -184,6 +191,13 @@ export function fakeCli(answers: Partial<Record<FakeCommand, FakeAnswers>> = {})
     },
     setAnswers(command, next) {
       answers[command] = next;
+      // A queue counter belongs to the table it was counted against. Left in place, it
+      // would start the new table's queue part-way through, as if earlier calls had
+      // already spent its first answers.
+      const stale = new RegExp(`^${command}-\\d+\\.n$`);
+      for (const name of readdirSync(counterDir)) {
+        if (stale.test(name)) rmSync(join(counterDir, name), { force: true });
+      }
       install(command);
     },
     responder(command, source) {
