@@ -82,6 +82,26 @@ because the panel is a real ES module and needs them. So the frame is written ag
 global shim - rather than discovering it when a `.tsx` file stops building.
 Status: proposed.
 
+**D35 - the shared path module is browser-safe and `paths-node.ts` is the Node half.**
+`build.mjs` bundles the components panel and the custom editor for `platform: browser`, so one `node:` import in a module they can reach breaks both bundles while the worker
+build keeps passing and the break surfaces late. `src/shared/paths.ts` imports nothing and holds the constants and the pure functions over the roots it is handed;
+`src/shared/paths-node.ts` imports `node:os` and `node:path` for the real home directory, the default roots, and the `APS_TESTING` tripwire that refuses a resolved path
+under the real `~/.orca`, the appimage cache or the Electron profile directory. `tests/paths.test.ts` scans the shared modules for a Node import and asserts the Node half
+really has those imports, so the scan cannot pass by checking nothing.
+Status: proposed.
+
+**D37 - the schema names the zod package by a relative path, because the host's loader refuses a bare one.**
+The S2 slice brief has `src/shared/schema.ts` import zod bare. Orca cannot load it that way: `orca-ide plugin test .` imports every
+plugin file through the host's resolver, which keeps `orca`, `orca/*` and URL specifiers, rewrites relative ones, and refuses anything
+else - `cannot import "zod": plugins load without a bundler, so only "orca" and relative files can be imported`. The exemption is
+narrow: the resolver checks the file doing the importing, so a `*.test.*` file may bare-import and a module beside it may not. The
+reference plugin this repository takes its patterns from never meets the rule because it runs its tests under vitest.
+So `src/shared/schema.ts` imports the pinned package as `../../node_modules/zod/index.js`, which is the relative form the host's own
+message asks for, and `build.mjs` keeps resolving that line through esbuild so the four shipped bundles inline zod and name no
+install layout at run time. `tests/paths.test.ts` asserts the shared modules stay free of `node:` imports and
+`tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly. Vendoring zod's published tree
+stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
+Status: proposed. The slice brief says "import it bare"; the host makes that impossible, so this needs the owner's blessing.
 ## Schema and validation
 
 **D9 - validation is two layers, and unverified blocks the destructive paths.**
@@ -115,6 +135,35 @@ Status: proposed.
 Brief 337 says only "unique in the team". A member sharing the lead's name is ambiguous to a small
 local lead model, so the lead is inside the unique set.
 Status: proposed.
+
+**D30 - the validator returns one result, and the gate decides what to refuse.**
+`validateTeam` answers with two arrays: `issues`, each carrying the layer it came from (`structure` or `host`), and `unverified`, each carrying the rule, the reason and the
+line a surface shows. `gateIssues(result, gate)` is where the surfaces differ: `save` takes structure issues alone, `import` and `install` take both arrays. A surface never
+filters the arrays itself, so the refusal an owner sees cannot depend on which file asked for it.
+Status: accepted, amendments 2, 5 and 6.
+
+**D31 - the structure rules are a function the validator calls, not only a zod refinement.**
+zod 4.6.7 reports an unrecognized key and a rule violation in the same object together, but a failing field skips that object's whole `superRefine`.
+`tests/schema.test.ts` pins both halves. `validateTeam` therefore parses the shape and then runs `structureRules` over the value it was given, with guards for whatever the
+shape parse could not read, so what a caller sees never depends on which way zod chose. The exported schema attaches the same function for a caller holding a parsed team.
+Status: accepted, amendment 9.
+
+**D32 - a lead's `whenToUse` is a key that can hold no value.**
+Brief 39-40 refuses it and the design reports it at `lead.whenToUse`. A `.strict()` object would report it as an unrecognized key, which is the right path with the wrong
+sentence, so the lead's shape names the key as `z.never()` carrying the reason: present at all it reports at `lead.whenToUse`, and TypeScript refuses to set it.
+Status: proposed.
+
+**D33 - an empty `folders` list does not contradict `writes: false`.**
+Brief 338 refuses `folders` on a member that writes nothing. An empty list names no path, so it contradicts nothing, and treating it as a violation would make every
+read-only member invalid the moment a form wrote the key. A list that names paths on such a member reports at `members.i.folders`.
+Status: proposed.
+
+**D34 - the host layer checks every agent, and no lead model.**
+Amendment 4 puts `lead.agent`, `members.i.fallback.*` and `fallbacks.i.*` beside a member's own triple, so each is a slot the host answers. The lead's `model` is not a slot:
+brief 145-152 has the plugin never set or confirm what a bot chat runs on, so an intended model is neither refused nor left unverified. A member with `enabled: false` is
+exempt from the host layer, because brief 137 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
+that wants them. Structure rules run on every member whatever `enabled` says.
+Status: accepted, amendments 3, 4 and 5.
 
 ## MCP server and stable copy
 
@@ -165,6 +214,13 @@ it, and asserts `initialize` and `tools/list` are answered; it does the same for
 non-zero instead of hanging. Slice S7 installs that copy; until it does, this server
 contributes no tools and says so.
 Status: proposed.
+
+**D36 - the one fs-writer rule covers `src/**`.**
+Amendment 42's rule is about the code Orca loads into the plugin host: exactly one module under `src/**` may import the fs write APIs, so the fs spy in the plugin-check
+test means "zero writes". `dev/**`, `tests/**` and `tools/**` are never loaded by the host and write what they must: `dev/fake-cli.ts` writes the stand-in executables,
+`tests/mcp-server.test.ts` writes an installed server, and `tools/check-teams.ts` reads the team files it checks. `dev/fixtures.ts` says so in its header rather than
+claiming to be the only writer. The assertion over `src/**` lands with S6, the slice that adds the activation guard that makes mounting the worker safe.
+Status: accepted, amendment 50.
 
 ## Writing to disk and to the host
 

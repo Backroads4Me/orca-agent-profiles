@@ -1,0 +1,214 @@
+// The two teams that ship with the plugin (brief 196-202, amendments 19 to 22).
+//
+// Presets are code, not plugin storage (amendment 22, a deviation from brief 126 that is
+// on the owner's list): a shipped team is then reviewable and versioned with the plugin,
+// and a test can hold it to both starters' member lists.
+//
+// Nothing here names a bot, a person, a machine or a model. Agent ids are the exception
+// the owner accepted (amendment 19): `pi`, `antigravity` and `claude` say which runtime a
+// member is meant for without naming a model, and models and efforts stay blank so the
+// owner chooses those for the host the starter is installed on. The guidance is written
+// about "the owner" and never about anyone by name; no text from any existing roles file
+// is copied, because those name the owner.
+
+import type { TeamFile } from "./schema.ts";
+
+/** A team that ships with the plugin, and what a copy of it records as its origin. */
+export type Preset = {
+  id: string;
+  name: string;
+  team: TeamFile;
+};
+
+/** The lead a shipped preset carries: a placeholder the owner replaces with their own bot. */
+function presetLead(): TeamFile["lead"] {
+  // A preset cannot name anyone's bot, and no starter chooses an agent for the lead's
+  // runtime: brief 4 leaves the lead's model to Orca and the agent's own settings.
+  return { name: "Lead", bot: "lead", agent: "" };
+}
+
+const ARCHITECT_WHEN =
+  "First-pass design before any implementation: cites the files and lines it read, lays out the options, and proposes one with a plan.";
+const ENGINEER_WHEN =
+  "The default implementer. Changes code in an isolated worktree, and traces a read-only question through one repository.";
+const VERIFIER_WHEN =
+  "Reproduces a bug before a fix, and runs the builds, the tests and the browser checks once an implementation has settled.";
+const REVIEWER_WHEN =
+  "Independent review of a pinned commit or a diff, on a different model from the one that wrote the change.";
+const RESEARCHER_WHEN =
+  "Wide documentation and web research where primary sources matter, across more material than one reading pass covers.";
+
+/** Starter one: the five roles of brief 198-200, with every agent, model and effort blank. */
+export const STARTER_TEAM: Preset = {
+  id: "starter-five",
+  name: "Starter team",
+  team: {
+    schemaVersion: 1,
+    team: {
+      name: "Starter team",
+      description:
+        "A first team for a host this plugin has never seen. Every agent, model and effort is blank on purpose: choose an agent for each member before the lead can dispatch, and a model for each agent that lists one.",
+    },
+    lead: presetLead(),
+    members: [
+      {
+        name: "Architect",
+        whenToUse: ARCHITECT_WHEN,
+        notFor: "Writing the code, or reviewing a change its own author has just pushed.",
+        agent: "",
+        writes: false,
+      },
+      {
+        name: "Engineer",
+        whenToUse: ENGINEER_WHEN,
+        notFor: "Wide documentation research, or reviewing its own change.",
+        agent: "",
+        writes: true,
+        folders: ["src/"],
+      },
+      {
+        name: "Verifier",
+        whenToUse: VERIFIER_WHEN,
+        notFor: "Writing fixes, or reading a diff line by line.",
+        agent: "",
+        writes: false,
+      },
+      {
+        name: "Reviewer",
+        whenToUse: REVIEWER_WHEN,
+        notFor: "Implementing a fix, or reviewing work it wrote itself.",
+        agent: "",
+        writes: false,
+      },
+      {
+        name: "Researcher",
+        whenToUse: RESEARCHER_WHEN,
+        notFor: "Choosing between two designs, or changing files.",
+        agent: "",
+        writes: false,
+      },
+    ],
+  },
+};
+
+const ANALYST_WHEN = "Token-heavy intake read in one pass: long logs, bulk records, and many documents at once.";
+const CONSULTANT_WHEN = "A second opinion on a high-stakes or tied decision, and on a dispute between two members.";
+const SENIOR_DEV_WHEN =
+  "Implementation after an Engineer has failed with evidence, or a change whose blast radius reaches far across the repository.";
+const NAMED_MEMBER_WHEN =
+  "Launched only when the owner names it, with the owner's own words quoted in the brief. Never chosen by the lead.";
+
+/**
+ * Starter two: the nine roles of brief 159-168 with their agent ids filled and their
+ * models and efforts blank (amendment 19). Each member says in words what tier of model
+ * it is meant for, because a blank model would otherwise leave the intent unstated.
+ */
+export const REFERENCE_TEAM: Preset = {
+  id: "reference-nine",
+  name: "Reference team",
+  team: {
+    schemaVersion: 1,
+    team: {
+      name: "Reference team",
+      description:
+        "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank: until one is chosen, every member whose agent is pi runs pi's default model.",
+    },
+    lead: presetLead(),
+    members: [
+      {
+        name: "Architect",
+        whenToUse: `${ARCHITECT_WHEN} Intended for a local model.`,
+        notFor: "Writing the code, or reviewing a change its own author has just pushed.",
+        agent: "pi",
+        writes: false,
+      },
+      {
+        name: "Engineer",
+        whenToUse: `${ENGINEER_WHEN} Intended for a local model.`,
+        notFor: "Wide documentation research, or reviewing its own change.",
+        agent: "pi",
+        writes: true,
+        folders: ["src/"],
+      },
+      {
+        name: "Verifier",
+        whenToUse: `${VERIFIER_WHEN} Intended for a local model.`,
+        notFor: "Writing fixes, or reading a diff line by line.",
+        agent: "pi",
+        writes: false,
+      },
+      {
+        name: "Reviewer",
+        whenToUse: `${REVIEWER_WHEN} Intended for a strong hosted model.`,
+        notFor: "Implementing a fix, or reviewing work it wrote itself.",
+        agent: "antigravity",
+        writes: false,
+      },
+      {
+        name: "Researcher",
+        whenToUse: `${RESEARCHER_WHEN} Intended for a strong hosted model.`,
+        notFor: "Choosing between two designs, or changing files.",
+        agent: "antigravity",
+        writes: false,
+      },
+      {
+        name: "Analyst",
+        whenToUse: `${ANALYST_WHEN} Intended for a strong hosted model.`,
+        notFor: "Deciding an architecture, or changing files.",
+        agent: "antigravity",
+        writes: false,
+      },
+      {
+        name: "Consultant",
+        whenToUse: `${CONSULTANT_WHEN} Intended for a strong hosted model.`,
+        notFor: "Implementation, or a first-pass design.",
+        agent: "pi",
+        writes: false,
+      },
+      {
+        name: "Senior Dev",
+        whenToUse: `${SENIOR_DEV_WHEN} Intended for a strong hosted model.`,
+        notFor: "A first pass at an ordinary change, or reviewing its own work.",
+        agent: "pi",
+        writes: true,
+        folders: ["src/"],
+      },
+      {
+        name: "Claude",
+        whenToUse: `${NAMED_MEMBER_WHEN} Intended for a hosted coding model.`,
+        notFor: "Any work the lead may choose by itself.",
+        agent: "claude",
+        writes: true,
+        selection: "named-only",
+        folders: ["src/"],
+      },
+    ],
+    fallbacks: [
+      {
+        for: ["Researcher", "Analyst", "Reviewer"],
+        agent: "pi",
+        when: "The hosted runtime is unreachable or rate-limited, and the work can wait for a slower answer.",
+      },
+    ],
+  },
+};
+
+/** Every team that ships with the plugin, in the order the panel offers them. */
+export const PRESETS: readonly Preset[] = [STARTER_TEAM, REFERENCE_TEAM];
+
+/** The preset with this id, or `undefined`. */
+export function presetById(id: string): Preset | undefined {
+  return PRESETS.find((preset) => preset.id === id);
+}
+
+/**
+ * The team a new file starts from.
+ *
+ * The copy records where it came from and is then ordinary data: a later change to the
+ * preset, in a later version of the plugin, never reaches a file already created from it
+ * (brief 126-128). `structuredClone` is what makes that true rather than assumed.
+ */
+export function copyPreset(preset: Preset): TeamFile {
+  const team = structuredClone(preset.team);
+  return { ...team, preset: { id: preset.id, name: preset.name } };
+}

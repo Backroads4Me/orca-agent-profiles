@@ -1,15 +1,24 @@
-// Where the plugin's stable copy lives, relative to the user's home directory.
+// Where the plugin's files live, and the path rules that follow from that.
 //
-// This module is the single source of that location (D14, D28). The manifest's
-// `contributes.mcpServers` bootstrap spells the same segments out, because a manifest
-// cannot import code; `tests/mcp-server.test.ts` fails when the two disagree, and the
-// launch tests install the server at the path built from these segments.
+// This module is the single source of the stable copy's location (D14, D28). The
+// manifest's `contributes.mcpServers` bootstrap spells the same segments out, because a
+// manifest cannot import code; `tests/mcp-server.test.ts` fails when the two disagree,
+// and the launch tests install the server at the path built from these segments.
 //
-// Pure data with no imports, so every surface, the browser-side panel included, can
-// import it.
+// It imports nothing, not even a Node built-in, because `build.mjs` bundles the panel and
+// the custom editor for `platform: browser`: one `node:` import here breaks both builds.
+// Everything here is a constant or a pure function over the roots it is handed. What
+// needs `node:os` and `node:path` - the real home directory, the default roots and the
+// testing tripwire - lives beside it in `paths-node.ts`.
 
-/** The stable copy's directory under the home directory: `~/.orca/scripts/agent-profiles`. */
+/** The stable copy's directory under the home directory: `.orca/scripts/agent-profiles`. */
 export const STABLE_COPY_DIR_SEGMENTS = [".orca", "scripts", "agent-profiles"] as const;
+
+/** The folder Orca keeps its own state in, under the home directory. */
+export const ORCA_ROOT_DIR_NAME = ".orca";
+
+/** The stable copy's directory inside the Orca root, which is what the plugin writes into. */
+export const STABLE_COPY_SEGMENTS = ["scripts", "agent-profiles"] as const;
 
 /** The bundled MCP server's file name inside the stable copy directory. */
 export const MCP_SERVER_FILE = "mcp-server.mjs";
@@ -22,3 +31,78 @@ export const MCP_SERVER_SEGMENTS = [...STABLE_COPY_DIR_SEGMENTS, MCP_SERVER_FILE
  * module exports it and runs it itself only when it is the process entry.
  */
 export const MCP_SERVER_MAIN_EXPORT = "main";
+
+/** A team file is any file named `<team>.team.json` (brief 122). */
+export const TEAM_FILE_SUFFIX = ".team.json";
+
+/** The two roots every path in the plugin is resolved against. */
+export type PathRoots = {
+  /** The user's home directory. */
+  home: string;
+  /** Orca's own state folder, normally `<home>/.orca`. */
+  orcaRoot: string;
+};
+
+/**
+ * Append segments to an absolute root with a forward slash.
+ *
+ * Deliberately not `node:path`: this module is browser-safe. Every root the plugin
+ * resolves is absolute, and a forward slash addresses a path on every platform Orca runs
+ * the plugin host on.
+ */
+function append(base: string, segments: readonly string[]): string {
+  const trimmed = base.endsWith("/") ? base.slice(0, -1) : base;
+  return [trimmed, ...segments].join("/");
+}
+
+/**
+ * The one segment of a path a team or a bot chooses: lowercase ASCII, hyphens between
+ * words, and short enough for a folder name.
+ *
+ * An imported file names `lead.bot` and `team.name`, and both end up as a path segment,
+ * so whatever arrives is reduced to this before it reaches the disk (amendment 7). An
+ * empty result says the value carries nothing usable, which is what the schema reports.
+ */
+export function slugSegment(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+  // Every character outside the alphabet already became a hyphen above and leading hyphens
+  // were dropped, so what is left either starts with a letter or a digit or is empty.
+  return slug;
+}
+
+/** The file name a team of this name is stored and installed as. */
+export function teamFileName(name: string): string {
+  const slug = slugSegment(name);
+  return slug === "" ? "" : `${slug}${TEAM_FILE_SUFFIX}`;
+}
+
+/**
+ * Whether a `folders` entry names a path inside the repository (brief 338).
+ *
+ * A leading `/`, `~` or `\`, a drive root and an interior `..` all leave it, and so does
+ * an empty entry. One trailing separator is tolerated, since `docs/` means `docs`.
+ */
+export function isRelativeFolderPath(entry: string): boolean {
+  const value = entry.trim();
+  if (value === "" || value === "." || value === "./") return false;
+  if (value.startsWith("/") || value.startsWith("~") || value.startsWith("\\")) return false;
+  if (/^[A-Za-z]:[\\/]/.test(value)) return false;
+  const body = value.endsWith("/") || value.endsWith("\\") ? value.slice(0, -1) : value;
+  return body.split(/[\\/]/).every((segment) => segment !== "" && segment !== "..");
+}
+
+/** The directory the plugin's stable copy lives in, under an Orca root. */
+export function stableCopyDir(roots: PathRoots): string {
+  return append(roots.orcaRoot, STABLE_COPY_SEGMENTS);
+}
+
+/** The stable copy of the MCP server itself. */
+export function stableServerPath(roots: PathRoots): string {
+  return append(stableCopyDir(roots), [MCP_SERVER_FILE]);
+}

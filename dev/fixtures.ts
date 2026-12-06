@@ -1,9 +1,15 @@
-// The only test-side module that writes to disk.
+// The fixture tree every test builds its files in.
 //
-// Every fixture a test needs lands inside one fresh `mkdtempSync(tmpdir())`
-// directory, and nothing else does. A test that needs a working tree with tracked,
-// untracked, ignored and binary files builds one here, so the fs write APIs live in
-// one dev module and a later slice can assert the same thing about the plugin's own.
+// Each tree is one fresh `mkdtempSync(tmpdir())` directory, so nothing a test writes
+// reaches a home directory, a bot folder or the Orca install. A test that needs a working
+// tree with tracked, untracked, ignored and binary files builds one here.
+//
+// This is not the only module that writes. The one-fs-writer rule is over `src/**`, the
+// code Orca loads into the plugin host, where exactly one module may import the fs write
+// APIs so a test's fs spy means something (amendment 50). `dev/**`, `tests/**` and
+// `tools/**` are never loaded by the host and write freely: `dev/fake-cli.ts` writes the
+// stand-in executables, `tests/mcp-server.test.ts` writes an installed server, and
+// `tools/check-teams.ts` reads the team files it checks.
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

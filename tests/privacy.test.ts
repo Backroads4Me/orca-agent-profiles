@@ -104,6 +104,29 @@ test("only the repository's own rules file is exempt from the identity rules", (
   // no file at all is exempt from the secret shapes.
   assert.deepEqual(IDENTITY_EXEMPT, ["AGENTS.md"]);
   assert.ok(scanRepo({ repoRoot, files: ["AGENTS.md"] }).length === 0, "the exempt file is still scanned for secrets");
+
+  // The exemption says only that the rules file may quote the forbidden identity words. A
+  // key planted in it is still found, and the same words in an ordinary file are still
+  // found, so neither half of the rule can be switched off without a test failing.
+  const tree = tempTree("agent-profiles-exempt-");
+  try {
+    const planted = `# Rules\n\nThe ${BOT} bot belongs to ${FACTS.account}.\n${DASHES}BEGIN RSA PRIVATE KEY${DASHES}\n`;
+    tree.write("AGENTS.md", planted);
+    tree.write("guide.md", planted);
+
+    const exempt = scanRepo({ repoRoot: tree.dir, files: ["AGENTS.md"], facts: FACTS }).map((finding) => finding.rule);
+    assert.deepEqual(exempt, ["private key"], "the exemption stops the identity words and nothing else");
+
+    const both = scanRepo({ repoRoot: tree.dir, files: ["AGENTS.md", "guide.md"], facts: FACTS }).map((finding) => `${finding.file}:${finding.rule}`);
+    assert.ok(both.includes("guide.md:bot name"), `the bot's name outside the exempt file is found: ${JSON.stringify(both)}`);
+    assert.ok(both.includes("guide.md:account name"), `the owner's name outside the exempt file is found: ${JSON.stringify(both)}`);
+    assert.ok(
+      both.filter((entry) => entry.startsWith("AGENTS.md:")).every((entry) => entry.endsWith(":private key")),
+      `the exempt file reports secrets and no identity: ${JSON.stringify(both)}`,
+    );
+  } finally {
+    tree.remove();
+  }
 });
 
 // A violation must not survive in a file type the gate has never heard of, nor in a
