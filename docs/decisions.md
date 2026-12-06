@@ -204,12 +204,22 @@ and unparseable output each answer `failed` with the reason, and a model nothing
 about answers `"unknown"` per D39. `agy models` puts its progress line on stderr when
 stdout is not a TTY and on stdout when it is, and its entries arrive as `id<TAB>label`
 on stdout either way; the parser reads stdout only and skips the progress line wherever
-it appears, so an empty or broken `agy models` is a failure, never a silence. The gather
-of installed agents carries a reason
-when that list itself fails, because an empty `installedAgents` would read as "nothing is installed"
-and turn a broken CLI into refusals on every member instead of unverified host checks. The `claude`
-source is answered without shelling out to the binary.
-Status: accepted, amendment 57.
+it appears, so an empty or broken `agy models` is a failure, never a silence. An
+antigravity model's efforts are the `-low`, `-medium`, `-high` and `-xhigh` suffixes its
+listed ids carry (brief 297-299); a base id with no suffixed entry answers `"unknown"`,
+including when no listed id carries a suffix at all. The wider `--effort` set `agy --help`
+documents is about the CLI, not about any model, so it is never offered as a model's list.
+Every host command runs with a timeout (`HOST_COMMAND_TIMEOUT_MS`, 15 seconds) so a hung
+`agy models` cannot stall the plugin worker, and a failed answer carries the command's
+trimmed stderr, because "not signed in" is the line an owner can act on and an exit code
+is not. The gather of installed agents carries a reason when that list itself fails,
+because an empty `installedAgents` would read as "nothing is installed" and turn a broken
+CLI into refusals on every member instead of unverified host checks. Slice S4 answers the
+`claude` source without shelling out to the binary: `unlistable` for listing, and the
+`--effort` names `claude --help` documents. Parsing the `--model` alias examples
+`claude --help` prints, as labelled suggestions, belongs to S10 (amendment 24); S4 ships
+no alias list and runs no `claude --help`.
+Status: accepted, amendments 24 and 57.
 
 **D40 - `lead.bot` is a slug, and `team.name` has to survive being slugged.**
 `lead.bot` selects a bot folder, so it is confined to `LEAD_BOT_PATTERN`: lowercase letters, digits and
@@ -324,21 +334,32 @@ before the save opens.
 Status: accepted, amendment 38.
 
 
-**D45 - the scrubber and the privacy gate read one secret-shape file.**
+**D45 - the scrubber and the privacy gate run one rule list with one scan.**
 `src/shared/secret-rules.ts` holds the classes of brief 140-146 once - private key, token prefixes,
-credential pairs, URL userinfo, addresses, IPv4 - and `dev/privacy-gate.ts` maps them into its rule
-list while `src/shared/scrubber.ts` maps them into findings. `tests/scrubber.test.ts` pins the two
-consumers to the shared patterns, so an export can never pass a weaker shape set than the committed
-files already had to pass. The scrubber reports field path, class and count and never echoes a
-match, and it refuses export until every match is removed or accepted, which is D17's condition.
-The rules match only secret shapes: sentences naming an agent, a model tier or a role are the team's
-prose and survive untouched.
-The path classes - the owner's home, the generic unix, macOS and windows home roots, and
-the bot folder under any Orca root - come from the same file through one builder, so an
-export can never pass a weaker path set than the committed tree; the parity test pins
-each rule's pattern source and flags on both consumers, not merely the rule names. The
-classes also carry the HTTP Authorization value, in full, bare-scheme and Base64 form.
-Status: accepted, S4 round-1 review.
+the HTTP Authorization value, credential pairs, URL userinfo, email and ssh targets, IPv4, the
+bot folder, the owner's home and the generic unix, macOS and windows home roots - as
+`exportRules(home)`, and holds the scan, `matchRules`. `src/shared/scrubber.ts` runs exactly that
+list on each field, and `dev/privacy-gate.ts` runs exactly that list on each committed file beside
+its own identity words (bot name, account, host, model id). Both scan whole text, so a value on
+the line after its key is found by both or by neither. `tests/scrubber.test.ts` holds the two
+consumers to the one list in both directions, rule object for rule object, and runs the same
+multiline text through both and compares what each found.
+A rule matches a secret, not a sentence. Each class whose candidate shape prose can share also
+carries the positive signal prose lacks: a token's character mix (a digit beside a letter, or both
+letter cases) after an issuer prefix or a credential key, an explicit `Authorization` header
+name, Base64 that decodes to a `user:pass` pair for a bare Basic value (which catches a short
+pair at any length), a JWT or a 16-character digit-and-letter value for a bare Bearer, a quoted
+value, octets of 0 to 255 not introduced as a version, and an account segment under a home root.
+`tests/prose-corpus.ts` holds role descriptions, tier sentences, algorithm names, version strings
+and path-like names that sit next to each class; every entry must scan clean in both consumers.
+One span of text is one finding: rules claim spans in list order and an overlapping match is
+dropped, so a password URL is url credentials and not also an address, and a path is one class
+however many roots it holds, which keeps an owner from accepting one class and being blocked by a
+phantom second. The macOS and unix roots also refuse a drive-rooted path on their own.
+The scrubber reports field path, class, count and a digest of the field text, never a match, and
+it refuses export until every match is removed or accepted, which is D17's condition (D49).
+Status: accepted, S4 round-1 and round-2 reviews.
+
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
 every `ORCA_*` would break the call rather than protect it. Orca's session variables are dropped,
@@ -367,9 +388,34 @@ Status: accepted, amendment 40.
 `runOrcaJson` distinguishes did not run (a spawn failure, which no exit code imitates), exited
 non-zero (with the code), answered with non-JSON, and answered `ok: false` (with the host's own
 error text). A host fact reporting `failed` carries one of these reasons, because "the host could
-not answer" without the why is not a line an owner can act on. Resolution failure is a throw, not an
-envelope: it means the environment is wrong, not that this question failed.
+not answer" without the why is not a line an owner can act on; a non-JSON non-zero exit carries the
+trimmed stderr too. A run with no exit code says which of three it was: it never started (the
+errno), the timeout killed it (`ETIMEDOUT`), or another signal killed it (the signal, never
+reported as a timeout). Resolution failure is a throw, not an envelope: it means the environment is
+wrong, not that this question failed.
 Status: accepted, S4 round-1 review.
+
+**D48 - under `APS_TESTING` the CLI layer refuses the live host.**
+Loading `dev/fixtures.ts` or `dev/fake-cli.ts` sets `APS_TESTING`. Under it, `resolveOrcaCli`
+refuses an env whose `HOME` is the real home before probing anything there, and neither resolution
+nor `runCli` hands back or executes a program whose real path lies outside the system temp
+directory, where every stand-in lives; the real `orca-ide` resolves into Orca's install folder and
+is refused the same way. A test that forgot to point its env at the stand-ins stops at the mistake.
+`tests/cli.test.ts` proves the guard fires with `/bin/true` as the decoy, which is harmless if the
+guard ever stops firing, and walks every test file's imports to require that any file reaching
+`src/shared/cli.ts` loads the harness. Each of the three resolution steps requires an executable
+regular file, and the matrix that pins `dev/orca-cli.sh` to the Node resolver covers a
+non-executable file and a directory in an earlier `PATH` entry.
+Status: proposed.
+
+**D49 - an accepted finding is bound to the text it was accepted for.**
+A finding carries `digest`, SHA-256 of the domain-separated field text, and an acceptance names
+path, class and that digest (`acceptFinding`). Editing the field, pasting a second match of an
+accepted class, or moving another member's text into the slot changes the digest, so the
+acceptance resolves nothing and the finding blocks again. The digest identifies the text without
+carrying it, so a report or a log that holds it holds no matched value. An acceptance of
+`{ path, rule }` alone does not type-check, because that acceptance would survive an edit.
+Status: proposed.
 
 **D20 - the privacy gate derives its host facts at run time.**
 The account name, the host name, the home directory and every model value in the generated

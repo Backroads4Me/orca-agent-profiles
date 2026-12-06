@@ -19,10 +19,19 @@
 // `dev/orca-cli.sh` resolves the same three steps for the npm scripts, and
 // `tests/cli.test.ts` runs both implementations over one matrix and asserts they
 // agree, which is what keeps this the single truth (D40).
+//
+// Under `APS_TESTING` this module refuses the live host: resolution refuses the real
+// home directory before it probes anything there, and neither resolution nor a run
+// will hand back or execute a program outside the system temp directory, where every
+// test stand-in lives. A test that forgot to point the env at its stand-ins stops at
+// the mistake instead of running the real `orca-ide`, `pi`, `agy` or `claude`.
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+import { isTestMode, TESTING_ENVIRONMENT_VARIABLE } from "./paths-node.ts";
 
 /** A caller's environment; `process.env` when one is not supplied. */
 export type Env = Record<string, string | undefined>;
@@ -73,6 +82,35 @@ function isExecutable(path: string): boolean {
   }
 }
 
+/** Raised under `APS_TESTING` when a resolution or a run would reach the live host. */
+export class LiveHostRefusedError extends Error {
+  constructor(what: string) {
+    super(`agent-profiles: ${TESTING_ENVIRONMENT_VARIABLE} is set and ${what}`);
+    this.name = "LiveHostRefusedError";
+  }
+}
+
+/** The real path of `path`, or its resolved form when it does not exist. */
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** Whether `path`, symlinks followed, sits inside the system temp directory. */
+function insideTemp(path: string): boolean {
+  const inside = relative(realOrResolved(tmpdir()), realOrResolved(path));
+  return inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+}
+
+/** Under `APS_TESTING`, refuse a program outside the temp directory the stand-ins live in. */
+function refuseLiveProgram(path: string, verb: string): void {
+  if (!isTestMode() || insideTemp(path)) return;
+  throw new LiveHostRefusedError(`${verb} ${realOrResolved(path)}, which is outside the temp directory every test stand-in lives in`);
+}
+
 function homeValue(env: Env): string | undefined {
   const home = env["HOME"];
   if (home !== undefined && home !== "") return home;
@@ -102,8 +140,17 @@ export function cliCandidates(env: Env = process.env): CliCandidates {
  * different executable.
  */
 export function resolveOrcaCli(env: Env = process.env): string {
-  const candidates = cliCandidates(env);
+  const home = homeValue(env);
+  if (isTestMode() && home !== undefined && realOrResolved(home) === realOrResolved(homedir())) {
+    throw new LiveHostRefusedError(`resolution was handed the real home directory; a test must pass its own HOME`);
+  }
+  const chosen = chooseCandidate(cliCandidates(env), env);
+  refuseLiveProgram(chosen, "resolution chose");
+  return chosen;
+}
 
+/** The three steps, each requiring an executable regular file. */
+function chooseCandidate(candidates: CliCandidates, env: Env): string {
   if (candidates.envCommand !== undefined) {
     if (isExecutable(candidates.envCommand)) return candidates.envCommand;
     throw new OrcaCliNotFoundError(candidates);
@@ -113,12 +160,19 @@ export function resolveOrcaCli(env: Env = process.env): string {
 
   // The PATH step asks each entry in turn, so the error can say the variable it
   // searched when nothing answers.
+  const found = findOnPath(candidates.pathBinary, env);
+  if (found !== undefined) return found;
+  throw new OrcaCliNotFoundError(candidates);
+}
+
+/** The first executable regular file named `name` in the env's `PATH`, as exec would find it. */
+function findOnPath(name: string, env: Env): string | undefined {
   const pathDirectories = (env["PATH"] ?? "").split(delimiter).filter((entry) => entry !== "");
   for (const directory of pathDirectories) {
-    const candidate = join(directory, candidates.pathBinary);
+    const candidate = join(directory, name);
     if (isExecutable(candidate)) return candidate;
   }
-  throw new OrcaCliNotFoundError(candidates);
+  return undefined;
 }
 
 /**
@@ -139,14 +193,36 @@ export function childEnv(base: Env = process.env): Env {
   return kept;
 }
 
-/** What a command answered. `exit` is null when the process never started. */
+/**
+ * What a command answered. `exit` is null when there is no exit code: the process
+ * never started (`spawnError`), the timeout killed it (`spawnError: "ETIMEDOUT"`), or
+ * something else killed it with a signal (`signal`).
+ */
 export type CliResult = {
   exit: number | null;
   stdout: string;
   stderr: string;
-  /** Why the process never started, e.g. `ENOENT` for a missing executable. */
+  /** Why the process never started, e.g. `ENOENT`, or `ETIMEDOUT` when the timeout killed it. */
   spawnError?: string;
+  /** The signal that killed a running child, when it was not the timeout's. */
+  signal?: string;
 };
+
+/**
+ * One phrase for a result with no exit code, for a reason line: `timed out`, `was
+ * killed by SIGKILL`, or `did not run (ENOENT)`.
+ */
+export function noExitText(result: CliResult): string {
+  if (result.spawnError === "ETIMEDOUT") return "timed out";
+  if (result.signal !== undefined) return `was killed by ${result.signal}`;
+  return `did not run (${result.spawnError ?? "unknown error"})`;
+}
+
+/** The stderr a failure carries, trimmed and bounded, for a reason line; empty when none. */
+export function stderrText(result: CliResult, limit = 400): string {
+  const trimmed = result.stderr.trim().replace(/\s+/g, " ");
+  return trimmed.length > limit ? `${trimmed.slice(0, limit)}...` : trimmed;
+}
 
 function text(value: unknown): string {
   if (typeof value === "string") return value;
@@ -171,6 +247,12 @@ export type RunOptions = {
  * two ways to get `exit: null`, each with its own reason.
  */
 export function runCli(command: string, args: readonly string[], opts: RunOptions = {}): CliResult {
+  if (isTestMode()) {
+    // The same lookup exec makes: a path as given, a bare name through the child's PATH.
+    // A name found nowhere is left to fail as ENOENT, which runs nothing.
+    const program = command.includes("/") ? command : findOnPath(command, opts.env ?? process.env);
+    if (program !== undefined) refuseLiveProgram(program, "a run would execute");
+  }
   try {
     const stdout = execFileSync(command, [...args], {
       env: childEnv(opts.env ?? process.env) as NodeJS.ProcessEnv,
@@ -192,9 +274,13 @@ export function runCli(command: string, args: readonly string[], opts: RunOption
     if (typeof failure.status === "number") {
       return { exit: failure.status, stdout: text(failure.stdout), stderr: text(failure.stderr) };
     }
-    // A killed child was running: only a timeout kills. A spawn failure never
+    // The timeout is the one kill this module makes, and Node names it ETIMEDOUT. Any
+    // other signal came from elsewhere, and a timeout it is not. A spawn failure never
     // started, and says so with its errno.
-    const reason = typeof failure.signal === "string" ? "ETIMEDOUT" : typeof failure.code === "string" ? failure.code : String(failure.code ?? error);
+    if (failure.code !== "ETIMEDOUT" && typeof failure.signal === "string") {
+      return { exit: null, stdout: text(failure.stdout), stderr: text(failure.stderr), signal: failure.signal };
+    }
+    const reason = typeof failure.code === "string" ? failure.code : String(failure.code ?? error);
     return {
       exit: null,
       stdout: text(failure.stdout),
@@ -241,7 +327,7 @@ function hostFailureText(error: unknown): string {
 export function runOrcaJson(args: readonly string[], opts: RunOptions = {}): Envelope {
   const result = runOrca(args, opts);
   const where = `orca-ide ${args.join(" ")}`;
-  if (result.exit === null) return { ok: false, reason: `${where} did not run (${result.spawnError ?? "unknown error"})` };
+  if (result.exit === null) return { ok: false, reason: `${where} ${noExitText(result)}` };
 
   let parsed: unknown;
   try {
@@ -251,9 +337,10 @@ export function runOrcaJson(args: readonly string[], opts: RunOptions = {}): Env
   }
 
   if (parsed === undefined) {
+    const said = stderrText(result);
     return result.exit === 0
       ? { ok: false, reason: `${where} did not answer with JSON` }
-      : { ok: false, reason: `${where} exited ${result.exit} without a JSON answer` };
+      : { ok: false, reason: `${where} exited ${result.exit} without a JSON answer${said === "" ? "" : `: ${said}`}` };
   }
   if (typeof parsed !== "object" || parsed === null || !("ok" in parsed)) {
     return { ok: false, reason: `${where} answered without an ok field` };

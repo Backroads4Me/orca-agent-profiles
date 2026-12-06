@@ -5,26 +5,30 @@
 // single truth (D40).
 //
 // Every executable involved is a stand-in in a temp tree with a temp HOME. No test
-// reaches the Orca install, a bot folder or `$HOME/.orca`, and the last tests here
-// assert exactly that.
+// reaches the Orca install, a bot folder or `$HOME/.orca`: loading the harness puts
+// the process in test mode, where `src/shared/cli.ts` refuses the real home and any
+// program outside the temp directory, and the last tests here prove that refusal
+// fires, using decoys that are harmless if it ever stops firing.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import {
   cliCandidates,
   childEnv,
+  LiveHostRefusedError,
+  noExitText,
   OrcaCliNotFoundError,
   resolveOrcaCli,
   runCli,
   runOrcaJson,
 } from "../src/shared/cli.ts";
-import { protectedRoots } from "../src/shared/paths-node.ts";
+import { isTestMode, protectedRoots } from "../src/shared/paths-node.ts";
 import { fakeCli } from "../dev/fake-cli.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 
@@ -149,6 +153,54 @@ test("an executable directory is not an executable file, at any of the three ste
     assert.throws(() => resolveOrcaCli(resolutionEnv(bare)), OrcaCliNotFoundError);
   } finally {
     bare.remove();
+  }
+});
+
+test("a non-executable file is not a candidate at any of the three steps", () => {
+  // Step 1: a named command that is a plain file throws rather than falling through.
+  const named = tempTree("aps-cli-noexec-env-");
+  try {
+    const command = named.write("elsewhere/cli", "#!/bin/sh\necho env\n", 0o644);
+    shim(named, "bin/orca-ide", "path");
+    assert.throws(() => resolveOrcaCli(resolutionEnv(named, { ORCA_CLI_COMMAND: command })), OrcaCliNotFoundError);
+  } finally {
+    named.remove();
+  }
+
+  // Step 2: a plain file at the home candidate is skipped for PATH.
+  const home = tempTree("aps-cli-noexec-home-");
+  try {
+    home.write("home/.local/bin/orca-ide", "#!/bin/sh\necho home\n", 0o644);
+    shim(home, "bin/orca-ide", "path");
+    assert.equal(resolveOrcaCli(resolutionEnv(home)), join(home.dir, "bin", "orca-ide"));
+  } finally {
+    home.remove();
+  }
+
+  // Step 3: a plain file in an earlier PATH entry is skipped for the executable one
+  // after it, and a PATH holding only a plain file resolves nothing. Exec would refuse
+  // the plain file with EACCES, so "resolving" it would fail at run time instead.
+  const path = tempTree("aps-cli-noexec-path-");
+  try {
+    path.write("first/orca-ide", "#!/bin/sh\necho first\n", 0o644);
+    shim(path, "second/orca-ide", "second");
+    const env = { HOME: join(path.dir, "home"), PATH: `${join(path.dir, "first")}:${join(path.dir, "second")}` };
+    assert.equal(resolveOrcaCli(env), join(path.dir, "second", "orca-ide"));
+    assert.throws(() => resolveOrcaCli({ HOME: join(path.dir, "home"), PATH: join(path.dir, "first") }), OrcaCliNotFoundError);
+  } finally {
+    path.remove();
+  }
+});
+
+test("an executable directory in an earlier PATH entry is skipped for the file after it", () => {
+  const tree = tempTree("aps-cli-dir-path-order-");
+  try {
+    makeDir(tree, "first/orca-ide");
+    shim(tree, "second/orca-ide", "second");
+    const env = { HOME: join(tree.dir, "home"), PATH: `${join(tree.dir, "first")}:${join(tree.dir, "second")}` };
+    assert.equal(resolveOrcaCli(env), join(tree.dir, "second", "orca-ide"));
+  } finally {
+    tree.remove();
   }
 });
 
@@ -311,6 +363,32 @@ test("a hung child is killed and reported as a timeout, not as an exit code", ()
     assert.ok(Date.now() - started < 10_000, "the timeout fired instead of waiting for the child");
     assert.equal(result.exit, null);
     assert.equal(result.spawnError, "ETIMEDOUT");
+    assert.equal(result.signal, undefined, "the timeout's own kill is the timeout, not a stray signal");
+    assert.equal(noExitText(result), "timed out");
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a child killed by a signal that is not the timeout is reported by its signal, never as ETIMEDOUT", () => {
+  const cli = fakeCli({});
+  try {
+    // SIGTERM is the signal the timeout itself sends, so it is the case a signal-based
+    // guess would get wrong; SIGKILL is the out-of-memory killer's.
+    for (const signal of ["TERM", "KILL"]) {
+      cli.responder("orca-ide", `kill -${signal} $$`);
+      const result = runCli(join(cli.dir, "orca-ide"), ["--die"], { env: cli.env, timeoutMs: 20_000 });
+      assert.equal(result.exit, null, `SIG${signal}: no exit code`);
+      assert.equal(result.signal, `SIG${signal}`);
+      assert.notEqual(result.spawnError, "ETIMEDOUT", `SIG${signal} is not a timeout`);
+      assert.equal(result.spawnError, undefined, `SIG${signal}: the child did start`);
+      assert.equal(noExitText(result), `was killed by SIG${signal}`);
+    }
+
+    // And runOrcaJson says the same, not "did not run".
+    cli.responder("orca-ide", "kill -KILL $$");
+    const envelope = runOrcaJson(["agent", "installed", "--json"], { env: { ...cli.env, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") } });
+    assert.deepEqual(envelope, { ok: false, reason: "orca-ide agent installed --json was killed by SIGKILL" });
   } finally {
     cli.dispose();
   }
@@ -554,6 +632,32 @@ test("the Node resolver and dev/orca-cli.sh agree on every case of the matrix", 
       expect: "path",
     },
     {
+      name: "a non-executable file in an earlier PATH entry is skipped by both",
+      setup: (tree) => {
+        tree.write("first/orca-ide", "#!/bin/sh\necho first\n", 0o644);
+        shim(tree, "bin/orca-ide", "path");
+        return { HOME: join(tree.dir, "home"), PATH: `${join(tree.dir, "first")}:${join(tree.dir, "bin")}` };
+      },
+      expect: "path",
+    },
+    {
+      name: "an executable directory in an earlier PATH entry is skipped by both",
+      setup: (tree) => {
+        makeDir(tree, "first/orca-ide");
+        shim(tree, "bin/orca-ide", "path");
+        return { HOME: join(tree.dir, "home"), PATH: `${join(tree.dir, "first")}:${join(tree.dir, "bin")}` };
+      },
+      expect: "path",
+    },
+    {
+      name: "a PATH holding only a non-executable file fails in both",
+      setup: (tree) => {
+        tree.write("bin/orca-ide", "#!/bin/sh\necho path\n", 0o644);
+        return resolutionEnv(tree);
+      },
+      expect: "fails",
+    },
+    {
       name: "an env with no HOME skips the home step in both",
       setup: (tree) => {
         // The point of this row: no HOME must not resurrect a home step from the
@@ -600,23 +704,74 @@ test("the npm scripts keep using the shell resolver this test pins against Node"
 
 // --------------------------------------------------------------- protected-root proof
 
-test("resolution with the real HOME probes nothing under a protected root (S4 merge condition)", () => {
+/** Every relative module a source file imports, followed transitively, as absolute paths. */
+function importGraph(entry: string, seen = new Set<string>()): Set<string> {
+  if (seen.has(entry) || !existsSync(entry)) return seen;
+  seen.add(entry);
+  const source = readFileSync(entry, "utf8");
+  for (const match of source.matchAll(/(?:from|import)\s+"(\.{1,2}\/[^"]+)"/g)) {
+    importGraph(join(dirname(entry), match[1]!), seen);
+  }
+  return seen;
+}
+
+test("every test file that can reach the CLI layer loads the harness, so it runs in test mode", () => {
+  // Test mode is per process and node:test runs each file in its own, so the guard
+  // is only as good as the files that switch it on. A test file whose imports reach
+  // `src/shared/cli.ts` can spawn a program, so it must import the fixtures or the
+  // fake CLI, both of which turn test mode on.
+  assert.ok(isTestMode(), "this process must be in test mode");
+  const cliModule = join(repoRoot, "src", "shared", "cli.ts");
+  const harness = [join(repoRoot, "dev", "fixtures.ts"), join(repoRoot, "dev", "fake-cli.ts")];
+  const testsDir = join(repoRoot, "tests");
+  const reaching: string[] = [];
+  for (const name of readdirSync(testsDir).filter((file) => file.endsWith(".test.ts"))) {
+    const graph = importGraph(join(testsDir, name));
+    if (!graph.has(cliModule)) continue;
+    reaching.push(name);
+    assert.ok(harness.some((module) => graph.has(module)), `${name} reaches the CLI layer without loading the test harness`);
+  }
+  // The walk itself must work: the two files known to spawn through the CLI layer are found.
+  for (const name of ["cli.test.ts", "model-sources.test.ts"]) {
+    assert.ok(reaching.includes(name), `the import walk missed ${name}`);
+  }
+});
+
+test("under test mode, resolution refuses the real home before probing anything in it", () => {
   const tree = tempTree("aps-cli-realhome-");
   try {
-    // Resolution with the live HOME may stat a candidate path; it must never run
-    // anything, and it must never name anything under Orca's own state. Nothing
-    // is executed here at all: resolution is a stat, and the candidates are the
-    // live home binary or the temp stand-in.
     shim(tree, "bin/orca-ide", "path");
-    const env = { HOME: homedir(), PATH: join(tree.dir, "bin") };
-    const resolved = resolveOrcaCli(env);
-    assert.ok(
-      resolved === join(homedir(), ".local", "bin", "orca-ide") || resolved === join(tree.dir, "bin", "orca-ide"),
-      `resolution named an unexpected candidate: ${resolved}`,
+    // The refusal comes first, so the live home binary is not even stat'ed. Without
+    // it, this call would hand back the real ~/.local/bin/orca-ide.
+    assert.throws(
+      () => resolveOrcaCli({ HOME: homedir(), PATH: join(tree.dir, "bin") }),
+      (error: unknown) => error instanceof LiveHostRefusedError && /real home directory/.test(error.message),
     );
-    for (const root of protectedRoots()) {
-      assert.ok(!resolved.startsWith(root + "/"), `resolution named a candidate under a protected root: ${resolved}`);
-    }
+  } finally {
+    tree.remove();
+  }
+});
+
+test("under test mode, neither resolution nor a run reaches a program outside the temp directory", () => {
+  // /bin/true is the decoy: outside the temp directory, so the guard must refuse it,
+  // and harmless if the guard ever stops refusing, so this proof cannot itself touch
+  // the live host. The real orca-ide resolves into Orca's install folder, which is
+  // outside the temp directory in exactly the same way.
+  const decoy = "/bin/true";
+  assert.ok(existsSync(decoy), "the decoy must exist for this proof to mean anything");
+  const tree = tempTree("aps-cli-decoy-");
+  try {
+    shim(tree, "bin/orca-ide", "path");
+    assert.throws(() => resolveOrcaCli(resolutionEnv(tree, { ORCA_CLI_COMMAND: decoy })), LiveHostRefusedError);
+    // A stand-in path that is a symlink out of the temp directory is refused on its
+    // real path, which is how the live ~/.local/bin/orca-ide reaches the install.
+    mkdirSync(join(tree.dir, "linked"), { recursive: true });
+    symlinkSync(decoy, join(tree.dir, "linked", "orca-ide"));
+    assert.throws(() => resolveOrcaCli({ HOME: join(tree.dir, "home"), PATH: join(tree.dir, "linked") }), LiveHostRefusedError);
+    assert.throws(() => runCli(decoy, [], { env: resolutionEnv(tree) }), LiveHostRefusedError, "a path outside temp is not run");
+    assert.throws(() => runCli("true", [], { env: { PATH: "/bin", HOME: join(tree.dir, "home") } }), LiveHostRefusedError, "a bare name found outside temp is not run");
+    // A stand-in inside the temp tree still runs, so the guard is not refusing everything.
+    assert.equal(runCli(join(tree.dir, "bin", "orca-ide"), ["ok"], { env: resolutionEnv(tree) }).stdout, "path ok");
   } finally {
     tree.remove();
   }

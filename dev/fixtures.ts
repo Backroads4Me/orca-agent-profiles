@@ -1,4 +1,5 @@
-// The fixture tree every test builds its files in.
+// The fixture tree every test builds its files in, and the switch that puts a test
+// process in test mode.
 //
 // Each tree is one fresh `mkdtempSync(tmpdir())` directory, so nothing a test writes
 // reaches a home directory, a bot folder or the Orca install. A test that needs a working
@@ -15,6 +16,21 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+import { TESTING_ENVIRONMENT_VARIABLE } from "../src/shared/paths-node.ts";
+
+/**
+ * Put this process in test mode. Every test builds on this module or on
+ * `dev/fake-cli.ts`, which imports it, so loading either arms the live-host tripwires:
+ * `src/shared/paths-node.ts` refuses a path under Orca's own state and
+ * `src/shared/cli.ts` refuses to resolve or run a program outside the temp directory.
+ * `tests/cli.test.ts` asserts the switch is on in every test file, and that the
+ * tripwire fires.
+ */
+export function enterTestMode(): void {
+  process.env[TESTING_ENVIRONMENT_VARIABLE] = "1";
+}
+enterTestMode();
 
 export type TempTree = {
   /** The temp directory holding the tree. */

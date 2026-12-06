@@ -18,8 +18,8 @@ import {
   parseInstalledAgents,
   parsePiEffortNames,
   parsePiModels,
-  AGY_EFFORT_NAMES,
   CLAUDE_EFFORT_NAMES,
+  HOST_COMMAND_TIMEOUT_MS,
   type HostFactSources,
 } from "../src/shared/model-sources.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
@@ -125,7 +125,7 @@ test("the agy listing skips its progress line, splits id<TAB>label, and folds ef
   assert.ok(!table.models.some((id) => id.includes("Fetching") || id.includes(" ")), "labels and progress never ride into the id list");
   assert.deepEqual(table.efforts.get("hosted-one"), ["high"]);
   assert.deepEqual(table.efforts.get("hosted-two"), ["xhigh"]);
-  assert.equal(table.sawAnySuffix, true);
+  assert.equal(table.efforts.get("bare-hosted"), undefined, "a bare id carries no efforts of its own");
 });
 
 test("an agy listing with nothing parseable is failed, not empty", () => {
@@ -190,7 +190,8 @@ test("a broken pi is failed with the reason, never unlistable and never empty", 
   });
   try {
     const facts = factsOrThrow(broken.sources);
-    assert.equal(failedReason(facts.modelListing("pi")), "pi --list-models exited 3");
+    // The reason carries the command's own stderr: the cause is the line an owner acts on.
+    assert.equal(failedReason(facts.modelListing("pi")), "pi --list-models exited 3: boom");
     // `failed` keeps profiles unverified: an effort question against it is silence.
     assert.equal(facts.effortsFor("pi", "testllm/one"), "unknown");
   } finally {
@@ -244,7 +245,7 @@ test("agy is not unlistable: it lists, and a broken agy is failed with the reaso
   });
   try {
     const facts = factsOrThrow(sources);
-    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models exited 1", "the spike showed agy lists; silence here means it broke");
+    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models exited 1: network down", "the spike showed agy lists; silence here means it broke");
     assert.equal(facts.effortsFor("antigravity", "hosted-one"), "unknown");
   } finally {
     cli.dispose();
@@ -267,7 +268,7 @@ test("a bare agy id among suffixed ones says nothing about its efforts", () => {
   }
 });
 
-test("when no agy id carries a suffix at all, the effort names agy --help documents answer (U8)", () => {
+test("when no agy id carries a suffix at all, efforts are unknown, never a list (amendment 57)", () => {
   const { cli, sources } = sourcesWith({
     agy: {
       [JSON.stringify(["models"])]: {
@@ -278,7 +279,68 @@ test("when no agy id carries a suffix at all, the effort names agy --help docume
   try {
     const facts = factsOrThrow(sources);
     assert.deepEqual(listedModels(facts, "antigravity"), ["plain-one", "plain-two"]);
-    assert.deepEqual(facts.effortsFor("antigravity", "plain-one"), [...AGY_EFFORT_NAMES]);
+    // A list here would be an assertion about the model built from the CLI's own help
+    // text, and would turn "we could not ask" into a refusal of a valid effort.
+    assert.equal(facts.effortsFor("antigravity", "plain-one"), "unknown");
+    assert.equal(facts.effortsFor("antigravity", "plain-two"), "unknown");
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a failed host command carries its trimmed stderr, for every source and the installed list", () => {
+  const { cli, sources } = sourcesWith({
+    "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: INSTALLED } },
+    agy: { [JSON.stringify(["models"])]: { stderr: "\n  Error: not signed in. Run agy login.  \n", exit: 1 } },
+    pi: { [JSON.stringify(["--list-models"])]: { stderr: "no providers configured\n", exit: 2 } },
+  });
+  try {
+    const facts = factsOrThrow(sources);
+    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models exited 1: Error: not signed in. Run agy login.");
+    assert.equal(failedReason(facts.modelListing("pi")), "pi --list-models exited 2: no providers configured");
+  } finally {
+    cli.dispose();
+  }
+
+  // The installed list's own failure keeps the host's stderr too when it gave no JSON.
+  const down = fakeCli({ "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stderr: "runtime is not running\n", exit: 4 } } });
+  try {
+    const gathered = gatherHostFacts({}, { env: { ...down.env, ORCA_CLI_COMMAND: `${down.dir}/orca-ide` } });
+    assert.ok("reason" in gathered);
+    assert.match(gathered.reason, /exited 4 without a JSON answer: runtime is not running$/);
+  } finally {
+    down.dispose();
+  }
+});
+
+test("the default sources time a hung command out instead of stalling the worker", () => {
+  // No sources are injected: this is the gather the plugin worker runs, with only the
+  // env pointed at the stand-ins. A default without a timeout would hang here for the
+  // full 60 seconds the stand-in sleeps.
+  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: INSTALLED } } });
+  try {
+    cli.responder("agy", "exec sleep 60");
+    const started = Date.now();
+    const facts = gatherHostFacts({}, { env: { ...cli.env, ORCA_CLI_COMMAND: `${cli.dir}/orca-ide` } });
+    if ("reason" in facts) throw new Error(`gatherHostFacts failed: ${facts.reason}`);
+    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models timed out");
+    const took = Date.now() - started;
+    assert.ok(took >= HOST_COMMAND_TIMEOUT_MS - 1_000, `the default timeout fired early, after ${took} ms`);
+    assert.ok(took < HOST_COMMAND_TIMEOUT_MS + 10_000, `the default timeout did not fire, ${took} ms`);
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("an explicit gather timeout is honoured and reported as a timeout", () => {
+  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: INSTALLED } } });
+  try {
+    cli.responder("pi", "exec sleep 60");
+    const started = Date.now();
+    const facts = gatherHostFacts({}, { env: { ...cli.env, ORCA_CLI_COMMAND: `${cli.dir}/orca-ide` }, timeoutMs: 300 });
+    if ("reason" in facts) throw new Error(`gatherHostFacts failed: ${facts.reason}`);
+    assert.equal(failedReason(facts.modelListing("pi")), "pi --list-models timed out");
+    assert.ok(Date.now() - started < 10_000);
   } finally {
     cli.dispose();
   }
@@ -369,7 +431,7 @@ test("the fakes can express everything the parsers read, including a deliberate 
       run: (command, args) => runCli(command, args, { env: cli.env }),
       orcaJson: () => ({ ok: true as const, result: { agents: [{ id: "antigravity" }] } }),
     });
-    assert.equal(failedReason(second.modelListing("antigravity")), "agy models exited 7");
+    assert.equal(failedReason(second.modelListing("antigravity")), "agy models exited 7: gone");
     const failure = second.modelListing("antigravity");
     assert.ok(failure.state === "failed" && failure.reason.includes("exited 7"));
   } finally {

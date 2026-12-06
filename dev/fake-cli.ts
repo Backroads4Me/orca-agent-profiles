@@ -21,6 +21,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// Loading the harness puts the process in test mode, the same as loading the fixtures.
+import "./fixtures.ts";
+
 /** The executables the plugin shells out to. */
 export const FAKE_COMMANDS = ["orca-ide", "pi", "agy", "claude"] as const;
 export type FakeCommand = (typeof FAKE_COMMANDS)[number];

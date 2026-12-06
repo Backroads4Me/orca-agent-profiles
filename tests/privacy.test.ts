@@ -204,16 +204,19 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: ["the bot", "trusted rustic"],
   },
   "unix home path": {
-    must: [`${HOME_UNIX}/someone/x`, HOME_UNIX, `${HOME_UNIX}${BACKSLASH}someone`],
-    mustNot: ["/homestead/x", "home/x"],
+    // An account segment under the root is the signal: the bare root names nobody.
+    must: [`${HOME_UNIX}/someone/x`, `${HOME_UNIX}${BACKSLASH}someone`, `see ${HOME_UNIX}/someone.`],
+    mustNot: ["/homestead/x", "home/x", HOME_UNIX, `${HOME_UNIX}/<user>/x`, `${HOME_UNIX}/$USER`, "fixtures/home/a.md", "./home/b"],
   },
   "macOS home path": {
     must: [`${HOME_MAC}/Someone`],
-    mustNot: ["/usersguide", "/user-data"],
+    // The macOS root is case-sensitive, as macOS spells it, so an API route is not one,
+    // and a drive-rooted windows path is never also a macOS path.
+    mustNot: ["/usersguide", "/user-data", "GET /users/42/profile", `${DRIVE}Users/bob`, `C:${BACKSLASH}Users${BACKSLASH}bob`],
   },
   "windows home path": {
     must: [`${DRIVE}Users${BACKSLASH}bob`, `${DRIVE}Users/bob`, `C:${BACKSLASH}${BACKSLASH}Users${BACKSLASH}${BACKSLASH}bob`],
-    mustNot: ["C:Users/bob", "C:/Users2/bob"],
+    mustNot: ["C:Users/bob", "C:/Users2/bob", `${DRIVE}Users${BACKSLASH}...`],
   },
   "bot folder path": {
     must: [`${BOT_FOLDER}/lead`, `${BOT_FOLDER}${BACKSLASH}lead`],
@@ -240,20 +243,25 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     mustNot: ["BEGIN RSA KEY", "a key marker"],
   },
   "api token": {
+    // A variable-length body must carry an issued token's mix, a digit or both letter
+    // cases; a fixed-length body in the issuer's alphabet is its own signal.
     must: [
-      `sk-${"A".repeat(20)}`,
-      `sk-proj-${"A".repeat(20)}`,
-      `sk_live_${"A".repeat(20)}`,
-      `ghp_${"B".repeat(20)}`,
-      `github_pat_${"B".repeat(22)}`,
+      `sk-${"Ab3".repeat(7)}`,
+      `sk-proj-${"Ab3".repeat(7)}`,
+      `sk_live_${"Ab3".repeat(7)}`,
+      `ghp_${"Bc4".repeat(7)}`,
+      `github_pat_${"Bc4".repeat(8)}`,
       `xoxb-${"1".repeat(12)}`,
       `AKIA${"C".repeat(16)}`,
       `AIza${"D".repeat(35)}`,
-      `ya29.${"E".repeat(20)}`,
+      `ya29.${"Ef5".repeat(7)}`,
     ],
     mustNot: [
       `sk${"A".repeat(20)}`,
-      `sk-${"A".repeat(10)}`,
+      `sk-${"Ab3".repeat(3)}`,
+      `sk-${"A".repeat(20)}`,
+      "sk-only-lowercase-words-here",
+      `ghp_${"b".repeat(24)}`,
       "the sk prefix",
       "skiing",
       ...CAMEL_CASE_IDENTIFIERS,
@@ -262,8 +270,20 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
   "credential pair": {
     // The key name is composed at run time: written out, the fixture would trip the
     // very rule it is exercising.
-    must: [`${chars(97, 112, 105, 95, 107, 101, 121)} = "abcdefghijklmnop"`],
-    mustNot: ['description = "abcdefghijklmnop"', `${chars(97, 112, 105, 95, 107, 101, 121)} = ""`],
+    // A quoted value counts by construction; an unquoted one needs a token's mix. The
+    // value may sit on the next line: both consumers scan whole text.
+    must: [
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = "abcdefghijklmnop"`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)}: aK9f2Lm4p7Qr8s`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)}:\n  aK9f2Lm4p7Qr8s`,
+    ],
+    mustNot: [
+      'description = "abcdefghijklmnop"',
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = ""`,
+      `never log ${chars(97, 112, 105, 95, 107, 101, 121)}: environment-variable.`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = "YOUR_API_KEY"`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)}: $API_KEY_2`,
+    ],
   },
   "authorization header": {
     // The scheme words are composed at run time, the way the credential-pair
@@ -274,24 +294,32 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
       `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 97, 115, 105, 99)} dXNlcjpwYXNzMTIzNDU2`,
       `${chars(97, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}=${chars(98, 101, 97, 114, 101, 114)} Zm9vYmFyYmF6cXV1eA`,
+      // Short Basic: the twelve-character Base64 of a user:pass pair.
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 97, 115, 105, 99)} ${"dXNlcjpw" + "YXNz"}`,
+      `${chars(66, 97, 115, 105, 99)} ${"dXNlcjpw" + "YXNz"}`,
+      // The credential on the line after the header name.
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}:\n  ${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
     ],
     mustNot: [
       "the bearer of the release notes",
       "a basic setup guide for the team",
       `${chars(66, 101, 97, 114, 101, 114)} token`,
       `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: (none)`,
+      "Handles basic implementations.",
+      "Checks bearer token-validation rules.",
+      `${chars(66, 97, 115, 105, 99)} TypeScriptCompiler`,
     ],
   },
   "ipv4 address": {
     must: [`server ${["10", "20", "30", "40"].join(chars(46))} up`, `resolvable at ${["8", "8", "8", "8"].join(chars(46))}`, `peer ${["1", "2", "3", "4"].join(chars(46))} seen`],
-    mustNot: ["1.2.3", "255.255.255"],
+    // An octet is 0 to 255, and a version is not an address.
+    mustNot: ["1.2.3", "255.255.255", "Target Orca version 1.4.286.0 or higher", "version 1.4.28.0", "v10.0.0.1", "1.2.3.4.5", "256.1.1.1"],
   },
   "email or ssh target": {
     must: [
       `user${AT}build${chars(46)}example${chars(46)}com`,
       `ssh user${AT}myhost`,
       `a${AT}b`,
-      `ssh://bob${AT}myhost/repo`,
       `git clone bob${AT}myhost:repo`,
     ],
     mustNot: [
@@ -301,6 +329,9 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `esbuild${AT}0${chars(46)}28${chars(46)}2`,
       `node_modules/.pnpm/@esbuild+linux-x64${AT}0${chars(46)}28${chars(46)}2/node_modules`,
       `a${AT}b_c`,
+      // Inside a URL's authority the userinfo is url credentials, and one span is one
+      // class: the url rule claims it first.
+      `ssh://bob${AT}myhost/repo`,
     ],
   },
   "url credentials": {
@@ -337,6 +368,13 @@ for (const [name, cases] of Object.entries(CASES)) {
     }
   });
 }
+
+test("a shared rule's finding names the line its match starts on, also across a line break", () => {
+  const key = chars(97, 112, 105, 95, 107, 101, 121);
+  const text = ["first line", "second line", `${key}:`, "  aK9f2Lm4p7Qr8s", `ip ${["10", "20", "30", "40"].join(chars(46))}`].join("\n");
+  const found = scanText("x", text, RULES).map((finding) => `${finding.line}:${finding.rule}`);
+  assert.deepEqual(found, ["3:credential pair", "5:ipv4 address"]);
+});
 
 test("the account rule reads a name in prose and ignores the same letters inside a word", () => {
   // Amendment 41. Unbounded, a short account name matches the tail of ordinary words,

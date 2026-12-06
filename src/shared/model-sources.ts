@@ -4,11 +4,13 @@
 // Three agents have sources: `pi` lists models with `pi --list-models`, effort
 // names come from the `--thinking` line of `pi --help`, and the table's `thinking`
 // column is a yes/no capability flag only. `antigravity` lists with `agy models`,
-// whose first line is a progress notice on stdout and whose entries are
-// `id<TAB>label` with the effort sometimes folded into the id as a `-low`,
-// `-medium`, `-high` or `-xhigh` suffix. `claude` is the one genuinely unlistable
-// source: its `--model` is free-form, so no model is ever refused for being
-// unlisted and an empty model means the agent default.
+// which prints a progress notice (on stderr when piped, on stdout at a terminal) and
+// entries of `id<TAB>label` on stdout, with the effort sometimes folded into the id
+// as a `-low`, `-medium`, `-high` or `-xhigh` suffix. Its efforts are the suffixes
+// its listed ids carry and nothing else: a base id with no suffixed entry answers
+// `"unknown"`. `claude` is the one genuinely unlistable source: its `--model` is
+// free-form, so no model is ever refused for being unlisted and an empty model
+// means the agent default.
 //
 // `failed` and `unlistable` are never interchangeable. `unlistable` answers the
 // question with "this agent lists nothing"; `failed` means the question could not
@@ -17,12 +19,14 @@
 // asserts that the model accepts no effort levels at all (amendment 57, D39).
 //
 // Every command runs through the CLI layer: argv arrays, `shell: false`, the D18
-// child env. A test that reached a real `pi`, `agy` or `claude` would be a defect;
-// the commands are injected so tests run the fakes.
+// child env, and a timeout, so a hung `agy models` cannot stall the plugin worker. A
+// failed answer carries the command's own stderr, because "not signed in" is the line
+// an owner can act on and an exit code is not. A test that reached a real `pi`, `agy`
+// or `claude` would be a defect; the commands are injected so tests run the fakes.
 
 import type { HostFacts, ModelListing } from "./schema.ts";
 import { launchFlags } from "./flags.ts";
-import { OrcaCliNotFoundError, runCli, runOrcaJson, type CliResult, type Env, type Envelope } from "./cli.ts";
+import { noExitText, OrcaCliNotFoundError, runCli, runOrcaJson, stderrText, type CliResult, type Env, type Envelope } from "./cli.ts";
 
 /** Runs one agent command and reports what came back. */
 export type CommandRunner = (command: string, args: readonly string[]) => CliResult;
@@ -36,10 +40,35 @@ export type HostFactSources = {
   orcaJson: OrcaJsonRunner;
 };
 
-const defaultSources = (env?: Env): HostFactSources => ({
-  run: (command, args) => runCli(command, args, { env }),
-  orcaJson: (args) => runOrcaJson(args, { env }),
-});
+/** How long one host command may take before it is killed and reported as timed out. */
+export const HOST_COMMAND_TIMEOUT_MS = 15_000;
+
+/** What a gather runs with when the caller does not inject its own sources. */
+export type GatherOptions = {
+  /** The env the default sources run under; `process.env` when absent. */
+  env?: Env;
+  /** The per-command timeout of the default sources; `HOST_COMMAND_TIMEOUT_MS` when absent. */
+  timeoutMs?: number;
+};
+
+/** The sources the CLI layer supplies: every command under the child env and a timeout. */
+export function hostFactSources(options: GatherOptions = {}): HostFactSources {
+  const runOptions = { env: options.env, timeoutMs: options.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS };
+  return {
+    run: (command, args) => runCli(command, args, runOptions),
+    orcaJson: (args) => runOrcaJson(args, runOptions),
+  };
+}
+
+/**
+ * The reason a command that did not answer cleanly gives: how it ended, and the
+ * trimmed stderr it printed, which carries the cause an owner can act on.
+ */
+export function commandFailure(where: string, result: CliResult): string {
+  const said = stderrText(result);
+  const how = result.exit === null ? noExitText(result) : `exited ${result.exit}`;
+  return said === "" ? `${where} ${how}` : `${where} ${how}: ${said}`;
+}
 
 /**
  * The progress line `agy models` prints: observed on stderr when stdout is not a
@@ -50,12 +79,6 @@ const AGY_PROGRESS = /^Fetching available models\.{3}$/;
 
 /** The effort suffixes `agy models` folds into listed ids. */
 const AGY_EFFORT_SUFFIXES = ["-low", "-medium", "-high", "-xhigh"] as const;
-
-/**
- * The effort names `agy --help` documents for `--effort` (observed:
- * `--effort  Reasoning effort for the current CLI session (low|medium|high|xhigh|max)`).
- */
-export const AGY_EFFORT_NAMES = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /**
  * The effort names `claude --help` documents for `--effort` (observed:
@@ -138,8 +161,6 @@ export type AgyTable = {
   models: string[];
   /** The efforts each base id's suffixed entries carried. */
   efforts: Map<string, string[]>;
-  /** Whether any listed id carried an effort suffix at all. */
-  sawAnySuffix: boolean;
 };
 
 /**
@@ -156,7 +177,6 @@ export type AgyTable = {
 export function parseAgyModels(stdout: string): AgyTable | null {
   const models: string[] = [];
   const efforts = new Map<string, string[]>();
-  let sawAnySuffix = false;
 
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
@@ -177,7 +197,6 @@ export function parseAgyModels(stdout: string): AgyTable | null {
     }
     if (!models.includes(base)) models.push(base);
     if (suffix !== undefined) {
-      sawAnySuffix = true;
       const seen = efforts.get(base) ?? [];
       if (!seen.includes(suffix)) seen.push(suffix);
       efforts.set(base, seen);
@@ -185,7 +204,7 @@ export function parseAgyModels(stdout: string): AgyTable | null {
   }
 
   if (models.length === 0) return null;
-  return { models, efforts, sawAnySuffix };
+  return { models, efforts };
 }
 
 /** One agent's model source: how it lists, and what it says about efforts. */
@@ -211,13 +230,8 @@ function piSource(run: CommandRunner): AgentModelSource {
   const readTable = (): { listing: ModelListing; table: PiTable | null } => {
     if (table === undefined) {
       const result = run(command, ["--list-models"]);
-      if (result.exit === null) {
-        table = listingCache(
-          { state: "failed", reason: `${command} --list-models did not run (${result.spawnError ?? "unknown error"})` },
-          null,
-        );
-      } else if (result.exit !== 0) {
-        table = listingCache({ state: "failed", reason: `${command} --list-models exited ${result.exit}` }, null);
+      if (result.exit !== 0) {
+        table = listingCache({ state: "failed", reason: commandFailure(`${command} --list-models`, result) }, null);
       } else {
         const parsed = parsePiModels(result.stdout);
         table =
@@ -259,13 +273,8 @@ function antigravitySource(run: CommandRunner): AgentModelSource {
   const readTable = (): { listing: ModelListing; table: AgyTable | null } => {
     if (table === undefined) {
       const result = run(command, ["models"]);
-      if (result.exit === null) {
-        table = listingCache(
-          { state: "failed", reason: `${command} models did not run (${result.spawnError ?? "unknown error"})` },
-          null,
-        );
-      } else if (result.exit !== 0) {
-        table = listingCache({ state: "failed", reason: `${command} models exited ${result.exit}` }, null);
+      if (result.exit !== 0) {
+        table = listingCache({ state: "failed", reason: commandFailure(`${command} models`, result) }, null);
       } else {
         const parsed = parseAgyModels(result.stdout);
         table =
@@ -284,15 +293,11 @@ function antigravitySource(run: CommandRunner): AgentModelSource {
       const current = readTable();
       if (current.table === null) return "unknown";
       if (!current.table.models.includes(model)) return "unknown";
-      const folded = current.table.efforts.get(model);
-      if (folded !== undefined) return folded;
-      // No suffixed entry for this base id. U8: when the suffix pattern is absent
-      // from the listing altogether the parser falls back to the effort names
-      // `agy --help` documents, rather than claiming the model takes none. When
-      // other ids carry suffixes and this one does not, nothing has been said
-      // about it, and the answer is the silence, not `[]` (amendment 57).
-      if (!current.table.sawAnySuffix) return [...AGY_EFFORT_NAMES];
-      return "unknown";
+      // No suffixed entry for this base id means the listing said nothing about its
+      // efforts. That is the silence, never a list: a list is an assertion about the
+      // model, and `agy --help`'s wider `--effort` set is about the CLI, not this
+      // model (amendment 57, brief 297-299).
+      return current.table.efforts.get(model) ?? "unknown";
     },
   };
 }
@@ -316,8 +321,11 @@ function claudeSource(): AgentModelSource {
  * broken CLI turned into refusals. Callers pass no host facts then, which leaves
  * every host rule `unverified` instead.
  */
-export function gatherHostFacts(sources: Partial<HostFactSources> = {}): HostFacts | { reason: string } {
-  const deps: HostFactSources = { ...defaultSources(), ...sources };
+export function gatherHostFacts(
+  sources: Partial<HostFactSources> = {},
+  options: GatherOptions = {},
+): HostFacts | { reason: string } {
+  const deps: HostFactSources = { ...hostFactSources(options), ...sources };
 
   let envelope: Envelope;
   try {
