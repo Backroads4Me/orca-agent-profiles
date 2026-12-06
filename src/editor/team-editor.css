@@ -1,0 +1,28 @@
+/* The custom editor frame's stylesheet, inlined into dist/team-editor.html by the build.
+   A frame receives Orca's active theme as CSS custom properties and a `light` or `dark`
+   class on <html>, so it is styled from those and from no fixed colour. */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  font-family: var(--orca-font-sans);
+  font-size: 13px;
+}
+
+#root {
+  padding: 16px;
+}
+
+#root h1 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+#root p {
+  margin: 0;
+  color: var(--orca-muted-foreground);
+}

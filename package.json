@@ -1,0 +1,24 @@
+{
+  "name": "orca-agent-profiles",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An Orca plugin for defining agent profiles and teams, led by a configurable lead bot.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "setup": "${ORCA_CLI_COMMAND:-orca-ide} plugin types .",
+    "build": "node build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "${ORCA_CLI_COMMAND:-orca-ide} plugin test .",
+    "validate": "${ORCA_CLI_COMMAND:-orca-ide} plugin validate . --json"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}

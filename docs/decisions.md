@@ -1,0 +1,245 @@
+# Decisions
+
+These are the settled choices behind the repository. Two sources bind them:
+
+- the specification that `AGENTS.md` names as this repository's authority, cited as `brief N`;
+- the architect design and the coordinator's accepted amendments to it, cited as `amendment N`.
+
+Where an amendment overrides the design, the amendment is what this file records.
+
+`Status: accepted, amendment N` marks an entry an accepted amendment settles. `Status: proposed`
+marks an entry the amendments did not reach: it is the working design, not yet confirmed.
+
+The amendments that belong to later slices land with those slices, as their code is written.
+
+## Manifest and build
+
+**D1 - no `publisher`, id `agent-profiles`.**
+The authoring guide's manifest reference says `publisher` is deprecated and "leave it out", and
+Orca derives the install identity as `<publisher>.<id>` from the repository owner, or `local` for a
+folder install. A manifest value is ignored for catalog and Git installs and must equal the owner
+if kept. Keeping it out of the manifest leaves the repository owner as the single source of the
+identity. Whether the owner's own handle is used as that repository owner stays an open choice for
+the owner, and it contradicts the plain reading of the overnight request, so it is flagged.
+Status: proposed.
+
+**D2 - `engines.orca` is `">=1.4.276"`.**
+`engines.orca` must cover the newest `Since` of any field used. The newest here is
+`contributes.mcpServers` at 1.4.276; `statusBarItems` is 1.4.248, `ui: "components"` is 1.4.246,
+`customEditors` is 1.4.245. It is not `">=1.4.286"`: that is the version installed here, not the
+oldest version the plugin runs on.
+Status: proposed.
+
+**D3 - `execution: "trusted-worker"`, `pluginApi: 1`.**
+`main`, `panels` and `statusBarItems` all require the trusted-worker profile. `pluginApi` is
+refused on `data` and `declarative` plugins and defaults to 1; naming it states the API major the
+plugin targets.
+Status: proposed.
+
+**D4 - capabilities are `workspace:read`, `workspace:write`, `notifications:show`, `storage:own`.**
+Every capability is a line the owner must read before approving, so the set is the smallest that
+still does the job. No `agent:launch`: launches go through `orca-ide orchestration worker-start`.
+No `terminal:*`, no `secrets:own`, no `settings:own`.
+Status: proposed.
+
+**D5 - bundle with esbuild into `dist/`, which stays gitignored; four targets.**
+`dist/worker.mjs` (node/esm), `dist/mcp-server.mjs` (node/esm, nothing external), `dist/panel.mjs`
+(browser/esm with `orca` and `orca/*` external) and `dist/team-editor.html` (an IIFE with its
+stylesheet inlined, so the frame is one file and needs no network). Committing bundles is rejected:
+it doubles the review surface and would place generated text inside a file the privacy gate then
+has to scan. The consequence is recorded in the README: validate and check require a build first.
+Status: proposed.
+
+**D6 - four devDependencies, each pinned exactly; nothing else.**
+`typescript` 5.9.3, `@types/node` 24.19.4 pinned to the Node on this machine, `esbuild` 0.28.2 for
+the build, and `zod` 4.6.7. `package-lock.json` is committed so a reviewer reviews a pinned
+dependency tree. `npm install` records the tree once; a fifth dependency needs its own decision.
+Vendoring zod's published tree is rejected (840 files, 8.4 MB, and split `.d.ts` files the guide
+warns "rarely resolve once copied"), and hand-rolling a validator is rejected because brief 334
+names zod and wants one shared schema.
+Status: proposed.
+
+**D7 - tests run under `orca-ide plugin test .` with `node:test`; no test framework is installed.**
+The host runner takes every `*.test.ts(x)`, skipping `dist`, `node_modules` and dot-folders, and
+resolves `orca` and `orca/testing` to what this Orca ships, so a panel or worker test exercises the
+real runtime at zero dependency. Vitest is rejected for the same reason.
+Status: proposed.
+
+**D8 - types come from `orca-ide plugin types .`; `tsconfig.json` extends `./.orca/types/tsconfig.json`.**
+Hand-declared ambient `orca` types drift from what the host ships. The consequence is in the README:
+`npm run setup` must run once per clone before `npx tsc -p .` can resolve.
+Status: proposed.
+
+## Schema and validation
+
+**D9 - validation is two layers, and unverified blocks the destructive paths.**
+Structure rules always run. Host rules run only when host facts are injected; without them a rule
+is reported as unverified rather than as a pass, which is what lets a starter team with deliberately
+blank agents validate. Unverified blocks Import and Install, with the message
+`could not check on this host: <reason>`; it stays non-blocking only for read-only consumers, the
+MCP server, `tools/check-teams.ts` and live editor status. The host-facts interface carries a
+per-agent model listing with three states, `listed(models)`, `unlistable` (never refuse) and
+`failed(reason)` to unverified, because an installed-agent list alone cannot express "this agent
+does not list its models". Host rules cover `lead.agent`, `members.i.fallback.*` and
+`fallbacks.i.*` as well as a member's own `agent`, `model` and `effort`. `agent` accepts `""`
+structurally so a shipped starter validates, and an empty agent is an issue at `members.i.agent`
+for Import and Install whether or not host facts are present.
+Status: accepted, amendments 2, 3, 4 and 5.
+
+**D10 - the panel, the editor, the worker and the MCP server all import the one schema module.**
+The panel could call the worker instead; importing directly is fewer moving parts and guarantees the
+surfaces cannot disagree about what a valid team is.
+Status: proposed.
+
+**D11 - a placeholder `whenToUse` is a fixed word set plus a 12-character floor.**
+Brief 337-345 requires refusing empty or placeholder `whenToUse` without defining either. The set is
+tbd, todo, n/a, none, fixme, xxx, a question mark, and angle-bracket or brace placeholders; both
+checks report at `members.i.whenToUse`.
+Status: proposed.
+
+**D12 - member names are unique across the members and the lead.**
+Brief 337 says only "unique in the team". A member sharing the lead's name is ambiguous to a small
+local lead model, so the lead is inside the unique set.
+Status: proposed.
+
+## MCP server and stable copy
+
+**D13 - the MCP server is one bundled file with zod inlined.**
+That satisfies brief 225, "one dependency-free Node file, no install step", and brief 334, "one
+schema shared by the editor, the MCP server and import", which a literal reading keeps apart. Its
+own imports are node: builtins only.
+Status: proposed.
+
+**D14 - the stable copy root is `os.homedir()/.orca/scripts/agent-profiles/`.**
+Not `$ORCA_USER_DATA_PATH`: the plugin host forks with that variable set to Orca's Electron profile
+directory, so it points at application state, not at the Orca data folder. `HOME` is in the worker
+env allowlist, so `os.homedir()` resolves. The directory is not the install identity, so a
+registered bot tool call survives a publisher or version change.
+Status: accepted, amendment 25.
+
+**D15 - one real team file, reached by the readers in different ways.**
+Registration is per bot and passes `--team <absolute installed team file>`, because a single shared
+sibling file would give a second lead bot the first team and would let the MCP server and the
+skill's `jq` fallback disagree between an edit and the next Install. The sibling `team.json` stays
+only for the contributed worker server, where it is a symlink to the canonical file with a
+byte-equal copy as the fallback and a status problem when the two diverge.
+Status: accepted, amendment 28.
+
+**D16 - `list_profiles` never returns agent, model, effort or instructions.**
+Paseo returns notes and launch settings from one tool; splitting the read in two is what keeps the
+lead's choice guidance-led, and it is the only defence against model-led selection. `get_profile`
+takes the chosen name and returns the launch settings.
+Status: proposed.
+
+## Writing to disk and to the host
+
+**D17 - export goes through `files.saveAs` from a panel control press, with no worker-side fallback
+to a typed path.**
+The host never lets the plugin learn the path. A worker-side write to a path the owner typed would
+be a second destructive path for the same effect. The scrubber must reach zero unresolved matches
+before the save opens.
+Status: accepted, amendment 38.
+
+**D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
+The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
+every `ORCA_*` would break the call rather than protect it. Orca's session variables are dropped,
+so a child cannot reach the running host. Child processes go through `execFile` with an argv array
+and `shell: false`, so no argument is ever re-parsed by a shell.
+Status: accepted, amendment 39.
+
+**D19 - the Orca executable resolves as `$ORCA_CLI_COMMAND`, then `~/.local/bin/orca-ide` on Linux,
+then `orca-ide` on `PATH`; never a bare `orca`.**
+`ORCA_CLI_COMMAND` is absent from a plugin worker's environment, so the normal path lands on the
+second step; the first stays for tests and direct runs. On Linux a bare `orca` is the screen reader.
+Status: accepted, amendment 40.
+
+**D20 - the privacy gate derives its host facts at run time.**
+The account name, the host name, the home directory and every model value in the generated
+`local/*.team.json` are read from the environment and from the ignored team files, not from a
+committed list, because a committed list would itself violate the rule it enforces. The account-name
+pattern is bounded and case-insensitive (`\b<account>\b`): an unbounded match on a short account
+name also matches `tested` and `listed`, which would fail every slice until the gate got loosened.
+The bounded form still catches the owner's name inside starter guidance, which is wanted.
+`AGENTS.md` is the single path exempt from the identity rules, because it is the repository's own
+rules text and quotes those words in order to forbid them; the test pins the exemption to that one
+entry, and no file is exempt from the secret shapes.
+Status: accepted, amendment 41.
+
+## Lead, models and the converter
+
+**D21 - the lead's `model` is optional and always labelled intended; no mismatch warning.**
+No supported source reports which model a bot's own chat is running on, so a warning would compare a
+setting against nothing.
+Status: proposed.
+
+**D22 - Antigravity keeps model and effort as separate fields.**
+The `-low`, `-medium`, `-high` and `-xhigh` suffixes its model listing prints are parsed into a base
+model id plus the efforts that model accepts, and a suffixed id is never stored, because the
+suffixed id and the bare id with `--effort` resolve identically.
+Status: proposed.
+
+**D23 - the converter adds Verifier by inheriting the local implementation role's agent, model and
+effort, with `writes: false`.**
+The source roles file has no Verifier and the brief invents no model for it, so inheriting the
+runtime that already does the local implementation work invents nothing. It is the local
+implementation role specifically: that role is `writes: true`, so the rationale does not describe it
+as a read-only role, and Verifier's own `writes: false` is what makes it the reviewer. Verifier
+comes from an explicit, logged converter step so its guidance has one source.
+Status: accepted, amendments 11 and 12.
+
+**D24 - the converter drops `lookup`, `about` and `verified` from the team file.**
+The MCP tools and the skill's `jq` fallback replace `lookup`. The other two are prose that would
+carry provider and model facts into a generated artifact; they are written verbatim into the ignored
+`local/README.md` instead, so the migration stays lossless.
+Status: accepted, amendment 14.
+
+**D25 - a long brief goes through `worker-start --spec-file -`, with the profile's instructions
+first.**
+`worker-start` has no system-prompt flag, so the instructions are placed at the top of the spec,
+above the task.
+Status: proposed.
+
+## Teams that ship with the plugin
+
+**D26 - the second starter ships its nine members with agent ids filled and model and effort blank.**
+Agent ids are not model ids, host names or paths, so the repository's publication rule holds while
+the starter still says which kind of runtime each member is for. Guidance text is written about "the
+owner" and never names a bot or its owner, and each intended tier is stated in words, such as "a
+local model" or "a strong hosted model". With models blank, every member of a hosted-runtime agent
+runs that agent's own default model until the owner chooses one, and the starter says so. The first
+starter stays fully blank with its five members, and the real exported team is generated into the
+ignored `local/`. No text from the source roles file is copied verbatim into a committed file,
+because it names the owner by name. Presets ship as code in `src/shared/presets.ts`, not in plugin
+storage, so a preset is reviewable and versioned with the plugin.
+Status: accepted, amendments 19, 20, 21 and 22.
+
+## Status bar
+
+**D27 - the status bar item's command opens the current team file, or answers with text.**
+No plugin-callable host method reveals a plugin's own sidebar panel, and no built-in command action
+does either. So the item opens the current team file with `editor.open` when that file lies inside
+an Orca workspace, and otherwise the worker command returns a string naming the panel and the
+problem count, with the item's tooltip saying where the panel is. `commands.run` with the sidebar
+toggle is never used: it toggles state the plugin cannot read and can close the sidebar.
+Status: accepted, amendments 17 and 18.
+
+## Verification rule
+
+**V1 - the slice gates, in this order.**
+`npm ci` or `npm install`; `npm run setup`; `npm run build`; `npx tsc -p .` clean;
+`orca-ide plugin test .` exit 0; `orca-ide plugin validate . --json` exit 0 with
+`needsApproval: true` and never exit 2. `plugin validate` never loads the plugin, so on
+Orca 1.4.286 it reports the approval it would need rather than returning `approval_required`;
+exit `3` belongs to the commands that load a plugin. `orca-ide plugin check .` arrives with the
+slice that adds the activation guard that makes it safe to mount the worker, and
+`orca-ide plugin shot` with the dev-loaded plugin only the owner can approve.
+`plugin check`, `plugin dev load`, `plugin install`
+and `plugin shot` are not run by an agent, and `--approve` is never passed.
+Status: proposed.
+
+**V2 - tests reach a temp directory and fake executables only.**
+Every test writes under `mkdtempSync(tmpdir())` and shells out only to fake `orca-ide`, `pi`, `agy`
+and `claude` stand-ins written there, whose child env carries a temp `HOME` and none of Orca's
+session variables. No test reads or writes a bot folder, the Orca data folder, or the Orca install,
+and `tests/privacy.test.ts` asserts the harness stays inside its own directory.
+Status: proposed.

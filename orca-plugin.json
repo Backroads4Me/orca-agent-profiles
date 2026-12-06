@@ -1,0 +1,63 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-profiles",
+  "name": "Agent Profiles",
+  "version": "0.1.0",
+  "description": "Named agent profiles grouped into a portable team with one configurable lead, read by the lead to choose and launch workers.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "profiles",
+        "title": "Agent Profiles",
+        "icon": "bot",
+        "entry": "dist/panel.mjs",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agent-profiles.openTeam",
+        "title": "Agent Profiles: Open Team File"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "team",
+        "title": "Team",
+        "extensions": [".team.json"],
+        "entry": "dist/team-editor.html",
+        "priority": "default"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Profiles: checking",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "Agent Profiles",
+        "command": "agent-profiles.openTeam"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "agent-profiles",
+        "command": "node",
+        "args": ["dist/mcp-server.mjs"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,87 @@
+// Bundles the four manifest entries into dist/: the worker, the MCP server, the
+// components panel and the custom editor. dist/ is gitignored, so `plugin validate`
+// and `plugin check` require `npm run build` first; the manifest names files under
+// dist/ and the host checks every file it names.
+//
+// esbuild writes UTF-8 literally so non-ASCII text stays readable instead of being
+// escaped into long \uXXXX runs, which read like an encoded payload to a scanner.
+
+import { build } from "esbuild";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
+const common = {
+  bundle: true,
+  logLevel: "info",
+  sourcemap: false,
+  legalComments: "none",
+  charset: "utf8",
+};
+
+const targets = [
+  {
+    ...common,
+    entryPoints: ["src/worker/main.ts"],
+    outfile: "dist/worker.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node20",
+  },
+  {
+    ...common,
+    entryPoints: ["src/mcp-server/server.ts"],
+    outfile: "dist/mcp-server.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node20",
+    external: [],
+  },
+  {
+    ...common,
+    entryPoints: ["src/panel/panel.tsx"],
+    outfile: "dist/panel.mjs",
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    jsx: "automatic",
+    jsxImportSource: "orca",
+    external: ["orca", "orca/*"],
+    define: { "process.env.NODE_ENV": '"production"' },
+  },
+];
+
+// The editor is a frame: one HTML file with its script and stylesheet inlined, so
+// Orca loads a single file and a browser client's sandboxed frame needs no network.
+const EDITOR_ENTRY = "src/editor/team-editor.tsx";
+const EDITOR_STYLES = "src/editor/team-editor.css";
+const EDITOR_OUT = "dist/team-editor.html";
+
+const editorTarget = {
+  ...common,
+  entryPoints: [EDITOR_ENTRY],
+  // Named for the frame it fills; write: false below keeps this build from writing it.
+  outfile: EDITOR_OUT,
+  platform: "browser",
+  format: "iife",
+  target: "es2022",
+  define: { "process.env.NODE_ENV": '"production"' },
+};
+
+/** The inlined script must not close its own <script> element. */
+function escapeScript(js) {
+  return js.replace(/<\/script/gi, "<\\/script");
+}
+
+function writeEditorFrame(js) {
+  const css = existsSync(EDITOR_STYLES) ? readFileSync(EDITOR_STYLES, "utf8") : "";
+  writeFileSync(
+    EDITOR_OUT,
+    `<!doctype html>\n<html><head><meta charset="utf-8"><title>Team</title><style>${css}</style></head>` +
+      `<body><div id="root"></div><script>${escapeScript(js)}</script></body></html>\n`,
+  );
+}
+
+await Promise.all(targets.map((options) => build(options)));
+// The frame's script is taken from the build result rather than from disk, so no
+// intermediate bundle is ever left in dist/ beside the four entries.
+const editorResult = await build({ ...editorTarget, write: false });
+writeEditorFrame(editorResult.outputFiles[0].text);
