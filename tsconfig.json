@@ -17,6 +17,6 @@
       "orca-testing"
     ]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "dev/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "dev/**/*.ts", "tools/**/*.ts"],
   "exclude": ["node_modules", "dist", ".orca"]
 }

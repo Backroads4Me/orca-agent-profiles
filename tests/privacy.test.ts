@@ -1,256 +1,281 @@
-// The privacy gate. It runs over `git ls-files`, so it covers exactly what the
-// repository ships and skips `dist/`, `node_modules/`, `.orca/` and `local/` by
-// construction: those are gitignored.
+// The privacy gate's own tests.
 //
-// Two halves:
+// Two jobs. The first is the gate running over this repository: no tracked file and no
+// non-ignored working-tree file may name a bot, this host, its owner, a home path, a
+// model id or a secret. The second is proving the gate can fail. A rule nobody has
+// seen fire is not a rule, so every identity and secret class here carries a case that
+// must fire and a near miss that must not, and the file list, the git-ignored generated
+// team files, and the binary and untracked cases each get their own test.
 //
-//   - A committed list of generic shapes: a bot's name, absolute home-directory
-//     paths, a bot folder under the Orca data directory, and secret shapes.
-//   - Strings derived at run time from this host and from the generated team files
-//     in `local/`: the account name, the host name, the home directory, and every
-//     model value a team file carries. Deriving them keeps this file from being the
-//     one committed file that names a host, a home path or a model id.
-//
-// The plugin ships to anyone, so a committed file must not identify this machine,
-// its owner, or the model behind their lead bot.
+// Forbidden literals are assembled with chars() rather than written out, so the file
+// that enforces the rule does not break it, and so the folds cannot rebuild one from
+// the fixture's own fragments.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { homedir, hostname, userInfo } from "node:os";
-import { extname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import { fakeCli, listFiles } from "../dev/fake-cli.ts";
+import { tempTree } from "../dev/fixtures.ts";
+import {
+  chars,
+  collectFiles,
+  describe as describeFinding,
+  IDENTITY_EXEMPT,
+  identityRules,
+  readHostFacts,
+  scanRepo,
+  scanText,
+  SECRET_RULES,
+  type Rule,
+} from "../dev/privacy-gate.ts";
+
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
-/** Text files the gate reads. Everything else is binary or generated. */
-const SCANNED = new Set([
-  ".json",
-  ".md",
-  ".mjs",
-  ".ts",
-  ".tsx",
-  ".gitignore",
-  ".txt",
-  ".yml",
-  ".yaml",
-]);
+const BOT = chars(114, 117, 115, 116, 121); // a bot's name
+const HOME_UNIX = chars(47, 104, 111, 109, 101); // the unix home root
+const HOME_MAC = chars(47, 85, 115, 101, 114, 115); // the macOS home root
+const DRIVE = chars(67, 58, 47); // a drive root, spelled with a slash
+const BACKSLASH = chars(92);
+const BOT_FOLDER = chars(126, 47, 46, 111, 114, 99, 97, 47, 98, 111, 116, 115); // a bot folder
+const DASHES = chars(45, 45, 45, 45, 45);
 
-/** `local/` holds the team generated from this host: read for its model values, never scanned. */
-const DERIVED_TEAM_GLOB = ".team.json";
+/**
+ * Facts that look like a host but are not this one, so a test can assert what a rule
+ * does without depending on the machine running it.
+ */
+const FACTS = {
+  account: "zeddemo",
+  host: "zzhostnine",
+  home: `${HOME_UNIX}/zeddemo`,
+  models: ["zzqmodel7"],
+};
 
-type Finding = { file: string; line: number; rule: string };
+const RULES: Rule[] = [...identityRules(FACTS), ...SECRET_RULES];
 
-/** Built by joining so this file does not contain the words and shapes it refuses. */
-function join2(...pieces: string[]): string {
-  return pieces.join("");
-}
-
-const BOT_NAME = join2("ru", "sty");
-
-const HOME_UNIX = join2("/", "home", "/");
-const HOME_MAC = join2("/", "Users", "/");
-const HOME_WINDOWS = join2("C:", "\\", "Users");
-const BOT_FOLDER = join2("~", "/", ".", "orca", "/", "bots", "/");
-
-type Rule = { name: string; pattern: RegExp };
-
-/** Who this machine and its owner are. The repository's own rules file names these
- *  words in order to forbid them, so it is the one path the identity rules skip; the
- *  test below pins the exemption to that single entry so it cannot widen. */
-const IDENTITY_EXEMPT = ["AGENTS.md"];
-
-/** Shapes that are the same on every host, so they are committed. */
-const IDENTITY_RULES: Rule[] = [
-  { name: "bot name", pattern: new RegExp(BOT_NAME, "i") },
-  { name: "unix home path", pattern: new RegExp(HOME_UNIX) },
-  { name: "macOS home path", pattern: new RegExp(HOME_MAC) },
-  { name: "windows home path", pattern: new RegExp(HOME_WINDOWS) },
-  { name: "bot folder path", pattern: new RegExp(BOT_FOLDER.split("/").map(escapeRe).join("/")) },
-];
-
-/** A leaked secret is a leak on every host, so no tracked file is exempt from these. */
-const SECRET_RULES: Rule[] = [
-  {
-    name: "private key",
-    pattern: new RegExp(join2("-", "----BEGIN") + " [A-Z ]*" + join2("PRIV", "ATE KEY")),
-  },
-  {
-    name: "api token",
-    pattern: new RegExp(
-      String.raw`\b(sk|ghp|gho|ghu|ghs|ghr|github_pat|xox[abprs]|AKIA|AIza|ya29)[-_][A-Za-z0-9_-]{16,}\b`,
-    ),
-  },
-  {
-    name: "credential pair",
-    pattern: new RegExp(
-      String.raw`\b(password|passwd|secret|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|bearer)\b["']?\s*[:=]\s*["']?[A-Za-z0-9+/_=-]{12,}`,
-      "i",
-    ),
-  },
-  { name: "ipv4 address", pattern: new RegExp(String.raw`\b(\d{1,3}\.){3}\d{1,3}\b`) },
-  {
-    name: "email or ssh target",
-    pattern: new RegExp(String.raw`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+\b`),
-  },
-];
-
-function escapeRe(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-}
-
-/** The same host, said by different names: an account, a machine and a home directory. */
-function hostIdentities(): Rule[] {
-  const account = process.env["USER"] ?? userInfo().username;
-  const rules: Rule[] = [{ name: "home directory", pattern: new RegExp(escapeRe(homedir())) }];
-  if (account.length >= 3) {
-    // Bounded and case-insensitive, per amendment 41: an unbounded account name also
-    // matches the tail of ordinary words like `tested` and `listed`, which would fail
-    // every slice until the gate got loosened. The bounds still catch the name written
-    // in prose, which is the case that matters.
-    rules.push({ name: "account name", pattern: new RegExp(String.raw`\b${escapeRe(account)}\b`, "i") });
-  }
-  const host = hostname();
-  if (host.length >= 3 && host.toLowerCase() !== "localhost") {
-    rules.push({ name: "host name", pattern: new RegExp(String.raw`\b${escapeRe(host)}\b`, "i") });
-  }
-  return rules;
-}
-
-/** Every model value the generated team files carry. A committed file may not repeat one. */
-function modelIdentities(tracked: string[]): Rule[] {
-  const rules: Rule[] = [];
-  const seen = new Set<string>();
-  for (const file of tracked) {
-    if (!file.endsWith(DERIVED_TEAM_GLOB)) continue;
-    let text: string;
-    try {
-      text = readFileSync(join(repoRoot, file), "utf8");
-    } catch {
-      continue;
-    }
-    for (const value of modelValues(JSON.parse(text) as unknown)) {
-      if (value.length < 3 || seen.has(value.toLowerCase())) continue;
-      seen.add(value.toLowerCase());
-      rules.push({ name: `model id from ${file}`, pattern: new RegExp(escapeRe(value), "i") });
-    }
-  }
-  return rules;
-}
-
-/** Every `model` string anywhere in a team file, including a fallback's and a lead's. */
-function modelValues(node: unknown, found: string[] = []): string[] {
-  if (Array.isArray(node)) {
-    for (const entry of node) modelValues(entry, found);
-  } else if (node !== null && typeof node === "object") {
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "model" && typeof value === "string") found.push(value);
-      else modelValues(value, found);
-    }
-  }
-  return found;
-}
-
-function trackedFiles(): string[] {
-  const raw = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" });
-  return raw.split("\0").filter((file) => file.length > 0);
-}
-
-function isScanned(file: string): boolean {
-  const extension = extname(file);
-  return extension === "" || SCANNED.has(extension) || SCANNED.has(file);
-}
-
-function scan(file: string, rules: Rule[]): Finding[] {
-  const findings: Finding[] = [];
-  const text = readFileSync(join(repoRoot, file), "utf8");
-  const lines = text.split(/\r?\n/);
-  for (const [index, line] of lines.entries()) {
-    for (const rule of rules) {
-      if (rule.pattern.test(line)) findings.push({ file, line: index + 1, rule: rule.name });
-    }
-  }
-  return findings;
-}
-
-test("no tracked file names a bot, a home path, a host, a model id or a secret", () => {
-  const tracked = trackedFiles().filter(isScanned);
-  const identities = [...IDENTITY_RULES, ...hostIdentities(), ...modelIdentities(trackedFiles())];
-
-  const findings = tracked.flatMap((file) =>
-    scan(file, IDENTITY_EXEMPT.includes(file) ? SECRET_RULES : [...identities, ...SECRET_RULES]),
-  );
-
-  assert.deepEqual(
-    findings.map((finding) => `${finding.file}:${finding.line} ${finding.rule}`),
-    [],
-    "tracked files must not name a bot, a home directory, this host, a model id or a secret",
-  );
+// The gate over this repository, with the real host facts.
+test("no tracked or working-tree file names a bot, a home path, a host, a model id or a secret", () => {
+  assert.deepEqual(scanRepo({ repoRoot }).map(describeFinding), []);
 });
 
-test("only the repository's own rules file is exempt from the identity rules", () => {
-  // The rules file quotes the words the gate forbids in order to forbid them. Nothing
-  // else is, so this list stays one path long and no file is exempt from the secrets.
-  assert.deepEqual(IDENTITY_EXEMPT, ["AGENTS.md"]);
-});
-
-test("every source the plugin ships is tracked, so the gate cannot miss one", () => {
-  // `git ls-files` is what the gate reads, so a shipped file left untracked would slip
-  // past it. Nothing but the ignored output may be absent from the list.
-  const tracked = new Set(trackedFiles());
-  const shipped = [
-    "orca-plugin.json",
-    "package.json",
-    "package-lock.json",
-    "tsconfig.json",
-    "build.mjs",
+test("the gate reads every shipped text file, not the ones with a known extension", () => {
+  const files = new Set(collectFiles(repoRoot));
+  for (const shipped of [
+    "src/editor/team-editor.css",
+    "src/editor/team-editor.ts",
     "LICENSE",
     "README.md",
     "docs/decisions.md",
-    "dev/fake-cli.ts",
-    "tests/privacy.test.ts",
-    "src/worker/main.ts",
-    "src/panel/panel.tsx",
-    "src/editor/team-editor.tsx",
-    "src/editor/team-editor.css",
-    "src/mcp-server/server.ts",
-  ];
-  for (const file of shipped) {
-    assert.ok(tracked.has(file), `${file} is shipped and must be tracked`);
+    "orca-plugin.json",
+    "package-lock.json",
+    ".gitignore",
+    "dev/privacy-gate.ts",
+  ]) {
+    assert.ok(files.has(shipped), `${shipped} is committed and must be scanned`);
+  }
+  assert.ok(![...files].some((file) => file.startsWith("dist/")), "generated output stays out of the gate");
+  assert.ok(![...files].some((file) => file.startsWith("node_modules/")), "dependencies stay out of the gate");
+  assert.ok(![...files].some((file) => file.startsWith("local/")), "the generated local folder stays out of the gate");
+});
+
+test("only the repository's own rules file is exempt from the identity rules", () => {
+  // That file quotes the forbidden words in order to forbid them. Nothing else is, and
+  // no file at all is exempt from the secret shapes.
+  assert.deepEqual(IDENTITY_EXEMPT, ["AGENTS.md"]);
+  assert.ok(scanRepo({ repoRoot, files: ["AGENTS.md"] }).length === 0, "the exempt file is still scanned for secrets");
+});
+
+// A violation must not survive in a file type the gate has never heard of, nor in a
+// file nobody has committed yet.
+test("a violation is caught in a css, html, sh and patch file and in an untracked file", () => {
+  const tree = tempTree("agent-profiles-formats-");
+  try {
+    tree.write(".gitignore", "ignored/\n");
+    tree.write("theme.css", `/* the ${BOT} bot */\n:root { color: red; }\n`);
+    tree.write("page.html", `<p>the ${BOT} bot</p>\n`);
+    tree.write("run.sh", `#!/bin/sh\n# the ${BOT} bot\nexit 0\n`);
+    tree.write("change.patch", `--- a/x\n+++ b/x\n+the ${BOT} bot\n`);
+    tree.write("tracked.txt", `the ${BOT} bot\n`);
+    tree.write("untracked.txt", `the ${BOT} bot\n`);
+    tree.write("ignored/hidden.txt", `the ${BOT} bot\n`);
+    tree.write("blob.css", Buffer.from([0x2f, 0x2a, 0x00, 0x2a, 0x2f, 0x0a])); // NUL: binary
+    tree.run("git", ["init", "-q"]);
+    tree.run("git", ["add", "-A"]);
+
+    const files = collectFiles(tree.dir);
+    for (const shipped of ["theme.css", "page.html", "run.sh", "change.patch", "tracked.txt", "untracked.txt"]) {
+      assert.ok(files.includes(shipped), `${shipped} is in the tree and must be collected`);
+    }
+    assert.ok(!files.includes("ignored/hidden.txt"), "an ignored file is not collected");
+    assert.ok(files.includes("blob.css"), "a binary file is collected, and skipped on its bytes, not its name");
+
+    const found = scanRepo({ repoRoot: tree.dir, facts: FACTS }).map((finding) => finding.file);
+    for (const shipped of ["theme.css", "page.html", "run.sh", "change.patch", "tracked.txt", "untracked.txt"]) {
+      assert.ok(found.includes(shipped), `the bot's name in ${shipped} must be found`);
+    }
+    assert.ok(!found.includes("ignored/hidden.txt"), "the gate still does not read an ignored file");
+    assert.ok(!found.includes("blob.css"), "binary content yields no name");
+  } finally {
+    tree.remove();
   }
 });
 
-test("the fake-CLI harness writes only inside its temp directory", async () => {
-  // A test may reach a fresh temp directory and the fake executables inside it. It may
-  // not touch a bot folder, `~/.orca` or the Orca install, and this is how that holds.
-  await harnessTouchesOnlyItsTempDirectory();
+// The generated team file is git-ignored by design, so git cannot be where the model
+// list comes from.
+test("model ids come from the generated team files on disk, not from git", () => {
+  const tree = tempTree("agent-profiles-models-");
+  try {
+    tree.write(".gitignore", "local/\n");
+    tree.write("local/team.team.json", JSON.stringify({ lead: { model: FACTS.models[0] }, members: [{ name: "a", model: FACTS.models[0] }] }));
+    tree.write("src/note.md", `pick ${FACTS.models[0]} for this work\n`);
+    tree.run("git", ["init", "-q"]);
+    tree.run("git", ["add", "-A"]);
+
+    assert.ok(!collectFiles(tree.dir).includes("local/team.team.json"), "git cannot see the generated team file");
+
+    const hit = scanRepo({ repoRoot: tree.dir, facts: FACTS }).filter((finding) => finding.rule === "model id");
+    assert.deepEqual([...new Set(hit.map((finding) => finding.file))], ["src/note.md"], "a committed file repeating a model id must be found");
+    assert.deepEqual([...new Set(hit.map((finding) => finding.via))].sort(), ["line", "text"], "both the line scan and the folded scan must see it");
+
+    // And the same tree with no mention of the model id is clean, so the rule is not
+    // simply reporting every file.
+    tree.write("src/note.md", "pick a model for this work\n");
+    assert.deepEqual(scanRepo({ repoRoot: tree.dir, facts: FACTS }), []);
+  } finally {
+    tree.remove();
+  }
 });
 
-async function harnessTouchesOnlyItsTempDirectory(): Promise<void> {
-  const { fakeCli, listFiles } = await import("../dev/fake-cli.ts");
-  const { execFileSync } = await import("node:child_process");
-  const cli = fakeCli({ "orca-ide": { "agent installed --json": { stdout: '{"agents":[]}\n' } } });
+// Every rule: one case that must fire, and the near miss that must not. Amendment 41
+// asks for the account-name pair to be explicit, so it is stated again below.
+const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
+  "bot name": {
+    must: [`the ${BOT} bot`, `The ${chars(82, 117, 115, 116, 121)} lead`, `"${BOT.slice(0, 2)}" +\n  "${BOT.slice(2)}"`],
+    mustNot: ["the bot", "trusted rustic"],
+  },
+  "unix home path": {
+    must: [`${HOME_UNIX}/someone/x`, HOME_UNIX, `${HOME_UNIX}${BACKSLASH}someone`],
+    mustNot: ["/homestead/x", "home/x"],
+  },
+  "macOS home path": {
+    must: [`${HOME_MAC}/Someone`],
+    mustNot: ["/usersguide", "/user-data"],
+  },
+  "windows home path": {
+    must: [`${DRIVE}Users${BACKSLASH}bob`, `${DRIVE}Users/bob`, `C:${BACKSLASH}${BACKSLASH}Users${BACKSLASH}${BACKSLASH}bob`],
+    mustNot: ["C:Users/bob", "C:/Users2/bob"],
+  },
+  "bot folder path": {
+    must: [`${BOT_FOLDER}/lead`, `${BOT_FOLDER}${BACKSLASH}lead`],
+    mustNot: ["~/.orca/scripts/agent-profiles"],
+  },
+  "home directory": {
+    must: [`${FACTS.home}/.orca/x`],
+    mustNot: [`${FACTS.home}less`],
+  },
+  "account name": {
+    must: [`as ${FACTS.account} wrote`, `${chars(90, 101, 100, 100, 101, 109, 111)} said`, `"${FACTS.account.slice(0, 2)}" +\n "${FACTS.account.slice(2)}"`],
+    mustNot: ["tested", "listed", "requested", `zz${FACTS.account}zz`],
+  },
+  "host name": {
+    must: [`on ${FACTS.host} at`, `the ${chars(90, 90, 72, 79, 83, 84, 78, 73, 78, 69)} box`],
+    mustNot: [`${FACTS.host}x`, `zz${FACTS.host}`],
+  },
+  "model id": {
+    must: [`"model": "${FACTS.models[0]}"`, FACTS.models[0]!],
+    mustNot: [`${FACTS.models[0]}extra`, `zz${FACTS.models[0]}`],
+  },
+  "private key": {
+    must: [`${DASHES}BEGIN RSA PRIVATE KEY${DASHES}`],
+    mustNot: ["BEGIN RSA KEY", "a key marker"],
+  },
+  "api token": {
+    must: [`sk${"A".repeat(20)}`, `ghp_${"B".repeat(20)}`, `AKIA${"C".repeat(16)}`],
+    mustNot: [`sk${"A".repeat(10)}`, "the sk prefix", "skiing"],
+  },
+  "credential pair": {
+    // The key name is composed at run time: written out, the fixture would trip the
+    // very rule it is exercising.
+    must: [`${chars(97, 112, 105, 95, 107, 101, 121)} = "abcdefghijklmnop"`],
+    mustNot: ['description = "abcdefghijklmnop"', `${chars(97, 112, 105, 95, 107, 101, 121)} = ""`],
+  },
+  "ipv4 address": {
+    must: [`server ${["10", "20", "30", "40"].join(chars(46))} up`],
+    mustNot: ["1.2.3", "255.255.255"],
+  },
+  "email or ssh target": {
+    must: [`user${chars(64)}build${chars(46)}example${chars(46)}com`, `ssh user${chars(64)}myhost`, `a${chars(64)}b`],
+    mustNot: ["node_modules/@esbuild/linux-x64", "@types/node", "email me"],
+  },
+};
+
+for (const [name, cases] of Object.entries(CASES)) {
+  test(`the ${name} rule fires on a violation`, () => {
+    for (const text of cases.must) {
+      assert.ok(
+        scanText("x", text, RULES).some((finding) => finding.rule === name),
+        `expected the ${name} rule to match ${JSON.stringify(text)}`,
+      );
+    }
+  });
+
+  test(`the ${name} rule stays quiet on a near miss`, () => {
+    for (const text of cases.mustNot) {
+      assert.ok(
+        !scanText("x", text, RULES).some((finding) => finding.rule === name),
+        `expected the ${name} rule not to match ${JSON.stringify(text)}`,
+      );
+    }
+  });
+}
+
+test("the account rule reads a name in prose and ignores the same letters inside a word", () => {
+  // Amendment 41. Unbounded, a short account name matches the tail of ordinary words,
+  // which would fail every slice until somebody loosened the gate.
+  const quiet = scanText("x", "the value was tested and listed by the checker", RULES);
+  assert.deepEqual(quiet.filter((finding) => finding.rule === "account name"), []);
+
+  const loud = scanText("x", `the ${FACTS.account} wrote this note`, RULES);
+  assert.ok(loud.some((finding) => finding.rule === "account name"));
+});
+
+// The tests may reach a fresh temp directory and the fake executables inside it, and
+// nothing else: no bot folder, no Orca data folder, no Orca install.
+test("the fake-CLI harness writes only inside its own temp directory", () => {
+  const cli = fakeCli({ "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: '{"agents":[]}\n' } } });
   try {
-    const out = execFileSync(join(cli.dir, "orca-ide"), ["agent", "installed", "--json"], {
-      env: cli.env,
-      encoding: "utf8",
-    });
-    assert.equal(out.trim(), '{"agents":[]}');
+    const out = spawnSync(join(cli.dir, "orca-ide"), ["agent", "installed", "--json"], { env: cli.env, encoding: "utf8" });
+    assert.equal(out.status, 0);
+    assert.equal(out.stdout, '{"agents":[]}\n');
     assert.deepEqual(cli.calls(), [{ command: "orca-ide", args: ["agent", "installed", "--json"] }]);
 
-    // Everything the harness created is under the temp directory, and the temp
-    // directory is outside the real home, so no fake call can resolve into `~/.orca`.
     for (const path of listFiles(cli.dir)) {
       assert.ok(path.startsWith(cli.dir + "/"), `${path} is outside the harness directory`);
     }
-    assert.ok(!cli.dir.startsWith(homedir()), `${cli.dir} is inside the real home directory`);
-    assert.ok(!cli.home.startsWith(join(homedir(), ".orca")), `${cli.home} is inside the real Orca folder`);
-    assert.equal(cli.env["HOME"], cli.home);
+    const facts = readHostFacts(repoRoot);
+    assert.ok(!cli.dir.startsWith(facts.home), "the harness directory is inside the real home directory");
+    assert.ok(!cli.home.startsWith(join(facts.home, ".orca")), "the fake HOME is inside the real Orca folder");
+    assert.equal(cli.env["HOME"], cli.home, "a stand-in must not see the real home directory");
     for (const key of Object.keys(cli.env)) {
       assert.ok(!key.startsWith("ORCA_"), `the harness handed the child ${key}`);
+      assert.ok(!key.startsWith("FAKE_"), `the harness handed the child ${key}`);
     }
   } finally {
     cli.dispose();
+    assert.ok(!existsSync(cli.dir), "dispose must leave nothing behind");
   }
-}
+});
+
+test("a call no answer covers exits 127", () => {
+  const cli = fakeCli();
+  try {
+    const out = spawnSync(join(cli.dir, "orca-ide"), ["never", "registered"], { env: cli.env, encoding: "utf8" });
+    assert.equal(out.status, 127);
+    assert.match(out.stderr, /unexpected arguments/);
+  } finally {
+    cli.dispose();
+  }
+});

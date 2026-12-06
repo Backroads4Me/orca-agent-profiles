@@ -25,7 +25,8 @@ Status: proposed.
 
 **D2 - `engines.orca` is `">=1.4.276"`.**
 `engines.orca` must cover the newest `Since` of any field used. The newest here is
-`contributes.mcpServers` at 1.4.276; `statusBarItems` is 1.4.248, `ui: "components"` is 1.4.246,
+`contributes.mcpServers` at 1.4.276 (D28 keeps that contribution, so it stays the newest);
+`statusBarItems` is 1.4.248, `ui: "components"` is 1.4.246,
 `customEditors` is 1.4.245. It is not `">=1.4.286"`: that is the version installed here, not the
 oldest version the plugin runs on.
 Status: proposed.
@@ -45,7 +46,9 @@ Status: proposed.
 **D5 - bundle with esbuild into `dist/`, which stays gitignored; four targets.**
 `dist/worker.mjs` (node/esm), `dist/mcp-server.mjs` (node/esm, nothing external), `dist/panel.mjs`
 (browser/esm with `orca` and `orca/*` external) and `dist/team-editor.html` (an IIFE with its
-stylesheet inlined, so the frame is one file and needs no network). Committing bundles is rejected:
+stylesheet inlined from `src/editor/team-editor.css`, so the frame is one file and needs no network).
+A missing stylesheet or a second bundle output fails the build rather than shipping an unstyled frame.
+Committing bundles is rejected:
 it doubles the review surface and would place generated text inside a file the privacy gate then
 has to scan. The consequence is recorded in the README: validate and check require a build first.
 Status: proposed.
@@ -70,6 +73,15 @@ Hand-declared ambient `orca` types drift from what the host ships. The consequen
 `npm run setup` must run once per clone before `npx tsc -p .` can resolve.
 Status: proposed.
 
+**D29 - the editor frame is authored as `.ts`, not `.tsx`.**
+The frame is built as one IIFE with its stylesheet inlined, and an IIFE has no module loader, so a
+JSX file compiled against `jsxImportSource: "orca"` would emit an `import` of a package that is not
+on `node_modules` and the bundle would fail to resolve. `tsconfig.json` keeps those JSX settings
+because the panel is a real ES module and needs them. So the frame is written against the global
+`orca` frame API and the DOM, and slice S9 decides its JSX question deliberately - an explicit
+`jsxFactory` and `jsxFragment` for the frame's own render helpers, or an `orca` external with a
+global shim - rather than discovering it when a `.tsx` file stops building.
+Status: proposed.
 ## Schema and validation
 
 **D9 - validation is two layers, and unverified blocks the destructive paths.**
@@ -84,7 +96,9 @@ does not list its models". Host rules cover `lead.agent`, `members.i.fallback.*`
 `fallbacks.i.*` as well as a member's own `agent`, `model` and `effort`. `agent` accepts `""`
 structurally so a shipped starter validates, and an empty agent is an issue at `members.i.agent`
 for Import and Install whether or not host facts are present.
-Status: accepted, amendments 2, 3, 4 and 5.
+Status: accepted, amendments 2, 3, 4 and 5. Amendment 6 is a **DEVIATION** from brief 9 ("Save
+refuses"): save refuses structure issues only, and host problems and an unset agent show as member
+status instead. It is on the owner's list for blessing; it is implemented, not dropped.
 
 **D10 - the panel, the editor, the worker and the MCP server all import the one schema module.**
 The panel could call the worker instead; importing directly is fewer moving parts and guarantees the
@@ -131,6 +145,22 @@ lead's choice guidance-led, and it is the only defence against model-led selecti
 takes the chosen name and returns the launch settings.
 Status: proposed.
 
+
+**D28 - the contributed MCP server is launched by a bootstrap that resolves the stable copy.**
+Orca launches `contributes.mcpServers` with the agent's working directory, not the plugin folder, so
+`args: ["dist/mcp-server.mjs"]` would resolve against wherever the agent happens to be standing and
+the server would never start. Dropping the contribution and relying on per-bot `bot tools add`
+(amendment 28) was considered and rejected: the brief's third MCP path is the contributed one, and it
+is what makes the plugin's tools visible under Settings -> MCP servers. So the manifest runs
+`node --input-type=module -e <bootstrap>`, and the bootstrap resolves
+`os.homedir()/.orca/scripts/agent-profiles/mcp-server.mjs` - the stable copy of D14, absolute and
+independent of the launch directory - imports it and calls `main()`. The server module exports
+`main()` and runs it only when it is the process entry, so importing it does not take over stdin.
+`tests/mcp-server.test.ts` launches exactly what the manifest says, with `HOME` pointed at a temp
+folder holding the stable copy, and asserts `initialize` and `tools/list` are answered; with no stable
+copy it exits non-zero instead of hanging. Slice S7 installs that copy; until it does, this server
+contributes no tools and says so.
+Status: proposed.
 ## Writing to disk and to the host
 
 **D17 - export goes through `files.saveAs` from a panel control press, with no worker-side fallback
@@ -184,7 +214,9 @@ The source roles file has no Verifier and the brief invents no model for it, so 
 runtime that already does the local implementation work invents nothing. It is the local
 implementation role specifically: that role is `writes: true`, so the rationale does not describe it
 as a read-only role, and Verifier's own `writes: false` is what makes it the reviewer. Verifier
-comes from an explicit, logged converter step so its guidance has one source.
+comes from one explicit, logged converter step, `--add-member Verifier --guidance-from-preset
+<second starter> --launch-like Engineer`, so its guidance has one source
+(`src/shared/presets.ts`) and the generated `local/README.md` records that it was added and from where.
 Status: accepted, amendments 11 and 12.
 
 **D24 - the converter drops `lookup`, `about` and `verified` from the team file.**
@@ -206,12 +238,15 @@ Agent ids are not model ids, host names or paths, so the repository's publicatio
 the starter still says which kind of runtime each member is for. Guidance text is written about "the
 owner" and never names a bot or its owner, and each intended tier is stated in words, such as "a
 local model" or "a strong hosted model". With models blank, every member of a hosted-runtime agent
-runs that agent's own default model until the owner chooses one, and the starter says so. The first
-starter stays fully blank with its five members, and the real exported team is generated into the
-ignored `local/`. No text from the source roles file is copied verbatim into a committed file,
-because it names the owner by name. Presets ship as code in `src/shared/presets.ts`, not in plugin
-storage, so a preset is reviewable and versioned with the plugin.
-Status: accepted, amendments 19, 20, 21 and 22.
+local model" or "a strong hosted model". The starter says plainly that with models blank, every pi
+member runs pi's default model until a model is chosen. The first starter stays fully blank with its
+five members, and the real exported team is generated into the ignored `local/`. No text from the
+source roles file is copied verbatim into a committed file, because it names the owner by name.
+Presets ship as code in `src/shared/presets.ts`, not in plugin storage, so a preset is reviewable and
+versioned with the plugin.
+Status: accepted, amendments 20 and 21. Amendments 19 and 22 are **DEVIATIONS** - from brief 6.2's
+wording and from brief 5 respectively - and are on the owner's list for blessing; they are
+implemented, not dropped.
 
 ## Status bar
 
@@ -230,11 +265,12 @@ Status: accepted, amendments 17 and 18.
 `orca-ide plugin test .` exit 0; `orca-ide plugin validate . --json` exit 0 with
 `needsApproval: true` and never exit 2. `plugin validate` never loads the plugin, so on
 Orca 1.4.286 it reports the approval it would need rather than returning `approval_required`;
-exit `3` belongs to the commands that load a plugin. `orca-ide plugin check .` arrives with the
-slice that adds the activation guard that makes it safe to mount the worker, and
-`orca-ide plugin shot` with the dev-loaded plugin only the owner can approve.
-`plugin check`, `plugin dev load`, `plugin install`
-and `plugin shot` are not run by an agent, and `--approve` is never passed.
+exit `3` belongs to the commands that load a plugin. `orca-ide plugin check .` waits for the slice
+that adds the activation guard which makes it safe to mount the worker; until that guard exists no
+slice runs it, because mounting the worker is the thing that can disturb the running host. An agent
+never passes `--approve`: that flag is the owner's consent to load, and the owner gives it. Likewise
+`plugin dev load`, `plugin install` and `plugin shot` stay with the owner, who is the one person able
+to approve a load; a slice reports what it needs approved and stops there.
 Status: proposed.
 
 **V2 - tests reach a temp directory and fake executables only.**

@@ -56,7 +56,11 @@
       {
         "name": "agent-profiles",
         "command": "node",
-        "args": ["dist/mcp-server.mjs"]
+        "args": [
+          "--input-type=module",
+          "-e",
+          "const o=await import('node:os'),p=await import('node:path'),u=await import('node:url');import(u.pathToFileURL(p.join(o.homedir(),'.orca','scripts','agent-profiles','mcp-server.mjs')).href).then((m)=>m.main()).catch((e)=>{process.stderr.write('agent-profiles: '+(e instanceof Error?e.message:String(e))+'\\n');process.exit(1)})"
+        ]
       }
     ]
   }

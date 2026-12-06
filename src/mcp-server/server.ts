@@ -1,39 +1,86 @@
 // The build entry for dist/mcp-server.mjs: the stdio MCP server the plugin
-// contributes. Slice S7 replaces the empty tool set and the refusal below with
-// `list_profiles` and `get_profile`, both reading the one shared schema, and adds
-// the ownership header the stable copy carries.
+// contributes. Slice S7 replaces the empty tool set below with `list_profiles` and
+// `get_profile`, both reading the one shared schema, and adds the ownership header
+// the stable copy carries.
 //
-// This module imports node: builtins only, so the bundle stays one file an agent
-// can launch with `node <path>` and no install step.
+// This module imports node: builtins only, so the bundle stays one file an agent can
+// launch with `node <path>` and no install step. The manifest launches it through a
+// bootstrap that resolves the stable copy under the Orca scripts folder, so this file
+// is imported rather than run in that path: `main()` is exported and called only when
+// the module is the entry, which is what keeps importing it from taking over stdin.
 
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
-const METHOD_NOT_IMPLEMENTED = -32601;
+const METHOD_NOT_FOUND = -32601;
 const PARSE_ERROR = -32700;
-const NOT_FOUND_MESSAGE = "agent-profiles: no tool is served yet";
+const INVALID_REQUEST = -32600;
 
-type Request = { id?: number | string; method?: string };
+/** The MCP protocol revision this server speaks, and the identity it reports. */
+const PROTOCOL_VERSION = "2024-11-05";
+const SERVER_NAME = "agent-profiles";
+const SERVER_VERSION = "0.1.0";
 
-function reply(id: number | string | undefined, error: { code: number; message: string }): void {
-  const frame = { jsonrpc: "2.0", id: id ?? null, error };
-  process.stdout.write(`${JSON.stringify(frame)}\n`);
+/** The tools served today. Slice S7 fills this in; `tools/list` reports it as-is. */
+const TOOLS: readonly { name: string; description: string; inputSchema: object }[] = [];
+
+type Json = { [key: string]: unknown } | unknown;
+type Request = { id?: number | string | null; method?: string };
+
+function reply(id: number | string | null | undefined, result: Json): void {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: id ?? null, result })}\n`);
+}
+
+function replyError(id: number | string | null | undefined, code: number, message: string): void {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: id ?? null, error: { code, message } })}\n`);
 }
 
 function handle(line: string): void {
-  let request: Request;
+  let parsed: unknown;
   try {
-    request = JSON.parse(line) as Request;
+    parsed = JSON.parse(line) as unknown;
   } catch {
-    reply(undefined, { code: PARSE_ERROR, message: "invalid JSON" });
+    replyError(undefined, PARSE_ERROR, "invalid JSON");
     return;
   }
-  if (request.id === undefined) return; // A notification needs no answer.
-  reply(request.id, { code: METHOD_NOT_IMPLEMENTED, message: NOT_FOUND_MESSAGE });
+  // `null`, a bare number and an array are all valid JSON and none is a request.
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    replyError(undefined, INVALID_REQUEST, "expected a JSON object");
+    return;
+  }
+  const request = parsed as Request;
+  if (request.id === undefined) return; // A notification asks for no answer.
+
+  switch (request.method) {
+    case "initialize":
+      reply(request.id, {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+      });
+      return;
+    case "tools/list":
+      reply(request.id, { tools: TOOLS });
+      return;
+    case "ping":
+      reply(request.id, {});
+      return;
+    default:
+      replyError(request.id, METHOD_NOT_FOUND, `unknown method: ${String(request.method ?? "")}`);
+  }
 }
 
+/** Read JSON-RPC frames from stdin and answer them on stdout. */
 export function main(): void {
   const lines = createInterface({ input: process.stdin, terminal: false });
   lines.on("line", handle);
 }
 
-main();
+/** True when this file is the process entry, not something imported by the bootstrap. */
+function isEntrypoint(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  return import.meta.url === pathToFileURL(entry).href;
+}
+
+if (isEntrypoint()) main();

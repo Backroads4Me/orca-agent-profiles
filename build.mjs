@@ -7,7 +7,7 @@
 // escaped into long \uXXXX runs, which read like an encoded payload to a scanner.
 
 import { build } from "esbuild";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const common = {
   bundle: true,
@@ -51,7 +51,7 @@ const targets = [
 
 // The editor is a frame: one HTML file with its script and stylesheet inlined, so
 // Orca loads a single file and a browser client's sandboxed frame needs no network.
-const EDITOR_ENTRY = "src/editor/team-editor.tsx";
+const EDITOR_ENTRY = "src/editor/team-editor.ts";
 const EDITOR_STYLES = "src/editor/team-editor.css";
 const EDITOR_OUT = "dist/team-editor.html";
 
@@ -72,7 +72,13 @@ function escapeScript(js) {
 }
 
 function writeEditorFrame(js) {
-  const css = existsSync(EDITOR_STYLES) ? readFileSync(EDITOR_STYLES, "utf8") : "";
+  // A frame without its stylesheet would still build and look unstyled in Orca, so
+  // the stylesheet is part of the entry and its absence is a build failure.
+  if (!existsSync(EDITOR_STYLES)) {
+    throw new Error(`build: ${EDITOR_STYLES} is missing; the editor frame inlines it`);
+  }
+  const css = readFileSync(EDITOR_STYLES, "utf8");
+  mkdirSync("dist", { recursive: true });
   writeFileSync(
     EDITOR_OUT,
     `<!doctype html>\n<html><head><meta charset="utf-8"><title>Team</title><style>${css}</style></head>` +
@@ -81,7 +87,11 @@ function writeEditorFrame(js) {
 }
 
 await Promise.all(targets.map((options) => build(options)));
-// The frame's script is taken from the build result rather than from disk, so no
-// intermediate bundle is ever left in dist/ beside the four entries.
+// The frame's script comes from the build result rather than from disk, so no
+// intermediate bundle is ever left in dist/ beside the four entries. An unexpected
+// second output means the entry grew a split, which the frame cannot inline.
 const editorResult = await build({ ...editorTarget, write: false });
+if (editorResult.outputFiles?.length !== 1) {
+  throw new Error(`build: expected one editor bundle, got ${editorResult.outputFiles?.length ?? 0}`);
+}
 writeEditorFrame(editorResult.outputFiles[0].text);
