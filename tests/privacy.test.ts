@@ -305,6 +305,7 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `AKIA${"C7".repeat(5)}A`,
       `AIza${"D".repeat(35)}`,
       `ghs_12345_${"eyJa"}.${"eyJb"}.sig`,
+      `ghp_${"x".repeat(8)}1234567890ab`,
       `xoxb-${"1".repeat(12)}`,
       "the sk prefix",
       "skiing",
@@ -320,6 +321,9 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `${chars(97, 112, 105, 95, 107, 101, 121)}: "correct horse.battery"`,
       `${chars(97, 112, 105, 95, 107, 101, 121)}=aK9f2Lm4p7Qr8s`,
       `${chars(97, 112, 105, 95, 107, 101, 121)} =\n  "aK9f2Lm4p7Qr8s"`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = "12345678901234567890"`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = "SUPERSECRETTOKENVALUE"`,
+      `${chars(97, 112, 105, 95, 107, 101, 121)} = "yOur7Qm3Zt7Lp5Vb8Nc1"`,
     ],
     mustNot: [
       'description = "abcdefghijklmnop"',
@@ -349,6 +353,9 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `${chars(66, 97, 115, 105, 99)} ${"dXNlcjpw" + "YXNz"}`,
       // The credential on the line after the header name.
       `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}:\n  ${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyzW`,
+      `${chars(66, 101, 97, 114, 101, 114)} ${Buffer.from("ABCDEFGHIJKLMN", "ascii").toString("base64")}`,
+      `${chars(66, 101, 97, 114, 101, 114)} 12345678901234567890`,
+      `${chars(66, 101, 97, 114, 101, 114)} yOur7Qm3Zt7Lp5Vb8Nc1`,
     ],
     mustNot: [
       "the bearer of the release notes",
@@ -365,6 +372,17 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
       `${chars(66, 97, 115, 105, 99)} OnBhc3N3b3Jk`,
       `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 101, 97, 114, 101, 114)} changeme`,
       `${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
+      `${chars(66, 101, 97, 114, 101, 114)} ${Buffer.from("ABCDEFGHIJK", "ascii").toString("base64")}`,
+    ],
+  },
+  "json web token": {
+    must: [
+      `${Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub: "1" })).toString("base64url")}.c2ln`,
+    ],
+    mustNot: [
+      "eyJa.eyJb.sig",
+      `${Buffer.from(JSON.stringify({ typ: "JWT" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub: "1" })).toString("base64url")}.c2ln`,
+      `${Buffer.from(JSON.stringify({ alg: 123 })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub: "1" })).toString("base64url")}.c2ln`,
     ],
   },
   "ipv4 address": {
@@ -395,6 +413,7 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     must: [
       `https://alice:hunter2${AT}corp${chars(46)}internal/repo`,
       `redis://:s3cret-pw${AT}cache${chars(46)}internal:6379`,
+      `https://ci:12345678901234567890${AT}host${chars(46)}example${chars(46)}com`,
     ],
     mustNot: [
       `ssh://bob${AT}myhost/repo`,
@@ -455,13 +474,16 @@ test("a shared rule's finding names the line its match starts on, also across a 
   );
 });
 
-test("the gate's spelling fold catches paths split across a backslash line continuation", () => {
+test("the gate's spelling fold catches paths split across a backslash line continuation or quoted seam", () => {
   const splitPaths: [string, string][] = [
     [`${HOME_UNIX}/${BACKSLASH}\nsomeone/x`, "unix home path"],
     [`${HOME_MAC}/${BACKSLASH}\nSomeone`, "macOS home path"],
     [`${DRIVE}Users/${BACKSLASH}\nbob`, "windows home path"],
     [`${chars(126, 47, 46, 111, 114, 99, 97, 47)}${BACKSLASH}\n${chars(98, 111, 116, 115)}`, "bot folder path"],
     [`${HOME_UNIX.slice(0, 3)}${BACKSLASH}\n${HOME_UNIX.slice(3)}/${FACTS.account.slice(0, 3)}${BACKSLASH}\n${FACTS.account.slice(3)}/.orca/x`, "home directory"],
+    [`"${HOME_UNIX.slice(0, 2)}" + "${HOME_UNIX.slice(2)}/someone/x"`, "unix home path"],
+    [`"${HOME_UNIX.slice(0, 2)}" +\n  "${HOME_UNIX.slice(2)}/${FACTS.account.slice(0, 3)}" + "${FACTS.account.slice(3)}/.orca/x"`, "home directory"],
+    [`"${chars(126, 47, 46, 111, 114, 99, 97)}/" + "${chars(98, 111, 116, 115)}"`, "bot folder path"],
   ];
   const noFolds = RULES.map((rule) => ({ ...rule, folds: [] }));
   for (const [text, expected] of splitPaths) {
@@ -472,6 +494,11 @@ test("the gate's spelling fold catches paths split across a backslash line conti
       `spelling fold missed ${expected} in ${JSON.stringify(text)}: ${JSON.stringify(hits)}`,
     );
   }
+  // Unquoted expressions and bare line breaks stay separate so a route ending at `/` never joins the next line.
+  assert.deepEqual(scanText("x.ts", `"${HOME_UNIX}/" + userId\n"The ${HOME_UNIX}\nsomeone"`, RULES), []);
+  // A credential inside a host-fact path never drops the host-fact finding on the line pass.
+  const lineHits = scanText("x.ts", `logs live at ${FACTS.home}/keys/${"ghp_" + "Ab1cDe2fGh3iJk4lMn5o"}`, RULES).filter((f) => f.via === "line");
+  assert.deepEqual(lineHits.map((f) => f.rule), ["home directory", "api token", "account name"]);
 });
 
 test("the account rule reads a name in prose and ignores the same letters inside a word", () => {

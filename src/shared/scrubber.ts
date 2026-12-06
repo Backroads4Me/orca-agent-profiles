@@ -22,7 +22,10 @@
 //
 // Rules the scrubber holds itself:
 //
-//   - Definite rules claim first, so a possible rule never absorbs or hides one.
+//   - Definite rules claim before possible rules, so a possible rule never absorbs or
+//     hides one. Definite credentials and definite host facts are independent rule
+//     families and both report when they overlap (amendment 78), with path containment
+//     decided by anchored root rather than path tail.
 //   - A report carries class, tier, field path, count and a digest of the field
 //     text, never the matched value: it is shown to a human and may be logged.
 //   - An acceptance names the field, the class and the field text's digest, so
@@ -110,13 +113,15 @@ function identifyingWord(word: string | undefined): string | undefined {
  * one finding of the bot folder.
  */
 export function hostFactRules(host: ScrubHost): SecretRule[] {
-  const rules: SecretRule[] = [{ name: "bot folder path", plural: "bot folder paths", tier: "definite", pattern: botFolderPathRe(true) }];
+  const rules: SecretRule[] = [
+    { name: "bot folder path", plural: "bot folder paths", tier: "definite", group: "host-fact", isPath: true, pattern: botFolderPathRe(true) },
+  ];
   const home = host.home.trim();
-  if (home !== "") rules.push({ name: "home directory", plural: "home directories", tier: "definite", pattern: pathRe(home) });
+  if (home !== "") rules.push({ name: "home directory", plural: "home directories", tier: "definite", group: "host-fact", isPath: true, pattern: pathRe(home) });
   const hostName = identifyingWord(host.hostName);
-  if (hostName !== undefined) rules.push({ name: "host name", plural: "host names", tier: "definite", pattern: wordRe(hostName) });
+  if (hostName !== undefined) rules.push({ name: "host name", plural: "host names", tier: "definite", group: "host-fact", pattern: wordRe(hostName) });
   const userName = identifyingWord(host.userName);
-  if (userName !== undefined) rules.push({ name: "user name", plural: "user names", tier: "definite", pattern: wordRe(userName) });
+  if (userName !== undefined) rules.push({ name: "user name", plural: "user names", tier: "definite", group: "host-fact", pattern: wordRe(userName) });
   return rules;
 }
 
@@ -135,11 +140,12 @@ export function hostFactRules(host: ScrubHost): SecretRule[] {
  */
 export function possibleRules(): SecretRule[] {
   return [
-    { name: "issuer prefix", plural: "issuer prefixes", tier: "possible", pattern: issuerPrefixRe() },
+    { name: "issuer prefix", plural: "issuer prefixes", tier: "possible", group: "credential", pattern: issuerPrefixRe() },
     {
       name: "credential value",
       plural: "credential values",
       tier: "possible",
+      group: "credential",
       pattern: new RegExp(
         `${CREDENTIAL_KEY_SOURCE}(?<close>["']?)(?<separator>\\s*[:=]\\s*)` +
           `(?:(?<quote>["'])(?<quoted>(?:(?!\\k<quote>)[^\\n])+)\\k<quote>|(?<value><[^<>\\n]*>|[^\\s"'<>]+))`,
@@ -156,12 +162,12 @@ export function possibleRules(): SecretRule[] {
         return /[^A-Za-z]/.test(value) || isPlaceholder(value);
       },
     },
-    { name: "url userinfo", plural: "url userinfo", tier: "possible", pattern: urlUserinfoRe() },
-    { name: "email or ssh target", plural: "email or ssh targets", tier: "possible", pattern: emailOrSshRe() },
-    { name: "ipv4 address", plural: "ipv4 addresses", tier: "possible", pattern: ipv4Re() },
-    { name: "windows home path", plural: "windows home paths", tier: "possible", pattern: windowsHomeRe() },
-    { name: "macOS home path", plural: "macOS home paths", tier: "possible", pattern: macHomeRe() },
-    { name: "unix home path", plural: "unix home paths", tier: "possible", pattern: unixHomeRe() },
+    { name: "url userinfo", plural: "url userinfo", tier: "possible", group: "locator", pattern: urlUserinfoRe() },
+    { name: "email or ssh target", plural: "email or ssh targets", tier: "possible", group: "locator", pattern: emailOrSshRe() },
+    { name: "ipv4 address", plural: "ipv4 addresses", tier: "possible", group: "locator", pattern: ipv4Re() },
+    { name: "windows home path", plural: "windows home paths", tier: "possible", group: "locator", isPath: true, pattern: windowsHomeRe() },
+    { name: "macOS home path", plural: "macOS home paths", tier: "possible", group: "locator", isPath: true, pattern: macHomeRe() },
+    { name: "unix home path", plural: "unix home paths", tier: "possible", group: "locator", isPath: true, pattern: unixHomeRe() },
   ];
 }
 

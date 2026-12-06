@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -31,7 +31,7 @@ import {
   type ScrubAcceptance,
   type ScrubReport,
 } from "../src/shared/scrubber.ts";
-import { chars, matchRules, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
+import { chars, isJwt, matchRules, PLACEHOLDER_WORDS, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
 import { botFolderLiteral, macHomeRe, unixHomeRe } from "../src/shared/locators.ts";
 import { validateTeam, CURRENT_SCHEMA_VERSION, teamFileSchema } from "../src/shared/schema.ts";
 import { PRESETS } from "../src/shared/presets.ts";
@@ -793,6 +793,123 @@ test("spaced = in possibleRules, placeholders demoted to possible, and contract 
   for (const [sample, rule] of gaps) {
     assert.deepEqual(found(sample), [`definite:${rule}`], `scrubber on ${sample}`);
     assert.deepEqual(gateClasses(sample), [rule], `gate on ${sample}`);
+  }
+});
+
+test("host-fact and credential overlap both report without hiding each other (amendment 78)", () => {
+  const withUser = { home: host.home, userName: "traveller", hostName: "zz-buildbox-9" };
+  const gh = "ghp_" + "Ab1cDe2fGh3iJk4lMn5o";
+  const probes = [
+    [`logs live at ${host.home}/keys/today`, ["definite:home directory"]],
+    [`logs live at ${host.home}/keys/${gh} today`, ["definite:api token", "definite:home directory"]],
+    [`copy ${botFolderLiteral()}/ops/config out`, ["definite:bot folder path"]],
+    [`copy ${botFolderLiteral()}/ops/${gh} out`, ["definite:api token", "definite:bot folder path"]],
+    [`copy ${host.home}${BOT_TAIL}ops/${gh} out`, ["definite:api token", "definite:bot folder path"]],
+  ] as const;
+  for (const [text, expected] of probes) {
+    for (const currentHost of [host, withUser]) {
+      const report = scrubValue("members.0.instructions", text, currentHost);
+      assert.deepEqual(report.findings.map((f) => `${f.tier}:${f.rule}`), expected, JSON.stringify(text));
+      const tokenOnly = report.findings.filter((f) => f.rule === "api token").map(acceptFinding);
+      assert.equal(exportAllowed(report, tokenOnly), false, `accepting only token leaves host fact unresolved on ${JSON.stringify(text)}`);
+      assert.ok(unresolved(report, tokenOnly).some((f) => f.rule === "home directory" || f.rule === "bot folder path"));
+    }
+  }
+  // Path tail containment never suppresses a distinct host fact, possible token prefix,
+  // or a host fact embedded inside a credential frame.
+  assert.deepEqual(
+    scrubValue("f", `${host.home}/keys/zz-buildbox-9`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:home directory", "definite:host name"],
+  );
+  assert.deepEqual(
+    scrubValue("f", `${host.home}/keys/rk_live_internationalization`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:home directory", "possible:issuer prefix"],
+  );
+  assert.deepEqual(
+    scrubValue("f", `https:${"//"}traveller:s3cretPass${AT}git.example.com/repo`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:url credentials", "definite:user name"],
+  );
+  assert.deepEqual(
+    scrubValue("f", `${KEY_WORD}="${host.home}/secret.txt"`, withUser).findings.map((f) => `${f.tier}:${f.rule}`),
+    ["definite:credential pair", "definite:home directory"],
+  );
+});
+
+test("PLACEHOLDER_WORDS matches D50, tightened placeholders stay definite when token-like, and surviving boundaries hold", () => {
+  const doc = readFileSync(new URL("../docs/decisions.md", import.meta.url), "utf8");
+  const d50 = doc.slice(doc.indexOf("**D50"), doc.indexOf("**D20"));
+  const listMatch = /or one of ([^.]+)\./.exec(d50);
+  assert.ok(listMatch !== null, "D50 enumerates PLACEHOLDER_WORDS");
+  const d50Words = [...listMatch[1]!.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+  assert.deepEqual([...PLACEHOLDER_WORDS].sort(), [...d50Words].sort(), "PLACEHOLDER_WORDS is pinned to D50");
+
+  for (const word of PLACEHOLDER_WORDS) {
+    assert.deepEqual(found(`${KEY_WORD} = "${word}"`), ["possible:credential value"], `listed placeholder ${word} demotes`);
+  }
+  // A non-listed 20-character value stays definite, catching unauthorized additions to PLACEHOLDER_WORDS.
+  assert.deepEqual(found(`${KEY_WORD} = "correcthorsebattery9"`), ["definite:credential pair"]);
+  assert.deepEqual(found(`${KEY_WORD} = "swordfish"`), ["definite:credential pair"]);
+
+  // Tightened placeholder heuristics keep doc placeholders demoted while blocking numeric,
+  // uppercase, and `your`-prefixed credentials.
+  for (const demoted of [
+    `${KEY_WORD} = "12345"`,
+    `${KEY_WORD} = "1.4.286.0"`,
+    `${KEY_WORD} = "TOKEN"`,
+    `${KEY_WORD} = "API_KEY_2"`,
+    `${KEY_WORD} = "your_api_key"`,
+    `${KEY_WORD} = "Your-Token"`,
+    `${KEY_WORD} = "yourToken"`,
+  ]) {
+    assert.deepEqual(found(demoted), ["possible:credential value"], `demoted placeholder ${JSON.stringify(demoted)}`);
+  }
+  for (const [text, expected] of [
+    [`${KEY_WORD} = "12345678901234567890"`, "credential pair"],
+    [`https:${"//"}ci:12345678901234567890${AT}host.example.com`, "url credentials"],
+    [`${BEARER_WORD} 12345678901234567890`, "authorization header"],
+    [`${KEY_WORD} = "SUPERSECRETTOKENVALUE"`, "credential pair"],
+    [`${KEY_WORD} = "JBSWYDPEHPKPXP"`, "credential pair"],
+    [`${KEY_WORD} = "PROD_KEY_A1B2C3D4"`, "credential pair"],
+    [`${KEY_WORD} = "yOur7Qm3Zt7Lp5Vb8Nc1"`, "credential pair"],
+    [`${BEARER_WORD} yOur7Qm3Zt7Lp5Vb8Nc1`, "authorization header"],
+    [`${KEY_WORD} = "your-7Qm3Zt7Lp5Vb8Nc1"`, "credential pair"],
+    [`${KEY_WORD} = "youra1b2c3d4e5f6g7h8"`, "credential pair"],
+  ] as const) {
+    assert.deepEqual(found(text), [`definite:${expected}`], `scrubber definite on ${JSON.stringify(text)}`);
+    assert.deepEqual(gateClasses(text), [expected], `gate definite on ${JSON.stringify(text)}`);
+  }
+
+  // isJwt negative fixtures: missing `alg`, non-string `alg`, and JSON array header or claims.
+  const b64u = (value: unknown) => Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  const jwtNoAlg = `${b64u({ typ: "JWT" })}.${b64u({ sub: "1" })}.c2ln`;
+  const jwtNumAlg = `${b64u({ alg: 123 })}.${b64u({ sub: "1" })}.c2ln`;
+  const jwtArrayClaims = `${b64u({ alg: "HS256" })}.${b64u([1, 2])}.c2ln`;
+  const jwtArrayHeader = `${b64u([{ alg: "HS256" }])}.${b64u({ sub: "1" })}.c2ln`;
+  for (const invalid of [jwtNoAlg, jwtNumAlg, jwtArrayClaims, jwtArrayHeader]) {
+    assert.equal(isJwt(invalid), false, `isJwt must reject ${invalid}`);
+    assert.deepEqual(found(invalid), [], `scrubber clean on invalid JWT ${invalid}`);
+    assert.deepEqual(gateClasses(invalid), [], `gate clean on invalid JWT ${invalid}`);
+  }
+
+  // Mask-run floor (8 repeated chars demoted, 7 repeated chars definite).
+  assert.deepEqual(found("ghp_" + "xxxxxxxx1234567890ab"), ["possible:issuer prefix"]);
+  assert.deepEqual(gateClasses("ghp_" + "xxxxxxxx1234567890ab"), []);
+  assert.deepEqual(found("ghp_" + "xxxxxxx1234567890abc"), ["definite:api token"]);
+  assert.deepEqual(gateClasses("ghp_" + "xxxxxxx1234567890abc"), ["api token"]);
+
+  // Base64 Bearer floor (16-char canonical Base64 clean, 20-char canonical Base64 definite).
+  const b64_16 = Buffer.from("ABCDEFGHIJK", "ascii").toString("base64");
+  const b64_20 = Buffer.from("ABCDEFGHIJKLMN", "ascii").toString("base64");
+  assert.equal(b64_16.length, 16);
+  assert.equal(b64_20.length, 20);
+  assert.deepEqual(found(`${BEARER_WORD} ${b64_16}`), []);
+  assert.deepEqual(gateClasses(`${BEARER_WORD} ${b64_16}`), []);
+  assert.deepEqual(found(`${BEARER_WORD} ${b64_20}`), ["definite:authorization header"]);
+  assert.deepEqual(gateClasses(`${BEARER_WORD} ${b64_20}`), ["authorization header"]);
+
+  // Empty-value guard in possible credential-value confirm when trailing punctuation strips to "".
+  for (const empty of [`the ${PASS_WORD}: .`, `see ${KEY_WORD}: )`, `${KEY_WORD}=.`]) {
+    assert.deepEqual(found(empty), [], `possible credential value must skip empty body on ${JSON.stringify(empty)}`);
   }
 });
 

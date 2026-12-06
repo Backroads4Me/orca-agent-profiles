@@ -28,9 +28,11 @@
 // host's names) are each consumer's own and differ on purpose (amendment 64, D45);
 // their shape builders live in `locators.ts`.
 //
-// One span of text is one finding. Rules claim spans in the order a consumer lists
-// them, and a match overlapping a span an earlier rule claimed is dropped. Both
-// consumers put these rules first, so no locator rule can absorb a credential.
+// Definite credentials and definite host facts are separate rule families and both
+// report when they overlap (amendment 78), with path containment checked by anchored
+// root rather than path tail. Within the same rule family, and when a possible rule
+// overlaps a definite span, earlier matches claim first so one path stays one class
+// and no locator absorbs a credential.
 //
 // Browser-safe: this module imports nothing. Every forbidden marker it carries is
 // assembled from code points, so the gate's scan of this file does not rebuild a
@@ -53,6 +55,9 @@ export function escapeRe(text: string): string {
  */
 export type RuleTier = "definite" | "possible";
 
+/** Which rule family a rule belongs to; definite rules of different families never suppress each other. */
+export type RuleGroup = "credential" | "host-fact" | "locator";
+
 /** One rule: a stable class name, its tier, the candidate pattern, and its evidence. */
 export type SecretRule = {
   /** The class a report shows. Stable: accepted findings are named by it. */
@@ -60,6 +65,10 @@ export type SecretRule = {
   /** How the report words the class when more than one matched. */
   plural: string;
   tier: RuleTier;
+  /** Which rule family owns this rule when resolving overlaps (defaults to `"credential"`). */
+  group?: RuleGroup;
+  /** Whether this rule matches a filesystem path whose `(?<root>...)` group bounds containment. */
+  isPath?: boolean;
   /** The candidate shape. Named groups, when present, are what `confirm` reads. */
   pattern: RegExp;
   /** The machine-syntax evidence a candidate must carry; absent, the shape is the evidence. */
@@ -89,14 +98,25 @@ export function hasStrongRun(text: string): boolean {
  * value it names is demoted to the possible tier, never dropped, so a real secret that
  * happens to be spelled `changeme` is still shown to the owner (amendment 72).
  */
-const PLACEHOLDER_WORDS = new Set(["changeme", "default", "none", "null", "env", "optional", "example", "placeholder", "redacted"]);
+export const PLACEHOLDER_WORDS: ReadonlySet<string> = new Set([
+  "changeme",
+  "default",
+  "none",
+  "null",
+  "env",
+  "optional",
+  "example",
+  "placeholder",
+  "redacted",
+]);
 
 /**
  * A value that names where a secret lives, or stands in for one, rather than being
  * one (amendment 72): a `$X`, `${X}`, `%X%` or `{{ x }}` reference, a `<x>` slot, a
  * mask with no letter or digit (`***`) or of one repeated character (`xxxxxxxx`), a
- * `your...` name, a capitals name (`TOKEN`, `YOUR_API_KEY`), a pure number, a boolean,
- * or one of the placeholder words. A definite rule refuses such a value; the
+ * `your...` placeholder without digits, a short uppercase name (`TOKEN`) or underscore
+ * variable name (`YOUR_API_KEY`, `API_KEY_2`), a short integer or dotted version, a
+ * boolean, or one of `PLACEHOLDER_WORDS`. A definite rule refuses such a value; the
  * scrubber's possible tier reports it.
  */
 export function isPlaceholder(value: string): boolean {
@@ -109,11 +129,9 @@ export function isPlaceholder(value: string): boolean {
     /^<[^<>]*>$/.test(text) ||
     !/[A-Za-z0-9]/.test(text) ||
     /^([A-Za-z0-9])\1*$/.test(text) ||
-    /^your/i.test(text) ||
-    // A capitals name has letters, and digits only inside an underscore segment, so
-    // `API_KEY_2` is a name while `HUNTER2XYZ` is not.
-    /^[A-Z]+(?:_[A-Z0-9]+)*$/.test(text) ||
-    /^\d+(?:\.\d+)*$/.test(text) ||
+    /^(?:your|Your|YOUR)(?:$|[\s._-][A-Za-z\s._-]*|[A-Z][A-Za-z]*)$/.test(text) ||
+    /^(?:[A-Z]{2,8}|[A-Z]+(?:_[A-Z]+)+(?:_\d)?)$/.test(text) ||
+    /^(?:\d{1,8}|\d+(?:\.\d+)+)$/.test(text) ||
     /^(?:true|false)$/i.test(text) ||
     PLACEHOLDER_WORDS.has(text.toLowerCase())
   );
@@ -397,11 +415,44 @@ export function secretRule(name: string): SecretRule {
   return found;
 }
 
-/** What `matchRules` reads from a rule: its name, its pattern and its evidence check. */
-export type MatchableRule = Pick<SecretRule, "name" | "pattern" | "confirm">;
+/** What `matchRules` reads from a rule: its name, its pattern, its evidence check, and its overlap metadata. */
+export type MatchableRule = Pick<SecretRule, "name" | "pattern" | "confirm" | "group" | "isPath"> & {
+  tier?: RuleTier;
+};
 
 /** One counted match: which rule, and the span of text it claimed. Never the text. */
 export type RuleMatch = { rule: string; start: number; end: number };
+
+type ClaimedSpan = RuleMatch & {
+  tier: RuleTier;
+  group: RuleGroup;
+  isPath: boolean;
+  roots: [number, number][];
+};
+
+/** Whether two half-open character intervals intersect. */
+function spansOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+/** Whether any anchored root of `a` overlaps any anchored root of `b`. */
+function rootsOverlap(a: ClaimedSpan, b: ClaimedSpan): boolean {
+  return a.roots.some(([aStart, aEnd]) => b.roots.some(([bStart, bEnd]) => spansOverlap(aStart, aEnd, bStart, bEnd)));
+}
+
+/** Whether an earlier match `other` suppresses `current` under tier, rule-kind and anchored-root rules. */
+function shouldCollapse(other: ClaimedSpan, current: ClaimedSpan): boolean {
+  if (other.tier === "possible" || current.tier === "possible") {
+    if (other.tier === "definite" && other.group === "host-fact" && other.isPath && !current.isPath) {
+      return rootsOverlap(other, current);
+    }
+    return spansOverlap(current.start, current.end, other.start, other.end);
+  }
+  if (other.group !== current.group) return false;
+  if (other.isPath && current.isPath) return spansOverlap(current.start, current.end, other.start, other.end);
+  if (other.isPath || current.isPath) return rootsOverlap(other, current);
+  return spansOverlap(current.start, current.end, other.start, other.end);
+}
 
 /** The same pattern with `g`, so `lastIndex` is this scan's own. */
 function globalOf(pattern: RegExp): RegExp {
@@ -412,13 +463,17 @@ function globalOf(pattern: RegExp): RegExp {
  * Every counted match of `rules` in `text`, in text order. The text is scanned whole,
  * so a value on the line after its key is a match. A candidate `confirm` refuses does
  * not count, and the scan resumes one character on, so a refused candidate cannot hide
- * a real one that starts inside it. A match overlapping a span an earlier rule claimed
- * is dropped: one span, one class.
+ * a real one that starts inside it. Overlapping matches collapse within the same rule
+ * kind or when a possible rule overlaps a definite span, while distinct definite rule
+ * kinds (credentials and host facts) both report, and a path rule's containment against
+ * non-path rules is decided by its anchored root rather than its path tail.
  */
 export function matchRules(text: string, rules: readonly MatchableRule[]): RuleMatch[] {
-  const claimed: RuleMatch[] = [];
+  const claimed: ClaimedSpan[] = [];
   for (const rule of rules) {
     const pattern = globalOf(rule.pattern);
+    const tier: RuleTier = rule.tier ?? "definite";
+    const group: RuleGroup = rule.group ?? "credential";
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
       const start = match.index;
@@ -427,8 +482,17 @@ export function matchRules(text: string, rules: readonly MatchableRule[]): RuleM
         pattern.lastIndex = start + 1;
         continue;
       }
-      if (!claimed.some((other) => start < other.end && other.start < end)) claimed.push({ rule: rule.name, start, end });
+      const rootGroup = match.groups?.["root"];
+      const isPath = rule.isPath === true || rootGroup !== undefined;
+      const rootEnd = rootGroup !== undefined ? start + rootGroup.length : end;
+      const candidate: ClaimedSpan = { rule: rule.name, tier, group, isPath, start, end, roots: [[start, rootEnd]] };
+      const blocker = claimed.find((other) => shouldCollapse(other, candidate));
+      if (blocker === undefined) {
+        claimed.push(candidate);
+      } else if (blocker.isPath && candidate.isPath && blocker.group === candidate.group) {
+        blocker.roots.push(...candidate.roots);
+      }
     }
   }
-  return claimed.sort((a, b) => a.start - b.start);
+  return claimed.map(({ rule, start, end }) => ({ rule, start, end })).sort((a, b) => a.start - b.start);
 }

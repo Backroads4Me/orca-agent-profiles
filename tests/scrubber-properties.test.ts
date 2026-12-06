@@ -338,20 +338,48 @@ const ROWS: Record<string, Row> = {
   },
 };
 
-/** The coverage table's rows as `docs/decisions.md` writes them: id and class. */
-function coverageTable(): Map<string, string> {
+type CoverageRow = { id: string; class: string; issuer: string; shape: string; source: string };
+
+/** The coverage table's rows and source-tag URL index as `docs/decisions.md` writes them. */
+function coverageTable(): { rows: Map<string, CoverageRow>; urls: Map<string, string> } {
   const doc = readFileSync(new URL("../docs/decisions.md", import.meta.url), "utf8");
   const section = doc.slice(doc.indexOf("**D50"), doc.indexOf("**D20"));
-  const rows = new Map<string, string>();
-  for (const match of section.matchAll(/^\| `([a-z0-9-]+)` \| ([a-z ]+?) \|/gm)) rows.set(match[1]!, match[2]!);
-  return rows;
+  const rows = new Map<string, CoverageRow>();
+  for (const line of section.split("\n")) {
+    if (!line.startsWith("| `")) continue;
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
+    assert.equal(cells.length, 5, `coverage row must have five columns: ${line}`);
+    const [rawId = "", rowClass = "", issuer = "", shape = "", source = ""] = cells;
+    const idMatch = /^`([a-z0-9-]+)`$/.exec(rawId);
+    assert.ok(idMatch !== null, `unexpected coverage row id cell: ${rawId}`);
+    rows.set(idMatch[1]!, { id: idMatch[1]!, class: rowClass, issuer, shape, source });
+  }
+  const urls = new Map<string, string>();
+  for (const match of section.matchAll(/^\[([A-Z]\d+)\] `([^`]+)`/gm)) {
+    urls.set(match[1]!, match[2]!);
+  }
+  return { rows, urls };
 }
 
-test("P2: the coverage table in docs/decisions.md and the generators name the same rows and classes", () => {
-  const table = coverageTable();
-  assert.ok(table.size >= 15, `the coverage table was read (${table.size} rows)`);
-  assert.deepEqual([...table.keys()].sort(), Object.keys(ROWS).sort(), "a generator per row, and a row per generator");
-  for (const [id, row] of Object.entries(ROWS)) assert.equal(table.get(id), row.class, `${id}: the table and the test disagree on the class`);
+test("P2: the coverage table in docs/decisions.md and the generators name the same rows, classes and citations", () => {
+  const { rows, urls } = coverageTable();
+  assert.ok(rows.size >= 15, `the coverage table was read (${rows.size} rows)`);
+  assert.deepEqual([...rows.keys()].sort(), Object.keys(ROWS).sort(), "a generator per row, and a row per generator");
+  const cited = new Set<string>();
+  for (const [id, row] of Object.entries(ROWS)) {
+    const entry = rows.get(id)!;
+    assert.equal(entry.class, row.class, `${id}: the table and the test disagree on the class`);
+    assert.ok(entry.issuer.length > 0 && entry.shape.length > 0 && entry.source.length > 0, `${id}: issuer, shape and source must be non-empty`);
+    for (const match of entry.source.matchAll(/\[([A-Z]\d+)\]/g)) {
+      const tag = match[1]!;
+      assert.ok(urls.has(tag), `${id}: source tag [${tag}] has no URL in D50`);
+      cited.add(tag);
+    }
+  }
+  assert.deepEqual([...cited].sort(), [...urls.keys()].sort(), "every D50 source URL is cited in the coverage table");
   // Every shared class is claimed by at least one row: nothing shared goes unclaimed.
   assert.deepEqual([...new Set(Object.values(ROWS).map((row) => row.class))].sort(), [...SHARED].sort());
 });

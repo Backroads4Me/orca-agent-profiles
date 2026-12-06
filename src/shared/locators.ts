@@ -26,7 +26,7 @@ const PATH_TAIL = String.raw`[^\s"'\x60<>|]*`;
  */
 export function pathRe(literal: string): RegExp {
   const body = escapeRe(literal).replace(/\//g, String.raw`[/\\]{1,2}`);
-  return new RegExp(String.raw`(?<![\w~.-])${body}(?![\w-])${PATH_TAIL}`, "i");
+  return new RegExp(String.raw`(?<![\w~.-])(?<root>${body})(?![\w-])${PATH_TAIL}`, "i");
 }
 
 /**
@@ -39,7 +39,7 @@ function accountRootRe(root: string, flags: string, onAnyDrive = false): RegExp 
   const drive = onAnyDrive ? "[A-Za-z]:" : "";
   const body = drive + escapeRe(root).replace(/\//g, String.raw`[/\\]{1,2}`);
   const notADriveTail = String.raw`(?<!(?:^|[^\w])[A-Za-z]:)`;
-  return new RegExp(String.raw`(?<![\w~.-])${notADriveTail}${body}[/\\]{1,2}[A-Za-z0-9][\w.-]*${PATH_TAIL}`, flags);
+  return new RegExp(String.raw`(?<![\w~.-])${notADriveTail}(?<root>${body}[/\\]{1,2}[A-Za-z0-9][\w.-]*)${PATH_TAIL}`, flags);
 }
 
 /** The profile folder on any drive letter, case-insensitive as windows spells it. */
@@ -72,12 +72,12 @@ export function botFolderLiteral(): string {
 export function botFolderPathRe(segment: boolean): RegExp {
   const after = segment ? String.raw`[/\\]{1,2}[A-Za-z0-9][\w.-]*` : String.raw`(?![\w])`;
   return new RegExp(
-    String.raw`(?<![\w.-])` +
+    String.raw`(?<![\w.-])(?<root>` +
       escapeRe(chars(46, 111, 114, 99, 97)) +
       String.raw`[/\\]{1,2}` +
       escapeRe(chars(98, 111, 116, 115)) +
       after +
-      PATH_TAIL,
+      `)${PATH_TAIL}`,
     "i",
   );
 }

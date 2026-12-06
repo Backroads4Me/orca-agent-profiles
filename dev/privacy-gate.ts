@@ -27,7 +27,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { botFolderPathRe, emailOrSshRe, ipv4Re, macHomeRe, pathRe, unixHomeRe, urlUserinfoRe, windowsHomeRe, wordRe } from "../src/shared/locators.ts";
-import { chars, matchRules, SECRET_RULES as SHARED_SECRET_RULES, type SecretRule } from "../src/shared/secret-rules.ts";
+import { chars, matchRules, SECRET_RULES as SHARED_SECRET_RULES, type MatchableRule, type SecretRule } from "../src/shared/secret-rules.ts";
 
 /**
  * What a rule matched, with the file and the line it matched on. `via` is `line` for
@@ -158,20 +158,22 @@ export function gateRules(facts: HostFacts): Rule[] {
  * Two folds, because the tricks that hide a name differ from the tricks that hide a
  * path, and one fold that does both invents matches it should not.
  *
- * `spelling` folds backslash runs to a single slash, collapses doubled slashes, and
- * removes a backslash line continuation. That is what catches a drive-rooted path
- * written with either slash, or with each of them doubled. It keeps every line break,
- * so a slash never appears where the source had none.
+ * `spelling` folds backslash runs to a single slash, collapses doubled slashes, removes
+ * a backslash line continuation, and joins adjacent quoted string literals (`"a" + "b"`
+ * across optional whitespace or newlines). It keeps bare line breaks unjoined, so a
+ * route ending at `/` cannot merge with the next line's word.
  *
- * `seams` additionally removes the joints of adjacent string literals (`"a" + "b"`,
- * a backtick, a `+` between quotes) and line breaks, which is how a word gets split
- * across lines. Only word-shaped rules run on this fold: joining lines can put a `/`
- * in front of an ordinary word, so path rules are matched on `spelling` alone.
+ * `seams` additionally removes all quotes, `+` signs, whitespace and bare line breaks,
+ * which is how a word gets split across lines. Only word-shaped rules run on this fold:
+ * joining bare lines can put a `/` in front of an ordinary word, so path rules run on
+ * `spelling` alone.
  */
 export type Fold = "spelling" | "seams";
 
 /** Normalised text with, for each character, the source line it came from. */
 export type Normalised = { text: string; lineAt: number[] };
+
+const QUOTED_SEAM = /["'`]\s*\+\s*["'`]/y;
 
 export function normalise(text: string, fold: Fold): Normalised {
   const out: string[] = [];
@@ -211,6 +213,18 @@ export function normalise(text: string, fold: Fold): Normalised {
       continue;
     }
 
+    if (fold === "spelling" && (char === '"' || char === "'" || char === "`")) {
+      QUOTED_SEAM.lastIndex = index;
+      const seam = QUOTED_SEAM.exec(text);
+      if (seam !== null) {
+        for (const part of seam[0]) {
+          if (part === "\n") line += 1;
+        }
+        index += seam[0].length;
+        continue;
+      }
+    }
+
     if (fold === "seams" && (char === '"' || char === "'" || char === "`" || char === "+" || /\s/.test(char))) {
       index += 1;
       continue;
@@ -239,11 +253,26 @@ function lineOf(text: string): (offset: number) => number {
   };
 }
 
+/** Map gate rules to `MatchableRule` overlap metadata so host facts and credentials both report on `line`. */
+function matchableGateRules(rules: Rule[]): MatchableRule[] {
+  return rules.map((rule) => ({
+    name: rule.name,
+    pattern: rule.pattern,
+    ...(rule.confirm !== undefined ? { confirm: rule.confirm } : {}),
+    ...(rule.kind === "credential"
+      ? { tier: "definite" as const, group: "credential" as const }
+      : rule.folds.includes("spelling") && (rule.name === "bot folder path" || rule.name === "home directory")
+        ? { tier: "definite" as const, group: "host-fact" as const, isPath: true }
+        : { tier: "possible" as const, group: "locator" as const, isPath: rule.folds.includes("spelling") }),
+  }));
+}
+
 /**
  * Every finding in one file's text. The credential and locator rules run together over
  * the whole raw text through `matchRules`, the scan the scrubber runs on a field, so
- * the two consumers agree on credential text that spans lines and credentials claim
- * before locators. The gate's words run on each raw line. Then every rule that allows
+ * the two consumers agree on credential text that spans lines, credentials and host
+ * facts both report when they overlap (amendment 78), and credentials claim before
+ * generic locators. The gate's words run on each raw line. Then every rule that allows
  * a fold runs again on the folded text, so a name or a path that is split rather than
  * written is still found. Binary content is skipped on a NUL byte, not an extension.
  */
@@ -254,7 +283,7 @@ export function scanText(file: string, text: string, rules: Rule[]): Finding[] {
   const words = rules.filter((rule) => rule.kind === "word");
 
   const rawLine = lineOf(text);
-  for (const match of matchRules(text, shared)) {
+  for (const match of matchRules(text, matchableGateRules(shared))) {
     findings.push({ file, line: rawLine(match.start), rule: match.rule, via: "line" });
   }
 
@@ -273,7 +302,7 @@ export function scanText(file: string, text: string, rules: Rule[]): Finding[] {
     // another word could claim.
     const passes = [allowed.filter((rule) => rule.kind !== "word"), ...allowed.filter((rule) => rule.kind === "word").map((rule) => [rule])];
     for (const pass of passes) {
-      for (const match of matchRules(folded.text, pass)) {
+      for (const match of matchRules(folded.text, matchableGateRules(pass))) {
         findings.push({ file, line: folded.lineAt[match.start] ?? 1, rule: match.rule, via: "text" });
       }
     }

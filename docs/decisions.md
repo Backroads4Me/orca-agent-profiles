@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 732,100 bytes in the panel's shape and 772,029 in the editor's, against
+for `platform: browser` measures 733,885 bytes in the panel's shape and 773,937 in the editor's, against
 the 1 MiB per-file limit the authoring guide gives the browser sandbox. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
@@ -385,20 +385,28 @@ names and paths split or concatenated on purpose, so it blocks on its identity w
 developer's home, the bot folder, the generic account roots, URL userinfo, email and ssh targets
 and IPv4, and runs its words and paths under its folds; it also skips a four-part number written
 after `version`, a precision choice it can afford because it blocks only the repository's own
-text. The scrubber asks whether an owner's export carries their credentials or identity, about
+text. Words fold across slash spellings, backslash line continuations, string concatenation and
+line breaks (`seams`); path rules fold across slash spellings, backslash line continuations and
+quoted string concatenation seams (`"..." + "..."`), while keeping bare line breaks separate so a
+route ending at `/` cannot merge with the next line's word. A path broken by a bare newline or
+unquoted expression is outside that fold and stays clean unless a word rule catches an embedded
+name. The scrubber asks whether an owner's export carries their credentials or identity, about
 prose the owner cannot reword around a rule: it blocks only on the exact host facts (the owner's
 home, a bot's folder, the host name and the user name), lists the generic shapes as `possible`,
 and does not fold, because the owner is not hiding text from themselves and folding only invents
 matches. The same text can therefore produce different locator findings in the two consumers.
 The shape builders both use live in `src/shared/locators.ts`; what each builds from them is its own.
-One span of text is one finding: rules claim spans in list order and an overlapping match is
-dropped. Both consumers list the shared formats first, so no locator absorbs a credential (the
-scrubber also lists its host facts before its possible tier), a password URL is url credentials
-and not also an address, and a path is one class however many roots it holds.
+Definite credentials and definite host facts are independent rule kinds and both report when they
+overlap (amendment 78), with containment of a path rule against non-path rules decided by its
+anchored root rather than how far `PATH_TAIL` reached. Within the same definite rule kind
+(`credential` against `credential`, or overlapping path host facts), and whenever a `possible`
+match overlaps a `definite` span, earlier rules claim first so one path stays one class, one framed
+token stays one credential, a password URL stays `url credentials` without duplicating `url userinfo`
+or `email or ssh target`, and generic `possible` shapes around a credential do not add noise.
 The scrubber reports field path, class, tier, count and a digest of the field text, never a
 match, and refuses export until every finding is removed or accepted, which is D17's condition
 (D49).
-Status: accepted, amendments 62-69.
+Status: accepted, amendments 62-69 and 78.
 
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
@@ -470,7 +478,14 @@ acceptance as much as a definite one. An acceptance is plain data, re-derivable 
 values (amendment 74): the panel and the worker are different JavaScript contexts, and an
 acceptance the panel makes must still resolve after it crosses to the worker by a structured
 clone or JSON, so `unresolved` honours any well-formed acceptance - three strings, the digest
-64 hex digits - that names a finding exactly, and nothing else. `acceptFinding` and
+64 hex digits - that names a finding exactly, and nothing else. Because an acceptance is plain
+re-derivable data, it is **unauthenticated**: anyone holding a report digest or recomputing
+`fieldDigest(text)` can construct `{ path, rule, digest }` and clear `exportAllowed`, and the
+tuple carries no team-file or scan identity, so an acceptance from one scan replays against an
+independent second scan or another team file holding the same text at the same path. Only an
+explicit owner action in the panel may create an acceptance, and S11's export session keeps the
+acceptance set bound in memory to one team file and one scan (clearing acceptances whenever the
+target team file changes or a new export scan starts). `acceptFinding` and
 `acceptPossible` make them, frozen. Acceptances never persist (amendment 70), and that is a
 rule for callers rather than a property of the module: nothing in the scrubber writes one, and S11 keeps
 them in the export session's memory. An acceptance written to disk would resolve the same
@@ -497,7 +512,9 @@ entropy score are never blocking evidence.
 
 *Definite, shared with the gate (P2: each row is generated at its published length and at the
 rule's floor, placed in every context, and must be exactly one finding of its class in both
-consumers; the test reads this table, so a row and its generator cannot drift apart).* The last
+consumers; the test reads this table's row ids, classes, column completeness and source-tag
+citations against `ROWS`, `SECRET_RULES` and the fetched-URL list, while each row's generator tests
+the shape stated in that row).* The last
 column either quotes the page that was fetched and read (amendment 71), or says **scanner-observed**
 and where the shape was seen, or says that nobody publishes one. Every prefix also takes the other
 one of `-` and `_` as its separator, which no issuer issues and a hand-copied token gets.
@@ -558,8 +575,11 @@ Pages fetched and read for the table, by the tag it cites:
 
 A placeholder is never a credential (amendment 72): a `$X`, `${X}`, `%X%` or `{{ x }}` reference,
 a `<x>` slot, a value with no letter or digit (`***`) or of one repeated character, a `your...`
-name, a capitals name (`TOKEN`, `YOUR_API_KEY`), a pure number, a boolean, or one of `changeme`,
-`default`, `none`, `null`, `env`, `optional`, `example`, `placeholder` and `redacted`. An issuer
+name without digits (`your`, word-separated `your_api_key`/`Your-Token`, or camelCase `yourToken`),
+a short uppercase name (`TOKEN`) or underscore-separated uppercase variable name (`YOUR_API_KEY`,
+`API_KEY_2`, with at most a single trailing digit), a short integer (up to 8 digits) or dotted
+version number, a boolean, or one of `changeme`, `default`, `none`, `null`, `env`, `optional`,
+`example`, `placeholder` and `redacted`. An issuer
 body is a mask when it holds a run of eight of one character or a `your` segment. A placeholder is
 demoted, not dropped: the definite rule refuses it and the scrubber's possible tier lists it, so a
 real secret that happens to be spelled `changeme` is still in front of the owner, and the word list
@@ -623,6 +643,12 @@ OpenAI bodies, 0.0005% of 82-character GitHub fine-grained bodies, and none of t
   PuTTY `.ppk` file, which has no fence at all;
 - an issuer outside the table: npm, PyPI, Hugging Face, Azure, DigitalOcean, Twilio, SendGrid,
   Discord, Telegram, Cloudflare, Supabase, Vercel, Linear, Grafana, age keys and every other;
+- AWS's eight non-credential IAM resource identifier prefixes published on `[A1]` (`AGPA` group,
+  `AIDA` user, `AIPA` EC2 instance profile, `ANPA` managed policy, `ANVA` policy version, `APKA`
+  public key, `AROA` role, `ASCA` certificate), and the `A3T` prefix listed in gitleaks `[S1]`
+  and absent from `[A1]`;
+- Google OAuth client secrets (`GOCSPX-`) and OAuth refresh tokens (`1//`), which none of `[O1, O2, O3]`
+  publishes;
 - IPv6 addresses, in either tier.
 
 *Definite outside L, by design:* a quoted value after a credential key always blocks unless it is a
