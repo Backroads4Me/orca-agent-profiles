@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -32,21 +32,25 @@ function lineFor(out: string, label: string): string {
   return line;
 }
 
-test("both presets pass with no host facts, and their blanks are reported as unverified", () => {
+test("both presets pass with no host facts, and their blanks are reported as unchosen", () => {
   const each = run([]);
   assert.equal(each.status, 0, `${each.out}\n${each.err}`);
   assert.match(each.out, /starter-five \(Starter team\): structure clean/);
   assert.match(each.out, /reference-nine \(Reference team\): structure clean/);
-  assert.match(lineFor(each.out, "starter-five"), /6 host rule\(s\) unverified/);
-  assert.match(lineFor(each.out, "reference-nine"), /11 host rule\(s\) unverified/);
+  // A blank agent is the team's own text (amendment 55), so it is counted as unchosen and
+  // never among the host rules; a named agent with no host facts is the other way round.
+  assert.match(lineFor(each.out, "starter-five"), /6 value\(s\) left unchosen/);
+  assert.match(lineFor(each.out, "starter-five"), /nothing unverified/);
+  assert.match(lineFor(each.out, "reference-nine"), /10 host rule\(s\) unverified/);
+  assert.match(lineFor(each.out, "reference-nine"), /1 value\(s\) left unchosen/);
   assert.match(each.out, /teams: 2 team\(s\) structure-clean/);
   assert.ok(!each.out.includes("FAIL"), `nothing fails over a host it never asked about:\n${each.out}`);
 });
 
-test("the unverified entries are listed by path, separately from any failure", () => {
+test("unverified entries and unchosen values are listed by path, separately from any failure", () => {
   const each = run([]);
   assert.match(each.out, /^\s+\?\s+members\.0\.agent: could not check on this host: no host facts were supplied/m, "a chosen agent the checker never asked about is named with its reason");
-  assert.match(each.out, /^\s+\?\s+lead\.agent: no agent is set/m, "and so is a blank one, in its own words");
+  assert.match(each.out, /^\s+!\s+lead\.agent: no agent is set/m, "a blank one is named too, in its own words and with its own marker");
   assert.match(each.out, /no host rule failed/, "and the checker says plainly that no host rule failed");
 });
 
@@ -102,6 +106,51 @@ test("a file that is not JSON fails the run instead of stopping the checker", ()
     assert.ok(!under.startsWith("     "), `nothing is reported underneath it: ${under}`);
     assert.match(each.out, /starter-five \(Starter team\): structure clean/, "the presets are still checked beside a broken local file");
   } finally {
+    tree.remove();
+  }
+});
+
+test("something that is not a readable file is not reported as a syntax error", () => {
+  // A folder and a dangling link are not syntax problems, and calling them one sends whoever
+  // reads the report looking for a missing brace in the wrong kind of file.
+  const tree = tempTree("agent-profiles-check-teams-");
+  try {
+    mkdirSync(join(tree.dir, "directory.team.json"));
+    symlinkSync(join(tree.dir, "nowhere-at-all"), join(tree.dir, "dangling.team.json"));
+    const each = run(["--local", tree.dir]);
+    assert.equal(each.status, 1, each.out);
+    assert.match(each.out, /FAIL local\/directory\.team\.json: .*is listed but is not a readable file/);
+    assert.match(each.out, /FAIL local\/dangling\.team\.json: .*is listed but is not a readable file/);
+    assert.ok(!each.out.includes("not valid JSON"), `a folder and a dangling link are not syntax problems:\n${each.out}`);
+    assert.match(each.out, /starter-five \(Starter team\): structure clean/, "and the checker still reads the presets beside them");
+  } finally {
+    tree.remove();
+  }
+
+});
+
+test("a file that exists but cannot be read is not called a syntax error either", (t) => {
+  // root reads a mode-000 file, so the branch is unreachable there; the row is skipped with a
+  // reason rather than passed on an assumption.
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("running as root, which reads a mode-000 file");
+    return;
+  }
+  const tree = tempTree("agent-profiles-check-teams-");
+  const locked = join(tree.dir, "locked.team.json");
+  try {
+    tree.write("locked.team.json", "{ not json\n");
+    chmodSync(locked, 0o000);
+    const each = run(["--local", tree.dir]);
+    assert.equal(each.status, 1, each.out);
+    assert.match(each.out, /FAIL local\/locked\.team\.json: .*could not be read: /);
+    assert.ok(!each.out.includes("is not valid JSON"), `a file that cannot be read is not a syntax problem:\n${each.out}`);
+  } finally {
+    try {
+      chmodSync(locked, 0o600);
+    } catch {
+      // Already gone or never created; the tree removal below is what matters.
+    }
     tree.remove();
   }
 });

@@ -86,9 +86,9 @@ export function teamFileName(name: string): string {
  * Whether a `folders` entry names a path inside the repository (brief 338).
  *
  * A leading `/`, `~` or `\`, a drive-absolute or drive-relative path, an empty entry and
- * an interior `..` all leave it, as does any spelling of the repository itself: `.`,
- * `./` and `.\` name no path inside it. One trailing separator is otherwise tolerated,
- * since `docs/` means `docs`.
+ * an interior `..` all leave it, as does any spelling of the repository itself: `.`, `./`,
+ * `.\`, `./.` and `././` are all just the checkout, and name no path inside it. One
+ * trailing separator is otherwise tolerated, since `docs/` means `docs`.
  */
 export function isRelativeFolderPath(entry: string): boolean {
   const value = entry.trim();
@@ -98,9 +98,12 @@ export function isRelativeFolderPath(entry: string): boolean {
   // directory happens to be, which is outside the repository as often as not.
   if (/^[A-Za-z]:/.test(value)) return false;
   const body = value.endsWith("/") || value.endsWith("\\") ? value.slice(0, -1) : value;
-  // ".", "./" and ".\" all end up here, and none of them names a path inside the repo.
-  if (body === "" || body === ".") return false;
-  return body.split(/[\\/]/).every((segment) => segment !== "" && segment !== "..");
+  const segments = body.split(/[\\/]/);
+  // Every spelling of "the repository itself" ends up here: `.`, `./`, `.\`, `./.` and
+  // `././`. None names a path inside it, and a member allowed to change the whole checkout
+  // is not what a `folders` entry is for.
+  if (segments.every((segment) => segment === ".")) return false;
+  return segments.every((segment) => segment !== "" && segment !== "..");
 }
 
 /** The directory the plugin's stable copy lives in, under an Orca root. */

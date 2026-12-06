@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
+import { BROWSER_FILE_LIMIT_BYTES, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
 
 import { tempTree } from "../dev/fixtures.ts";
 import {
@@ -79,16 +80,22 @@ function browserReachableSharedModules(): string[] {
     .sort();
 }
 
-/** The esbuild call `build.mjs` makes for the panel and the editor, run in memory. */
-function browserBundleOptions(contents: string): Parameters<typeof buildSync>[0] {
+/** One of the two browser bundles `build.mjs` produces. */
+type BrowserShape = { label: string; options: Parameters<typeof buildSync>[0] };
+
+// The options come from the same module `build.mjs` builds with, so the guard cannot drift
+// from the build it guards. The panel is an ES module with `orca` external; the editor is an
+// IIFE with nothing external, because a frame has no module loader to resolve anything.
+const PANEL_SHAPE: BrowserShape = { label: "panel (esm, orca external)", options: { ...sharedCommon, ...panelBrowserOptions, logLevel: "silent" } };
+const EDITOR_SHAPE: BrowserShape = { label: "editor frame (iife, nothing external)", options: { ...sharedCommon, ...editorBrowserOptions, logLevel: "silent" } };
+const BROWSER_SHAPES: readonly BrowserShape[] = [PANEL_SHAPE, EDITOR_SHAPE];
+
+/** The esbuild call `build.mjs` makes for one shape, run in memory over `contents`. */
+function browserBundleOptions(shape: BrowserShape, contents: string): Parameters<typeof buildSync>[0] {
   return {
+    ...shape.options,
     stdin: { contents, resolveDir: repoRoot, sourcefile: "browser-safety-probe.ts", loader: "ts" },
-    bundle: true,
-    platform: "browser",
-    format: "esm",
     write: false,
-    external: ["orca", "orca/*"],
-    logLevel: "silent",
   };
 }
 
@@ -107,21 +114,29 @@ test("the modules the panel and the editor reach build for the browser", () => {
   );
   const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");
 
-  let bundle: string;
-  try {
-    const outputs = buildSync(browserBundleOptions(entry)).outputFiles ?? [];
-    assert.equal(outputs.length, 1, "the shared modules must bundle to one file");
-    bundle = outputs[0]?.text ?? "";
-  } catch (error) {
-    const detail =
-      error !== null && typeof error === "object" && "errors" in error
-        ? JSON.stringify((error as { errors?: { text: string }[] }).errors)
-        : String(error);
-    assert.fail(`the panel and the editor cannot bundle these modules: ${detail}`);
+  // Both shapes, because `build.mjs` produces both and they refuse different things: a
+  // shared module that imports `orca` bundles for the panel and breaks the editor build.
+  for (const shape of BROWSER_SHAPES) {
+    let bundle: string;
+    try {
+      const outputs = buildSync(browserBundleOptions(shape, entry)).outputFiles ?? [];
+      assert.equal(outputs.length, 1, `${shape.label}: the shared modules must bundle to one file`);
+      bundle = outputs[0]?.text ?? "";
+    } catch (error) {
+      const detail =
+        error !== null && typeof error === "object" && "errors" in error
+          ? JSON.stringify((error as { errors?: { text: string }[] }).errors)
+          : String(error);
+      assert.fail(`${shape.label}: the panel and the editor cannot bundle these modules: ${detail}`);
+    }
+    const bytes = Buffer.byteLength(bundle, "utf8");
+    // The build did the work rather than returning an empty stub: the schema's zod is in there.
+    assert.ok(bytes > 100_000, `${shape.label}: the bundle carries the schema and zod, not a stub (${bytes} bytes)`);
+    // D37's ceiling asserted rather than cited, in both shapes: the browser sandbox refuses a
+    // file over 1 MiB, and this schema with zod is the bulk of what a frame inlines.
+    assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte browser file limit (D37)`);
+    assert.match(bundle, /unrecognized_keys/, `${shape.label}: the bundle really contains the shared schema`);
   }
-  // The build did the work rather than returning an empty stub: the schema's zod is in there.
-  assert.ok(bundle.length > 100_000, `the bundle carries the schema and zod, not a stub (${bundle.length} bytes)`);
-  assert.match(bundle, /unrecognized_keys/, "the bundle really contains the shared schema");
 
   // The Node half is excluded from the entry above, so the only thing stopping the
   // browser-reachable modules pulling it in is this: it is a relative import, which
@@ -151,14 +166,22 @@ test("the browser build this test relies on actually bites", () => {
     'import { readFile } from "fs/promises";\nexport const r = readFile;\n',
     'import { thing } from "/absolute/thing.js";\nexport const t = thing;\n',
   ];
-  for (const contents of mustNotBuild) {
-    assert.throws(
-      () => buildSync(browserBundleOptions(contents)),
-      `a browser bundle must not resolve ${JSON.stringify(contents.slice(0, 40))}`,
-    );
+  for (const shape of BROWSER_SHAPES) {
+    for (const contents of mustNotBuild) {
+      assert.throws(
+        () => buildSync(browserBundleOptions(shape, contents)),
+        `${shape.label}: a browser bundle must not resolve ${JSON.stringify(contents.slice(0, 40))}`,
+      );
+    }
+    // And the ordinary case still builds, so `assert.throws` is not passing on a broken call.
+    assert.doesNotThrow(() => buildSync(browserBundleOptions(shape, 'export const ok = 1;\n')), `${shape.label}: an ordinary module must build`);
   }
-  // And the ordinary case still builds, so `assert.throws` is not passing on a broken call.
-  assert.doesNotThrow(() => buildSync(browserBundleOptions('export const ok = 1;\n')));
+  // The two shapes really differ, which is why both are built. A frame has no module loader,
+  // so `orca` resolves in the panel and nowhere in the editor: a shared module that imported
+  // it would pass a panel-shaped guard alone and fail `npm run build`.
+  const orcaImport = 'import { thing } from "orca";\nexport const t = thing;\n';
+  assert.doesNotThrow(() => buildSync(browserBundleOptions(PANEL_SHAPE, orcaImport)), "the panel may import orca; the renderer supplies it");
+  assert.throws(() => buildSync(browserBundleOptions(EDITOR_SHAPE, orcaImport)), "the editor frame may not; nothing resolves orca inside a frame");
 });
 test("the stable copy's location is one set of segments, spelled the same two ways", () => {
   assert.deepEqual([...STABLE_COPY_DIR_SEGMENTS], [ORCA_ROOT_DIR_NAME, ...STABLE_COPY_SEGMENTS]);
@@ -200,7 +223,7 @@ test("only a path inside the repository is a folder a member may change", () => 
   for (const relative of ["src/", "docs", "a/b", "./src", "src/deep/nested", "a-b_c.d"]) {
     assert.equal(isRelativeFolderPath(relative), true, `${relative} is inside the repository`);
   }
-  for (const outside of ["", "   ", ".", "./", ".\\", "C:foo", "C:/foo", "/etc/passwd", "~/notes", "\\\\server\\share", "../outside", "src/../..", "D:\\Windows\\system32", "c:/windows"]) {
+  for (const outside of ["", "   ", ".", "./", ".\\", "./.", "././", ".//", "C:foo", "C:/foo", "/etc/passwd", "~/notes", "\\\\server\\share", "../outside", "src/../..", "D:\\Windows\\system32", "c:/windows"]) {
     assert.equal(isRelativeFolderPath(outside), false, `${JSON.stringify(outside)} leaves the repository`);
   }
 });
@@ -211,6 +234,25 @@ test("the default roots are the home directory and the Orca folder inside it", (
   const roots = defaultRoots();
   assert.equal(roots.home, homedir());
   assert.equal(roots.orcaRoot, join(homedir(), ORCA_ROOT_DIR_NAME));
+});
+
+test("the default roots ignore the Electron application profile even when its variable is set (amendment 25)", () => {
+  // `$ORCA_USER_DATA_PATH` holds the Electron profile that disappears on update, and it is
+  // set in a normal Orca session, so this is the case that matters: the stable copy has to
+  // stay under the home Orca folder whatever that variable says.
+  withTesting(() => {
+    const previous = process.env.ORCA_USER_DATA_PATH;
+    process.env.ORCA_USER_DATA_PATH = join(homedir(), ".config", "orca-runtime");
+    try {
+      const roots = defaultRoots();
+      assert.equal(roots.home, homedir());
+      assert.equal(roots.orcaRoot, join(homedir(), ORCA_ROOT_DIR_NAME), "the stable copy's root is the home Orca folder, not the profile");
+      assert.ok(!roots.orcaRoot.includes("orca-runtime"), `the Electron profile never becomes the stable copy's home: ${roots.orcaRoot}`);
+    } finally {
+      if (previous === undefined) delete process.env.ORCA_USER_DATA_PATH;
+      else process.env.ORCA_USER_DATA_PATH = previous;
+    }
+  });
 });
 
 test("an injected root resolves the stable copy inside the caller's own directory", () => {

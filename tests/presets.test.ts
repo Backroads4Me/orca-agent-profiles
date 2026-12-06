@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { validateTeam, type TeamFile } from "../src/shared/schema.ts";
+import { gateIssues, validateTeam, type TeamFile } from "../src/shared/schema.ts";
 import { copyPreset, PRESETS, presetById, REFERENCE_TEAM, STARTER_TEAM } from "../src/shared/presets.ts";
 import { chars, identityRules, readHostFacts } from "../dev/privacy-gate.ts";
 
@@ -152,15 +152,43 @@ test("a shipped team's guidance never uses the second person", () => {
 
 // ---------------------------------------------------------------- both validate
 
-test("both starters are structure-clean with no host facts, and every blank agent is unverified", () => {
+test("both starters are structure-clean with no host facts, and every blank agent is reported as unchosen", () => {
   for (const preset of PRESETS) {
     const result = validateTeam(preset.team);
-    assert.deepEqual(result.issues, [], `${preset.id} must ship structure-clean`);
+    // Data-driven rather than assumed: the slots whose agent is blank are the ones that are
+    // unchosen, and the rest are questions no host was asked.
+    const blankAgent = (value: unknown) => typeof value !== "string" || value.trim() === "";
+    const blanks = [
+      ...(blankAgent(preset.team.lead.agent) ? ["lead.agent"] : []),
+      ...preset.team.members.map((_member, index) => index).filter((index) => blankAgent(preset.team.members[index]?.agent)).map((index) => `members.${index}.agent`),
+      ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
+    ];
+    const asked = [
+      ...(!blankAgent(preset.team.lead.agent) ? ["lead.agent"] : []),
+      ...preset.team.members.map((_member, index) => index).filter((index) => !blankAgent(preset.team.members[index]?.agent)).map((index) => `members.${index}.agent`),
+      ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => !blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
+    ];
+    // Amendment 6 in one line: a starter is meant to be opened and saved on a host where
+    // nothing is chosen yet.
+    assert.deepEqual(gateIssues(result, "save"), [], `${preset.id}: Save refuses a shipped starter by nothing`);
     assert.deepEqual(
-      result.unverified.map((entry) => entry.path),
-      ["lead.agent", ...preset.team.members.map((_member, index) => `members.${index}.agent`), ...(preset.team.fallbacks ?? []).map((_entry, index) => `fallbacks.${index}.agent`)],
-      `${preset.id}: the blanks are reported as unanswered, never as failures`,
+      result.issues.filter((issue) => issue.layer === "structure").map((issue) => issue.path),
+      [],
+      `${preset.id} must ship structure-clean`,
     );
+    assert.deepEqual(result.issues.filter((issue) => issue.layer === "host"), [], `${preset.id} makes no claim about a host it never asked`);
+    // Amendment 55: an unchosen agent is the team's own text, not a question for this
+    // machine, so it is `incomplete` and never `unverified`. A named agent with no host
+    // facts stays a question, which is what the two lists separate.
+    assert.deepEqual(result.unverified.map((entry) => entry.path), asked, `${preset.id}: only a named agent leaves a question here`);
+    assert.deepEqual(
+      result.issues.filter((issue) => issue.layer === "incomplete").map((issue) => issue.path),
+      blanks,
+      `${preset.id}: every blank agent is reported as unchosen, at its own path`,
+    );
+    for (const issue of result.issues.filter((issue) => issue.layer === "incomplete")) {
+      assert.doesNotMatch(issue.message, /host|installed|listed/i, `${issue.path}: an unchosen agent must not read like a failed host check`);
+    }
   }
 });
 
@@ -223,29 +251,46 @@ test("editing a copy does not reach back into the preset", () => {
   const shipped = structuredClone(REFERENCE_TEAM.team);
   const copy = copyPreset(REFERENCE_TEAM);
   try {
-    copy.members[0].whenToUse = "A locally edited purpose that the shipped preset must never show.";
-    if (copy.members[0].folders) copy.members[0].folders.push("src/added-by-the-copy/");
-    else copy.members[0].folders = ["src/added-by-the-copy/"];
-    copy.members.push({ name: "Added", whenToUse: "A role the owner added to their own copy only.", agent: "pi", writes: false });
-    if (copy.fallbacks?.[0]) copy.fallbacks[0].for.push("Someone else entirely");
+    // The premise first. An earlier revision of this test edited `members[0].folders`, and
+    // Architect has no folders at all, so the branch fell through to an assignment and the
+    // comparison below matched `undefined` against `undefined`: a real deep-copy bug stayed
+    // invisible. The members that actually carry arrays are Engineer at index 1, Senior Dev
+    // at 7 and Claude at 8, and a copy test says what its fixture holds before it trusts it.
+    assert.ok(
+      Array.isArray(REFERENCE_TEAM.team.members[1].folders) && REFERENCE_TEAM.team.members[1].folders.length > 0,
+      "the reference team's Engineer ships folders, which is what makes this a deep-copy test at all",
+    );
+    assert.ok(
+      Array.isArray(REFERENCE_TEAM.team.fallbacks?.[0]?.for) && (REFERENCE_TEAM.team.fallbacks?.[0]?.for.length ?? 0) > 0,
+      "the reference team ships a fallback with a `for` list, for the same reason",
+    );
 
-    // The copy really did change, so the three assertions below cannot pass by editing nothing.
-    assert.ok(copy.members[0].folders?.includes("src/added-by-the-copy/"), "the copy's folders were edited");
+    copy.members[0].whenToUse = "A locally edited purpose that the shipped preset must never show.";
+    copy.members[1].folders?.push("src/added-by-the-copy/");
+    copy.members.push({ name: "Added", whenToUse: "A role the owner added to their own copy only.", agent: "pi", writes: false });
+    copy.fallbacks?.[0]?.for.push("Someone else entirely");
+
+    // The copy really did change, so the assertions below cannot pass by editing nothing.
+    assert.ok(copy.members[1].folders?.includes("src/added-by-the-copy/"), "the copy's folders were edited");
     assert.equal(copy.fallbacks?.[0]?.for.includes("Someone else entirely"), true, "the copy's fallback was edited");
 
     assert.notEqual(REFERENCE_TEAM.team.members[0].whenToUse, copy.members[0].whenToUse);
     assert.equal(REFERENCE_TEAM.team.members.length, 9, "the shipped roster stays at nine");
-    // The nested structures are what a shallow copy actually breaks on: a shared array
-    // would gain the copy's edit here, in the shipped preset, not in the copy.
+    // The nested arrays are what a deep copy actually has to earn: a shallow one hands the
+    // copy the preset's own array, so the edit above lands in the shipped team too. Both
+    // halves are checked twice, once for identity and once for contents, because a shared
+    // array shows up as one before it shows up as the other.
+    assert.notEqual(copy.members[1].folders, REFERENCE_TEAM.team.members[1].folders, "a copied member's folders are a different array");
     assert.deepEqual(
-      REFERENCE_TEAM.team.members[0].folders,
-      shipped.members[0].folders,
-      "a copied member's folders are not the preset's array",
+      REFERENCE_TEAM.team.members[1].folders,
+      shipped.members[1].folders,
+      "the shipped member's folders never gained the copy's path",
     );
+    assert.notEqual(copy.fallbacks?.[0]?.for, REFERENCE_TEAM.team.fallbacks?.[0]?.for, "a copied fallback's `for` list is a different array");
     assert.deepEqual(
       REFERENCE_TEAM.team.fallbacks?.[0].for,
       shipped.fallbacks?.[0].for,
-      "a copied fallback's `for` list is not the preset's array",
+      "the shipped fallback's `for` list never gained the copy's name",
     );
   } finally {
     REFERENCE_TEAM.team = shipped;

@@ -5,10 +5,12 @@
 // (amendment 10). Every object is `.strict()`, the way Orca refuses unknown manifest
 // keys, so a typo in a team file is an error with a path rather than a silent drop.
 //
-// Validation has two layers (amendment 1). Structure rules always run. Host rules run
-// only when host facts are injected; without them a check is reported as unverified,
-// never as a pass, which is what lets a starter team with deliberately blank agents
-// validate (D9).
+// Validation reports three kinds of thing (amendment 1, amendment 55). Structure rules
+// always run. Host rules run only when host facts are injected; without them a check is
+// reported as unverified, never as a pass, which is what lets a starter team with
+// deliberately blank agents validate (D9). And a value the team itself leaves unchosen, an
+// empty `agent` above all, is `incomplete`: the destructive paths refuse it, Save never does,
+// and it never occupies `unverified`, which is for questions this machine could not answer.
 //
 // The rules live in `structureRules`, a function over the value the caller passed in,
 // and are attached to the exported schema with `superRefine`. `validateTeam` parses
@@ -110,7 +112,7 @@ export const leadSchema = z
 
 export const teamFallbackSchema = z
   .object({
-    for: z.array(z.string().min(1)).min(1),
+    for: z.array(requiredText("a fallback's member name")).min(1),
     agent: z.string(),
     model: z.string().optional(),
     effort: z.string().optional(),
@@ -122,7 +124,7 @@ export const teamFallbackSchema = z
 const teamShapeSchema = z
   .object({
     schemaVersion: z.number().int().positive(),
-    team: z.object({ name: z.string().min(1), description: z.string().optional() }).strict(),
+    team: z.object({ name: requiredText("the team's name"), description: z.string().optional() }).strict(),
     preset: z.object({ id: requiredText("a preset id"), name: requiredText("a preset name") }).strict().optional(),
     lead: leadSchema,
     members: z.array(memberSchema).min(1),
@@ -163,8 +165,12 @@ export type HostFacts = {
   effortsFor(agent: string, model: string): string[] | "unknown";
 };
 
-/** Structure rules hold the file together; host rules say whether it can run here. */
-export type ValidationLayer = "structure" | "host";
+/**
+ * Which question a report answers. `structure` says the file is wrong; `host` says a value
+ * is wrong for this machine; `incomplete` says the file is well-formed but leaves a choice
+ * unmade, which the destructive paths refuse and Save does not (amendments 5 and 6, ruling 55).
+ */
+export type ValidationLayer = "structure" | "host" | "incomplete";
 
 export type ValidationIssue = { path: string; message: string; layer: ValidationLayer };
 
@@ -177,7 +183,14 @@ export type UnverifiedEntry = {
   message: string;
 };
 
-export type ValidationResult = { issues: ValidationIssue[]; unverified: UnverifiedEntry[] };
+/**
+ * The parsed team comes back in `data` so no caller re-parses with `teamFileSchema.safeParse`
+ * and gets a different path shape: zod reports an unrecognized key on the containing object
+ * with `keys[]`, this validator reports dotted strings, and re-parsing also loses the
+ * structure rules on an object with one failing field (amendment 54). `data` is present when
+ * the shape parsed, and it is zod's own output, never the caller's object.
+ */
+export type ValidationResult = { issues: ValidationIssue[]; unverified: UnverifiedEntry[]; data?: TeamFile };
 
 /** What a caller is about to do with the team, which decides what it must refuse (amendments 2 and 6). */
 export type ValidationGate = "save" | "import" | "install";
@@ -237,6 +250,10 @@ export function structureRules(input: unknown): StructureIssue[] {
   if (!isRecord(input)) return issues;
 
   const version = input.schemaVersion;
+  // An unknown version says "written by a newer plugin" (amendment 8). The older branch is
+  // unreachable today: `CURRENT_SCHEMA_VERSION` is 1 and the guard above needs a positive
+  // integer, so no version below 1 can reach it. It stays written for the release that
+  // introduces v2, where a version below the read floor becomes real.
   if (typeof version === "number" && Number.isInteger(version) && version > 0 && version !== CURRENT_SCHEMA_VERSION) {
     issues.push(
       version > CURRENT_SCHEMA_VERSION
@@ -249,8 +266,10 @@ export function structureRules(input: unknown): StructureIssue[] {
   if (isRecord(team)) {
     const name = text(team.name);
     // The installed file is named after the team, and an imported file chooses that name
-    // (amendment 7), so the slug has to survive the trip.
-    if (name !== undefined && slugSegment(name) === "") {
+    // (amendment 7), so the slug has to survive the trip. A blank name is the shape's to
+    // refuse, and `requiredText` already says so at this path: reporting it twice here
+    // would give a form two errors for one field.
+    if (name !== undefined && name.trim() !== "" && slugSegment(name) === "") {
       issues.push({ path: "team.name", message: "team.name has no letters or digits to build a file name from" });
     }
   }
@@ -324,7 +343,9 @@ export function structureRules(input: unknown): StructureIssue[] {
     if (Array.isArray(entry.for)) {
       entry.for.forEach((name, position) => {
         const key = typeof name === "string" ? name.trim().toLowerCase() : undefined;
-        if (key !== undefined && !memberKeys.has(key)) {
+        // A blank entry is the shape's to refuse, at this same path, so saying it twice
+        // here would show a form two lines for one box.
+        if (key !== undefined && key !== "" && !memberKeys.has(key)) {
           issues.push({ path: at(`for.${position}`), message: `"${name}" names no member of this team, so this fallback would never be used` });
         }
       });
@@ -376,7 +397,11 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
   if (slot.skip) return;
   const agent = filled(slot.agent);
   if (agent === undefined) {
-    unverified.push({ path: `${slot.path}.agent`, rule: "agent", reason: NO_AGENT, message: NO_AGENT });
+    // An unset agent is the team's own text, not a question for this machine: it is refused
+    // by Import and Install whether or not host facts exist, and by Save never. The model and
+    // effort of this slot get no entry of their own, so one unchosen agent is one line
+    // (amendments 5 and 55).
+    issues.push({ path: `${slot.path}.agent`, message: NO_AGENT, layer: "incomplete" });
     return;
   }
 
@@ -396,9 +421,9 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
   if (!host.installedAgents.includes(agent)) {
     const reason = `agent "${agent}" is not installed on this host`;
     issues.push({ path: `${slot.path}.agent`, message: reason, layer: "host" });
-    // A model or an effort has nothing to be checked against now, so neither is refused.
-    if (model !== undefined) unverified.push({ path: `${slot.path}.model`, rule: "model", reason, message: couldNotCheck(reason) });
-    if (model !== undefined && effort !== undefined) unverified.push({ path: `${slot.path}.effort`, rule: "effort", reason, message: couldNotCheck(reason) });
+    // One entry for the slot. A model or an effort has nothing to be checked against now,
+    // and giving each its own line would render three errors for one uninstalled agent
+    // (amendment 55).
     return;
   }
 
@@ -424,9 +449,12 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
       message: couldNotCheck(`nothing says which efforts agent "${agent}" accepts with model "${model}"`),
     });
   } else if (!efforts.includes(effort)) {
+    // An empty list is an answer, not a silence: the agent says this model takes no effort
+    // at all, which reads differently from "nothing says" above (D39).
+    const accepted = efforts.length === 0 ? "no effort levels" : efforts.join(", ");
     issues.push({
       path: `${slot.path}.effort`,
-      message: `effort "${effort}" is not one agent "${agent}" accepts with model "${model}" (it accepts ${efforts.join(", ")})`,
+      message: `effort "${effort}" is not one agent "${agent}" accepts with model "${model}" (it accepts ${accepted})`,
       layer: "host",
     });
   }
@@ -467,7 +495,7 @@ export function validateTeam(team: unknown, host?: HostFacts, options: ValidateO
     for (const slot of hostSlots(shape.data, options)) checkSlot(slot, host, issues, unverified);
   }
 
-  return { issues, unverified };
+  return { issues, unverified, ...(shape.success ? { data: shape.data } : {}) };
 }
 
 /**
@@ -476,7 +504,9 @@ export function validateTeam(team: unknown, host?: HostFacts, options: ValidateO
  * **Save** refuses structure issues only: team files travel between hosts through git, and
  * a save that refused an agent missing here would make a shared team uneditable there
  * (amendment 6, a deviation from brief 330). **Import** and **Install** are the destructive
- * paths and refuse every unverified entry and every empty `agent` as well (amendments 2 and 5).
+ * paths and refuse every host issue, every unverified entry and every `incomplete` one -
+ * an empty `agent` among them - as well (amendments 2, 5 and 55). An empty `agent` is
+ * therefore not in `unverified`: it claims nothing about this machine.
  * A surface never derives this from the arrays itself; it asks for its gate.
  */
 export function gateIssues(result: ValidationResult, gate: ValidationGate): ValidationIssue[] {

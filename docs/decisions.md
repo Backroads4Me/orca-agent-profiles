@@ -86,8 +86,9 @@ Status: proposed.
 `build.mjs` bundles the components panel and the custom editor for `platform: browser`, so one `node:` import in a module they can reach breaks both bundles while the worker
 build keeps passing and the break surfaces late. `src/shared/paths.ts` imports nothing and holds the constants and the pure functions over the roots it is handed;
 `src/shared/paths-node.ts` imports `node:os` and `node:path` for the real home directory, the default roots, and the `APS_TESTING` tripwire that refuses a resolved path
-under the real `~/.orca`, the appimage cache or the Electron profile directory. `tests/paths.test.ts` scans the shared modules for a Node import and asserts the Node half
-really has those imports, so the scan cannot pass by checking nothing.
+under the real `~/.orca`, the appimage cache or the Electron profile directory. `tests/paths.test.ts` does not scan for a Node import, it runs the build: it bundles
+every browser-reachable shared module in each of the two shapes, with the options from `dev/browser-targets.ts` that `build.mjs` itself builds with, and asserts the Node
+half really does import `node:os` and `node:path`, so neither half of the guard can pass by checking nothing.
 Status: proposed.
 
 **D37 - the schema names the zod package by a relative path, because the host's loader refuses a bare one.**
@@ -98,16 +99,17 @@ narrow: the resolver checks the file doing the importing, so a `*.test.*` file m
 reference plugin this repository takes its patterns from never meets the rule because it runs its tests under vitest.
 So `src/shared/schema.ts` imports the pinned package as `../../node_modules/zod/index.js`, which is the relative form the host's own
 message asks for, and `build.mjs` keeps resolving that line through esbuild so the four shipped bundles inline zod and name no
-install layout at run time. `tests/paths.test.ts` asserts the shared modules stay free of `node:` imports and
-`tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly. Vendoring zod's published tree
-stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
-The same rule fixes a ceiling S8 has to design against. Bundling `src/shared/schema.ts` and
-zod 4.6.7 for `platform: browser` measures 770,432 bytes unminified (777,416 with the whole
-of `src/shared`), against the 1 MiB per-file limit the authoring guide gives the browser
-sandbox. Roughly 75% of the budget goes on one import, so S8 keeps each shipped file under
-the limit by minifying, by building against `zod/v4-mini`, or by keeping the schema out of
-the panel's bundle; `tests/paths.test.ts` runs that browser build, so the size is measured by
-a gate and not by guesswork.
+install layout at run time. `tests/paths.test.ts` builds the shared modules for the browser in both shapes and
+`tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
+Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
+The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
+for `platform: browser` measures 707,867 bytes in the panel's shape and 747,348 in the editor's, against
+the 1 MiB per-file limit the authoring guide gives the browser sandbox. The two shapes differ because the
+panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
+imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
+S8 keeps each shipped file under the limit by minifying, by building against `zod/v4-mini`, or by keeping
+the schema out of the panel's bundle; `tests/paths.test.ts` asserts that ceiling in both shapes with the
+options the build really uses, so the size is measured by a gate and not by guesswork.
 Status: proposed. The slice brief says "import it bare"; the host makes that impossible, so this needs the owner's blessing.
 ## Schema and validation
 
@@ -144,10 +146,14 @@ local lead model, so the lead is inside the unique set.
 Status: proposed.
 
 **D30 - the validator returns one result, and the gate decides what to refuse.**
-`validateTeam` answers with two arrays: `issues`, each carrying the layer it came from (`structure` or `host`), and `unverified`, each carrying the rule, the reason and the
-line a surface shows. `gateIssues(result, gate)` is where the surfaces differ: `save` takes structure issues alone, `import` and `install` take both arrays. A surface never
-filters the arrays itself, so the refusal an owner sees cannot depend on which file asked for it.
-Status: accepted, amendments 2, 5 and 6.
+`validateTeam` answers with `issues` - each carrying the layer it came from, `structure`, `host` or
+`incomplete` (D42) - and `unverified`, each carrying the rule, the reason and the line a surface shows.
+It also returns `data`, the parsed team, so a surface binds itself to what the schema produced rather
+than re-parsing with `teamFileSchema.safeParse` and meeting a different path shape and the skipped
+`superRefine` of D31. `gateIssues(result, gate)` is where the surfaces differ: `save` takes structure
+issues alone, `import` and `install` take everything. A surface never filters the arrays itself, so the
+refusal an owner sees cannot depend on which file asked for it.
+Status: accepted, amendments 2, 5, 6 and 54.
 
 **D31 - the structure rules are a function the validator calls, not only a zod refinement.**
 zod 4.6.7 reports an unrecognized key and a rule violation in the same object together, but a failing field skips that object's whole `superRefine`.
@@ -171,6 +177,50 @@ brief 93-99 has the plugin never set or confirm what a bot chat runs on, so an i
 exempt from the host layer, because brief 150-151 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
 that wants them. Structure rules run on every member whatever `enabled` says.
 Status: accepted, amendments 3, 4 and 5.
+
+**D39 - a model that takes no effort answers with an empty list, and `"unknown"` stays the silence.**
+`effortsFor` has two ways of saying something about efforts and they must not collapse into each other.
+`[]` is the agent's own answer that this model accepts no effort at all: it rules the value out, so an
+`effort` there is a host issue naming the model. `"unknown"` is nobody having said anything: it is
+`unverified`, which blocks Import and Install and nothing else. Slice S4's probe returns `[]` only where
+the agent itself reports no effort levels for that model, and `"unknown"` for a model it has nothing to
+say about; `tests/schema.test.ts` pins the difference, and that the refusal reads `accepts no effort
+levels` rather than ending on an empty list, which reads as a formatting bug to whoever has to act on it.
+Status: proposed. S4 implements the probe against this.
+
+**D40 - `lead.bot` is a slug, and `team.name` has to survive being slugged.**
+`lead.bot` selects a bot folder, so it is confined to `LEAD_BOT_PATTERN`: lowercase letters, digits and
+hyphens, starting with a letter or digit, at most 64 characters, which is what a folder name holds on
+every platform Orca runs on. `team.name` is free text, but the installed file is named after the team and
+an imported file chooses that name, so a name with nothing to slug would install as a file called
+`.team.json`; the structure rule refuses it at `team.name`. A blank name is the shape's to refuse at that
+same path, so the rule stays quiet on it rather than giving a form two lines for one box.
+Status: accepted, amendment 7.
+
+**D41 - `schemaVersion` is a positive integer, and this build reads exactly one.**
+The field is `z.number().int().positive()`; `CURRENT_SCHEMA_VERSION` is 1, which is what the plugin writes
+and the newest it reads. Any other value is a structure issue at `schemaVersion` saying it was written by a
+newer plugin, which is the only reading available while 1 is also the floor. The branch for a version older
+than anything this build reads is unreachable today - the guard needs a positive integer, so none exists
+below 1 - and it is kept, commented, for the release that introduces v2 rather than deleted or tested
+against a value the schema will not accept. Nothing migrates a file in place: a newer team is refused and
+left on disk.
+Status: accepted, amendment 8.
+
+**D42 - an agent nobody chose is its own kind of report, not a question for the host.**
+An empty `agent` belongs in neither of the two arrays it was first reported in. That array means "this
+machine could not answer", so a form printed `could not check on this host` beside a box the owner had left
+empty, and one member with no agent, a model and an effort took three lines to say it. `incomplete` is the
+third layer: the file is well-formed and the choice is simply unmade. Save never refuses it, which is what
+D9's amendment 6 needs a shipped starter to survive. Import and Install always do, with host facts or
+without them, because a profile with no agent cannot run anywhere. A slot whose agent is blank or names an
+agent that is not installed gets exactly one entry, at `<slot>.agent`, and its `model` and `effort` get
+none: the agent is the thing that is wrong, and a question about a model has no subject. Three entries per
+slot stay in `unverified` only where the host was never asked at all, which is the case amendment 2 keeps
+non-blocking for a read-only consumer. `tests/schema.test.ts` and `tests/presets.test.ts` pin both halves,
+and `tools/check-teams.ts` counts an unchosen value on its own column so the starter's six blanks stay
+visible without failing the check.
+Status: accepted, amendments 5 and 55.
 
 ## MCP server and stable copy
 
@@ -223,13 +273,15 @@ does, this server contributes no tools and says so.
 Status: proposed.
 
 **D38 - the stable copy and its ownership header are S6's; the server's tools and team-file resolution are S7's.**
-The Round-1 review settled what the S2 slice brief left ambiguous. `src/worker/mcp-copy.ts`
-installs the stable copy, stamps the amendment 26 ownership header, and enforces that header
-with the `>=` version check, so exactly one module writes the file the manifest's bootstrap
-launches and it carries its provenance from the moment it exists. `src/mcp-server/server.ts`
-serves `list_profiles` and `get_profile` and resolves the team file inside the server; it
-never installs the stable copy and never writes the header. The split is what keeps a server
-that only reads from a server that also owns an installed file on disk.
+Ownership of the installed file is settled so that exactly one module ever writes it. `src/worker/mcp-copy.ts`,
+which slice S6 adds, installs the stable copy, stamps the amendment 26 ownership header, and enforces that
+header with the `>=` version check: the file the manifest's bootstrap launches carries its provenance from
+the moment it exists, and nothing else writes it. `src/mcp-server/server.ts` reads. It answers `initialize`
+and `tools/list` from the tool table it is handed, and slice S7 fills that table with `list_profiles` and
+`get_profile` and resolves the team file inside the server; it never installs the stable copy and never
+writes the header. The table is empty today, so the contributed server starts, answers, contributes no
+tools and says so plainly. The split is what keeps a server that only reads apart from one that also owns
+an installed file on disk.
 Status: accepted, round-1 review.
 
 **D36 - the one fs-writer rule covers `src/**`.**

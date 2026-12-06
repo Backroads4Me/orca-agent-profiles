@@ -293,15 +293,28 @@ test("a team name with nothing to slug is refused at team.name (amendment 7)", (
   assert.match(issueAt(validateTeam(team, host()), "team.name").message, /file name/);
 });
 
-test("an empty agent is structurally valid so a starter can ship one (amendment 5)", () => {
+test("an empty agent is structurally valid so a starter can ship one (amendments 5 and 55)", () => {
+  // Engineer and Researcher carry models and an effort, so a missing agent that still
+  // reported them would show up here as three lines per member.
   const team = withMember(withMember(withMember(base(), 0, { ...architect(), agent: "" }), 1, { ...engineer(), agent: "" }), 2, {
     ...researcher(),
     agent: "",
   });
   team.lead.agent = "";
   const result = validateTeam(team, host());
-  assert.deepEqual(result.issues, [], "an empty agent is not a structure issue");
-  assert.deepEqual(unverifiedPaths(result), ["lead.agent", "members.0.agent", "members.1.agent", "members.2.agent"]);
+  assert.deepEqual(result.issues.filter((issue) => issue.layer === "structure"), [], "an empty agent is not a structure issue");
+  assert.deepEqual(result.issues.filter((issue) => issue.layer === "host"), [], "and it says nothing about this host either");
+  assert.deepEqual(unverifiedPaths(result), [], "an unchosen agent is not a host question this machine failed to answer (amendment 55)");
+  assert.deepEqual(
+    result.issues.filter((issue) => issue.layer === "incomplete").map((issue) => issue.path),
+    ["lead.agent", "members.0.agent", "members.1.agent", "members.2.agent"],
+    "one entry per slot, at the slot's own agent path",
+  );
+  for (const issue of result.issues.filter((issue) => issue.layer === "incomplete")) {
+    assert.doesNotMatch(issue.message, /host|installed|listed|could not check/i, `${issue.path}: the message must not claim a host check failed`);
+  }
+  assert.equal(gateBlocked(result, "save"), false, "a team with nothing chosen yet stays editable (amendment 6)");
+  assert.equal(gateBlocked(result, "import"), true, "and the destructive paths refuse it (amendment 5)");
 });
 
 // ---------------------------------------------------------------- strict objects
@@ -445,12 +458,18 @@ test("an effort outside the efforts the model accepts is refused, and an unknown
   assert.equal(entry.rule, "effort");
 });
 
-test("a model is unverified rather than checked against an agent the host does not have", () => {
+test("an agent the host does not have is refused once, and its model and effort say nothing (amendments 4 and 55)", () => {
+  // Engineer carries a model and an effort, so this is the case that used to render three
+  // lines for one uninstalled agent.
   const result = validateTeam(withMember(base(), 1, { ...engineer(), agent: "ghost" }), host());
   assert.equal(issueAt(result, "members.1.agent").layer, "host");
-  const entry = result.unverified.find((each) => each.path === "members.1.model");
-  assert.ok(entry, JSON.stringify(result.unverified));
-  assert.match(entry.reason, /ghost" is not installed/);
+  assert.match(issueAt(result, "members.1.agent").message, /ghost" is not installed/);
+  assert.deepEqual(unverifiedPaths(result), [], "a slot whose agent is not installed asks no further question (amendment 55)");
+  assert.deepEqual(
+    paths(result).filter((path) => path.startsWith("members.1.")),
+    ["members.1.agent"],
+    "one entry per slot, so the panel shows one line for one bad agent",
+  );
 });
 
 test("the lead's model is never host-checked, because it is intended rather than confirmed", () => {
@@ -480,7 +499,8 @@ test("Save refuses structure issues only, so a team from another host stays edit
   const foreign = withMember(withMember(base(), 0, { ...architect(), agent: "ghost" }), 1, { ...engineer(), agent: "" });
   const result = validateTeam(foreign, host());
   assert.ok(result.issues.some((issue) => issue.layer === "host"), "the host layer must be reporting something");
-  assert.ok(result.unverified.length > 0, "and the unanswered checks must be listed");
+  assert.ok(result.issues.some((issue) => issue.layer === "incomplete"), "and an unchosen agent is reported beside it");
+  assert.deepEqual(unverifiedPaths(result), [], "a missing or uninstalled agent leaves no model or effort entry of its own (amendment 55)");
   assert.deepEqual(gateIssues(result, "save"), [], "Save takes none of it");
   assert.equal(gateBlocked(result, "save"), false);
 
@@ -569,7 +589,7 @@ test("the schema reaches zod the one way the host loader accepts (D37)", () => {
   assert.ok(existsSync(new URL(zod[0], schema)), "the pinned package is where that relative path says it is");
 });
 
-// -------------------------------------------------- blank text (round-1 review finding)
+// ---------------------------------------------------------------- text that has to say something
 
 test("a name or a word of only whitespace is refused at the path it was written at", () => {
   const team = base();
@@ -612,7 +632,7 @@ test("a blank name cannot be reached through the reusable member and lead schema
   assert.ok(!teamFallbackSchema.safeParse({ for: ["Researcher"], agent: "pi", when: "  " }).success, "and the same for a team fallback");
 });
 
-// ------------------------------------------- the host slots a reviewer found unchecked
+// ---------------------------------------------------------------- every slot the host layer checks
 
 test("a member fallback's model and effort are host-checked at their own paths (amendment 4)", () => {
   const wrongModel = validateTeam(
@@ -655,4 +675,121 @@ test("Install refuses a host failure on its own, with nothing unverified", () =>
   assert.equal(issueAt(result, "members.2.agent").layer, "host");
   assert.equal(gateBlocked(result, "install"), true);
   assert.equal(gateIssues(result, "save").length, 0, "and Save still says nothing about it (amendment 6)");
+});
+
+// ---------------------------------------------------------------- what a surface reads back
+
+test("validateTeam hands back the parsed team, so no surface re-parses (amendment 54)", () => {
+  const team = base();
+  const result = validateTeam(team, host());
+  const parsed = result.data;
+  assert.ok(parsed, "a team that parses comes back parsed");
+  // Identity, not just contents: a surface that binds a form to `data` must not be binding
+  // itself to the caller's object, which the caller is free to keep mutating.
+  assert.notEqual(parsed, team, "the returned team is zod's output, not the caller's object");
+  assert.notEqual(parsed.members, team.members, "including the arrays inside it");
+  assert.notEqual(parsed.members[0], team.members[0], "or the members themselves");
+  assert.deepEqual(parsed, team, "and it is the same team, field for field");
+  team.team.name = "Renamed after the fact";
+  assert.equal(parsed.team.name, "Local first team", "editing the input afterwards does not reach what came back");
+});
+
+test("a team that does not parse comes back with no team at all (amendment 54)", () => {
+  const result = validateTeam({ ...base(), schemaVersion: 0 }, host());
+  assert.equal(result.data, undefined, "no data rather than a half-built one");
+  assert.ok(paths(result).includes("schemaVersion"), "the refusal is still addressed");
+  assert.equal(gateBlocked(result, "install"), true);
+});
+
+// ---------------------------------------------------------------- text that has to say something
+
+test("blank text is refused once at its path, by the shape and not again by a rule", () => {
+  const blankName = base();
+  blankName.team.name = "   ";
+  const nameResult = validateTeam(blankName, host());
+  const atName = nameResult.issues.filter((issue) => issue.path === "team.name");
+  assert.equal(atName.length, 1, `one line for one box: ${JSON.stringify(atName)}`);
+  assert.match(atName[0]?.message ?? "", /blank/);
+  assert.equal(gateBlocked(nameResult, "save"), true, "blank team text is a structure refusal (amendment 6)");
+
+  const blankFor = { ...base(), fallbacks: [{ for: ["   "], agent: "pi", when: "The hosted runtime is unreachable." }] };
+  const forResult = validateTeam(blankFor, host());
+  const atFor = forResult.issues.filter((issue) => issue.path === "fallbacks.0.for.0");
+  assert.equal(atFor.length, 1, `one line for one box: ${JSON.stringify(atFor)}`);
+  assert.match(atFor[0]?.message ?? "", /blank/);
+  assert.equal(gateBlocked(forResult, "save"), true);
+});
+
+// ---------------------------------------------------------------- the two enums and the empty effort list
+
+test("selection is auto or named-only, and auto is the value that lets the lead choose (brief 336)", () => {
+  // Checked on a reader: Engineer is the team's only writer, and changing a writer's
+  // selection trips the rule the next test pins rather than this one.
+  for (const selection of ["auto", "named-only"] as const) {
+    const team = withMember(base(), 2, { ...researcher(), selection });
+    assertClean(validateTeam(team, host()), `selection: ${selection}`);
+  }
+  const team = base();
+  (team.members as Loose[])[2].selection = "sometimes";
+  assert.ok(paths(validateTeam(team, host())).includes("members.2.selection"), "a third value is refused at the key");
+});
+
+test("an auto writer stays available to the lead while a named-only one does not (brief 336)", () => {
+  // `auto` is not merely accepted: it is the only selection that satisfies the rule that a
+  // team needs someone the lead can send work to, so a schema that dropped it would show up
+  // here as a team with no dispatchable writer.
+  const onlyAuto = withMember(withMember(base(), 1, { ...engineer(), selection: "auto" }), 2, { ...researcher(), selection: "named-only" });
+  assertClean(validateTeam(onlyAuto, host()), "the auto writer is the one the rule is looking for");
+  const noneAuto = withMember(withMember(base(), 1, { ...engineer(), selection: "named-only" }), 2, { ...researcher(), selection: "named-only" });
+  assert.ok(paths(validateTeam(noneAuto, host())).includes("members"), "with no auto writer the team has no one to dispatch to");
+});
+
+test("the lead's project mode is one of the three the host has, and no fourth (brief 337)", () => {
+  for (const projectMode of ["pr-only", "local-merge", "read-only"] as const) {
+    const team = base();
+    team.lead.defaults = { projectMode };
+    assertClean(validateTeam(team, host()), `projectMode ${projectMode}`);
+  }
+  const team = base();
+  (team.lead as Loose).defaults = { projectMode: "everything" };
+  assert.ok(paths(validateTeam(team, host())).includes("lead.defaults.projectMode"), "a mode the host does not have is refused");
+});
+
+test("a model that takes no effort at all is said so, rather than as an empty list (amendment 4, D39)", () => {
+  // An empty list is the agent's answer, not its silence: "this model accepts no effort"
+  // rules out the value, where `"unknown"` asks. Rendering it as `accepts )` reads as a bug.
+  const facts: HostFacts = {
+    installedAgents: ["pi", "antigravity"],
+    modelListing: (agent) =>
+      agent === "pi" ? { state: "listed", models: ["plain-model", "local-model", "other-model"] } : { state: "listed", models: ["hosted-model"] },
+    effortsFor: (agent, model) => (agent === "pi" && model === "plain-model" ? [] : ["low", "high"]),
+  };
+  const result = validateTeam(withMember(base(), 1, { ...engineer(), model: "plain-model", effort: "high" }), facts);
+  const issue = issueAt(result, "members.1.effort");
+  assert.equal(issue.layer, "host");
+  assert.match(issue.message, /accepts no effort levels/);
+  assert.ok(!issue.message.includes("accepts )"), `the sentence never ends on an empty list: ${issue.message}`);
+  assert.deepEqual(unverifiedPaths(result), [], "an answer, however empty, leaves nothing unverified (D39)");
+  const accepted = validateTeam(withMember(base(), 1, { ...engineer(), model: "plain-model", effort: undefined }), facts);
+  assertClean(accepted, "a model that takes no effort is fine without one");
+});
+
+test("a disabled member is exempt from its fallback's host rules too (brief 150-151)", () => {
+  // A reader again, so that hiding it does not remove the team's only writer.
+  const hidden = {
+    ...researcher(),
+    enabled: false,
+    fallback: { agent: "ghost", model: "not-a-model", effort: "maximal", when: "The local runtime is down." },
+  };
+  const result = validateTeam(withMember(base(), 2, hidden), host());
+  assertClean(result, "a hidden member's fallback asks nothing of this host");
+  const checked = validateTeam(withMember(base(), 2, hidden), host(), { checkDisabledMembers: true });
+  // Amendment 55 again, one slot further down: an uninstalled fallback agent is one line,
+  // not one for its model and one for its effort as well.
+  assert.deepEqual(
+    paths(checked).filter((path) => path.startsWith("members.2.fallback.")),
+    ["members.2.fallback.agent"],
+    JSON.stringify(paths(checked)),
+  );
+  assert.equal(issueAt(checked, "members.2.fallback.agent").layer, "host");
 });

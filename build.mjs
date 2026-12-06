@@ -8,14 +8,11 @@
 
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 
-const common = {
-  bundle: true,
-  logLevel: "info",
-  sourcemap: false,
-  legalComments: "none",
-  charset: "utf8",
-};
+// The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
+// with the same options: what the build does and what the guard checks cannot then differ.
+const common = sharedCommon;
 
 const targets = [
   {
@@ -39,13 +36,7 @@ const targets = [
     ...common,
     entryPoints: ["src/panel/panel.tsx"],
     outfile: "dist/panel.mjs",
-    platform: "browser",
-    format: "esm",
-    target: "es2022",
-    jsx: "automatic",
-    jsxImportSource: "orca",
-    external: ["orca", "orca/*"],
-    define: { "process.env.NODE_ENV": '"production"' },
+    ...panelBrowserOptions,
   },
 ];
 
@@ -60,10 +51,7 @@ const editorTarget = {
   entryPoints: [EDITOR_ENTRY],
   // Named for the frame it fills; write: false below keeps this build from writing it.
   outfile: EDITOR_OUT,
-  platform: "browser",
-  format: "iife",
-  target: "es2022",
-  define: { "process.env.NODE_ENV": '"production"' },
+  ...editorBrowserOptions,
 };
 
 /** The inlined script must not close its own <script> element. */

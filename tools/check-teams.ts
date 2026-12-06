@@ -1,11 +1,13 @@
 // The team-file checker behind `npm run teams`.
 //
 // It validates the two presets that ship with the plugin, and every `*.team.json` in the
-// ignored `local/` folder when that folder exists, and reports the two layers separately:
-// structure issues are failures, and host rules that could not be answered are reported
-// as unverified and are not. A checker with no host facts must not fail a team for
-// answers it never asked for, which is amendment 2's rule for read-only consumers; the
-// destructive paths are the ones that refuse unverified entries, and they ask the panel.
+// It validates the two presets that ship with the plugin, and every `*.team.json` in the
+// ignored `local/` folder when that folder exists, and reports each kind of report on its
+// own line: structure issues are failures, and host rules that could not be answered and
+// values the team leaves unchosen are reported and are not. A checker with no host facts
+// must not fail a team for answers it never asked for, which is amendment 2's rule for
+// read-only consumers; the destructive paths are the ones that refuse unverified entries,
+// and they ask the panel.
 //
 // Usage:
 //   node tools/check-teams.ts [--local <dir>]
@@ -13,7 +15,7 @@
 // `--local` replaces the folder searched for `*.team.json`, which is how its own test
 // points it at a temp tree. It exits 1 when any team carries a structure issue.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -38,9 +40,18 @@ function localSubjects(dir: string): { subjects: Subject[]; present: boolean } {
     .sort()
     .map((name) => {
       const path = join(dir, name);
+      const stat = statSync(path, { throwIfNoEntry: false });
+      // A directory or an unreadable file is not a syntax problem, and calling it one would
+      // send whoever reads the report to the wrong line of the wrong file.
+      if (stat === undefined || !stat.isFile()) {
+        return { label: `local/${name}`, team: undefined, parseError: `${path} is listed but is not a readable file` };
+      }
       try {
         return { label: `local/${name}`, team: JSON.parse(readFileSync(path, "utf8")) as unknown };
-      } catch {
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          return { label: `local/${name}`, team: undefined, parseError: `${path} could not be read: ${error instanceof Error ? error.message : String(error)}` };
+        }
         // A file that is not JSON has no fields to report on, so it gets the one true
         // sentence rather than a placeholder team: handing the validator an object nobody
         // wrote prints five schema errors about a file that only has a syntax problem.
@@ -53,13 +64,18 @@ function localSubjects(dir: string): { subjects: Subject[]; present: boolean } {
 function report(label: string, issues: ValidationIssue[], unverified: UnverifiedEntry[]): void {
   const structure = issues.filter((issue) => issue.layer === "structure");
   const host = issues.filter((issue) => issue.layer === "host");
+  // A value the team leaves unchosen is neither a structure failure nor a host failure: the
+  // starter teams ship blank agents on purpose (amendment 5), so it is reported and not failed.
+  const unchosen = issues.filter((issue) => issue.layer === "incomplete");
   const parts: string[] = [];
   parts.push(structure.length === 0 ? "structure clean" : `${structure.length} structure issue(s)`);
   parts.push(host.length === 0 ? "no host rule failed" : `${host.length} host rule(s) failed`);
+  parts.push(unchosen.length === 0 ? "nothing unchosen" : `${unchosen.length} value(s) left unchosen`);
   parts.push(unverified.length === 0 ? "nothing unverified" : `${unverified.length} host rule(s) unverified`);
   console.log(`${structure.length === 0 ? "ok  " : "FAIL"} ${label}: ${parts.join(", ")}`);
   for (const issue of structure) console.log(`     ${issue.path}: ${issue.message}`);
   for (const issue of host) console.log(`     ${issue.path}: ${issue.message}`);
+  for (const issue of unchosen) console.log(`  !  ${issue.path}: ${issue.message}`);
   for (const entry of unverified) console.log(`  ?  ${entry.path}: ${entry.message}`);
 }
 
@@ -98,9 +114,10 @@ export function checkAll(options: { localDir: string }): number {
     }
     const result = validateTeam(subject.team);
     // The save gate is what a structure failure means here: everything the checker refuses
-    // is a structure issue, and the host layer is only ever reported.
+    // is a structure issue. What it reports is wider than what it refuses, so a host rule it
+    // never asked about and a value the team leaves unchosen both still reach the output.
     const refused = gateIssues(result, "save");
-    report(subject.label, refused, result.unverified);
+    report(subject.label, result.issues, result.unverified);
     if (refused.length > 0) failures += 1;
   }
   console.log(local.present ? `local: read ${local.subjects.length} team file(s) from ${options.localDir}` : `local: no ${options.localDir} folder, skipped`);
