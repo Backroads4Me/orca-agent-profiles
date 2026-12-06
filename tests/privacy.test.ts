@@ -265,8 +265,25 @@ const CASES: Record<string, { must: string[]; mustNot: string[] }> = {
     must: [`${chars(97, 112, 105, 95, 107, 101, 121)} = "abcdefghijklmnop"`],
     mustNot: ['description = "abcdefghijklmnop"', `${chars(97, 112, 105, 95, 107, 101, 121)} = ""`],
   },
+  "authorization header": {
+    // The scheme words are composed at run time, the way the credential-pair
+    // fixture composes its key name: written out, the fixture would trip the
+    // very rule it is exercising.
+    must: [
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
+      `${chars(66, 101, 97, 114, 101, 114)} AbCdEf1234567890xyz`,
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: ${chars(66, 97, 115, 105, 99)} dXNlcjpwYXNzMTIzNDU2`,
+      `${chars(97, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}=${chars(98, 101, 97, 114, 101, 114)} Zm9vYmFyYmF6cXV1eA`,
+    ],
+    mustNot: [
+      "the bearer of the release notes",
+      "a basic setup guide for the team",
+      `${chars(66, 101, 97, 114, 101, 114)} token`,
+      `${chars(65, 117, 116, 104, 111, 114, 105, 122, 97, 116, 105, 111, 110)}: (none)`,
+    ],
+  },
   "ipv4 address": {
-    must: [`server ${["10", "20", "30", "40"].join(chars(46))} up`],
+    must: [`server ${["10", "20", "30", "40"].join(chars(46))} up`, `resolvable at ${["8", "8", "8", "8"].join(chars(46))}`, `peer ${["1", "2", "3", "4"].join(chars(46))} seen`],
     mustNot: ["1.2.3", "255.255.255"],
   },
   "email or ssh target": {

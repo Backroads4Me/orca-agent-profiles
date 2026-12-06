@@ -119,7 +119,7 @@ the imported `.ts` file, an error no one would connect to the Node version. `eng
 the version that runs the suite, so the mismatch is a refused install rather than a mystery.
 `tsconfig.json` sets `erasableSyntaxOnly`, so `enum`, parameter properties and namespaces - the
 constructs stripping cannot erase - are refused by `npx tsc -p .` instead of surfacing at test time.
-Status: proposed.
+Status: accepted, amendment 56.
 ## Schema and validation
 
 **D9 - validation is two layers, and unverified blocks the destructive paths.**
@@ -195,18 +195,21 @@ Status: accepted, amendments 3, 4 and 5.
 the agent itself reports no effort levels for that model, and `"unknown"` for a model it has nothing to
 say about; `tests/schema.test.ts` pins the difference, and that the refusal reads `accepts no effort
 levels` rather than ending on an empty list, which reads as a formatting bug to whoever has to act on it.
-Status: proposed. S4 implements the probe against this.
+Status: accepted, amendment 57. S4 implements the probe against this.
 
 **D46 - the sources keep the three listing states apart, and a failed gather is not an empty install.**
 `src/shared/model-sources.ts` answers D9's three states from the host commands. Only an agent that
 lists nothing at all is `unlistable`, and that is `claude` alone; a missing binary, a non-zero exit
 and unparseable output each answer `failed` with the reason, and a model nothing has said anything
-about answers `"unknown"` per D39. `agy` lists despite its progress line on stdout, so an empty or
-broken `agy models` is a failure, never a silence. The gather of installed agents carries a reason
+about answers `"unknown"` per D39. `agy models` puts its progress line on stderr when
+stdout is not a TTY and on stdout when it is, and its entries arrive as `id<TAB>label`
+on stdout either way; the parser reads stdout only and skips the progress line wherever
+it appears, so an empty or broken `agy models` is a failure, never a silence. The gather
+of installed agents carries a reason
 when that list itself fails, because an empty `installedAgents` would read as "nothing is installed"
 and turn a broken CLI into refusals on every member instead of unverified host checks. The `claude`
 source is answered without shelling out to the binary.
-Status: proposed.
+Status: accepted, amendment 57.
 
 **D40 - `lead.bot` is a slug, and `team.name` has to survive being slugged.**
 `lead.bot` selects a bot folder, so it is confined to `LEAD_BOT_PATTERN`: lowercase letters, digits and
@@ -330,7 +333,12 @@ files already had to pass. The scrubber reports field path, class and count and 
 match, and it refuses export until every match is removed or accepted, which is D17's condition.
 The rules match only secret shapes: sentences naming an agent, a model tier or a role are the team's
 prose and survive untouched.
-Status: proposed.
+The path classes - the owner's home, the generic unix, macOS and windows home roots, and
+the bot folder under any Orca root - come from the same file through one builder, so an
+export can never pass a weaker path set than the committed tree; the parity test pins
+each rule's pattern source and flags on both consumers, not merely the rule names. The
+classes also carry the HTTP Authorization value, in full, bare-scheme and Base64 form.
+Status: accepted, S4 round-1 review.
 **D18 - the child env is an allowlist: `PATH`, `HOME`, `LANG`, `LC_*` and `ORCA_USER_DATA_PATH`.**
 The CLI uses `ORCA_USER_DATA_PATH` to pick which Orca profile and instance to talk to, so dropping
 every `ORCA_*` would break the call rather than protect it. Orca's session variables are dropped,
@@ -353,7 +361,7 @@ and requires the same executable, forwarding the arguments whole, and the same l
 nothing is there. Neither implementation may choose a bare `orca`, and a named `ORCA_CLI_COMMAND`
 that cannot run fails there rather than falling through to the next candidate: silent fallback would
 point the plugin at a different Orca than the caller named.
-Status: proposed.
+Status: accepted, amendment 40.
 
 **D44 - a JSON command that went wrong names which of the four ways it went wrong.**
 `runOrcaJson` distinguishes did not run (a spawn failure, which no exit code imitates), exited
@@ -361,7 +369,7 @@ non-zero (with the code), answered with non-JSON, and answered `ok: false` (with
 error text). A host fact reporting `failed` carries one of these reasons, because "the host could
 not answer" without the why is not a line an owner can act on. Resolution failure is a throw, not an
 envelope: it means the environment is wrong, not that this question failed.
-Status: proposed.
+Status: accepted, S4 round-1 review.
 
 **D20 - the privacy gate derives its host facts at run time.**
 The account name, the host name, the home directory and every model value in the generated

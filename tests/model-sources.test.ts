@@ -23,7 +23,7 @@ import {
   type HostFactSources,
 } from "../src/shared/model-sources.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
-import { runCli, runOrcaJson } from "../src/shared/cli.ts";
+import { OrcaCliNotFoundError, runCli, runOrcaJson } from "../src/shared/cli.ts";
 import { fakeCli, type FakeAnswers, type FakeCli, type FakeCommand } from "../dev/fake-cli.ts";
 import { tempTree } from "../dev/fixtures.ts";
 
@@ -372,6 +372,60 @@ test("the fakes can express everything the parsers read, including a deliberate 
     assert.equal(failedReason(second.modelListing("antigravity")), "agy models exited 7");
     const failure = second.modelListing("antigravity");
     assert.ok(failure.state === "failed" && failure.reason.includes("exited 7"));
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("model ids are looked up trimmed too, because team strings are untrimmed (amendment 58)", () => {
+  const { cli, sources } = sourcesWith({
+    pi: {
+      [JSON.stringify(["--list-models"])]: { stdout: PI_TABLE },
+      [JSON.stringify(["--help"])]: { stdout: PI_HELP },
+    },
+    agy: { [JSON.stringify(["models"])]: { stdout: AGY_LISTING } },
+  });
+  try {
+    const facts = factsOrThrow(sources);
+    // The agent half was already trimmed; the model half must be as well, or a
+    // padded string misses a row in a table that was parsed clean and answers
+    // "unknown" for a model that is plainly listed.
+    assert.deepEqual(facts.effortsFor(" pi ", " testllm/one "), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(facts.effortsFor("antigravity", "  hosted-one\t"), ["high"]);
+    assert.deepEqual(listedModels(facts, " PI "), ["testllm/one", "tinyllm/tiny-7b"]);
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a gather with no usable Orca CLI reports its reason, it does not throw", () => {
+  // S6 and S10 call the shared gather; meeting an exception from it would be a
+  // crash in their UI. A failed host question is a reason and unverified facts.
+  const facts = gatherHostFacts({
+    orcaJson: () => {
+      throw new OrcaCliNotFoundError({ envCommand: undefined, homeBinary: undefined, pathBinary: "orca-ide" });
+    },
+  });
+  assert.ok("reason" in facts, "a missing CLI must be a failed gather, not a throw");
+  assert.match(facts.reason, /no usable Orca CLI/);
+});
+
+test("agy's progress line on stderr leaves a clean stdout listing (D46)", () => {
+  // Observed: when stdout is not a TTY the real binary puts the progress line on
+  // stderr. The parser reads stdout only, and must tolerate the line on either
+  // channel.
+  const { cli, sources } = sourcesWith({
+    agy: {
+      [JSON.stringify(["models"])]: {
+        stdout: "hosted-one\tHosted One\nhosted-one-high\tHosted One, high effort\n",
+        stderr: "Fetching available models...\n",
+      },
+    },
+  });
+  try {
+    const facts = factsOrThrow(sources);
+    assert.deepEqual(listedModels(facts, "antigravity"), ["hosted-one"]);
+    assert.deepEqual(facts.effortsFor("antigravity", "hosted-one"), ["high"]);
   } finally {
     cli.dispose();
   }

@@ -24,7 +24,7 @@
 // Browser-safe: this module imports nothing but its rule set, and the home
 // directory it scrubs is supplied by the caller.
 
-import { botFolderPathRe, pathRe, SECRET_RULES } from "./secret-rules.ts";
+import { pathShapeRules, SECRET_RULES } from "./secret-rules.ts";
 
 /** One string the export carries, named by where it sits in the team file. */
 export type ScrubField = { path: string; text: string };
@@ -59,16 +59,9 @@ export type ScrubReport = {
   summary(): string[];
 };
 
-/** Every rule the scrubber runs: the shared secret shapes plus the path rules. */
-export function scrubRules(host: ScrubHost): { name: string; pattern: RegExp }[] {
-  const rules: { name: string; pattern: RegExp }[] = SECRET_RULES.map((rule) => ({
-    name: rule.name,
-    pattern: rule.pattern,
-  }));
-  const home = host.home.trim();
-  if (home !== "") rules.push({ name: "home path", pattern: pathRe(home) });
-  rules.push({ name: "bot folder path", pattern: botFolderPathRe() });
-  return rules;
+/** Every rule the scrubber runs: the shared secret shapes plus the shared path rules. */
+export function scrubRules(host: ScrubHost): { name: string; plural: string; pattern: RegExp }[] {
+  return [...SECRET_RULES, ...pathShapeRules(host.home)];
 }
 
 /** Count matches of one rule in one text. A global copy so `lastIndex` is not shared. */
@@ -85,6 +78,7 @@ function countMatches(pattern: RegExp, text: string): number {
  */
 export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): ScrubReport {
   const rules = scrubRules(host);
+  const pluralByRule = new Map(rules.map((rule) => [rule.name, rule.plural]));
   const findings: ScrubFinding[] = [];
   const counts: Record<string, number> = {};
 
@@ -103,7 +97,13 @@ export function scrubFields(fields: readonly ScrubField[], host: ScrubHost): Scr
     counts,
     clean: findings.length === 0,
     summary() {
-      return findings.map((finding) => `${finding.path}: ${finding.count} ${finding.rule}${finding.count === 1 ? "" : "s"}`);
+      // The class word comes from the rule's own plural, so two matches of
+      // `ipv4 address` read as `2 ipv4 addresses`, not `2 ipv4 addresss`. This is
+      // the line a person decides on before accepting an export.
+      return findings.map((finding) => {
+        const word = finding.count === 1 ? finding.rule : pluralByRule.get(finding.rule) ?? `${finding.rule}s`;
+        return `${finding.path}: ${finding.count} ${word}`;
+      });
     },
   };
 }

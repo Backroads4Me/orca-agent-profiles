@@ -22,7 +22,7 @@
 
 import type { HostFacts, ModelListing } from "./schema.ts";
 import { launchFlags } from "./flags.ts";
-import { runCli, runOrcaJson, type CliResult, type Env, type Envelope } from "./cli.ts";
+import { OrcaCliNotFoundError, runCli, runOrcaJson, type CliResult, type Env, type Envelope } from "./cli.ts";
 
 /** Runs one agent command and reports what came back. */
 export type CommandRunner = (command: string, args: readonly string[]) => CliResult;
@@ -41,7 +41,11 @@ const defaultSources = (env?: Env): HostFactSources => ({
   orcaJson: (args) => runOrcaJson(args, { env }),
 });
 
-/** The progress line `agy models` prints on stdout before its entries. */
+/**
+ * The progress line `agy models` prints: observed on stderr when stdout is not a
+ * TTY, and on stdout when it is. The parser skips the line wherever it appears in
+ * stdout (D46); stderr is never parsed at all.
+ */
 const AGY_PROGRESS = /^Fetching available models\.{3}$/;
 
 /** The effort suffixes `agy models` folds into listed ids. */
@@ -139,13 +143,15 @@ export type AgyTable = {
 };
 
 /**
- * Parse `agy models` output: the leading `Fetching available models...` progress
- * line on stdout is skipped, entries are `id<TAB>label` (the label column is a
- * single observation, so it may be absent, U8), and an id ending in `-low`,
- * `-medium`, `-high` or `-xhigh` folds into the base id plus that accepted effort
- * rather than becoming a separate model id (spike 3a). Returns null when the text
- * holds no entries or an entry the shape does not explain, which the caller
- * reports as `failed`.
+ * Parse `agy models` output. The leading `Fetching available models...` progress
+ * line is skipped wherever it appears: the real binary sends it to stderr when
+ * stdout is not a TTY and to stdout when it is (D46), and stdout is the only
+ * channel parsed. Entries are `id<TAB>label` (the label column is a single
+ * observation, so it may be absent, U8), and an id ending in `-low`, `-medium`,
+ * `-high` or `-xhigh` folds into the base id plus that accepted effort rather than
+ * becoming a separate model id (spike 3a). Returns null when the text holds no
+ * entries or an entry the shape does not explain, which the caller reports as
+ * `failed`.
  */
 export function parseAgyModels(stdout: string): AgyTable | null {
   const models: string[] = [];
@@ -313,7 +319,16 @@ function claudeSource(): AgentModelSource {
 export function gatherHostFacts(sources: Partial<HostFactSources> = {}): HostFacts | { reason: string } {
   const deps: HostFactSources = { ...defaultSources(), ...sources };
 
-  const envelope = deps.orcaJson(["agent", "installed", "--json"]);
+  let envelope: Envelope;
+  try {
+    envelope = deps.orcaJson(["agent", "installed", "--json"]);
+  } catch (error) {
+    // No Orca CLI at all is a failed gather, not a thrown surprise: callers pass
+    // no host facts and every host rule stays unverified, rather than S6 or S10
+    // meeting an exception from a shared layer.
+    if (error instanceof OrcaCliNotFoundError) return { reason: error.message };
+    throw error;
+  }
   if (envelope.ok === false) return { reason: envelope.reason };
   const installed = parseInstalledAgents(envelope.result);
   if (installed === null) return { reason: "orca-ide agent installed --json answered without an agents list" };
@@ -347,7 +362,9 @@ export function gatherHostFacts(sources: Partial<HostFactSources> = {}): HostFac
     effortsFor(agent, model) {
       const source = sourceFor(agent);
       if (source === undefined) return "unknown";
-      return source.effortsFor(model);
+      // Both halves are trimmed: team-file strings arrive untrimmed (amendment 58),
+      // and an untrimmed model would miss its row in a table that was parsed clean.
+      return source.effortsFor(model.trim());
     },
   };
   return facts;

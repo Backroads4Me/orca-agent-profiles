@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { botFolderLiteral, chars, escapeRe, pathRe, SECRET_RULES as SHARED_SECRET_RULES } from "../src/shared/secret-rules.ts";
+import { chars, escapeRe, pathShapeRules, SECRET_RULES as SHARED_SECRET_RULES } from "../src/shared/secret-rules.ts";
 
 /** What a rule matched, with the file and the line it matched on. */
 export type Finding = { file: string; line: number; rule: string; via: "line" | "text" };
@@ -55,23 +55,16 @@ function wordRe(word: string): RegExp {
   return new RegExp(String.raw`\b${escapeRe(word)}\b`, "i");
 }
 
-/** A rule over a path-shaped literal: matched on raw lines and the spelling fold only. */
-function pathRule(name: string, literal: string): Rule {
-  return { name, pattern: pathRe(literal), scope: "identity", folds: ["spelling"] };
-}
 
 /** A rule over a whole word: matched on raw lines and under both folds. */
 function wordRule(name: string, word: string): Rule {
   return { name, pattern: wordRe(word), scope: "identity", folds: ["spelling", "seams"] };
 }
 
-// The bot's name, the two home-directory roots, and the bot folder under the Orca
-// data directory. Assembled from code points: see chars().
+// The bot's name, assembled from code points: see chars(). The path classes come
+// from the shared builder in `src/shared/secret-rules.ts`, the same one the export
+// scrubber runs (D45).
 const BOT_NAME = chars(114, 117, 115, 116, 121);
-const HOME_UNIX = chars(47, 104, 111, 109, 101);
-const HOME_MAC = chars(47, 85, 115, 101, 114, 115);
-const HOME_WINDOWS = chars(67, 58, 47, 85, 115, 101, 114, 115);
-const BOT_FOLDER = botFolderLiteral();
 
 /**
  * Identity rules. Each has a positive and a negative case in tests/privacy.test.ts;
@@ -80,14 +73,15 @@ const BOT_FOLDER = botFolderLiteral();
 export function identityRules(facts: HostFacts): Rule[] {
   const rules: Rule[] = [
     wordRule("bot name", BOT_NAME),
-    // Anchored at a line edge or a separator, and never requiring a trailing one, so a
-    // root at the end of a line still matches while a longer word that starts with the
-    // same letters does not.
-    pathRule("unix home path", HOME_UNIX),
-    pathRule("macOS home path", HOME_MAC),
-    pathRule("windows home path", HOME_WINDOWS),
-    pathRule("bot folder path", BOT_FOLDER),
-    pathRule("home directory", facts.home),
+    // The owner's own home, the generic account roots and the bot folder, in any
+    // spelling: one builder serves the gate and the scrubber, so an export can
+    // never pass a weaker path set than the committed files had to pass.
+    ...pathShapeRules(facts.home).map((rule) => ({
+      name: rule.name,
+      pattern: rule.pattern,
+      scope: "identity" as const,
+      folds: ["spelling"] as Fold[],
+    })),
   ];
 
   // Amendment 41: bounded and case-insensitive. An unbounded account name also matches
