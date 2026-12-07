@@ -27,7 +27,7 @@ import type { EditorSession, EditorSessionOptions, OrcaFrameApi } from "orca/fra
 import type { HostFacts, Member, TeamFile, ValidationIssue } from "../shared/schema.ts";
 import { nameKey } from "../shared/slots.ts";
 import { decodeTeam, encodeTeam } from "./team-document.ts";
-import { mergeTeam, type MergeConflict } from "./merge-team.ts";
+import { mergeTeam, sameMemberValue, type MergeConflict } from "./merge-team.ts";
 import { teamStatus, type TeamStatus } from "./team-status.ts";
 
 /** The member fields the editor writes. A name is changed with `renameMember`, never here. */
@@ -63,15 +63,36 @@ export type TeamController = {
   /** Change one member's fields, found by name: the array can be reordered on disk at any moment. */
   editMember(name: string, patch: MemberPatch): boolean;
   /** Change one member's fields by its place in the list, which is how a shared name is repaired. */
-  editMemberAt(index: number, patch: MemberPatch): boolean;
+  /**
+   * Change one member's fields by its place in the list, which is how a shared name is repaired.
+   * `expect` is the identity the row was drawn for; a row whose member has moved is re-found by
+   * name, and a row whose member has gone is refused.
+   */
+  editMemberAt(index: number, patch: MemberPatch, expect?: MemberIdentity): boolean;
   /** Rename one member, found by name. A rename is an edit to the identity, so it is said explicitly. */
   renameMember(currentName: string, nextName: string): boolean;
-  /** Rename one member by its place in the list. */
-  renameMemberAt(index: number, nextName: string): boolean;
+  /** Rename one member by its place in the list, against the identity the row was drawn for. */
+  renameMemberAt(index: number, nextName: string, expect?: MemberIdentity): boolean;
   /** Enable or hide one member, which is the toggle the member list shows. */
   setMemberEnabled(name: string, enabled: boolean): boolean;
   /** Enable or hide one member by its place in the list. */
-  setMemberEnabledAt(index: number, enabled: boolean): boolean;
+  setMemberEnabledAt(index: number, enabled: boolean, expect?: MemberIdentity): boolean;
+  /**
+   * What `discardToDisk` would throw away, or `undefined` while no merge is refused. The frame
+   * puts it in the label of the one action a refusal offers, so a person sees the cost first.
+   */
+  discardSummary(): { discarded: number; loaded: number } | undefined;
+  /** Whether the first press has been taken yet: the action needs a second, confirming press. */
+  discardArmed(): boolean;
+  /** Take the first press, which only arms the action. A new refusal starts unarmed. */
+  armDiscard(): void;
+  /** Drop the armed state, as a redraw does when the refusal the button spoke for is gone. */
+  disarmDiscard(): void;
+  /**
+   * Give up the tab's changes and hold what the file holds. This is the way out of a merge that
+   * cannot decide whose member is whose, and it never writes the tab's content to the file.
+   */
+  discardToDisk(): boolean;
   /** Post a whole team the view produced, which is how a member is added or removed. */
   applyValue(next: TeamFile): void;
   /** Change the team's own name or description. */
@@ -108,10 +129,56 @@ function indexOfMember(members: readonly Member[], name: string): number | undef
   return undefined;
 }
 
-/** The member at `index`, or nothing when the list has moved on since the row was drawn. */
-function memberAt(team: TeamFile, index: number): Member | undefined {
-  if (!Number.isInteger(index) || index < 0 || index >= team.members.length) return undefined;
-  return team.members[index];
+
+/**
+ * Which member a drawn row is standing for. Place alone is not enough: the row holding the
+ * keyboard survives a redraw as the same element, so it keeps the place it was built with, and
+ * an outside write can reorder the list, insert above that place, or delete the member there.
+ * The fold of the member's name plus the row's occurrence among the members that share that name
+ * is the identity the controller can find the member by again.
+ */
+export type MemberIdentity = { key: string; slot: number };
+
+/** The fold a name is matched on, including the empty one a blank name yields. */
+function foldOf(member: Member | undefined): string {
+  return (member === undefined ? undefined : nameKey(member.name)) ?? "";
+}
+
+/** How many members before `index` share its name, which tells two same-named rows apart. */
+function slotOf(members: readonly Member[], index: number): number {
+  const key = foldOf(members[index]);
+  let before = 0;
+  for (let position = 0; position < index; position += 1) if (foldOf(members[position]) === key) before += 1;
+  return before;
+}
+
+/** The identity a row drawn for the member at `index` should carry into its handlers. */
+export function memberIdentityOf(members: readonly Member[], index: number): MemberIdentity {
+  return { key: foldOf(members[index]), slot: slotOf(members, index) };
+}
+
+/**
+ * Which member a row's edit belongs to.
+ *
+ * The place is honoured while it still holds the member the row was drawn for. When the array has
+ * moved under the row - an outside write reordered it, inserted above it, or deleted the member
+ * there - the name and the row's occurrence among that name's members find the member again,
+ * which is what lets a row keep its uncommitted text through a reorder and still land it on the
+ * member it was typed into. A row whose member has left the team resolves to nothing: an edit
+ * that cannot be placed is refused rather than landed on whoever happens to sit at that place now.
+ */
+function resolveIndex(members: readonly Member[], index: number, expect: MemberIdentity | undefined): number | undefined {
+  const at = Number.isInteger(index) && index >= 0 && index < members.length ? members[index] : undefined;
+  if (expect === undefined) return at === undefined ? undefined : index;
+  // The place still holds a member of that name: two rows never share a place, so the place
+  // already tells two same-named rows apart, and honouring it survives a rename of the sibling.
+  if (at !== undefined && foldOf(at) === expect.key) return index;
+  const bucket: number[] = [];
+  for (const [position, member] of members.entries()) if (foldOf(member) === expect.key) bucket.push(position);
+  // One member of that name is left: it is the member the row was drawn for, and there is no
+  // second candidate to mistake it for. With several left, the row's occurrence among them picks.
+  if (bucket.length === 1) return bucket[0];
+  return bucket[expect.slot];
 }
 
 /**
@@ -143,7 +210,7 @@ function retargetFallbacks(team: TeamFile, from: string, to: string): string | u
 
 /** The status a refused document shows: the reason, and the fact that nothing can be saved. */
 function refusedStatus(reason: string): TeamStatus {
-  const issue = { path: "", message: reason, layer: "structure" as const };
+  const issue = { path: "file", message: reason, layer: "structure" as const };
   return {
     issues: [issue],
     saveIssues: [issue],
@@ -191,6 +258,8 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
   let draft: TeamFile | undefined;
   /** The merge that refused, with both versions it refused between. */
   let refused: { base: TeamFile; disk: TeamFile; conflicts: MergeConflict[] } | undefined;
+  /** Whether the discard button has taken its first press; a new refusal starts unarmed. */
+  let armed = false;
   /** The last value the session accepted, which is what an outside write is merged against. */
   let accepted: TeamFile | undefined;
   let open: EditorSession<TeamFile> | undefined;
@@ -210,7 +279,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
   function blocking(team: TeamFile | undefined): ValidationIssue[] {
     if (team === undefined) return [];
     const issues = [...teamStatus(team, options.host).saveIssues];
-    if (refusal !== undefined) issues.push({ path: "", message: refusal, layer: "structure" });
+    if (refusal !== undefined) issues.push({ path: "file", message: refusal, layer: "structure" });
     for (const conflict of refused?.conflicts ?? []) {
       issues.push({ path: "members", message: conflict.message, layer: "structure" });
     }
@@ -243,6 +312,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
         // Refusing is what keeps the file whole: the session rejects the write, the disk is
         // left as it is, and the tab keeps what it holds.
         refused = { base, disk: outside, conflicts: merged.conflicts };
+        armed = false;
         draft = mine;
         dropped = [];
         announce();
@@ -257,7 +327,21 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
 
   // The frame's own listeners: a document Orca sent, and a value the merge chose. Both are
   // changes the person did not type, so both redraw what the editor shows.
-  const fromHost = document_.onDidChange(() => announce());
+  const fromHost = document_.onDidChange((sent) => {
+    // The session ignores the document while the tab holds unaccepted work, so this is the only
+    // place the controller learns that the bytes changed. A document that could not be read and
+    // now can is the one refusal that would otherwise outlive its cause and go on blocking Save
+    // over a file that is perfectly fine.
+    if (refusal !== undefined && sent?.content !== undefined) {
+      try {
+        decoded = decodeTeam(sent.content);
+        refusal = undefined;
+      } catch {
+        // Still unreadable. The reason stands, and it is still the truth to show.
+      }
+    }
+    announce();
+  });
   const opening: Promise<EditorSession<TeamFile> | undefined> = session.then(
     (opened) => {
       open = opened;
@@ -273,6 +357,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
           // `accepted` must not advance over a refused merge: the next merge has to be able to
           // line the tab's work up against the same two versions that made it refuse.
           refused = { ...refused, disk: value };
+          armed = false;
           announce();
           return;
         }
@@ -280,6 +365,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
           const merged = mergeTeam(accepted ?? value, value, draft);
           if (merged.conflicts.length > 0) {
             refused = { base: accepted ?? value, disk: value, conflicts: merged.conflicts };
+            armed = false;
             dropped = [];
             announce();
             return;
@@ -313,6 +399,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
       const retry = mergeTeam(refused.base, refused.disk, next);
       if (retry.conflicts.length > 0) {
         refused = { ...refused, conflicts: retry.conflicts };
+        armed = false;
         draft = next;
         dropped = [];
         announce();
@@ -345,32 +432,103 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
   }
 
   /**
-   * Edit the member at `index`. Rows are addressed by place because two members can share a
-   * name, and the row whose box the person is in has to be the row that changes.
+   * Edit the member a row addresses. `index` is the row's place when it was drawn and `expect`
+   * is who was standing there; `resolveIndex` re-finds the member when the list moved and refuses
+   * the edit when it is gone, so text typed into one member's box can never be committed into
+   * another's.
    */
-  function editMemberAt(index: number, patch: MemberPatch): boolean {
+  function editMemberAt(index: number, patch: MemberPatch, expect?: MemberIdentity): boolean {
     const team = held();
     if (team === undefined) return false;
-    const member = memberAt(team, index);
-    if (member === undefined) return false;
+    const target = resolveIndex(team.members, index, expect);
+    if (target === undefined) return refuseStaleRow();
+    const member = team.members[target] as Member;
     const next = structuredClone(team);
-    next.members[index] = applyMemberPatch(member, patch);
+    next.members[target] = applyMemberPatch(member, patch);
     notice = undefined;
     post(next);
     return true;
   }
 
-  /** Rename the member at `index`, retargeting the fallback references that named it. */
-  function renameMemberAt(index: number, nextName: string): boolean {
+  /** Rename the member a row addresses, retargeting the fallback references that named it. */
+  function renameMemberAt(index: number, nextName: string, expect?: MemberIdentity): boolean {
     const team = held();
     if (team === undefined) return false;
-    const member = memberAt(team, index);
-    if (member === undefined) return false;
+    const target = resolveIndex(team.members, index, expect);
+    if (target === undefined) return refuseStaleRow();
+    const member = team.members[target] as Member;
     const next = structuredClone(team);
-    next.members[index] = { ...member, name: nextName };
+    next.members[target] = { ...member, name: nextName };
     const from = typeof member.name === "string" ? member.name : "";
     notice = retargetFallbacks(next, from, nextName);
     post(next);
+    return true;
+  }
+
+  /**
+   * Say that a row's edit could not be placed. The row still shows what the person typed, and
+   * they are told the edit was not taken rather than left to believe it was.
+   */
+  function refuseStaleRow(): false {
+    notice = "That row's member is no longer in the file, so nothing was written. The list has moved; reload the row before editing it again.";
+    announce();
+    return false;
+  }
+
+  /**
+  /**
+   * What a discard costs: how many of the tab's members the file has no counterpart for, and how
+   * many of the file's members would take their place. It is the number the button names, so the
+   * person sees the size of what they are about to throw away before they throw it away.
+   */
+  function discardCost(tab: TeamFile, disk: TeamFile): { discarded: number; loaded: number } {
+    const byName = (members: readonly Member[]): Map<string, Member[]> => {
+      const buckets = new Map<string, Member[]>();
+      for (const member of members) {
+        const key = foldOf(member);
+        const bucket = buckets.get(key);
+        if (bucket === undefined) buckets.set(key, [member]);
+        else bucket.push(member);
+      }
+      return buckets;
+    };
+    const mine = byName(tab.members);
+    const theirs = byName(disk.members);
+    const unmatched = (left: Map<string, Member[]>, right: Map<string, Member[]>): number => {
+      let count = 0;
+      for (const [key, bucket] of left) {
+        const counterparts = right.get(key) ?? [];
+        bucket.forEach((member, slot) => {
+          if (!sameMemberValue(member, counterparts[slot])) count += 1;
+        });
+      }
+      return count;
+    };
+    return { discarded: unmatched(mine, theirs), loaded: unmatched(theirs, mine) };
+  }
+
+  function discardSummary(): { discarded: number; loaded: number } | undefined {
+    if (refused === undefined) return undefined;
+    return discardCost(held() ?? refused.disk, refused.disk);
+  }
+
+  /**
+   * Hand the tab back to the file. The merge said it cannot tell whose member is whose, and this
+   * is the one exit that does not guess: the person's text is dropped and the file's own team is
+   * what the tab holds. The session is given the file's value too, so the discarded text is not
+   * left sitting in the session waiting for a save to write it out.
+   */
+  function discardToDisk(): boolean {
+    if (refused === undefined) return false;
+    const disk = refused.disk;
+    refused = undefined;
+    draft = undefined;
+    dropped = [];
+    notice = undefined;
+    armed = false;
+    accepted = disk;
+    open?.change(disk);
+    announce();
     return true;
   }
 
@@ -393,7 +551,7 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
       // The tab holds a team but the document it was asked to open is unreadable, so the
       // bytes on disk are not the bytes the editor would write back. Editing may continue;
       // posting may not.
-      const issue: ValidationIssue = { path: "", message: refusal, layer: "structure" };
+      const issue: ValidationIssue = { path: "file", message: refusal, layer: "structure" };
       return {
         ...reported,
         issues: [...reported.issues, issue],
@@ -438,9 +596,21 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
     setMemberEnabled(name, enabled): boolean {
       return editMemberByName(name, { enabled });
     },
-    setMemberEnabledAt(index, enabled): boolean {
-      return editMemberAt(index, { enabled });
+    setMemberEnabledAt(index, enabled, expect): boolean {
+      return editMemberAt(index, { enabled }, expect);
     },
+    discardSummary,
+    discardArmed: () => armed,
+    armDiscard(): void {
+      armed = true;
+      announce();
+    },
+    disarmDiscard(): void {
+      if (!armed) return;
+      armed = false;
+      announce();
+    },
+    discardToDisk,
     async flush(): Promise<void> {
       const opened = await opening;
       if (opened === undefined) return;

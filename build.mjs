@@ -8,7 +8,7 @@
 
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
+import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
@@ -18,7 +18,7 @@ const targets = [
   {
     ...common,
     entryPoints: ["src/worker/main.ts"],
-    outfile: "dist/worker.mjs",
+    outfile: WORKER_OUT,
     platform: "node",
     format: "esm",
     target: "node20",
@@ -26,7 +26,7 @@ const targets = [
   {
     ...common,
     entryPoints: ["src/mcp-server/server.ts"],
-    outfile: "dist/mcp-server.mjs",
+    outfile: MCP_SERVER_OUT,
     platform: "node",
     format: "esm",
     target: "node20",

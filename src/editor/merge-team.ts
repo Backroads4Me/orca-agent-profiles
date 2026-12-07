@@ -18,7 +18,7 @@
 // value. Where the disk no longer holds a member the editor changed, that member is named in
 // `dropped` rather than applied to a stranger or lost in silence.
 //
-// The model, the case table and the refusal rule are the Consultant's ruling recorded as D53 in
+// The model, the case table and the refusal rule are the Consultant's ruling recorded as D54 in
 // `docs/decisions.md`, `dispatch:ctx_c679e10abf11`.
 //
 // Browser-safe: it imports no runtime code.
@@ -33,7 +33,14 @@ export type MergeConflict = {
   /** The name key the merge could not resolve. */
   key: string;
   /** The member names the conflict is about, as the team spells them. */
+  /** The member names the conflict is about, as the team spells them. */
   names: string[];
+  /**
+   * What the file's copy of the disputed name holds, field by field, or `undefined` when the
+   * file has no copy of it. A person told to restore what the file said has to be able to see
+   * what it said without opening another editor.
+   */
+  fileCopy?: string;
   /** The line the editor shows. */
   message: string;
 };
@@ -67,7 +74,18 @@ export type MergeAudit = {
   /** Members emitted verbatim from the tab because only the tab touched their name. */
   tabBucketMembers: number;
   /** Base members inside a bucket one side owns outright, and so outside the partition. */
+  /** Base members inside a bucket one side owns outright, and so outside the partition. */
   bucketBaseMembers: number;
+  /**
+   * How the base lined up with the file and with the tab, as `[base, other]` pairs. They are
+   * published so the classification of a loss can be recomputed from the outside: which base
+   * member the merge had to name is then a fact about the pairing and the values, not about the
+   * branch that counted it, and a loss silently filed as a clean deletion cannot pass.
+   */
+  baseToOutside: readonly (readonly [number, number])[];
+  baseToMine: readonly (readonly [number, number])[];
+  /** The names one side owns outright, whose base members sit outside the partition. */
+  ownedBucketKeys: readonly string[];
 };
 
 /** Everything a team holds besides the member array, merged field by field. */
@@ -91,6 +109,15 @@ function sameValue(left: unknown, right: unknown): boolean {
   return canonical(left) === canonical(right);
 }
 
+/**
+ * Whether two members say the same thing, field by field, however their fields happen to be
+ * ordered. Published so the editor can count what a discard would change using the same notion of
+ * "the same member" the merge itself uses, rather than a second one that can drift from it.
+ */
+export function sameMemberValue(left: unknown, right: unknown): boolean {
+  return sameValue(left, right);
+}
+
 /** Two versions of one name's bucket agree only member for member, in the order each holds. */
 function sameSequence(left: readonly Member[], right: readonly Member[]): boolean {
   return left.length === right.length && left.every((member, index) => sameValue(member, right[index]));
@@ -112,8 +139,9 @@ function droppedLabel(member: Member): string {
 }
 
 /**
- * Pair two equal-length lists positionally. Called only when the two hold the same members, so
- * the order is the file's arrangement and the pairing is not a guess about identity.
+ * Pair two equal-length lists by place. Called only when the tab has emptied a name, where the
+ * file's order is the only order left to go by: the pairing is a guess about identity, and the
+ * delete-versus-modify rule is what makes a wrong guess refuse instead of lose.
  */
 function pairPositional(leftIndexes: readonly number[], rightIndexes: readonly number[]): [number, number][] | undefined {
   if (leftIndexes.length !== rightIndexes.length) return undefined;
@@ -305,6 +333,9 @@ export function mergeTeamWithAudit(
     diskBucketMembers: 0,
     tabBucketMembers: 0,
     bucketBaseMembers: 0,
+    baseToOutside: [],
+    baseToMine: [],
+    ownedBucketKeys: [],
   };
 
   // Stage 1 and 2: line the base up with the file.
@@ -406,6 +437,11 @@ export function mergeTeamWithAudit(
     }
   }
 
+  // The pairing is published before stage 4 can refuse, so the classification of a loss can be
+  // checked against it rather than against the counting that made it.
+  audit.baseToOutside = [...baseToOutside.entries()];
+  audit.baseToMine = [...baseToMine.entries()];
+  audit.ownedBucketKeys = [...diskOwnsBucket, ...tabOwnsBucket];
   // Stage 4: refuse rather than delete a change the file made while the tab was removing it.
   for (const bi of B.keys()) {
     const key = keyOf(B[bi] as Member);
@@ -416,7 +452,7 @@ export function mergeTeamWithAudit(
     if (sameValue(B[bi], O[oi])) continue;
     if (disagreedKeys.has(key)) continue;
     disagreedKeys.add(key);
-    conflicts.push(deleteModify(key, B[bi] as Member));
+    conflicts.push(deleteModify(key, B[bi] as Member, O[oi] as Member, (mineBuckets.get(key) ?? []).length > 0));
   }
 
   if (conflicts.length > 0) {
@@ -537,18 +573,45 @@ function ambiguousIdentity(key: string, baseSide: readonly Member[], otherSide: 
     names,
     message:
       `${who} cannot be matched with the members in the file: they share a name and both sides ` +
-      `changed them, so nothing says which is which. Give each member a name of its own.`,
+      `changed them, so nothing says which is which. Give each member a name of its own, or ` +
+      `discard the tab's changes and load the file.`,
   };
 }
 
-function deleteModify(key: string, baseMember: Member): MergeConflict {
+/**
+ * A member's fields as words a person can compare with the row on screen, so "restore what the
+ * file said" is something they can read here rather than go and check somewhere else.
+ */
+function describeFields(member: Member | undefined): string {
+  if (member === undefined) return "nothing";
+  const shown = Object.entries(member)
+    .filter(([, value]) => typeof value === "string" || typeof value === "boolean" || typeof value === "number")
+    .slice(0, 4)
+    .map(([field, value]) => `${field} ${JSON.stringify(value)}`);
+  return shown.length === 0 ? "no fields the editor shows" : shown.join(", ");
+}
+
+/**
+ * The file changed a member the tab's side of the merge can no longer point at. The tab either
+ * deleted it outright or moved it out from under its name; both are said the same way, because
+ * from here they are the same problem - the merge cannot tell which copy is which, and it will
+ * not guess. The line names the name in dispute, shows what the file's copy holds, and gives the
+ * two things the person can actually do.
+ */
+function deleteModify(key: string, baseMember: Member, fileMember: Member, tabHoldsKey: boolean): MergeConflict {
   const name = droppedLabel(baseMember);
+  const fileCopy = describeFields(fileMember);
+  const where = tabHoldsKey
+    ? "the tab's row for that name no longer matches it"
+    : "the tab no longer holds a member that can be it";
   return {
     kind: "delete-modify",
     key,
     names: [name],
+    fileCopy,
     message:
-      `"${name}" was changed in the file while the tab was removing it. The tab keeps its removal ` +
-      `and the file keeps its change; keep the member or let go of the removal to go on.`,
+      `"${name}" is in dispute. The file has ${fileCopy} while ${where}, so the merge cannot ` +
+      `tell which copy is which and wrote nothing. Give each member a name of its own, or ` +
+      `discard the tab's changes and load the file.`,
   };
 }

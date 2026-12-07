@@ -60,6 +60,20 @@ body {
   color: var(--orca-text-secondary);
 }
 
+/* The one action a refusal offers. It reads as destructive because it is: it throws away the
+   tab's work. The armed label is the confirmation, so it is drawn as the step it is. */
+.dropped-edits .discard-changes {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--orca-danger-foreground);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--orca-danger-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
 .field {
   display: grid;
   grid-template-columns: 120px 1fr;

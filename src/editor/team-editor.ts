@@ -15,7 +15,7 @@
 // (brief 304-306).
 
 import type { OrcaFrameApi } from "orca/frame";
-import { createTeamController, type MemberPatch, type TeamController } from "./team-controller.ts";
+import { createTeamController, memberIdentityOf, type MemberIdentity, type MemberPatch, type TeamController } from "./team-controller.ts";
 import type { MemberStatus, TeamStatus } from "./team-status.ts";
 import type { Member } from "../shared/schema.ts";
 
@@ -161,6 +161,7 @@ function row(
 function memberRow(
   member: Member,
   index: number,
+  identity: MemberIdentity,
   status: MemberStatus | undefined,
   collapsed: boolean,
   controller: TeamController,
@@ -182,13 +183,13 @@ function memberRow(
   const enabled = document.createElement("input");
   enabled.type = "checkbox";
   enabled.checked = member.enabled !== false;
-  enabled.addEventListener("change", () => controller.setMemberEnabledAt(index, enabled.checked));
+  enabled.addEventListener("change", () => controller.setMemberEnabledAt(index, enabled.checked, identity));
   const name = document.createElement("input");
   name.type = "text";
   name.className = "member-name";
   name.value = member.name;
   name.addEventListener("change", () => {
-    if (name.value !== member.name) controller.renameMemberAt(index, name.value);
+    if (name.value !== member.name) controller.renameMemberAt(index, name.value, identity);
   });
   const enabledLabel = document.createElement("label");
   enabledLabel.className = "enabled";
@@ -212,9 +213,10 @@ function memberRow(
   const body = document.createElement("div");
   body.className = "member-body";
   for (const { field, label: text, kind } of MEMBER_FIELDS) {
-    // The row writes by its place in the list: two members can share a name, and the row the
-    // person is typing into must be the row that changes.
-    body.append(row(text, kind, memberText(member, field), (raw) => controller.editMemberAt(index, patchFor(field, raw))));
+    // The row writes by the member it was drawn for: two members can share a name, the row the
+    // person is typing into must be the row that changes, and the list can move under the row
+    // while the box holds text that has not committed yet.
+    body.append(row(text, kind, memberText(member, field), (raw) => controller.editMemberAt(index, patchFor(field, raw), identity)));
   }
   rowElement.append(body);
   return rowElement;
@@ -275,6 +277,27 @@ export function renderTeamEditor(
     note.textContent = conflict.message;
     parts.dropped.append(note);
   }
+  // The one way out of a merge that cannot decide whose member is whose. It is deliberately not
+  // a choice between the two sides - a refusal means the merge cannot say whose value is right,
+  // and a button that claimed either would be a guess with a label on it. What it offers is to
+  // give up the tab and hold what the file holds, which never writes, and it says how many
+  // members that costs before it is pressed and again, in plainer terms, when it is armed.
+  const summary = controller.discardSummary();
+  if (summary !== undefined) {
+    const plural = (count: number): string => (count === 1 ? "1 member" : `${count} members`);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "discard-changes";
+    button.textContent = controller.discardArmed()
+      ? `Press again to discard the tab's changes to ${plural(summary.discarded)} and load the file's ${plural(summary.loaded)}. Your typed text is lost.`
+      : `Discard the tab's changes to ${plural(summary.discarded)} and load the file's ${plural(summary.loaded)} in their place`;
+    button.addEventListener("click", () => {
+      if (controller.discardArmed()) controller.discardToDisk();
+      else controller.armDiscard();
+    });
+    parts.dropped.append(button);
+  }
+
   const notice = controller.notice();
   if (notice !== undefined) {
     const note = document.createElement("p");
@@ -324,7 +347,7 @@ function renderMembers(
       keepRow = false;
       return held;
     }
-    return memberRow(member, index, status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
+    return memberRow(member, index, memberIdentityOf(members, index), status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
   });
 
   if (rows.length === 0) {
