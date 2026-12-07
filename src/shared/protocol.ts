@@ -1,0 +1,254 @@
+// The contract between the panel, the editor and the worker.
+//
+// This module is the *shared* half of the plugin: a panel and a worker are separate runtimes
+// with no shared memory, so anything they must agree on - the request and event names, the
+// payload of each, the status line's shape - lives here and is imported by both. A type that
+// only one side can build is still worth putting here, because the other side is the one that
+// would otherwise guess.
+//
+// What is shared is the *facts*, and what each surface owns is its *sentences*. `TeamAnswer`
+// is the single answer about the team file; every surface switches on `answer.state` and
+// renders what that state established. The status bar's own wording lives under `bar` and
+// belongs to the bar: a panel that printed it would tell a person standing inside the panel to
+// open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
+// both printing one string - two surfaces that share a sentence can still disagree about where
+// a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
+import type { ProjectMode, ValidationLayer } from "./schema.ts";
+
+/** Requests the panel makes to the worker. Names are protocol: Orca routes by them. */
+export const STATUS_REQUEST = "agent-profiles.status" as const;
+export const TEAM_LIST_REQUEST = "agent-profiles.teamList" as const;
+export const TEAM_STATUS_REQUEST = "agent-profiles.teamStatus" as const;
+export const SET_MEMBER_REQUEST = "agent-profiles.setMember" as const;
+export const RECHECK_REQUEST = "agent-profiles.recheck" as const;
+export const SCRUB_REQUEST = "agent-profiles.scrub" as const;
+export const READINESS_REQUEST = "agent-profiles.readiness" as const;
+
+/** The worker posts this after it has written a team file, so open panels re-read (D18). */
+export const TEAM_CHANGED_EVENT = "agent-profiles.teamChanged" as const;
+
+export type PanelRequestName =
+  | typeof STATUS_REQUEST
+  | typeof TEAM_LIST_REQUEST
+  | typeof TEAM_STATUS_REQUEST
+  | typeof SET_MEMBER_REQUEST
+  | typeof RECHECK_REQUEST
+  | typeof SCRUB_REQUEST
+  | typeof READINESS_REQUEST;
+
+/** Every panel request name, so a test can assert the check fixture answers all of them. */
+export const PANEL_REQUESTS: readonly PanelRequestName[] = [
+  STATUS_REQUEST,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  SET_MEMBER_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  READINESS_REQUEST,
+];
+
+/** The tones Orca's status bar item and badges accept; the worker may not invent others. */
+export type StatusTone = "neutral" | "success" | "warning";
+
+/** The status bar item's own rendering. Only the bar prints it; the panel never reads it. */
+export type StatusBarButton = { text: string; tone: StatusTone; tooltip: string };
+
+/**
+ * What one validation report said about one path, in the validator's own terms.
+ *
+ * A surface may style, sort and label an entry, and may say "this blocks Import" or
+ * "this blocks Install" because the validator's own gate answers that; it may not coin
+ * a category name of its own. A surface that said "this member is broken" would be a
+ * second set of rules, and the two sets would disagree the first time the validator
+ * changed (amendment 55).
+ */
+export type TeamStatusIssue = { path: string; message: string; layer: ValidationLayer | "unverified" };
+
+/** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
+export type TeamStatusMember = {
+  name: string;
+  enabled: boolean;
+  selection: "auto" | "named-only";
+  whenToUse: string;
+  notFor: string;
+  writes: boolean;
+};
+
+/** The lead as the team file describes it, including the preset the plugin would write. */
+export type TeamStatusLead = {
+  name: string;
+  bot: string;
+  agent: string;
+  model?: string;
+  /**
+   * What the file says about the lead's dispatch skill, carried as the file said it. Absent is
+   * its own fact and a surface renders it as absent, taking the default from `DISPATCH_SKILL_DEFAULT`
+   * in the schema: this branch installs nothing, so no read here may turn silence into a value,
+   * and no surface may call the result installed or not.
+   */
+  dispatchSkill?: boolean;
+  /** The mode the file names, or absent when it names none; the default is the schema's to hold. */
+  projectMode?: ProjectMode;
+};
+
+/**
+ * The one answer about the team file, and the only shape any surface may read.
+ *
+ * Each variant carries what that state established and nothing else: `path` exists only where a
+ * file was resolved, `failure` only where a read failed, `names` only where a directory holds
+ * candidates the plugin will not choose between. There is deliberately no optional `path` or
+ * `failure`: an answer that could be a bare `{}` is an answer every surface has to guess at, and
+ * guessing is how two files in a directory came to be drawn as "No team file". A state's tag is
+ * the only thing that decides what a surface may say, so `none` and `ambiguous` can never again
+ * arrive looking like each other, and neither can arrive looking like a team.
+ *
+ * `unchecked` and `checkFailed` are the two states of the *check* rather than of the file:
+ * nothing has answered yet, and the check threw. They carry no file facts precisely so a
+ * crashed or pending check cannot be read as a finished one, which is the collapse that left
+ * `Profiles: checking` on screen forever.
+ */
+export type TeamAnswer =
+  | { state: "unchecked" }
+  | { state: "none" }
+  | { state: "unlistable"; dir: string }
+  | { state: "unreadable"; path: string; failure: string }
+  | { state: "invalid"; path: string; failure: string }
+  | { state: "refused"; path: string; failure: string }
+  | { state: "ambiguous"; dir: string; names: string[] }
+  | { state: "checkFailed"; failure: string }
+  | {
+      state: "team";
+      path: string;
+      team: string;
+      description?: string;
+      lead: string;
+      leadProfile: TeamStatusLead;
+      members: TeamStatusMember[];
+      issues: TeamStatusIssue[];
+    };
+
+/** Every state the union declares, in the order the status line and the check scenarios list them. */
+export const TEAM_ANSWER_STATES = [
+  "unchecked",
+  "none",
+  "unlistable",
+  "unreadable",
+  "invalid",
+  "refused",
+  "ambiguous",
+  "checkFailed",
+  "team",
+] as const;
+
+export type TeamAnswerState = (typeof TEAM_ANSWER_STATES)[number];
+
+/**
+ * The tone an answer earns, read by both surfaces so one answer cannot be coloured two ways.
+ *
+ * Success means exactly one thing: the check finished, the answer is a team, and nothing was
+ * counted against it. Every other state names itself - a directory nobody could read, a file
+ * nobody could parse, a directory holding candidates nobody chose - and none of them is green.
+ */
+export function statusTone(answer: TeamAnswer, problems: readonly string[]): StatusTone {
+  if (answer.state === "team" && problems.length === 0) return "success";
+  if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
+  return "warning";
+}
+
+/** What the worker knows, and what both surfaces render in their own words. */
+export type WorkerStatus = {
+  /** Whether a check has finished. False while the first one is outstanding and after one threw. */
+  checked: boolean;
+  /** The one answer every surface derives from. Built once, by the worker. */
+  team: TeamAnswer;
+  /** The lines the count counts, in the worker's own words. The panel lists exactly these. */
+  problems: string[];
+  /** Classes the scrubber could not check here. Named on both surfaces, never counted. */
+  hostFactsUnavailable: string[];
+  /** The status bar item's private rendering: text, tone and tooltip are the bar's sentences. */
+  bar: StatusBarButton;
+};
+
+/** What the panel may ask to change about one member: the only in-UI write the plugin has. */
+export type SetMemberInput = { name: string; enabled: boolean };
+
+/**
+ * The answer to that write, and the only thing that establishes the `write` claim class.
+ *
+ * `saved` and `unchanged` mean the worker wrote the member's `enabled` bit through the one write
+ * path and re-read the file from disk, so the `team` answer is what the file holds now - not what
+ * the click implied, and not a promise about what the lead will see, which is bot wiring this
+ * branch does not have. `refused` is the worker answering and declining, with its own reason, and
+ * the team answer is the file as it stands.
+ */
+export type SetMemberResult = {
+  status: "saved" | "unchanged" | "refused";
+  reason?: string;
+  /** The team file re-read from disk, so the panel draws what the worker found after the write. */
+  team: TeamAnswer;
+};
+
+/** One privacy finding: a class, a count, the path it was found at, and the field's digest. */
+export type ScrubFinding = {
+  path: string;
+  rule: string;
+  tier: "definite" | "possible";
+  count: number;
+  digest: string;
+};
+
+/** The worker's scan of the current team file: what an export would carry, in classes. */
+export type ScrubAnswer = {
+  path?: string;
+  fields: number;
+  clean: boolean;
+  counts: Record<string, number>;
+  findings: ScrubFinding[];
+  /** The scrubber's own summary lines, in the scrubber's words; the panel shows them verbatim. */
+  lines: string[];
+  /** Classes the worker could not check here, in the words the status line and panel show. */
+  unavailable: string[];
+};
+
+/** Whether an export may go ahead once the owner's acceptances are counted in. */
+export type Readiness = { allowed: boolean; unresolved: ScrubFinding[]; fields: number };
+
+/** A finding the owner has decided is not private, as the panel sends it and the worker checks it. */
+export type ScrubAcceptance = { path: string; rule: string; digest: string };
+
+/** The panel's answer to the readiness request: the acceptances it holds, as plain data. */
+export type ReadinessInput = { accepted: readonly ScrubAcceptance[] };
+
+/** The team files the plugin knows of. A listing, not a switcher: the worker resolves which one. */
+export type TeamList = {
+  current?: string;
+  dir?: string;
+  files: string[];
+  /**
+   * A directory the search could not open. It travels with no `files`, because an empty listing
+   * means "looked and found none" and this means nobody looked: a card that drew the two the same
+   * would claim an absence the failed listing cannot support.
+   */
+  unreadableDir?: string;
+};
+
+// The two declarations below are the whole reason this module is shared rather than one file
+// per side. They tell TypeScript the names in this file are real, so `plugin.request` and
+// `plugin.on` type-check against the payloads above. A panel or worker that asks for a name
+// this module does not declare fails to compile rather than meeting `undefined` at runtime,
+// which is the cheaper place to find out.
+declare module "orca" {
+  interface PluginRequests {
+    [STATUS_REQUEST]: { input: undefined; output: WorkerStatus };
+    [TEAM_LIST_REQUEST]: { input: undefined; output: TeamList };
+    [TEAM_STATUS_REQUEST]: { input: undefined; output: TeamAnswer };
+    [SET_MEMBER_REQUEST]: { input: SetMemberInput; output: SetMemberResult };
+    [RECHECK_REQUEST]: { input: undefined; output: WorkerStatus };
+    [SCRUB_REQUEST]: { input: undefined; output: ScrubAnswer };
+    [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
+  }
+
+  interface PluginPanelEvents {
+    [TEAM_CHANGED_EVENT]: { path: string; reason: string };
+  }
+}

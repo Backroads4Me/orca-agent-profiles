@@ -284,6 +284,26 @@ and padded slot values validating cleanly; `tests/flags.test.ts` and `tests/mode
 pin the trimmed, folded lookups.
 Status: accepted, amendments 58 and 75.
 
+**D53 - team files stay strict: an unknown key is a structure error, and the refusal is what ships.**
+Every object in the schema is `.strict()`, the way Orca refuses an unknown manifest key, so a
+mistyped field arrives as an error addressed at that key instead of a field silently ignored. A
+team file carrying a key this version does not know is refused rather than tidied. `loadTeamFile`
+returns not-ok with `${path}: ${message}` naming the key (`src/worker/teams.ts:85-93`); the panel
+draws that line in place of a team. The worker answers the file's state rather than its fields: a
+refused file arrives at the panel as a `TeamAnswer` in the `refused` state, carrying the path and
+the line, and `bodySlot` renders that state as a refusal, with nothing else on the screen claiming
+the file was read (`src/panel/panel.tsx`, `src/shared/protocol.ts`);
+and `setMemberEnabled` refuses to write such a file for that reason, its bytes left untouched
+(`src/worker/main.ts`). `tests/schema.test.ts`, `tests/worker.test.ts` and `tests/panel.test.ts`
+hold those three halves. The text-preserving save - the file is edited as its own text rather than
+as the validator's normalised team - is what keeps the refusal from ever costing anyone data,
+because a refused file stays exactly as it was written. The escape is to delete the unknown field
+or to update the schema, and that cost is taken knowingly: a key this version cannot name is more
+likely a typo than a gift from a newer version, and a team the lead runs on a guess is worse than
+a team that says what it does not understand. What the custom editor does with such a file belongs
+to slice S9 and is recorded there; this entry claims only the three halves named above.
+Status: accepted, the owner's decision of 2026-12-07 ("ship strict as is").
+
 ## MCP server and stable copy
 
 **D13 - the MCP server is one bundled file with zod inlined.**

@@ -16,9 +16,9 @@
 // because the spy above only means something while nothing else can write (amendment 50).
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -30,8 +30,14 @@ import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_COMMAND,
   PLUGIN_OWNERSHIP,
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  SET_MEMBER_REQUEST,
   STATUS_BAR_ID,
   STATUS_REQUEST,
+  TEAM_CHANGED_EVENT,
+  TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   activateWorker,
   checkingStatus,
@@ -40,10 +46,14 @@ import {
   resolveTeamFile,
   runCheck,
   statusFrom,
-  teamStatus,
+  teamAnswer,
   underPluginCheck,
+  type SetMemberResult,
+  type TeamAnswer,
   type WorkerDeps,
+  type WorkerStatus,
 } from "../src/worker/main.ts";
+import { refusedTeamText, workerRows } from "./state-table.ts";
 import type { OrcaWorkerApi } from "orca/worker";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -67,6 +77,8 @@ type MockOrca = {
   logs: string[];
   commands: Map<string, (args: unknown) => unknown>;
   requests: Map<string, (input: unknown) => unknown>;
+  /** What the worker sent with `orca.panels.post`, in order: the only way a panel is told to re-read. */
+  posts: { event: string; payload?: unknown }[];
   /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
   workspaces: { id: string; kind: "worktree" | "folder"; path: string }[];
   /** Set to make every host call throw, the way a refused or missing method does. */
@@ -80,6 +92,7 @@ function mockOrca(): MockOrca {
     logs: [],
     commands: new Map(),
     requests: new Map(),
+    posts: [],
     workspaces: [],
     failCalls: false,
   };
@@ -96,7 +109,9 @@ function mockOrca(): MockOrca {
         mock.requests.set(name, handler);
         return { dispose: () => mock.requests.delete(name) };
       },
-      post: () => undefined,
+      post: (event: string, payload?: unknown) => {
+        mock.posts.push({ event, payload });
+      },
     },
     host: {
       has: () => true,
@@ -247,23 +262,23 @@ test("the status line goes checking, then OK, then the count", async () => {
       id: STATUS_BAR_ID,
       text: "Profiles: checking",
       tone: "neutral",
-      tooltip: "Agent Profiles is checking the team file and the MCP server copy",
+      tooltip: "Agent Profiles: the first check is still running. Team file: not looked at yet",
     });
 
     const ok = await handle.refresh();
-    assert.equal(ok.text, "Profiles: OK");
-    assert.equal(ok.tone, "success");
+    assert.equal(ok.bar.text, "Profiles: OK");
+    assert.equal(ok.bar.tone, "success", "success means a read team with nothing counted against it");
     assert.equal(ok.problems.length, 0);
 
     teamFile(tree, BROKEN_TEAM);
     const broken = await handle.refresh();
     assert.equal(broken.problems.length > 0, true, "the broken team must produce problems");
-    assert.equal(broken.text, `Profiles: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
-    assert.equal(broken.tone, "warning");
-    assert.match(broken.tooltip, /Open the Agent Profiles panel in the right sidebar/);
+    assert.equal(broken.bar.text, `Profiles: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
+    assert.equal(broken.bar.tone, "warning");
+    assert.match(broken.bar.tooltip, /Open the Agent Profiles panel in the right sidebar/);
 
     const last = orca.calls.filter((call) => call.method === "statusBar.update").at(-1);
-    assert.equal((last?.params as { text: string }).text, broken.text, "and the host was told the same text the line shows");
+    assert.equal((last?.params as { text: string }).text, broken.bar.text, "and the host was told the same text the line shows");
   } finally {
     tree.remove();
   }
@@ -281,7 +296,7 @@ test("an unverified host rule is held back from the destructive paths and counte
     assert.ok(loaded !== undefined && loaded.ok, "the fixture team parses");
     assert.ok(loaded.validation.unverified.length > 0, "and it really does carry unverified entries");
     assert.deepEqual(result.status.problems, [], "and none of them are problems on the status line");
-    assert.equal(result.status.text, "Profiles: OK");
+    assert.equal(result.status.bar.text, "Profiles: OK");
   } finally {
     tree.remove();
   }
@@ -302,7 +317,7 @@ test("a missing stable copy is a problem, with the reason the refusal gave", asy
     assert.equal(result.install.status, "refused");
     assert.equal(result.status.problems.length, 1, `one problem: ${result.status.problems.join("; ")}`);
     assert.match(result.status.problems[0] ?? "", /ownership header/, "the owner is told why it was refused");
-    assert.equal(result.status.text, "Profiles: 1");
+    assert.equal(result.status.bar.text, "Profiles: 1");
   } finally {
     tree.remove();
   }
@@ -318,25 +333,60 @@ test("a stable copy that does not answer initialize is a problem", async () => {
     }));
     const result = await handle.check();
     assert.deepEqual(result.status.problems, [`${result.stablePath}: it did not answer initialize within 250 ms`]);
-    assert.equal(result.status.text, "Profiles: 1");
+    assert.equal(result.status.bar.text, "Profiles: 1");
   } finally {
     tree.remove();
   }
 });
 
-test("a team file the owner named by hand that cannot be read is a problem; one that was never named is not", async () => {
+test("a file the plugin could not read counts as one problem whoever pointed at it", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
-    const missing = join(tree.dir, "absent.team.json");
-    const named = activateWorker(mockOrca().api, depsFor(tree, { env: { AGENT_PROFILES_TEAM: missing } }));
+    // The named route: the owner put the path in the environment and nothing is there to read.
+    const namedPath = join(tree.dir, "absent.team.json");
+    const named = activateWorker(mockOrca().api, depsFor(tree, { env: { AGENT_PROFILES_TEAM: namedPath } }));
     const namedResult = await named.check();
-    assert.equal(namedResult.status.problems.length, 1, "the file they pointed at is missing, and that is worth saying");
+    assert.equal(namedResult.status.problems.length, 1, "the file they pointed at cannot be read, and that is worth saying");
     assert.match(namedResult.status.problems[0] ?? "", /absent\.team\.json/);
+    assert.equal(namedResult.status.bar.text, "Profiles: 1");
+    assert.equal(namedResult.status.bar.tone, "warning");
 
+    // The found route: the same unreadable file, reached by the search instead of named. The old
+    // code made this one green, on the reasoning that a plugin with no team yet has nothing broken
+    // about it - true of a directory with no file in it, false of a file the plugin resolved and
+    // failed to read. Provenance is a fact about the route, not about the file.
+    mkdirSync(join(tree.dir, "found.team.json"), { recursive: true });
     const unnamed = activateWorker(mockOrca().api, depsFor(tree, { env: {} }));
     const unnamedResult = await unnamed.check();
-    assert.deepEqual(unnamedResult.status.problems, [], "a plugin with no team yet has nothing broken about it");
-    assert.equal(unnamedResult.status.text, "Profiles: OK");
+    assert.equal(unnamedResult.status.problems.length, 1, "found or named, an unreadable file is one problem either way");
+    assert.match(unnamedResult.status.problems[0] ?? "", /found\.team\.json/);
+    assert.equal(unnamedResult.status.bar.text, "Profiles: 1", "the found route gets no green light for the same failure");
+    assert.equal(unnamedResult.status.bar.tone, "warning");
+    assert.notEqual(
+      unnamedResult.status.bar.tooltip,
+      namedResult.status.bar.tooltip,
+      "the two routes may word the failure differently, which is the only thing provenance is allowed to change",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a check that threw says it failed instead of going on saying checking", async () => {
+  const orca = mockOrca();
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const handle = activateWorker(orca.api, depsFor(tree, {
+      env: { ORCA_PLUGIN_CHECK: "1" },
+      hostFacts: () => {
+        throw new Error("the host facts could not be gathered");
+      },
+    }));
+    const status = await handle.refresh();
+    assert.equal(status.checked, false, "a check that died is not a check that finished");
+    assert.equal(status.bar.text, "Profiles: the check failed", "and it is not a check that is still running either");
+    assert.equal(status.bar.tone, "warning");
+    assert.equal(status.team.state, "checkFailed");
   } finally {
     tree.remove();
   }
@@ -344,15 +394,19 @@ test("a team file the owner named by hand that cannot be read is a problem; one 
 
 test("the status before any check has run is checking, and it is not a checked status", () => {
   const checking = checkingStatus();
-  assert.equal(checking.text, "Profiles: checking");
+  assert.equal(checking.bar.text, "Profiles: checking");
+  assert.equal(checking.bar.tone, "neutral");
   assert.equal(checking.checked, false);
   assert.equal(checking.problems.length, 0);
-  assert.equal(statusFrom([], undefined, []).checked, true);
+  assert.equal(checking.team.state, "unchecked");
+  // The pending line is the one state that may not borrow a verdict from the finished ones.
+  assert.equal(checking.bar.tooltip.includes("no problems"), false, "a check that has not run has established nothing to be clean about");
+  assert.equal(statusFrom({ state: "none" }, [], []).checked, true);
 });
 
 test("host facts that could not be read are named on the line, never quietly dropped", () => {
-  const status = statusFrom([], undefined, ["host name", "user name"]);
-  assert.match(status.tooltip, /host facts unavailable: host name, user name/);
+  const status = statusFrom({ state: "none" }, [], ["host name", "user name"]);
+  assert.match(status.bar.tooltip, /host facts unavailable: host name, user name/);
   assert.deepEqual(status.hostFactsUnavailable, ["host name", "user name"]);
 });
 
@@ -509,6 +563,16 @@ test("a host that refuses the open leaves the command answering rather than thro
   }
 });
 
+/**
+ * The answer of a file the worker read as a team, which is the only answer that carries a roster.
+ * Taking the roster out of the union by assertion is the point: a test that wanted `members` from
+ * a state that has none has to fail here rather than read `undefined` as an empty roster.
+ */
+function rosterOf(answer: TeamAnswer): Extract<TeamAnswer, { state: "team" }> {
+  assert.ok(answer.state === "team", `expected a team the worker read, got the state ${answer.state}`);
+  return answer;
+}
+
 test("the panel can read the status and the team, and the team it reads is the validator's", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
@@ -517,35 +581,49 @@ test("the panel can read the status and the team, and the team it reads is the v
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
 
-    const status = orca.requests.get(STATUS_REQUEST)?.(undefined);
-    assert.equal((status as { text: string }).text, "Profiles: OK");
+    const status = orca.requests.get(STATUS_REQUEST)?.(undefined) as WorkerStatus;
+    assert.equal(status.bar.text, "Profiles: OK");
 
-    const team = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as {
-      path: string;
-      team: string;
-      lead: string;
-      members: { name: string; enabled: boolean; selection: string; writes: boolean }[];
-      problems: string[];
-      held: { path: string }[];
-    };
+    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const team = rosterOf(answer);
     assert.equal(team.team, "Test team");
     assert.equal(team.lead, "Lead");
     assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "Verifier"]);
-    assert.deepEqual(team.members[0], { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change, runs the tests and pushes the branch.", notFor: "", writes: true });
-    assert.deepEqual(team.problems, []);
-    assert.ok(team.held.length > 0, "the unverified entries are shown as held back, which is where a non-blocking fact belongs");
+    assert.deepEqual(team.members[0], {
+      name: "Engineer",
+      enabled: true,
+      selection: "auto",
+      whenToUse: "Writes the change, runs the tests and pushes the branch.",
+      notFor: "",
+      writes: true,
+    });
+    // The roster carries no agent or model column, and the answer carries no second problem list:
+    // the validator's entries are `issues`, each with the layer that produced it, and the counted
+    // problems live on the status, where the bar's number comes from too.
+    assert.equal(Object.hasOwn(team.members[0] ?? {}, "agent"), false, "the roster is not a place to show a validator status as text");
+    assert.equal(Object.hasOwn(answer, "problems"), false, "the panel gets no second count to disagree with the bar's");
+    assert.ok(
+      team.issues.some((entry) => entry.layer === "unverified"),
+      `the entries this host could not check arrive as unverified: ${team.issues.map((entry) => `${entry.path}/${entry.layer}`).join("; ")}`,
+    );
   } finally {
     tree.remove();
   }
 });
 
-test("a team the validator refuses still shows its members, with the problems beside them", async () => {
+test("a file the shape rules refused answers as a refusal, with no roster to draw", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
-    teamFile(tree, BROKEN_TEAM);
-    const team = teamStatus(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
-    assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "engineer"]);
-    assert.ok(team.problems.some((problem) => problem.startsWith("members.1.name")), `the panel gets the validator's own lines: ${team.problems.join("; ")}`);
+    // The old answer carried the empty normalised team beside the failure, and the panel drew that
+    // as a roster of nothing with a "nothing the validator reported" card beside it. A refused
+    // file has no members, no lead and no count: the answer says refused and names the key.
+    teamFile(tree, refusedTeamText());
+    const answer = teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    assert.equal(answer.state, "refused");
+    if (answer.state !== "refused") return;
+    assert.match(answer.failure, /futureField/, "the line names the key the shape rules could not name");
+    assert.equal(Object.hasOwn(answer, "members"), false, "and carries no roster for a file nobody read");
+    assert.equal(Object.hasOwn(answer, "team"), false, "nor a team name read off a file that never validated");
   } finally {
     tree.remove();
   }
@@ -622,3 +700,274 @@ test("productionDeps reaches only the paths the plugin owns", () => {
   assert.equal(typeof deps.probe, "function");
   assert.equal(deps.hostFacts({ HOME: "/srv/someone" }).home, "/srv/someone");
 });
+
+// ---------------------------------------------------------------------------
+// The panel's one mutation, taken all the way to disk.
+//
+// `plugin check` runs the worker under the guard, so the write branch below is the only
+// place in the suite where a save actually happens, and it is the branch a person using the
+// panel is on. Three things are worth pinning there and none of them is visible from the
+// refused branch: which member of the array the edit lands on, what an enabled member looks
+// like in the file, and what the file still holds afterwards that the validator knows
+// nothing about.
+// ---------------------------------------------------------------------------
+
+test("the member toggle edits the member it names, and writes the file back whole", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    // The save edits the file's own text rather than the validator's normalised team, so the
+    // keys and their order stay the file's: the parsed team fills in a default for every field
+    // the file left out, and writing that back would grow the file on a click. An unknown key
+    // never reaches a save at all: the schema is strict on purpose, so a key this version cannot
+    // name is refused at load (D53) and the file is left byte for byte as the person wrote it.
+    const path = teamFile(tree, VALID_TEAM);
+    const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+    await handle.refresh();
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+
+    const hidden = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
+    assert.equal(hidden.status, "saved", `hiding the second member is a write: ${hidden.reason ?? "no reason given"}`);
+    const written = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & { members: Record<string, unknown>[] };
+    assert.equal(written.members[1]?.["enabled"], false, "the member that was named is the one that changed");
+    assert.equal(written.members[0]?.["enabled"], undefined, "and the one that was not named is untouched");
+    assert.deepEqual(Object.keys(written.members[0] ?? {}), Object.keys(original.members[0] ?? {}), "an untouched member keeps exactly the keys the file gave it, with none of the validator's defaults filled in beside it");
+    assert.deepEqual(Object.keys(written.members[1] ?? {}), [...Object.keys(original.members[1] ?? {}), "enabled"], "the edited member gains the one key, and nothing else");
+    assert.equal(rosterOf(hidden.team).members[1]?.enabled, false, "the answer is the file re-read, not the click replayed");
+    assert.deepEqual(orca.posts, [{ event: TEAM_CHANGED_EVENT, payload: { path, reason: "saved" } }], "open panels are told to re-read the file that changed");
+
+    const shown = toggle({ name: "Verifier", enabled: true }) as SetMemberResult;
+    assert.equal(shown.status, "saved", "showing it again is a write too");
+    const again = JSON.parse(readFileSync(path, "utf8")) as { members: Record<string, unknown>[] };
+    assert.equal("enabled" in (again.members[1] ?? {}), false, "an enabled member holds no `enabled` key: the file reads as it did before the toggle");
+
+    const refused = toggle({ name: "Nobody", enabled: false }) as SetMemberResult;
+    assert.equal(refused.status, "refused", "a name the roster does not hold is refused, not written");
+    assert.equal(orca.posts.length, 2, "and a change that never reached the disk tells no panel to re-read");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The schema is strict on purpose (D53), so a file carrying a key this version cannot name is
+// refused rather than tidied. Two halves matter: the refusal has to name the key, because that
+// line is all the panel has to show, and the file has to come back byte for byte, because that
+// is what makes a refusal cost nobody any data.
+test("a team file carrying an unknown key is refused by name and left as it was written", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const text = `${JSON.stringify(withUnknown, null, 2)}\n`;
+    const path = teamFile(tree, text);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+    await handle.refresh();
+    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    assert.equal(answer.state, "refused", "the answer the panel gets is a refusal, not a team with a warning beside it");
+    if (answer.state !== "refused") return;
+    assert.match(answer.failure, /futureField/, "the answer that reaches the panel names the key it could not understand");
+    assert.match(answer.failure, /unrecognized key/, "and says what is wrong with it, not merely that the file failed");
+    assert.equal(Object.hasOwn(answer, "members"), false, "no roster is guessed from a file the shape rule refused");
+
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+    const result = toggle({ name: "Engineer", enabled: false }) as SetMemberResult;
+    assert.equal(result.status, "refused", "the toggle refuses a file that never validated");
+    assert.match(result.reason ?? "", /futureField/, "and the reason it gives the panel names the key");
+    assert.equal(readFileSync(path, "utf8"), text, "and the file on disk is byte for byte the file that went in");
+    assert.deepEqual(orca.posts, [], "a refusal tells no panel to re-read a file that did not change");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The status line, the panel and the MCP server all describe one file, so what a request
+// answers has to be what the disk holds when it is asked. A team kept for the life of the
+// activation would survive every test that mounts a worker once and never touches the file
+// again, which is what the suite did until this test.
+test("one activation answers twice from the disk, so a panel open across a save shows the file", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const ask = (): TeamAnswer => orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+
+    const before = ask();
+    assert.equal(rosterOf(before).members[1]?.whenToUse, "Runs the whole suite and reports what fails.", "the first answer is the file");
+
+    // Somebody else edits the file while the panel is open: another window, a git checkout,
+    // or the MCP server. The panel's next answer has to come from that text.
+    teamFile(tree, VALID_TEAM.replace("Runs the whole suite and reports what fails.", "Runs the whole suite on the ci box."));
+    const after = ask();
+    assert.equal(rosterOf(after).members[1]?.whenToUse, "Runs the whole suite on the ci box.", "the same activation, with no restart, answers from the file as it now stands");
+    assert.notEqual(rosterOf(after).members[1]?.whenToUse, rosterOf(before).members[1]?.whenToUse, "nothing about the team is held for the life of the activation");
+  } finally {
+    tree.remove();
+  }
+});
+
+// Amendment 17 lists the host methods a worker may reach. Naming the methods the worker must
+// not use, one at a time, only proves those; the allowlist is what makes an invented call, in
+// any handler, a failing test.
+const HOST_METHODS = ["editor.open", "statusBar.update", "workspace.list"];
+
+test("every host method the worker reaches is one amendment 17 allows", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    await handle.openTeam();
+    await handle.check();
+    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, SCRUB_REQUEST, RECHECK_REQUEST]) {
+      await orca.requests.get(name)?.(undefined);
+    }
+    await orca.requests.get(READINESS_REQUEST)?.({ accepted: [] });
+    await orca.requests.get(SET_MEMBER_REQUEST)?.({ name: "Engineer", enabled: false });
+
+    const reached = [...new Set(orca.calls.map((call) => call.method))].sort();
+    assert.deepEqual(reached, HOST_METHODS, "the worker reached each allowed method and nothing else");
+    for (const method of reached) {
+      assert.ok(HOST_METHODS.includes(method), `the worker called ${method}, which amendment 17 does not list`);
+    }
+  } finally {
+    tree.remove();
+  }
+});
+
+// Three different things can be true of the team file, and the person reading the status line
+// cannot tell them apart from a count: a file that read as a team, a file that is there and this
+// version refused, and no file at all. A refused file used to be announced as "no team file" in
+// the same tooltip whose problem line named that very file.
+test("the status line says which of the three team-file states the plugin is in", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+
+    const absent = await handle.refresh();
+    assert.ok(
+      absent.bar.tooltip.endsWith("Team file: no team file was found"),
+      `with nothing resolved the line says so, and it said: ${absent.bar.tooltip}`,
+    );
+
+    const okPath = teamFile(tree, VALID_TEAM);
+    const read = await handle.refresh();
+    assert.ok(
+      read.bar.tooltip.endsWith(`Team file: ${okPath}`),
+      `a file that read as a team is named and nothing more, and it said: ${read.bar.tooltip}`,
+    );
+
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const refusedPath = teamFile(tree, `${JSON.stringify(withUnknown, null, 2)}\n`);
+    const refused = await handle.refresh();
+    assert.ok(
+      refused.bar.tooltip.endsWith(`Team file: ${refusedPath}, which this version could not read as a team`),
+      `a file that exists and was refused says both halves, and it said: ${refused.bar.tooltip}`,
+    );
+    assert.ok(
+      !refused.bar.tooltip.includes("no team file was found"),
+      "and a file sitting on the disk is never again called a missing one",
+    );
+    assert.notEqual(absent.bar.tooltip, refused.bar.tooltip, "the two states do not share a sentence");
+  } finally {
+    tree.remove();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The state table, from the worker's side.
+//
+// `tests/panel.test.ts` draws every row and stops a screen claiming what the answer did not
+// establish. This is the other direction: the worker is driven into each state for real, over a
+// real tree, and the line it writes and the answer it hands the panel are read back against the
+// row. A state the worker cannot be driven into is a state nobody has tested, and that is how a
+// suite came to certify `Profiles: OK` over a file nobody had read.
+// ---------------------------------------------------------------------------
+for (const row of workerRows()) {
+  test(`the worker itself reaches ${row.id}: ${row.note}`, async () => {
+    const tree = tempTree(`agent-profiles-row-${row.id}-`);
+    const walkedFrom = process.cwd();
+    try {
+      for (const [relative, contents] of Object.entries(row.files ?? {})) tree.write(relative, contents);
+      const kept =
+        row.cwd === "empty"
+          ? tree.write("empty/keep", "")
+          : row.cwd === "unlistable"
+            ? tree.write(`${row.unlistable ?? "unlistable"}/keep`, "")
+            : tree.write("keep", "");
+      const dir = dirname(kept);
+      // Enterable but not listable, which is the state the row is about; 0o000 would stop the walk
+      // entering at all and report a different one.
+      if (row.unlistable !== undefined) chmodSync(join(tree.dir, row.unlistable), 0o100);
+      const env: Record<string, string> = {};
+      for (const [name, value] of Object.entries(row.env ?? {})) {
+        env[name] = name === "AGENT_PROFILES_TEAM" ? join(dir, value) : value;
+      }
+      const orca = mockOrca();
+      const handle = activateWorker(
+        orca.api,
+        depsFor(tree, {
+          env,
+          cwd: dir,
+          ...(row.throwFromCheck === true
+            ? {
+                hostFacts: () => {
+                  throw new Error("the host facts threw");
+                },
+              }
+            : {}),
+        }),
+      );
+      const status = await handle.refresh();
+      const declared = row.bar?.text ?? "";
+      if (declared.includes("<dir>")) {
+        // The one sentence the ruling spells out with a path in it. The item takes 64 characters
+        // and a temp path is not bounded by anything this plugin controls, so the check is that
+        // the sentence is there, names the directory by its last segment, and fits.
+        const sentence = declared.slice(0, declared.indexOf("<dir>"));
+        assert.ok(status.bar.text.startsWith(sentence), `${row.id}: the line the item carries opens as the ruling writes it (${status.bar.text})`);
+        assert.ok(status.bar.text.endsWith(row.unlistable ?? "unlistable"), `${row.id}: and names the directory it could not read (${status.bar.text})`);
+        assert.ok(status.bar.text.length <= 64, `${row.id}: and stays inside what the item accepts (${status.bar.text.length} characters)`);
+      } else {
+        assert.equal(status.bar.text, declared, `${row.id}: the line the item carries is the ruling's for this answer`);
+      }
+      assert.equal(status.bar.tone, row.bar?.tone, `${row.id}: the tone is the ruling's, not the worker's mood`);
+      const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+      assert.equal(answer.state, row.answer, `${row.id}: the answer the panel is handed is the state the row names`);
+      if (row.bar?.text === "Profiles: OK") {
+        assert.equal(status.problems.length, 0, `${row.id}: the success tone is earned by a zero-length list and by nothing else`);
+        assert.equal(answer.state, "team", `${row.id}: and by a team that was read, not by the absence of a complaint`);
+      }
+      if (row.answer === "ambiguous") {
+        assert.equal(status.problems.length, 0, `${row.id}: two candidates in one directory are nobody's defect`);
+        assert.notEqual(status.bar.tone, "success", `${row.id}: but a state is not a clean bill of health either`);
+      }
+      if (row.answer === "unreadable" || row.answer === "invalid" || row.answer === "refused") {
+        assert.equal(status.problems.length, 1, `${row.id}: a file the plugin resolved and could not read is exactly one problem`);
+        assert.notEqual(status.bar.tone, "success", `${row.id}: and it is never green, whoever pointed at the file`);
+      }
+      if (row.answer === "unlistable") {
+        assert.equal(status.problems.length, 1, `${row.id}: a search that could not look is a problem, not an empty result`);
+      }
+    } finally {
+      process.chdir(walkedFrom);
+      if (row.unlistable !== undefined) {
+        try {
+          chmodSync(join(tree.dir, row.unlistable), 0o755);
+        } catch {
+          // The tree is the row's own and is about to go away.
+        }
+      }
+      tree.remove();
+    }
+  });
+}
