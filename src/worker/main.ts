@@ -59,6 +59,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  statusTone,
   type Readiness,
   type ReadinessInput,
   type ScrubAnswer,
@@ -66,7 +67,6 @@ import {
   type SetMemberResult,
   type TeamAnswer,
   type TeamList,
-  type StatusTone,
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
@@ -221,7 +221,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
     hostFactsUnavailable: [...hostFactsUnavailable],
     bar: {
       text: barText(answer, count),
-      tone: barTone(answer, count),
+      tone: statusTone(answer, problems),
       tooltip: `Agent Profiles: ${said}.${open} Team file: ${barNames(answer)}`,
     },
   };
@@ -279,12 +279,6 @@ function barText(answer: TeamAnswer, count: number): string {
   }
 }
 
-/** Success means one thing only: the check finished, the answer is a team, and nothing counted. */
-function barTone(answer: TeamAnswer, count: number): StatusTone {
-  if (answer.state === "team" && count === 0) return "success";
-  if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
-  return "warning";
-}
 
 /** The tooltip's `Team file:` clause: the state, in the bar's words, and never a verdict on it. */
 function barNames(answer: TeamAnswer): string {
