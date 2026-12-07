@@ -18,7 +18,6 @@
 // because a contributed server that fails to start produces no Orca log line at all.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -39,6 +38,7 @@ import {
   stableCopyPath,
   type Ownership,
 } from "../src/worker/mcp-copy.ts";
+import { assertInstalledBundle } from "./install-invariants.ts";
 import { recordingWriteFs } from "./team-fixtures.ts";
 
 const OWNER: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
@@ -250,34 +250,16 @@ test("the installed stable copy parses as the file the manifest launches, header
     const outcome = installStableCopy({ server: bundle, ownership: OWNER, path });
     assert.equal(outcome.status, "installed", JSON.stringify(outcome));
 
-    const installed = readFileSync(path, "utf8");
     // The marker text belongs to the file on disk, not to this build: every copy this plugin has
     // ever written carries these exact bytes and `readOwnership` searches for them, so renaming a
     // marker strands every installed copy behind a "not this plugin's file to replace" refusal
     // while every test that reads the constants stays green.
     assert.equal(HEADER_START, ">>> agent-profiles-owned-file >>>", "the start marker is the one installed copies carry");
     assert.equal(HEADER_END, "<<< agent-profiles-owned-file <<<", "the end marker is the one installed copies carry");
-    // Both halves matter together: the shebang at byte 0 is what makes the file runnable, and the
-    // header below it is what makes the file ours. Neither alone is the fix.
-    assert.equal(installed.split("\n")[0], "#!/usr/bin/env node", "the shebang is the installed file's first line");
-    assert.ok(
-      installed.includes(HEADER_START) && installed.includes(HEADER_END),
-      "the installed file still carries the ownership header, so the parse is not bought by deleting it",
-    );
-    assert.deepEqual(readOwnership(installed), OWNER, "ownership is still readable from the header below the shebang");
-
-    // `node <this file>` is how the manifest launches the server and how the probe asks whether it
-    // is alive, so a file node will not parse is a dead server whose death the owner has to be told.
-    const check = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
-    assert.equal(check.status, 0, `node refuses to parse the installed copy:\n${check.stderr}`);
-
-    // Nothing else about the bundle changed: the emitted bytes are all still there, in order.
-    const afterShebang = bundle.indexOf("\n") + 1;
-    assert.equal(
-      installed,
-      `${bundle.slice(0, afterShebang)}${ownershipHeader(OWNER)}${bundle.slice(afterShebang)}`,
-      "the installed bytes are the built bundle with only the ownership header added after its shebang",
-    );
+    // The shebang at byte 0, the ownership header below it, the built bundle unchanged under
+    // that, and `node` accepting the whole file: stated once, in
+    // `tests/install-invariants.ts`, for every bundle this plugin installs with a header.
+    assertInstalledBundle(path, bundle, OWNER);
   } finally {
     tree.remove();
   }
