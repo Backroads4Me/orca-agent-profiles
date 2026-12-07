@@ -26,7 +26,7 @@ import {
   skillBytesWithHeader,
   skillOwnershipHeader,
 } from "../src/worker/skill-copy.ts";
-import { HEADER_END, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle } from "./install-invariants.ts";
 import { recordingWriteFs } from "./team-fixtures.ts";
 
@@ -196,6 +196,18 @@ test("the header names the plugin that owns the file, in a form Markdown shows n
   assert.match(header, /<!-- plugin: agent-profiles -->/);
   assert.match(header, /<!-- plugin-version: 0\.1\.0 -->/);
   assert.ok(!header.includes("//"), "no line-comment form, which a rendered skill would show");
+
+  // A form no reader reads is a file the plugin disowns, so the claim is not that the header
+  // looks like a comment but that the reader takes it back, from where an install puts it:
+  // after the frontmatter, inside the `HEADER_SCAN_BYTES` of leading bytes it searches.
+  assert.deepEqual(readMarkdownOwnership(header), OWNERSHIP, "the markdown reader reads back the header the installer writes, form and all");
+  const installedHeader = new TextDecoder().decode(skillBytesWithHeader(shipped(), OWNERSHIP));
+  const throughEnd = installedHeader.slice(0, installedHeader.indexOf(HEADER_END) + HEADER_END.length);
+  const throughEndBytes = new TextEncoder().encode(throughEnd).byteLength;
+  assert.ok(
+    throughEndBytes <= HEADER_SCAN_BYTES,
+    `an installed SKILL.md carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}`,
+  );
 });
 
 test("a test process cannot resolve the live host skills folders", () => {

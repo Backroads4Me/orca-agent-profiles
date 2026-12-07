@@ -30,6 +30,7 @@ import {
   botToolCommand,
   compareVersions,
   HEADER_END,
+  HEADER_SCAN_BYTES,
   HEADER_START,
   installStableCopy,
   ownershipHeader,
@@ -230,6 +231,45 @@ test("the install refuses to touch the real ~/.orca from a test process", () => 
     () => installStableCopy({ server: SERVER_BYTES, ownership: OWNER }),
     (error: unknown) => /orca|test/i.test(error instanceof Error ? error.message : String(error)),
     "the tripwire fires instead of writing into the real Orca state",
+  );
+});
+
+test("the header's comment form is the one its readers parse, inside the window they search", () => {
+  // The marker literals are pinned beside the installed copy, and the form around them is
+  // pinned here because it carries the same weight. `readOwnership` finds the markers by
+  // `indexOf` in the file's first `HEADER_SCAN_BYTES` bytes and then reads each field with a
+  // regex that asks the line to open with `//`, so a header written as `/* */`, or one grown
+  // past the window, is a file this plugin no longer recognises as its own: every copy it has
+  // installed would meet a "not this plugin's file to replace" refusal, and every test that
+  // reads the constants would stay green. Changing either is a migration rather than an edit
+  // - the readers take the old form and the new while installs write only the new, so the
+  // next install puts a copy already on disk into the current layout.
+  const header = ownershipHeader(OWNER);
+  for (const line of header.split("\n")) {
+    assert.ok(
+      line === "" || line.startsWith("//"),
+      `every header line is a line comment, so the bundle still parses and the fields stay readable: ${JSON.stringify(line)}`,
+    );
+  }
+  assert.deepEqual(readOwnership(header), OWNER, "the reader reads back the header the installer writes, form and all");
+
+  // The shebang owns the first line of an installed copy, so the header has to fit the window
+  // with that line in front of it, or the installed copy stops being ours.
+  const belowShebang = `#!/usr/bin/env node\n${header}`;
+  assert.deepEqual(readOwnership(belowShebang), OWNER, "the header is still read from where an install puts it, below the shebang");
+  const throughEnd = belowShebang.slice(0, belowShebang.indexOf(HEADER_END) + HEADER_END.length);
+  const throughEndBytes = new TextEncoder().encode(throughEnd).byteLength;
+  assert.ok(
+    throughEndBytes <= HEADER_SCAN_BYTES,
+    `an installed copy carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}`,
+  );
+
+  // What the window is, pinned off the constant so the assertion holds at any size of it: the
+  // reader searches the leading bytes and nothing beyond them.
+  assert.equal(
+    readOwnership(`// ${"x".repeat(HEADER_SCAN_BYTES)}\n${header}`),
+    undefined,
+    "a header past the searched bytes is no header at all, which is what makes the fit above a limit rather than a formality",
   );
 });
 
