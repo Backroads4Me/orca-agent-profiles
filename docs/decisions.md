@@ -308,7 +308,7 @@ byte-equal copy as the fallback and a status problem when the two diverge.
 Status: accepted, amendment 28.
 
 **D16 - `list_profiles` never returns agent, model, effort or instructions.**
-Paseo returns notes and launch settings from one tool; splitting the read in two is what keeps the
+A single tool returning notes and launch settings leaves the choice to the model; splitting the read in two is what keeps the
 lead's choice guidance-led, and it is the only defence against model-led selection. `get_profile`
 takes the chosen name and returns the launch settings.
 Status: proposed.
