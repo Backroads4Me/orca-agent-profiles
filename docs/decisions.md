@@ -284,6 +284,20 @@ and padded slot values validating cleanly; `tests/flags.test.ts` and `tests/mode
 pin the trimmed, folded lookups.
 Status: accepted, amendments 58 and 75.
 
+**D53 - team files stay strict: an unknown key is a structure error, and the refusal is what ships.**
+Every object in the schema is `.strict()`, the way Orca refuses an unknown manifest key, so a
+mistyped field arrives as an error addressed at that key instead of a field silently ignored. A
+team file carrying a key this version does not know is refused by the panel, where `loadTeamFile`
+returns not-ok (`src/worker/teams.ts:85-93`) and the panel shows the line naming the key, and it is
+read-only in the custom editor, which still opens the file, preserves its bytes and blocks Save on
+that structure issue. Neither path ever rewrites such a file, and the text-preserving save - the
+file is edited as its own text rather than as the validator's normalised team - is what keeps the
+refusal from ever costing anyone data, because a refused file stays exactly as it was written. The
+escape is to delete the unknown field or to update the schema, and that cost is taken knowingly:
+a key this version cannot name is more likely a typo than a gift from a newer Orca, and a team the
+lead runs on a guess is worse than a team that says what it does not understand.
+Status: accepted, the owner's decision of 2026-12-07 ("ship strict as is").
+
 ## MCP server and stable copy
 
 **D13 - the MCP server is one bundled file with zod inlined.**

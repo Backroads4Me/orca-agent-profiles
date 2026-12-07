@@ -389,13 +389,15 @@ export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): Team
  * Four things keep the write honest. The file is edited as its own text parsed back into an
  * object, not as the validator's normalised team, so the keys the person wrote and the order
  * they wrote them in come back out of the save and none of the validator's defaults are written
- * into the file. Nothing is written that the validator will not accept: an unknown key is a
- * structure problem at load, so that file is refused with the line naming it and its text on
- * disk is left alone, which is what a file carrying a field only a newer Orca knows does. The
- * answer is the status of the file as it now stands on disk, re-read and re-validated, so the
- * panel draws what the worker found rather than what the click implied. And under the
- * plugin-check guard nothing is written at all, which is what keeps `plugin check` free of side
- * effects.
+ * into the file. The schema is strict on purpose: every object is `.strict()`, the way Orca
+ * refuses an unknown manifest key, so a mistyped field is an error with a path rather than a
+ * field nobody notices missing. A file carrying a key this version does not know is therefore
+ * refused here, where `loadTeamFile` returns not-ok and the panel shows the line naming the key,
+ * and read-only in the editor, which opens it, keeps its bytes and blocks Save on that structure
+ * issue; neither surface ever rewrites such a file (D53). The answer is the status of the file as
+ * it now stands on disk, re-read and re-validated, so the panel draws what the worker found
+ * rather than what the click implied. And under the plugin-check guard nothing is written at all,
+ * which is what keeps `plugin check` free of side effects.
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamStatus(deps) });

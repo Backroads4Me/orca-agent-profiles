@@ -652,9 +652,9 @@ test("the member toggle edits the member it names, and writes the file back whol
   try {
     // The save edits the file's own text rather than the validator's normalised team, so the
     // keys and their order stay the file's: the parsed team fills in a default for every field
-    // the file left out, and writing that back would grow the file on a click. (An unknown key
-    // cannot reach a save at all - the shape rule refuses it at load - so what the text-based
-    // write protects today is the key set and order, not a field from a newer Orca.)
+    // the file left out, and writing that back would grow the file on a click. An unknown key
+    // never reaches a save at all: the schema is strict on purpose, so a key this version cannot
+    // name is refused at load (D53) and the file is left byte for byte as the person wrote it.
     const path = teamFile(tree, VALID_TEAM);
     const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
     const orca = mockOrca();
