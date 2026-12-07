@@ -109,7 +109,7 @@ test("the modules the panel and the editor reach build for the browser", () => {
   const shared = browserReachableSharedModules();
   assert.deepEqual(
     shared,
-    ["flags.ts", "locators.ts", "paths.ts", "presets.ts", "schema.ts", "scrubber.ts", "secret-rules.ts", "slots.ts"],
+    ["flags.ts", "locators.ts", "paths.ts", "presets.ts", "protocol.ts", "schema.ts", "scrubber.ts", "secret-rules.ts", "slots.ts"],
     "every module in src/shared except the Node half is browser-reachable; a new one belongs in this check",
   );
   const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");

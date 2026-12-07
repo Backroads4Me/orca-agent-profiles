@@ -7,7 +7,7 @@
 // escaped into long \uXXXX runs, which read like an encoded payload to a scanner.
 
 import { build } from "esbuild";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
@@ -75,6 +75,16 @@ function writeEditorFrame(js) {
 }
 
 await Promise.all(targets.map((options) => build(options)));
+
+// `orca-ide plugin check` looks for `<entry>.check.ts` beside the panel's entry, so the
+// scenarios travel with the bundle they describe. It is copied rather than bundled: the check
+// child loads it as TypeScript, and bundling it would hide the scenario names the check lists.
+const PANEL_CHECK_SOURCE = "src/panel/panel.check.ts";
+if (!existsSync(PANEL_CHECK_SOURCE)) {
+  throw new Error(`build: ${PANEL_CHECK_SOURCE} is missing; plugin check renders the panel through it`);
+}
+mkdirSync("dist", { recursive: true });
+copyFileSync(PANEL_CHECK_SOURCE, "dist/panel.check.ts");
 // The frame's script comes from the build result rather than from disk, so no
 // intermediate bundle is ever left in dist/ beside the four entries. An unexpected
 // second output means the entry grew a split, which the frame cannot inline.

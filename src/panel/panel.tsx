@@ -99,6 +99,17 @@ const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true },
 /** Aborts the panel's outstanding requests when Orca closes it. */
 let signal: AbortSignal | undefined;
 
+/**
+ * Text this panel draws, kept inside the size Orca refuses a components node over: 16 KiB per
+ * text node (amendment 43), and 3000 characters is under that even where a character costs
+ * four bytes. Every string below comes out of a team file a person edits, so its length is
+ * not something this panel may rely on.
+ */
+const MAX_TEXT = 3_000;
+function clip(text: string): string {
+  return text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT - 1)}…`;
+}
+
 
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
@@ -110,7 +121,7 @@ async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => vo
     put(await run());
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const line = `${name}: ${reason}`;
+    const line = clip(`${name}: ${reason}`);
     update(notice, (lines) => (lines.includes(line) ? lines : [...lines, line]));
   }
 }
@@ -303,7 +314,7 @@ function statusLine(): OrcaNode {
   return (
     <Row gap="sm" align="center" wrap>
       <Badge tone={line.tone}>{line.text}</Badge>
-      <Text muted>{line.checked ? line.tooltip : "the first check has not finished"}</Text>
+      <Text muted>{line.checked ? clip(line.tooltip) : "the first check has not finished"}</Text>
     </Row>
   );
 }
@@ -365,7 +376,7 @@ function TeamBody({ team }: { team: TeamStatus }): OrcaNode {
       <Stack gap="xs">
         <Heading level={1}>{team.team ?? team.path}</Heading>
         <Text muted>{team.path}</Text>
-        {team.description === undefined ? null : <Text>{team.description}</Text>}
+        {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
       </Stack>
       <LeadCard team={team} />
       <MembersCard team={team} enabled={enabled} />
@@ -421,7 +432,7 @@ function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): 
               />
               <Badge tone={badge.tone}>{badge.label}</Badge>
               <Text muted truncate>
-                {member.whenToUse === "" ? "no whenToUse yet" : member.whenToUse}
+                {member.whenToUse === "" ? "no whenToUse yet" : clip(member.whenToUse)}
               </Text>
             </Row>
           );
@@ -444,7 +455,7 @@ function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): Or
           {blocking.map((issue) => (
             <Row key={`${issue.layer}:${issue.path}:${issue.message}`} gap="sm" align="start" wrap>
               <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
-              <Text>{`${issue.path}: ${issue.message}`}</Text>
+              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
         </Stack>
@@ -468,7 +479,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
           {held.map((issue) => (
             <Row key={`${issue.path}:${issue.message}`} gap="sm" align="start" wrap>
               <Badge tone="neutral">unverified</Badge>
-              <Text>{`${issue.path}: ${issue.message}`}</Text>
+              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
         </Stack>
@@ -508,7 +519,7 @@ function PrivacyCard(): OrcaNode {
             {answer.findings.map((finding, index) => (
               <ListItem
                 key={`${finding.path}:${finding.rule}`}
-                title={answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`}
+                title={clip(answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`)}
                 description={
                   finding.tier === "possible"
                     ? "possible: a shape that is sometimes innocent. Accept it when this file may carry it."
