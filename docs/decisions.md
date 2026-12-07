@@ -808,7 +808,7 @@ key the file never mentions. It never calls the worker. The worker is the author
 panel and the status bar report what `teamAnswer` established, including what this host could not
 check. Putting the worker behind the same screen as the document would give one page two answers to
 compare, which is the drift the state table exists to prevent. What keeps the two surfaces agreeing
-is a test that reads one file through both: `the defaults the plugin prints are the ones the plugin
+is a test that reads one file through both: `the defaults the frame prints are the ones the plugin
 applies` runs the same team through `teamAnswer` and through the frame. For `Selectable` and
 `Enabled` the tie is with the answer itself: the frame's sentence must name the value `teamAnswer`
 settled, so a frame that printed a default of its own fails, and so does a worker that settled on a
@@ -820,19 +820,24 @@ one: the schema's decision is applied where it is read, by each surface that nee
 
 The values have one home. `src/shared/defaults.ts` holds them, `src/shared/schema.ts` builds its
 enums from the same tuples and re-exports the constants, and every consumer reads them from there:
-the frame's renderer, the CLI's `--selection` flag, and the worker's own answer, which settles the
-`enabled` and `selection` of the members it reports. What that test enforces, precisely: no file in
-`src/editor/`, `src/cli/` or `src/worker/` holds a string literal - single, double or backtick quoted -
-equal to one of the five values, and none holds a run of adjacent literals on one line that joins to
-one; every `defaultText:` in `src/editor/declared-fields.ts` is `defaulted(CONSTANT)` naming a
-constant `defaults.ts` exports; and `src/worker/main.ts` settles those two fields with
-`?? SELECTION_DEFAULT` and `?? MEMBER_ENABLED_DEFAULT`. Prose about a value is walked past rather than
-counted, and a default produced by computation instead of by adjacent literals is refused by the two
-structural rules, which is what a second owner of a settled value looks like.
+the frame's renderer, the CLI's `--selection` flag, the worker's own answer, which settles the
+`enabled` and `selection` of the members it reports, and the MCP server, which answers `selection`
+for the lead that dispatches on it. What one test over those trees enforces, precisely: no `.ts` file
+under `src/editor/`, `src/cli/`, `src/worker/` or `src/mcp-server/` holds a string literal - single,
+double or backtick quoted, a sum of literals, or an array of literals joined with `join("")` - equal
+to one of the five values, the tokens taken from the TypeScript parser rather than from the text, so
+prose and regular expressions cannot hide one and an interpolated template cannot make the rest of a
+file unseen; every `defaultText:` in `src/editor/declared-fields.ts` is `defaulted(CONSTANT)` naming a
+constant `defaults.ts` exports; and every place that settles one of those fields - `src/worker/main.ts`
+on `selection` and `enabled`, `src/mcp-server/server.ts` on `selection` - is read off the tree and
+refused unless it falls back to an identifier naming one of those constants. A settle is matched
+against the syntax rather than against how the line reads, so a value no literal spells fails for not
+naming a constant, which is the case a text scan cannot see.
 
 A refused file gets a page of its own rather than an empty one. The headline is the plugin's own
 sentence: what happened to the file, and who can act on it. The decoder's exact words appear once, on
-the card beneath, at the path that names the key an agent has to fix. Those three sentences are rows
+the card beneath, at the path the decoder named: the key it refused, or the file itself when the
+bytes are not JSON at all. Those three sentences are rows
 of `tests/state-table.ts` beside the field rows, so a viewer that cleared the page and said nothing
 fails its own rows instead of passing on a blank screen.
 `dev/check-scenarios.ts` holds the rows against the schemas in both directions - the member's, the

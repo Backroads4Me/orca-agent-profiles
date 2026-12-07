@@ -2028,6 +2028,41 @@ test("every default the plugin prints comes from one module, and no surface name
   assert.match(schema, /z\.enum\(SELECTIONS\)/, "the schema builds its selection enum from the same tuple");
 });
 
+/** The modules a source file imports, as the parser reads the import statements. */
+function importedModules(path: string, source: string): { specifier: string; line: number }[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const found: { specifier: string; line: number }[] = [];
+  file.statements.forEach((statement) => {
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      found.push({
+        specifier: statement.moduleSpecifier.text,
+        line: file.getLineAndCharacterOfPosition(statement.moduleSpecifier.getStart(file)).line + 1,
+      });
+    }
+  });
+  return found;
+}
+
+test("the frame reaches no worker module, so one screen cannot hold two answers", () => {
+  // The frame's authority is the document and the worker's answer is the status surfaces'; the two
+  // meet only in a test that reads one file through both. An import from `src/worker/` into the
+  // frame would put the worker's settled values on the same page as the file's own bytes, which is
+  // the drift the state table exists to prevent. The build would probably notice - the worker pulls
+  // Node builtins into a browser bundle - but a rule this load-bearing is refused by name, in the
+  // tree that owns it, rather than left to a bundle that happens to fail.
+  for (const name of readdirSync(`${repoRoot}/src/editor`).filter((each) => each.endsWith(".ts"))) {
+    const path = `src/editor/${name}`;
+    const reached = importedModules(path, readFileSync(`${repoRoot}/${path}`, "utf8")).filter(
+      (each) => each.specifier.includes("/worker/") || each.specifier.startsWith("../worker"),
+    );
+    assert.deepEqual(
+      reached,
+      [],
+      `${path} imports ${reached.map((each) => `${each.specifier} at line ${String(each.line)}`).join(", ")}; the frame reads the document and the worker answers for status, and neither may reach the other`,
+    );
+  }
+});
+
 test("the rows speak to every field the schema declares, and to no field it does not", () => {
   // The test-side mirror of the build gate in `dev/check-scenarios.ts`: the schema is the
   // only thing that decides what a field is, so a field added there without a row fails
