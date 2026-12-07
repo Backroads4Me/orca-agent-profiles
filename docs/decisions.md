@@ -680,6 +680,47 @@ rules text and quotes those words in order to forbid them; the test pins the exe
 entry, and no file is exempt from the secret shapes.
 Status: accepted, amendment 41.
 
+**D53 - the team editor merges an outside write by member identity, and refuses when identity is
+not decidable.**
+A team file is written by agents as well as by the person editing it, so the editor must take a
+write from outside mid-edit without corrupting either side. It aligns members by `nameKey` of the
+member's `name` - members have no `id` (amendment 44) - and merges field by field, keeping whichever
+side moved a field from what the two versions share. The model is the Consultant's ruling,
+`dispatch:ctx_c679e10abf11`, and it is total: every member of every input takes exactly one role, so
+a member cannot go missing quietly.
+
+Five stages, each partitioning by index so no member is claimed twice. Line the base up with the
+file, exact copies first, then a bucket's lone remainder, then a bucket the tab emptied, which is a
+deletion the file may or may not agree with. Line the base up with the tab the same way, with the
+rename pass before the lone remainder, so two members who swapped names are read as a swap. Refuse
+where the two sides cannot be told apart. Refuse where the tab is removing a member the file has
+changed. Then emit in the file's order, then the members only the tab added.
+
+Where identity is genuinely undecidable - several members sharing a name that both sides rewrote, or
+a deletion against a file change - the merge **refuses**. It does not pick. The tab keeps exactly what
+it holds, the conflict is named in the status, `Save` is blocked, and the file is left as the other
+writer wrote it. Posting re-runs the merge, so giving the members names of their own is what gets the
+tab writing again; there are no "keep mine / load theirs" buttons, because the tab never loses the
+edit and the file never loses the write.
+
+The invariant that keeps the report honest: **a draft is held exactly while saving is blocked**. A
+draft the file can take - including one the outside writer just unblocked by fixing the field that
+blocked it - is written, not parked under a headline that says the team is fine.
+
+The merge is total, so it is testable as a property: each base member takes exactly one of merged,
+tab-deleted, mutually-deleted, file-deleted, or dropped; `dropped` names exactly the members the file
+removed from under an in-progress edit; and each member of the result is a merge, a file addition, a
+tab addition, or a copy from a bucket one side owns outright. Every one of the 21 named cases and the
+500 generated ones in `tests/team-editor.test.ts` carries those three equations.
+
+Three supporting rules: member rows address their member by place in the list, so a duplicated or
+blank name is repairable from the row the person is pointing at; `nameKey` from `src/shared/slots.ts`
+is the one implementation of member-name identity, used by the schema's duplicate, lead and fallback
+checks as well as the merge (amendment 75); and renaming a member retargets the `fallbacks[].for[]`
+entries that named it, in the author's own spelling, because a dangling reference is a structure
+problem with no field on the form to fix.
+Status: proposed.
+
 ## Lead, models and the converter
 
 **D21 - the lead's `model` is optional and always labelled intended; no mismatch warning.**

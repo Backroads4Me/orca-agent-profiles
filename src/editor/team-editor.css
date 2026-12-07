@@ -51,6 +51,15 @@ body {
   color: var(--orca-warning-foreground);
 }
 
+.dropped-edits .conflict {
+  color: var(--orca-danger-foreground);
+  font-weight: 600;
+}
+
+.dropped-edits .notice {
+  color: var(--orca-text-secondary);
+}
+
 .field {
   display: grid;
   grid-template-columns: 120px 1fr;

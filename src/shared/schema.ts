@@ -26,7 +26,7 @@
 import { z } from "../../node_modules/zod/index.js";
 
 import { isRelativeFolderPath, slugSegment } from "./paths.ts";
-import { slotListed, slotValue } from "./slots.ts";
+import { nameKey, slotListed, slotValue } from "./slots.ts";
 
 /** The only `schemaVersion` this build writes, and the newest one it reads. */
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -270,12 +270,12 @@ export function structureRules(input: unknown): StructureIssue[] {
   }
 
   const lead = isRecord(input.lead) ? input.lead : undefined;
-  const leadName = text(lead?.name)?.trim().toLowerCase();
+  const leadName = nameKey(lead?.name);
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();
   for (const member of members) {
-    const key = isRecord(member) ? text(member.name)?.trim().toLowerCase() : undefined;
+    const key = isRecord(member) ? nameKey(member.name) : undefined;
     if (key) memberKeys.add(key);
   }
 
@@ -284,12 +284,12 @@ export function structureRules(input: unknown): StructureIssue[] {
     if (!isRecord(member)) return;
     const at = (field: string) => `members.${index}.${field}`;
 
-    const name = text(member.name)?.trim().toLowerCase();
+    const name = nameKey(member.name);
     if (name) {
       if (name === leadName) {
         issues.push({ path: at("name"), message: `the name "${text(member.name)}" is the lead's name; a member and its lead must be told apart` });
       } else {
-        const first = members.findIndex((other) => isRecord(other) && text(other.name)?.trim().toLowerCase() === name);
+        const first = members.findIndex((other) => isRecord(other) && nameKey(other.name) === name);
         if (first !== index) {
           issues.push({ path: at("name"), message: `the name "${text(member.name)}" is used by another member; names are unique ignoring case` });
         }
@@ -337,10 +337,10 @@ export function structureRules(input: unknown): StructureIssue[] {
     const at = (field: string) => `fallbacks.${index}.${field}`;
     if (Array.isArray(entry.for)) {
       entry.for.forEach((name, position) => {
-        const key = typeof name === "string" ? name.trim().toLowerCase() : undefined;
+        const key = nameKey(name);
         // A blank entry is the shape's to refuse, at this same path, so saying it twice
         // here would show a form two lines for one box.
-        if (key !== undefined && key !== "" && !memberKeys.has(key)) {
+        if (key !== undefined && !memberKeys.has(key)) {
           issues.push({ path: at(`for.${position}`), message: `"${name}" names no member of this team, so this fallback would never be used` });
         }
       });

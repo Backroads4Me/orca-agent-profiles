@@ -160,6 +160,7 @@ function row(
  */
 function memberRow(
   member: Member,
+  index: number,
   status: MemberStatus | undefined,
   collapsed: boolean,
   controller: TeamController,
@@ -181,13 +182,13 @@ function memberRow(
   const enabled = document.createElement("input");
   enabled.type = "checkbox";
   enabled.checked = member.enabled !== false;
-  enabled.addEventListener("change", () => controller.setMemberEnabled(member.name, enabled.checked));
+  enabled.addEventListener("change", () => controller.setMemberEnabledAt(index, enabled.checked));
   const name = document.createElement("input");
   name.type = "text";
   name.className = "member-name";
   name.value = member.name;
   name.addEventListener("change", () => {
-    if (name.value !== member.name) controller.renameMember(member.name, name.value);
+    if (name.value !== member.name) controller.renameMemberAt(index, name.value);
   });
   const enabledLabel = document.createElement("label");
   enabledLabel.className = "enabled";
@@ -211,8 +212,9 @@ function memberRow(
   const body = document.createElement("div");
   body.className = "member-body";
   for (const { field, label: text, kind } of MEMBER_FIELDS) {
-    const memberName = member.name;
-    body.append(row(text, kind, memberText(member, field), (raw) => controller.editMember(memberName, patchFor(field, raw))));
+    // The row writes by its place in the list: two members can share a name, and the row the
+    // person is typing into must be the row that changes.
+    body.append(row(text, kind, memberText(member, field), (raw) => controller.editMemberAt(index, patchFor(field, raw))));
   }
   rowElement.append(body);
   return rowElement;
@@ -265,6 +267,22 @@ export function renderTeamEditor(
     parts.dropped.append(note);
   }
 
+  // A refused merge is said where the person is already looking for what the merge did, and
+  // stays said until the names make it stop refusing.
+  for (const conflict of controller.conflicts()) {
+    const note = document.createElement("p");
+    note.className = "conflict";
+    note.textContent = conflict.message;
+    parts.dropped.append(note);
+  }
+  const notice = controller.notice();
+  if (notice !== undefined) {
+    const note = document.createElement("p");
+    note.className = "notice";
+    note.textContent = notice;
+    parts.dropped.append(note);
+  }
+
   renderMembers(parts.members, team.members, status.members, state, controller, onToggle);
 }
 
@@ -306,7 +324,7 @@ function renderMembers(
       keepRow = false;
       return held;
     }
-    return memberRow(member, status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
+    return memberRow(member, index, status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
   });
 
   if (rows.length === 0) {

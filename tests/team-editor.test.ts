@@ -24,7 +24,7 @@ import { mockEditorHost } from "orca/testing";
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { createTeamController } from "../src/editor/team-controller.ts";
 import { decodeTeam, encodeTeam, teamText } from "../src/editor/team-document.ts";
-import { mergeTeam } from "../src/editor/merge-team.ts";
+import { mergeTeam, mergeTeamWithAudit, type MergeConflict } from "../src/editor/merge-team.ts";
 import { teamStatus } from "../src/editor/team-status.ts";
 import { createDisplayStateStore, DISPLAY_STATE_KEY, startTeamEditor, type FrameStorage } from "../src/editor/team-editor.ts";
 import type { HostFacts, Member, TeamFile } from "../src/shared/schema.ts";
@@ -272,7 +272,11 @@ test("a member the editor added and one the editor deleted both survive an outsi
     patched.members = patched.members.filter((each) => each.name !== "Verifier");
     patched.members.push(member("Researcher", { whenToUse: "Reads the documentation and reports the API a change would rely on." }));
     controller.applyValue(patched);
-    const disk = teamOf(["Verifier", "Engineer", "Reviewer"]);
+    // Rotated from the same member objects, so the file really only reordered them: a fresh
+    // `teamOf` would also hand `writes` to whoever landed first, and then the file would have
+    // changed the very member the tab was deleting, which is a different case (19b).
+    const disk = structuredClone(withThree);
+    disk.members = [find(withThree, "Verifier"), find(withThree, "Engineer"), find(withThree, "Reviewer")].map((each) => structuredClone(each));
     editorHost.replace(textOf(disk));
     await settle();
     await controller.flush();
@@ -1030,7 +1034,10 @@ test("a member the editor renamed keeps the disk's edit to a field the editor ne
   assert.deepEqual(merged.dropped, [], "nothing had to be given up");
 });
 
-test("a member renamed to a blank name keeps its place and its work through a merge", () => {
+test("a rename typed together with an edit of the same member refuses against a file edit", () => {
+  // The tab renamed the member and edited another field of it in the same breath, so the merge
+  // cannot tell whether the member the file rewrote is the one the tab renamed or the one the
+  // tab deleted. It refuses; it does not guess and call the loss `dropped: []`.
   const base = teamOf(["Engineer", "Reviewer"]);
   const onDisk = structuredClone(base);
   find(onDisk, "Reviewer").whenToUse = "Rewritten on disk while the name box was emptied.";
@@ -1040,16 +1047,26 @@ test("a member renamed to a blank name keeps its place and its work through a me
   renamed.whenToUse = "Typed while the name was being emptied.";
 
   const merged = mergeTeam(base, onDisk, inTab);
-  // A blank name yields no key, so this is the case where the member used to be filed under
-  // `deleted` and then never found again by the pass that reports what was given up.
   assert.deepEqual(
-    merged.team.members.map((each) => each.name),
-    ["Engineer", "   "],
-    "the member is not lost for want of a name to file it under",
+    merged.conflicts.map((each) => [each.kind, each.key]),
+    [["delete-modify", "reviewer"]],
+    "the merge says it cannot tell which member the file rewrote",
   );
-  assert.equal(find(merged.team, "   ").whenToUse, "Typed while the name was being emptied.", "what the tab typed survives");
-  assert.equal(find(merged.team, "Engineer").whenToUse, base.members[0]?.whenToUse, "the tab never touched this member");
-  assert.deepEqual(merged.dropped, [], "nothing was silently given up");
+  assert.equal(merged.team, inTab, "the tab keeps both edits unmerged rather than losing one");
+  assert.deepEqual(merged.dropped, [], "a refusal merges nothing, so it claims no loss");
+
+  // Letting go of the field the file owns - a rename and nothing else - is what makes it merge.
+  const nameOnly = structuredClone(base);
+  find(nameOnly, "Reviewer").name = "   ";
+  const reconciled = mergeTeam(base, onDisk, nameOnly);
+  assert.deepEqual(reconciled.conflicts, []);
+  assert.deepEqual(reconciled.team.members.map((each) => each.name), ["Engineer", "   "]);
+  assert.equal(
+    find(reconciled.team, "   ").whenToUse,
+    "Rewritten on disk while the name box was emptied.",
+    "the file's edit to that member is what stands",
+  );
+  assert.deepEqual(reconciled.dropped, [], "nothing was silently given up");
 });
 
 test("a blank rename that touches nothing but the name keeps the disk's edit to that member", () => {
@@ -1190,6 +1207,695 @@ test("the manifest names the frame the build emits", () => {
   const editor = manifest.contributes.customEditors.find((each) => each.id === "team");
   assert.ok(editor !== undefined, "the manifest contributes the team editor");
   assert.equal(editor?.entry, EDITOR_OUT, "the entry Orca is told to load is the file the build writes");
+});
+
+// ---------------------------------------------------------------------------
+// The case table (D53).
+//
+// Three review rounds each found a new way for the merge to lose a member quietly, so the
+// model is specified as a table of named cases rather than as prose, and every case below
+// also carries the conservation invariants. A case that passes because a member went missing
+// quietly fails here: each base member must take exactly one role, and each member of the
+// result must come from somewhere the merge can account for.
+// ---------------------------------------------------------------------------
+
+/** A team for the case table: the merge reads the member array and the team fields. */
+function caseTeam(members: readonly Member[]): TeamFile {
+  return {
+    schemaVersion: 1,
+    team: { name: "Case team" },
+    lead: { name: "Lead", bot: "lead-bot", agent: "" },
+    members: members.map((each) => structuredClone(each)),
+  };
+}
+
+/** A member whose note says which copy it is, so two members cannot be mistaken for each other. */
+function slot(name: string, whenToUse = "n0", agent = "pi"): Member {
+  return { name, whenToUse, agent, writes: false } as Member;
+}
+
+const memberNames = (team: TeamFile): string[] => team.members.map((each) => each.name);
+const memberField = (team: TeamFile, name: string, field: string): unknown =>
+  (team.members.find((each) => each.name === name) as Record<string, unknown> | undefined)?.[field];
+
+/**
+ * Merge one case and hold it to the conservation invariants. A refused case is asserted to be
+ * the tab's own team unchanged, which is the other half of the promise: nothing is merged, so
+ * nothing can be lost.
+ */
+function mergeCase(base: TeamFile, disk: TeamFile, tab: TeamFile, label = "case"): {
+  team: TeamFile;
+  dropped: string[];
+  conflicts: MergeConflict[];
+} {
+  const { merge, audit } = mergeTeamWithAudit(base, disk, tab);
+  const where = `${label}: ${JSON.stringify(audit)}`;
+  if (merge.conflicts.length > 0) {
+    assert.equal(merge.team, tab, `${label}: a refused merge hands back the tab's own team, not a guess`);
+    assert.deepEqual(merge.dropped, [], `${label}: a refusal merges nothing, so it has nothing to report as lost`);
+    return merge;
+  }
+  assert.equal(
+    audit.merged + audit.tabDeleted + audit.mutualDeleted + audit.diskDeletedUnchanged + merge.dropped.length,
+    base.members.length - audit.bucketBaseMembers,
+    `every member of the base takes exactly one role (${where})`,
+  );
+  assert.equal(
+    merge.dropped.length + audit.diskDeletedUnchanged + audit.mutualDeleted,
+    audit.diskDeleted,
+    `dropped names exactly the members the file removed from under an edit (${where})`,
+  );
+  assert.equal(
+    merge.team.members.length,
+    audit.merged +
+      audit.diskAdditions +
+      audit.tabAdditions -
+      audit.identicalAdditions +
+      audit.diskBucketMembers +
+      audit.tabBucketMembers,
+    `every member of the result came from somewhere accounted for (${where})`,
+  );
+  return merge;
+}
+
+test("case 1: the file reorders the members while the tab edits one keeps the edit and the file's order", () => {
+  const base = caseTeam([slot("A"), slot("B"), slot("C")]);
+  const merged = mergeCase(base, caseTeam([slot("C"), slot("A"), slot("B")]), caseTeam([slot("A"), slot("B", "edited"), slot("C")]), "1");
+  assert.deepEqual(memberNames(merged.team), ["C", "A", "B"], "the file's order wins");
+  assert.equal(memberField(merged.team, "B", "whenToUse"), "edited", "and the member keeps the edit typed into it");
+  assert.deepEqual(merged.dropped, []);
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 2: both sides editing different fields of one member keeps both edits", () => {
+  const base = caseTeam([slot("A"), slot("B")]);
+  const merged = mergeCase(base, caseTeam([slot("A", "n0", "codex"), slot("B")]), caseTeam([slot("A", "typed"), slot("B")]), "2");
+  assert.equal(memberField(merged.team, "A", "agent"), "codex", "the file's field stands");
+  assert.equal(memberField(merged.team, "A", "whenToUse"), "typed", "and so does the tab's");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 3: both sides editing the same field of one member takes the tab's value", () => {
+  const base = caseTeam([slot("A"), slot("B")]);
+  const merged = mergeCase(base, caseTeam([slot("A", "on disk"), slot("B")]), caseTeam([slot("A", "typed"), slot("B")]), "3");
+  assert.equal(memberField(merged.team, "A", "whenToUse"), "typed");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 4: a rename that touches nothing but the name keeps the file's edit to that member", () => {
+  const base = caseTeam([slot("A"), slot("B")]);
+  const merged = mergeCase(base, caseTeam([slot("A", "on disk"), slot("B")]), caseTeam([slot("X"), slot("B")]), "4");
+  assert.deepEqual(memberNames(merged.team), ["X", "B"], "the renamed member sits where the file has it");
+  assert.equal(memberField(merged.team, "X", "whenToUse"), "on disk", "the name is the tab's edit, the note the file's");
+  assert.deepEqual(merged.dropped, []);
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 5: a rename onto another member's name keeps both members", () => {
+  const base = caseTeam([slot("Engineer"), slot("Reviewer")]);
+  const merged = mergeCase(
+    base,
+    caseTeam([slot("Engineer", "on disk"), slot("Reviewer")]),
+    caseTeam([slot("Engineer"), slot("engineer")]),
+    "5",
+  );
+  assert.deepEqual(memberNames(merged.team), ["Engineer", "engineer"], "both survive: a rename never overwrites a member");
+  assert.equal(memberField(merged.team, "Engineer", "whenToUse"), "on disk");
+  assert.deepEqual(merged.dropped, []);
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 6: a rename onto the name of the member listed before it keeps both and follows the person", () => {
+  const base = caseTeam([slot("Engineer"), slot("Reviewer")]);
+  const merged = mergeCase(
+    base,
+    caseTeam([slot("Engineer", "eng disk"), slot("Reviewer", "rev disk")]),
+    caseTeam([slot("reviewer"), slot("Reviewer")]),
+    "6",
+  );
+  assert.deepEqual(memberNames(merged.team), ["reviewer", "Reviewer"]);
+  assert.equal(memberField(merged.team, "reviewer", "whenToUse"), "eng disk", "the file's edit followed the renamed person");
+  assert.equal(memberField(merged.team, "Reviewer", "whenToUse"), "rev disk");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 7: a colliding rename beside an edit of the member it collides with merges both", () => {
+  const base = caseTeam([slot("Engineer"), slot("Reviewer")]);
+  const merged = mergeCase(
+    base,
+    caseTeam([slot("Engineer", "eng disk", "codex"), slot("Reviewer", "rev disk")]),
+    caseTeam([slot("Engineer", "n0", "pi"), slot("engineer")]),
+    "7",
+  );
+  assert.deepEqual(memberNames(merged.team), ["Engineer", "engineer"]);
+  assert.equal(memberField(merged.team, "Engineer", "agent"), "codex", "the file's edit to the member left alone stands");
+  assert.equal(memberField(merged.team, "engineer", "whenToUse"), "rev disk", "and the renamed member keeps the file's edit to it");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 8: two members that swap names keep their own profiles, and the file's edit follows the person", () => {
+  const base = caseTeam([slot("Alpha", "w1"), slot("Beta", "w2")]);
+  const merged = mergeCase(
+    base,
+    caseTeam([slot("Alpha", "w1", "codex"), slot("Beta", "w2")]),
+    caseTeam([slot("Beta", "w1"), slot("Alpha", "w2")]),
+    "8",
+  );
+  assert.deepEqual(memberNames(merged.team), ["Beta", "Alpha"], "the members sit in the file's places under the names the tab gave them");
+  assert.equal(memberField(merged.team, "Beta", "whenToUse"), "w1", "the profile went with the person, not the name");
+  assert.equal(memberField(merged.team, "Beta", "agent"), "codex", "and the file's edit to that person followed them");
+  assert.equal(memberField(merged.team, "Alpha", "whenToUse"), "w2");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 9: two members that swap names while sharing one profile stay under their own names", () => {
+  const base = caseTeam([slot("Alpha", "same"), slot("Beta", "same")]);
+  const merged = mergeCase(base, caseTeam([slot("Alpha", "same"), slot("Beta", "same")]), caseTeam([slot("Beta", "same"), slot("Alpha", "same")]), "9");
+  assert.deepEqual(memberNames(merged.team), ["Alpha", "Beta"], "identical profiles are matched by name, in the file's order");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 10: a rename to a blank name that touches nothing else keeps the file's edit to that member", () => {
+  const base = caseTeam([slot("Engineer"), slot("Reviewer")]);
+  const merged = mergeCase(base, caseTeam([slot("Engineer"), slot("Reviewer", "on disk")]), caseTeam([slot("Engineer"), slot("   ")]), "10");
+  assert.deepEqual(memberNames(merged.team), ["Engineer", "   "]);
+  assert.equal(memberField(merged.team, "   ", "whenToUse"), "on disk", "a name that yields no key still merges with its own member");
+  assert.deepEqual(merged.dropped, []);
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 11: a member already blank in the base merges, renames, and deletes without duplicating", () => {
+  const base = caseTeam([slot("Engineer"), slot("   ", "n1")]);
+
+  const edited = mergeCase(base, caseTeam([slot("Engineer"), slot("   ", "n1", "codex")]), caseTeam([slot("Engineer"), slot("   ", "typed")]), "11a");
+  assert.deepEqual(memberNames(edited.team), ["Engineer", "   "], "one member, not two");
+  assert.equal(memberField(edited.team, "   ", "whenToUse"), "typed");
+  assert.equal(memberField(edited.team, "   ", "agent"), "codex");
+
+  const renamed = mergeCase(base, caseTeam([slot("Engineer"), slot("   ", "n1", "codex")]), caseTeam([slot("Engineer"), slot("Helper", "n1")]), "11b");
+  assert.deepEqual(memberNames(renamed.team), ["Engineer", "Helper"]);
+  assert.equal(memberField(renamed.team, "Helper", "agent"), "codex");
+
+  const deleted = mergeCase(base, structuredClone(base), caseTeam([slot("Engineer")]), "11c");
+  assert.deepEqual(memberNames(deleted.team), ["Engineer"]);
+  assert.deepEqual(deleted.dropped, [], "the tab deleted it and the file agreed");
+
+  const gone = mergeCase(base, caseTeam([slot("Engineer")]), caseTeam([slot("Engineer"), slot("   ", "typed")]), "11d");
+  assert.deepEqual(memberNames(gone.team), ["Engineer"], "the file's deletion stands");
+  assert.deepEqual(gone.dropped, ["(unnamed member)"], "and the work typed into it is said out loud");
+});
+
+test("case 12: a duplicate name the tab never touches keeps whatever the file did inside it", () => {
+  const base = caseTeam([slot("Twin", "a"), slot("Twin", "b"), slot("Other")]);
+  const merged = mergeCase(
+    base,
+    caseTeam([slot("Twin", "a rewritten"), slot("Twin", "b rewritten"), slot("Other", "n0", "codex")]),
+    caseTeam([slot("Twin", "a"), slot("Twin", "b"), slot("Other", "n0", "codex")]),
+    "12",
+  );
+  assert.deepEqual(
+    merged.team.members.slice(0, 2).map((each) => each.whenToUse),
+    ["a rewritten", "b rewritten"],
+    "the file's copies stand as written",
+  );
+  assert.equal(merged.team.members.length, 3, "and no copy of the tab's is added beside them");
+  assert.deepEqual(merged.dropped, []);
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 13: a duplicate name with one copy unchanged on both sides pairs cleanly instead of refusing", () => {
+  const base = caseTeam([slot("Twin", "a"), slot("Twin", "b")]);
+  const merged = mergeCase(base, caseTeam([slot("Twin", "a"), slot("Twin", "b disk")]), caseTeam([slot("Twin", "a"), slot("Twin", "b", "codex")]), "13");
+  assert.equal(merged.team.members.length, 2, "both twins are still there");
+  assert.deepEqual(merged.team.members.map((each) => each.whenToUse), ["a", "b disk"], "the file's edit stands");
+  assert.deepEqual(merged.team.members.map((each) => each.agent), ["pi", "codex"], "the tab's edit stands");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 14: a duplicate name both sides rewrote refuses rather than guessing which is which", () => {
+  const base = caseTeam([slot("Twin", "a"), slot("Twin", "b")]);
+  const tab = caseTeam([slot("Twin", "a tab"), slot("Twin", "b tab")]);
+  const merged = mergeCase(base, caseTeam([slot("Twin", "a disk"), slot("Twin", "b disk")]), tab, "14");
+  assert.deepEqual(merged.conflicts.map((each) => [each.kind, each.key]), [["ambiguous-identity", "twin"]]);
+  assert.match(merged.conflicts[0]?.message ?? "", /share a name/, "the refusal says what cannot be told apart");
+});
+
+test("case 15: the tab and the file adding the same name keep one member, and adding it differently keep both", () => {
+  const base = caseTeam([slot("A")]);
+  const same = mergeCase(base, caseTeam([slot("A"), slot("New", "the same")]), caseTeam([slot("A"), slot("New", "the same")]), "15a");
+  assert.deepEqual(memberNames(same.team), ["A", "New"], "one member, at the file's place");
+
+  const apart = mergeCase(base, caseTeam([slot("A"), slot("New", "the file's")]), caseTeam([slot("A"), slot("New", "the tab's")]), "15b");
+  assert.deepEqual(memberNames(apart.team), ["A", "New", "New"], "both are kept: the tab never overwrites a member the file added");
+  assert.deepEqual(apart.team.members.map((each) => each.whenToUse), ["n0", "the file's", "the tab's"]);
+  assert.deepEqual(apart.conflicts, []);
+});
+
+test("case 16: the file deleting a member the tab was editing or renaming reports it and does not resurrect it", () => {
+  const base = caseTeam([slot("A"), slot("Reviewer")]);
+  const edited = mergeCase(base, caseTeam([slot("A")]), caseTeam([slot("A"), slot("Reviewer", "typed")]), "16a");
+  assert.deepEqual(memberNames(edited.team), ["A"]);
+  assert.deepEqual(edited.dropped, ["Reviewer"], "the edit had nowhere to land, and that is said");
+
+  const renamed = mergeCase(base, caseTeam([slot("A")]), caseTeam([slot("A"), slot("Audit")]), "16b");
+  assert.deepEqual(memberNames(renamed.team), ["A"], "a rename of a member the file deleted is not written back as an addition");
+  assert.deepEqual(renamed.dropped, ["Reviewer"]);
+});
+
+test("case 17: the file deleting a member the tab left alone just deletes it", () => {
+  const base = caseTeam([slot("A"), slot("Reviewer")]);
+  const merged = mergeCase(base, caseTeam([slot("A")]), structuredClone(base), "17");
+  assert.deepEqual(memberNames(merged.team), ["A"]);
+  assert.deepEqual(merged.dropped, [], "nothing was in progress, so there is nothing to report");
+});
+
+test("case 18: the file renaming a member wins, and the tab's edit to the old name is reported, not moved", () => {
+  const base = caseTeam([slot("Engineer"), slot("Other")]);
+  const onDisk = caseTeam([slot("Impl"), slot("Other")]);
+  const edited = mergeCase(base, onDisk, caseTeam([slot("Engineer", "typed"), slot("Other")]), "18a");
+  assert.deepEqual(memberNames(edited.team), ["Impl", "Other"], "the file's name stands and the old one is not resurrected");
+  assert.deepEqual(edited.dropped, ["Engineer"], "and the edit that cannot follow is named");
+
+  const untouched = mergeCase(base, onDisk, structuredClone(base), "18b");
+  assert.deepEqual(memberNames(untouched.team), ["Impl", "Other"]);
+  assert.deepEqual(untouched.dropped, []);
+});
+
+test("case 19: the tab deleting a member the file also changed refuses instead of deleting the change", () => {
+  const base = caseTeam([slot("A"), slot("Reviewer")]);
+  const untouched = mergeCase(base, structuredClone(base), caseTeam([slot("A")]), "19a");
+  assert.deepEqual(memberNames(untouched.team), ["A"], "with the file silent, the tab's deletion wins");
+  assert.deepEqual(untouched.conflicts, []);
+
+  const modified = caseTeam([slot("A"), slot("Reviewer", "written on disk")]);
+  const refused = mergeCase(base, modified, caseTeam([slot("A")]), "19b");
+  assert.deepEqual(refused.conflicts.map((each) => [each.kind, each.key]), [["delete-modify", "reviewer"]]);
+  assert.match(refused.conflicts[0]?.message ?? "", /written into the file|changed in the file/);
+});
+
+test("case 19c: the tab deleting every member under a shared name the file only rearranged is a clean deletion", () => {
+  const base = caseTeam([slot("Twin", "a"), slot("Twin", "b"), slot("Other")]);
+  const merged = mergeCase(base, caseTeam([slot("Twin", "b"), slot("Twin", "a"), slot("Other")]), caseTeam([slot("Other")]), "19c");
+  assert.deepEqual(memberNames(merged.team), ["Other"], "both are gone, which is what the tab and the file both say");
+  assert.deepEqual(merged.dropped, [], "nothing was in progress, so nothing is reported lost");
+  assert.deepEqual(merged.conflicts, []);
+});
+
+test("case 19d: the tab deleting every member under a shared name the file rewrote refuses as a disagreement", () => {
+  const base = caseTeam([slot("Twin", "a"), slot("Twin", "b"), slot("Other")]);
+  const refused = mergeCase(
+    base,
+    caseTeam([slot("Twin", "a rewritten"), slot("Twin", "b rewritten"), slot("Other")]),
+    caseTeam([slot("Other")]),
+    "19d",
+  );
+  assert.deepEqual(
+    refused.conflicts.map((each) => [each.kind, each.key]),
+    [["delete-modify", "twin"]],
+    "the merge names the disagreement once, rather than calling it a question of identity, or one refusal per member",
+  );
+});
+
+test("case 20: an addition that could be a rename of either of two alike members is an addition, unless the file changed one", () => {
+  const base = caseTeam([slot("Alpha"), slot("Beta", "same"), slot("Gamma", "same")]);
+  const inTab = caseTeam([slot("Alpha"), slot("Delta", "new")]);
+  const added = mergeCase(base, structuredClone(base), inTab, "20a");
+  assert.deepEqual(memberNames(added.team), ["Alpha", "Delta"], "the tab deleted both alike members and added one");
+  assert.deepEqual(added.conflicts, []);
+
+  const changed = mergeCase(base, caseTeam([slot("Alpha"), slot("Beta", "written on disk"), slot("Gamma", "same")]), inTab, "20b");
+  assert.deepEqual(changed.conflicts.map((each) => each.kind), ["delete-modify"], "the file changed one of them, so which one is not the merge's to guess");
+});
+
+test("case 21: a rename typed together with an edit of the same member refuses against a file edit", () => {
+  const base = caseTeam([slot("Engineer"), slot("Reviewer")]);
+  const inTab = caseTeam([slot("Engineer"), slot("Audit", "typed")]);
+  const refused = mergeCase(base, caseTeam([slot("Engineer"), slot("Reviewer", "n0", "codex")]), inTab, "21");
+  assert.deepEqual(refused.conflicts.map((each) => [each.kind, each.key]), [["delete-modify", "reviewer"]]);
+  assert.equal(refused.team, inTab, "the tab keeps both edits, unmerged, until the person resolves it");
+});
+
+/** Pick one element of `list` from the stream `next`. */
+function pick<T>(next: () => number, list: readonly T[]): T {
+  return list[Math.floor(next() * list.length)] as T;
+}
+
+/** A reproducible stream, so a failure names a seed a later run can replay. */
+function random(seed: number): () => number {
+  let state = (seed * 2654435761) >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/** The same members in a new order, which is what an agent sorting the file does to it. */
+function shuffle<T>(next: () => number, list: readonly T[]): T[] {
+  const out = [...list];
+  for (let index = out.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(next() * (index + 1));
+    const held = out[index] as T;
+    out[index] = out[swap] as T;
+    out[swap] = held;
+  }
+  return out;
+}
+
+/** One side's version of the base: reordered, edited, renamed, deleted, added or duplicated. */
+function derive(next: () => number, base: TeamFile, names: readonly string[], notes: readonly string[]): TeamFile {
+  let members = shuffle(next, structuredClone(base.members));
+  const operations = Math.floor(next() * 4);
+  for (let step = 0; step < operations; step += 1) {
+    const roll = next();
+    const target = members.length === 0 ? undefined : pick(next, members);
+    if (roll < 0.2 && members.length > 1) {
+      members.splice(Math.floor(next() * members.length), 1);
+    } else if (roll < 0.4 && target !== undefined) {
+      target.whenToUse = pick(next, notes);
+    } else if (roll < 0.55 && target !== undefined) {
+      target.name = pick(next, names);
+    } else if (roll < 0.7) {
+      members.push(slot(pick(next, names), pick(next, notes), pick(next, ["pi", "codex"])));
+    } else if (target !== undefined) {
+      members.push(structuredClone(target));
+    }
+  }
+  return { ...base, members };
+}
+
+test("no combination of reorder, rename, duplicate, blank, add and delete loses a member quietly", () => {
+  // Three rounds found a silent loss one review at a time, each in a shape no named case had
+  // reached. This generates the shapes instead, and holds every one of them to the same
+  // conservation equations the named cases carry, so the next one has to be derived.
+  const names = ["Alpha", "alpha", "Beta", "Twin", "twin ", "Solo", "", "   "];
+  const notes = ["n1", "n2", "n3"];
+  let refused = 0;
+  let merged = 0;
+
+  for (let seed = 1; seed <= 500; seed += 1) {
+    const next = random(seed);
+    const count = 1 + Math.floor(next() * 4);
+    const base = caseTeam(Array.from({ length: count }, () => slot(pick(next, names), pick(next, notes), pick(next, ["pi", "codex"]))));
+    const disk = derive(next, base, names, notes);
+    const tab = derive(next, base, names, notes);
+    const { merge, audit } = mergeTeamWithAudit(base, disk, tab);
+    const where = `seed ${seed}\n base ${JSON.stringify(base.members.map((each) => [each.name, each.whenToUse, each.agent]))}\n disk ${JSON.stringify(disk.members.map((each) => [each.name, each.whenToUse, each.agent]))}\n tab  ${JSON.stringify(tab.members.map((each) => [each.name, each.whenToUse, each.agent]))}`;
+
+    if (merge.conflicts.length > 0) {
+      refused += 1;
+      assert.equal(merge.team, tab, `a refused merge hands back the tab's own team (${where})`);
+      assert.deepEqual(merge.dropped, [], `a refusal merges nothing (${where})`);
+      continue;
+    }
+    merged += 1;
+    assert.equal(
+      audit.merged + audit.tabDeleted + audit.mutualDeleted + audit.diskDeletedUnchanged + merge.dropped.length,
+      base.members.length - audit.bucketBaseMembers,
+      `every member of the base takes exactly one role (${where}) ${JSON.stringify(audit)}`,
+    );
+    assert.equal(
+      merge.dropped.length + audit.diskDeletedUnchanged + audit.mutualDeleted,
+      audit.diskDeleted,
+      `dropped names exactly the members lost from under an edit (${where}) ${JSON.stringify(audit)}`,
+    );
+    assert.equal(
+      merge.team.members.length,
+      audit.merged +
+        audit.diskAdditions +
+        audit.tabAdditions -
+        audit.identicalAdditions +
+        audit.diskBucketMembers +
+        audit.tabBucketMembers,
+      `every member of the result is accounted for (${where}) ${JSON.stringify(audit)}`,
+    );
+  }
+
+  assert.ok(merged > 100, `the generated cases must mostly merge (${merged} merged, ${refused} refused)`);
+  assert.ok(refused > 0, `the generated cases must reach some genuine ambiguity (${refused} refused)`);
+});
+
+// ---------------------------------------------------------------------------
+// A merge that refuses, and what the tab does about it.
+// ---------------------------------------------------------------------------
+
+test("a duplicate-name draft and a write from outside refuse instead of deleting a member", async () => {
+  // The case three review rounds kept finding: a team whose two members share a name, the
+  // person editing one of them, and another writer reaching for the file at the same moment.
+  // The merge used to answer that by dropping a member and reporting nothing lost.
+  const base = teamOf(["Twin", "Twin", "Engineer"]);
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    const inTab = structuredClone(controller.value());
+    inTab.members[0] = { ...inTab.members[0], whenToUse: "Rewritten in the tab, first twin." };
+    inTab.members[1] = { ...inTab.members[1], whenToUse: "Rewritten in the tab, second twin." };
+    controller.applyValue(inTab);
+    assert.equal(controller.status().saveBlocked, true, "the team is held: two members share a name");
+
+    const onDisk = structuredClone(base);
+    onDisk.members[0] = { ...onDisk.members[0], whenToUse: "Rewritten on disk, first twin." };
+    onDisk.members[1] = { ...onDisk.members[1], whenToUse: "Rewritten on disk, second twin." };
+    editorHost.replace(textOf(onDisk));
+    await settle();
+
+    assert.deepEqual(
+      controller.conflicts().map((each) => each.kind),
+      ["ambiguous-identity"],
+      "the merge refuses rather than choosing which twin is which",
+    );
+    assert.equal(controller.value().members.length, 3, "no member is quietly deleted");
+    assert.deepEqual(controller.droppedEdits(), [], "a refusal that merges nothing does not report an empty loss");
+    assert.equal(find(controller.value(), "Twin").whenToUse, "Rewritten in the tab, first twin.", "the tab keeps what the person typed");
+    assert.equal(editorHost.text, textOf(onDisk), "the file is left exactly as the other writer wrote it");
+    assert.equal(controller.status().saveBlocked, true, "and Save stays refused while the merge cannot tell them apart");
+    await assert.rejects(() => controller.flush(), /refused to guess/);
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("naming the two members apart resolves the refusal, and every side lands in the file", async () => {
+  // There is no "keep mine / load theirs" button. The way out of a refusal is to say which
+  // member is which, because posting re-runs the merge against what the file holds now.
+  const base = teamOf(["Twin", "Twin", "Engineer"]);
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    const inTab = structuredClone(controller.value());
+    inTab.members[0] = { ...inTab.members[0], whenToUse: "The tab's note on the first twin." };
+    inTab.members[1] = { ...inTab.members[1], whenToUse: "The tab's note on the second twin." };
+    controller.applyValue(inTab);
+
+    // The file only rearranged the two members that share a name, which is enough to make the
+    // merge refuse while the tab is rewriting both of them.
+    const onDisk = structuredClone(base);
+    onDisk.members = [structuredClone(base.members[1]), structuredClone(base.members[0]), structuredClone(base.members[2])];
+    editorHost.replace(textOf(onDisk));
+    await settle();
+    assert.deepEqual(controller.conflicts().map((each) => each.kind), ["ambiguous-identity"]);
+
+    // A second writer reaches the same file while the tab is still refused. The refusal has to
+    // track that, or resolving it would write straight over the second writer.
+    const later = structuredClone(onDisk);
+    find(later, "Engineer").whenToUse = "Written by a third hand while the tab was refused.";
+    editorHost.replace(textOf(later));
+    await settle();
+    assert.deepEqual(controller.conflicts().map((each) => each.kind), ["ambiguous-identity"], "still refused, and still holding");
+
+    const written = structuredClone(controller.value());
+    written.members = [
+      { ...written.members[0], name: "Alpha" },
+      { ...written.members[1], name: "Beta" },
+      structuredClone(written.members[2] as Member),
+    ];
+    controller.applyValue(written);
+
+    assert.equal(controller.conflicts().length, 0, "distinct names give the merge something to line up on");
+    assert.equal(controller.status().saveBlocked, false);
+    await controller.flush();
+
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual(onFile.members.map((each) => each.name), ["Engineer", "Alpha", "Beta"]);
+    assert.equal(find(onFile, "Alpha").whenToUse, "The tab's note on the first twin.", "the tab's work is written");
+    assert.equal(find(onFile, "Beta").whenToUse, "The tab's note on the second twin.", "both of it");
+    assert.equal(
+      find(onFile, "Engineer").whenToUse,
+      "Written by a third hand while the tab was refused.",
+      "and so is the write that landed while the merge was refused",
+    );
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("a tab delete against a member the file changed refuses instead of deleting the change", async () => {
+  const base = teamOf(["Engineer", "Reviewer"]);
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    const without = structuredClone(controller.value());
+    without.members = without.members.filter((each) => each.name !== "Reviewer");
+    controller.applyValue(without);
+
+    const onDisk = structuredClone(base);
+    find(onDisk, "Reviewer").whenToUse = "Written on disk while the tab was deleting it.";
+    editorHost.replace(textOf(onDisk));
+    await settle();
+
+    await assert.rejects(() => controller.flush(), /while the tab was removing it/);
+    assert.deepEqual(controller.conflicts().map((each) => [each.kind, each.key]), [["delete-modify", "reviewer"]]);
+    assert.equal(controller.status().saveBlocked, true);
+    assert.equal(editorHost.text, textOf(onDisk), "the file keeps the change the tab was about to delete");
+
+    // Letting go of the removal is the way out, and it merges the member back in with the file's change.
+    const restored = structuredClone(controller.value());
+    restored.members.push(structuredClone(find(base, "Reviewer")));
+    controller.applyValue(restored);
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual(onFile.members.map((each) => each.name), ["Engineer", "Reviewer"]);
+    assert.equal(
+      find(onFile, "Reviewer").whenToUse,
+      "Written on disk while the tab was deleting it.",
+      "the file's edit is what stands, because the tab never had one",
+    );
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("a held draft the file can now take is written, not refused, and both sides land", async () => {
+  // The invariant this pins: a draft is held exactly while saving is blocked. An outside writer
+  // fixing the blocking field must end with the tab's edit and the file's fix both written,
+  // under a headline that says so.
+  const base = teamOf(["Engineer", "Reviewer"]);
+  find(base, "Reviewer").whenToUse = "tbd"; // a placeholder, so the team cannot be saved as it stands
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    assert.equal(controller.status().saveBlocked, true, "the file as opened is unsavable");
+    assert.ok(controller.editMember("Engineer", { agent: "codex" }), "the tab takes an edit while Save is blocked");
+    assert.equal(controller.status().saveBlocked, true, "and it stays blocked, because the draft inherits it");
+
+    const repaired = structuredClone(base);
+    find(repaired, "Reviewer").whenToUse = "Repaired on disk by another writer.";
+    editorHost.replace(textOf(repaired));
+    await settle();
+
+    assert.equal(controller.status().saveBlocked, false, "the tab is saveable again the moment the file fixes the blocker");
+    assert.match(controller.status().headline, /^Team OK/, "and the headline says so rather than hiding an unsaved draft");
+
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.equal(find(onFile, "Engineer").agent, "codex", "the tab's edit is written");
+    assert.equal(find(onFile, "Reviewer").whenToUse, "Repaired on disk by another writer.", "and so is the file's fix");
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("two writes from outside while a draft is blocked still report what they took away", async () => {
+  // A held draft is merged against what the tab last had accepted, not against what the tab
+  // hopes to write. Advance that too eagerly and the second write's deletion looks like a change
+  // the tab never cared about, and goes unreported.
+  const base = teamOf(["Engineer", "Reviewer", "Triage"]);
+  find(base, "Triage").whenToUse = "tbd"; // the blocker, on a member the tab never touches
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    assert.ok(controller.editMember("Reviewer", { whenToUse: "Typed in the tab." }), "the tab takes an edit while Save is blocked");
+
+    const first = structuredClone(base);
+    find(first, "Engineer").whenToUse = "Edited on disk by one hand.";
+    editorHost.replace(textOf(first));
+    await settle();
+    assert.equal(controller.status().saveBlocked, true, "the first write did not fix the blocker, so the draft stays held");
+
+    const second = structuredClone(first);
+    second.members = second.members.filter((each) => each.name !== "Reviewer");
+    editorHost.replace(textOf(second));
+    await settle();
+
+    assert.deepEqual(
+      controller.droppedEdits(),
+      ["Reviewer"],
+      "the work typed into the member the second write removed is said out loud",
+    );
+    assert.equal(editorHost.text, textOf(second), "and the file is still what the other writer wrote");
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("editing the second of two members that share a name changes that member and not the first", async () => {
+  // Duplicate names are illegal in the file and stay so; the frame still has to be able to open
+  // one and repair the row the person is pointing at.
+  const base = teamOf(["Twin", "Twin"]);
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    assert.ok(controller.editMemberAt(1, { agent: "codex" }), "the row addresses its own member");
+    const held = controller.value();
+    assert.equal(held.members[0]?.agent, "pi", "the member nobody touched keeps its agent");
+    assert.equal(held.members[1]?.agent, "codex", "the member the row belongs to changed");
+
+    assert.ok(controller.renameMemberAt(1, "Solo"), "and the same row can rename its own member");
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual(onFile.members.map((each) => each.name), ["Twin", "Solo"], "which is what reaches the file");
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("renaming a member retargets the fallback references that named it, and says so", async () => {
+  const base = teamOf(["Researcher", "Reviewer"]);
+  base.fallbacks = [{ for: ["Researcher"], agent: "pi", when: "when the first choice cannot take the work" }];
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    assert.ok(controller.renameMember("Researcher", "Investigator"));
+    assert.equal(controller.notice(), '1 fallback reference retargeted from "Researcher" to "Investigator"');
+    assert.deepEqual(
+      controller.status().saveIssues.map((each) => each.path),
+      [],
+      "the rename leaves no dangling reference for the person to find",
+    );
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual((onFile.fallbacks as { for: string[] }[])[0]?.for, ["Investigator"]);
+    assert.deepEqual(onFile.members.map((each) => each.name), ["Investigator", "Reviewer"]);
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("a fallback reference is retargeted in the author's own spelling, and one that names nobody blocks Save", async () => {
+  // Engineer leads the list so it is the team's writer: the member being deleted below is not
+  // the only one the lead could send work to, which would be a second reason to block Save.
+  const base = teamOf(["Engineer", "Researcher", "Reviewer"]);
+  base.fallbacks = [{ for: ["  Researcher  "], agent: "pi", when: "when the first choice cannot take the work" }];
+  const { editorHost, controller } = await openTeam(textOf(base));
+  try {
+    assert.ok(controller.renameMember("Researcher", "  Lead Researcher  "));
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual(
+      (onFile.fallbacks as { for: string[] }[])[0]?.for,
+      ["  Lead Researcher  "],
+      "the author's spacing and case are kept, as everywhere else a name is written (amendment 58)",
+    );
+
+    const dropped = structuredClone(onFile);
+    dropped.members = dropped.members.filter((each) => each.name !== "  Lead Researcher  ");
+    controller.applyValue(dropped);
+    const status = controller.status();
+    assert.deepEqual(status.saveIssues.map((each) => each.path), ["fallbacks.0.for.0"], "deleting says which reference is left dangling");
+    assert.match(status.saveIssues[0]?.message ?? "", /names no member/);
+  } finally {
+    controller.dispose();
+    editorHost.dispose();
+  }
 });
 
 // ---------------------------------------------------------------------------
