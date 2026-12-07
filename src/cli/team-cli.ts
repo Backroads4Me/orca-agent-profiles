@@ -22,7 +22,9 @@
 //     the run are compared with the bytes on disk immediately before the write, so a save from
 //     the panel that landed in between stops this run rather than being lost under it.
 //   - A directory holding two team files is a refusal, not a pick. Resolution comes from
-//     `resolveTeamTarget`, the one resolver the worker and the MCP server use too.
+//     `resolveTeamTarget`, which the MCP server resolves with the same four steps. The worker
+//     answers with fewer of them - the environment variable, then the walk - so the shared piece
+//     across all three surfaces is that walk (`nearestTeamFile`), not the whole resolver.
 //
 // Exit codes: 0 clean, 1 the file or the proposal fails the validator, 2 a refusal (a missing
 // target, an ambiguous one, a stale read, a private locator, a usage error). Report lines go to

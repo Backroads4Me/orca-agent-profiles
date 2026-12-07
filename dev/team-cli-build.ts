@@ -73,6 +73,9 @@ export async function buildTeamArtifacts(
   const target = skillDistPath(outDir);
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(source, target);
+  // esbuild prints every bundle it writes; the copied skill has to appear in the same list, or
+  // `node build.mjs` reads as a build that emitted a CLI and no guidance to go with it.
+  console.log(`  ${target}  ${(readFileSync(source).byteLength / 1024).toFixed(1)}kb`);
   return { cli: join(outDir, TEAM_CLI_FILE), skill: target };
 }
 

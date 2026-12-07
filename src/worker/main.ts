@@ -33,9 +33,10 @@ import { hostname, userInfo } from "node:os";
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
-import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
+import { defaultRoots, resolveSkillPath, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
+import { bundledSkillBytes, installSkill } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { loadTeamFile, nearestTeamFile, nodeReadFs, type LoadedTeamFile, type ReadFs } from "./teams.ts";
 
@@ -185,6 +186,8 @@ export type WorkerDeps = {
   writeFs: WriteFs;
   /** The bundled server bytes, read once and cached. */
   serverBytes(): Uint8Array;
+  /** The bundled editing skill's text, read once and cached. */
+  skillBytes(): Uint8Array;
   /** The `initialize` probe. */
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
@@ -267,6 +270,19 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
     if (install.status === "refused") {
       problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}`);
       return { status: statusFrom(problems, team?.path, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
+    }
+
+    // The editing skill is the other half of this install and the reason the CLI is worth
+    // building: it is what an owner's agent session reads to learn the command exists. It goes to
+    // the shared skills root, where a `SKILL.md` this plugin did not write is refused rather than
+    // replaced. Its own failures are named as the skill's, so a missing artifact is never read as
+    // a failure of the stable copy above it.
+    try {
+      const skillPath = resolveSkillPath(deps.roots);
+      const skill = installSkill({ skill: deps.skillBytes(), ownership: PLUGIN_OWNERSHIP, path: skillPath, fs: deps.writeFs });
+      if (skill.status === "refused") problems.push(`${skillPath}: ${skill.reason ?? "the editing skill could not be installed"}`);
+    } catch (error) {
+      problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
     const probe = await deps.probe(stablePath, deps.env);
     if (!probe.ok) problems.push(`${stablePath}: ${probe.reason}`);
@@ -425,6 +441,7 @@ async function openInWorkspace(orca: OrcaWorkerApi, path: string): Promise<boole
 /** The production deps: the real filesystem, the real environment, the real roots. */
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {
   let cached: Uint8Array | undefined;
+  let skillCached: Uint8Array | undefined;
   return {
     env: process.env,
     cwd: process.cwd(),
@@ -434,6 +451,10 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
     serverBytes() {
       if (cached === undefined) cached = bundledServerBytes(moduleUrl);
       return cached;
+    },
+    skillBytes() {
+      if (skillCached === undefined) skillCached = bundledSkillBytes(moduleUrl);
+      return skillCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
     hostFacts: readHostFacts,

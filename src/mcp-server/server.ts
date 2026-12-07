@@ -184,10 +184,13 @@ function parseMessage(line: string): RpcMessage | undefined {
 /**
  * Where the team file comes from.
  *
- * The order is not decided here: `resolveTeamTarget` in `src/shared/team-target.ts` is the
- * one resolver the worker and the team CLI use too, so a folder cannot answer differently to
- * two surfaces. Each step is reported by name, because "which team am I reading?" is the first
- * question an owner asks when the answer is not the one they expected.
+ * The order is not decided here: it comes from `resolveTeamTarget` in
+ * `src/shared/team-target.ts`, which the team CLI resolves through the same four steps, so a
+ * folder cannot answer differently to those two surfaces. The worker resolves fewer of them -
+ * the environment variable, then the walk above the working directory - so the walk is what all
+ * three share and this full order is what the file-naming surfaces share. Each step is reported
+ * by name, because "which team am I reading?" is the first question an owner asks when the answer
+ * is not the one they expected.
  */
 export function resolveTeamSource(options: {
   argv: readonly string[];
