@@ -43,12 +43,14 @@
 // have refused it" are two independent facts.
 
 import { hostname, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT, SELECTION_DEFAULT } from "../shared/defaults.ts";
+import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
 import {
@@ -68,6 +70,7 @@ import {
   type SetMemberResult,
   type TeamAnswer,
   type TeamList,
+  type TargetedRequest,
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
@@ -77,13 +80,14 @@ import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import {
   loadTeamFile,
   listTeamFiles,
-  nearestTeamFile,
   nodeReadFs,
+  resolveTeamTarget,
   saveTeamFile,
   teamFileText,
-
   type ReadableTeamFile,
   type ReadFs,
+  type TeamTarget,
+  type TeamTargetOrigin,
 } from "./teams.ts";
 
 /** The item `contributes.statusBarItems` declares, and the only one this worker updates. */
@@ -224,7 +228,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
     bar: {
       text: barText(answer, count),
       tone: statusTone(answer, problems),
-      tooltip: `Agent Profiles: ${said}.${open} Team file: ${barNames(answer)}`,
+      tooltip: `Agent Profiles: ${said}.${open} Team file: ${barOrigin(answer)}${barNames(answer)}`,
     },
   };
 }
@@ -308,6 +312,31 @@ function barText(answer: TeamAnswer, count: number): string {
 }
 
 
+/**
+ * How the bar came to be reading this file, as a prefix to the `Team file:` clause.
+ *
+ * Empty for a search, for a file beside the plugin, and for a file a panel named. The bar's own
+ * sentence already says a search ran, so repeating it there would be padding, and a hand-typed
+ * path never reaches this clause at all: an aimed check answers its panel and does not repaint
+ * the item, so the line only ever speaks for the unaided answer and the card on the screen that
+ * was aimed says `the path you typed in the Team file box` instead. What is said here is the one
+ * origin nobody reading the line could guess at or have set - a value the environment carried
+ * into this process - and it is named without naming the variable, because on this surface that
+ * variable is a fact about how the worker was started.
+ */
+function barOrigin(answer: TeamAnswer): string {
+  if (!("origin" in answer)) return "";
+  switch (answer.origin) {
+    case "environment":
+      return "the environment named it: ";
+    case "argument":
+    case "beside":
+    case "panel":
+    case "working directory":
+      return "";
+  }
+}
+
 /** The tooltip's `Team file:` clause: the state, in the bar's words, and never a verdict on it. */
 function barNames(answer: TeamAnswer): string {
   switch (answer.state) {
@@ -333,9 +362,12 @@ function barNames(answer: TeamAnswer): string {
 }
 
 /** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
+/** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
 export type WorkerDeps = {
   env: Env;
   cwd: string;
+  /** The running file's own directory, for the `team.json` beside it: step 4 of the order. */
+  selfDir: string;
   roots: PathRoots;
   readFs: ReadFs;
   writeFs: WriteFs;
@@ -350,6 +382,13 @@ export type WorkerDeps = {
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
 };
+
+/**
+ * The three knobs a team-file read needs, named once. Every read-side function takes exactly
+ * these, and the name says so: a caller that has to be handed the whole `WorkerDeps` cannot
+ * say which part of the world the answer actually depends on.
+ */
+export type WorkerTargetDeps = Pick<WorkerDeps, "env" | "cwd" | "selfDir" | "readFs">;
 
 /** What one check found. */
 export type CheckResult = {
@@ -387,20 +426,52 @@ function refusalFor(answer: TeamAnswer): string {
       return "the team file needs no repair";
   }
 }
-/** The team file the status line is about: the named one, else the nearest above the cwd. */
-export function resolveTeamFile(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): { path: string } | undefined {
-  const named = envText(deps.env, "AGENT_PROFILES_TEAM");
-  if (named !== undefined) return { path: named };
-  const nearest = nearestTeamFile(deps.cwd, deps.readFs);
-  if (nearest === undefined || !("path" in nearest)) return undefined;
-  return nearest;
+/**
+ * What a request asked to have read: the path a person typed on the surface that asked, or
+ * nothing, which means the search the worker can run without help.
+ *
+ * Blank text is no aim. A field the person cleared is them asking for the plugin's own search,
+ * not a request to read a file whose name is spaces.
+ */
+export type ReadTarget = string | undefined;
+
+function requestedTarget(input: TargetedRequest | undefined): ReadTarget {
+  const typed = typeof input?.target?.path === "string" ? input.target.path.trim() : "";
+  return typed === "" ? undefined : typed;
 }
 
-function envText(env: Env, name: string): string | undefined {
-  const value = env[name];
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  return trimmed === "" ? undefined : trimmed;
+/**
+ * The team file this request is about, in the one resolution order the CLI and the MCP server
+ * use as well. The worker no longer keeps a shorter version of the walk to itself: a private
+ * two-step is how the surfaces the person looks at came to disagree with the ones that name a
+ * file, and it left the panel pointing at a lever it could not pull.
+ */
+function targetFor(deps: WorkerTargetDeps, target: ReadTarget): TeamTarget {
+  return resolveTeamTarget({
+    argv: [],
+    env: deps.env,
+    besideDir: deps.selfDir,
+    cwd: deps.cwd,
+    readFs: deps.readFs,
+    ...(target === undefined ? {} : { panelPath: target }),
+    // The worker's surfaces have no file flag and no environment the person can set: Orca
+    // forks the worker with a fixed allowlist that does not include `AGENT_PROFILES_TEAM`, so
+    // naming that variable here would be an instruction that cannot be followed. What these
+    // two surfaces can pull is the panel's Team file box, and the one directory they really
+    // did search.
+    advice:
+      `no team file: type the path of a .team.json file into the Team file box in the ` +
+      `Agent Profiles panel and press Aim, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
+  });
+}
+
+/** The team file the status line is about: the one this request named, else the searched one. */
+export function resolveTeamFile(
+  deps: WorkerTargetDeps,
+  target?: ReadTarget,
+): { path: string; origin: TeamTargetOrigin } | undefined {
+  const resolved = targetFor(deps, target);
+  return "path" in resolved ? { path: resolved.path, origin: resolved.origin } : undefined;
 }
 
 /**
@@ -410,14 +481,14 @@ function envText(env: Env, name: string): string | undefined {
  * refused install is a problem carrying the reason the refusal gave, because "someone
  * else's file is in the way" is exactly the answer the owner needs.
  */
-export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
+export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<CheckResult> {
   const problems: string[] = [];
   const host = deps.hostFacts(deps.env);
 
   // The one answer about the team file, built once here and handed to both surfaces. Nothing
   // below re-derives a fact from it: the bar renders it through `statusFrom`, the panel switches
   // on `answer.state`, and the state's tag is what decides what either may say.
-  const { answer, loaded: team } = readTeamAnswer(deps);
+  const { answer, loaded: team } = readTeamAnswer(deps, target);
   if (answer.state === "team" && team !== undefined) {
     for (const issue of gateIssues(team.validation, "save")) {
       problems.push(`${issue.path}: ${issue.message}`);
@@ -471,33 +542,47 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
 
 
 /**
+/**
  * Resolve the team file and read it: the one answer every surface speaks from.
  *
  * This is the only place that decides which file is current (D15) and the only place that turns a
- * resolution into a state, so no surface composes a state of its own. The two routes - the file
- * `AGENT_PROFILES_TEAM` names and the nearest one above the cwd - produce the same states from the
- * same evidence, because provenance is a fact about how the plugin got there and not about the
- * file: it decides no count and no claim. `loadTeamFile` says which of its three failures
- * occurred, and that tag becomes the state's tag, so "the bytes are not JSON" and "the shape rules
- * refused" can never again be drawn as each other, or as a file nobody found.
+ * resolution into a state, so no surface composes a state of its own. Every route - the path a
+ * person typed, the environment variable, the file beside the running one, and the nearest one
+ * above the cwd - produces the same states from the same evidence, because provenance is a fact
+ * about how the plugin got there and not about the file: it decides no count and no claim. It is
+ * carried on the answer all the same, because a surface that cannot say how it reached a file
+ * can only imply it, and implying is where the bar came to describe a hand-named file as the
+ * fruit of a search. `loadTeamFile` says which of its three failures occurred, and that tag
+ * becomes the state's tag, so "the bytes are not JSON" and "the shape rules refused" can never
+ * again be drawn as each other, or as a file nobody found.
  */
-export function readTeamAnswer(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
-  const named = envText(deps.env, "AGENT_PROFILES_TEAM");
-  if (named !== undefined) return readOne(named, deps);
-  const nearest = nearestTeamFile(deps.cwd, deps.readFs);
-  if (nearest === undefined) return { answer: { state: "none" }, loaded: undefined };
-  if ("unlistableDir" in nearest) return { answer: { state: "unlistable", dir: nearest.unlistableDir }, loaded: undefined };
+export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
+  const resolved = targetFor(deps, target);
+  if ("path" in resolved) return readOne(resolved.path, resolved.origin, deps);
+  if ("unlistable" in resolved) return { answer: { state: "unlistable", dir: resolved.unlistable.dir }, loaded: undefined };
   // Two or more candidates is its own state, and the worst error here is picking one: a plugin
   // that installed the team whose name sorted first would be acting on a choice nobody made.
-  if (!("path" in nearest)) return { answer: { state: "ambiguous", dir: nearest.dir, names: [...nearest.names] }, loaded: undefined };
-  return readOne(nearest.path, deps);
+  if ("ambiguity" in resolved) return { answer: { state: "ambiguous", dir: resolved.ambiguity.dir, names: [...resolved.ambiguity.names] }, loaded: undefined };
+  // Nothing resolved. Only the search can end this way - a path a person typed is a path, and
+  // a path that is not there is `unreadable` and names itself - which is what keeps the bar's
+  // "the search listed every directory it could" sentence the exclusive property of a search
+  // that actually ran. `searchedFrom` is the directory it ran up from, so the advice can name
+  // the one place it looked instead of a directory nobody chose.
+  if ("notFound" in resolved) return { answer: { state: "none", searchedFrom: resolved.notFound.searchedDir }, loaded: undefined };
+  // Unreachable, and deliberately not turned into a file state. This resolver answers `error`
+  // only for a file flag given no path, and the worker passes no argv and never a blank path,
+  // so a resolution that gets here is a bug in this plugin rather than a fact about the
+  // owner's disk. Inventing a state for it would let a broken resolver wear a real one, so the
+  // throw goes on to become `checkFailed`, which is what a check that did not finish is.
+  throw new Error(resolved.error);
 }
 
-function readOne(path: string, deps: Pick<WorkerDeps, "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
+function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
   const loaded = loadTeamFile(path, deps.readFs);
-  if (loaded.ok) return { answer: teamAnswerOf(loaded), loaded };
-  return { answer: { state: loaded.kind, path: loaded.path, failure: loaded.failure }, loaded: undefined };
+  if (loaded.ok) return { answer: teamAnswerOf(loaded, origin), loaded };
+  return { answer: { state: loaded.kind, path: loaded.path, origin, failure: loaded.failure }, loaded: undefined };
 }
+
 
 /**
  * The lines a team-file state contributes to the count - and to the panel's problem list, which
@@ -538,16 +623,17 @@ function readFailureLines(answer: TeamAnswer): string[] {
  * they are `WorkerStatus.problems`, which the bar counts and the panel lists, and a second copy
  * here would be a second place for the two surfaces to disagree.
  */
-export function teamAnswer(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): TeamAnswer {
-  return readTeamAnswer(deps).answer;
+export function teamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): TeamAnswer {
+  return readTeamAnswer(deps, target).answer;
 }
 
-function teamAnswerOf(loaded: ReadableTeamFile): TeamAnswer {
+function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamAnswer {
   const team = loaded.team;
   const validation = loaded.validation;
   return {
     state: "team",
     path: loaded.path,
+    origin,
     team: team.team.name,
     ...(team.team.description === undefined ? {} : { description: team.team.description }),
     lead: team.lead.name,
@@ -592,26 +678,25 @@ function sortedPaths(paths: readonly string[]): string[] {
  * the worker at any path would read files no surface had chosen, and would show problems
  * the status line is not counting.
  */
-export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): TeamList {
-  const named = envText(deps.env, "AGENT_PROFILES_TEAM");
-  if (named !== undefined) {
-    const dir = dirname(named);
-    return { current: named, dir, files: sortedPaths([named, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]) };
-  }
-  const nearest = nearestTeamFile(deps.cwd, deps.readFs);
-  if (nearest === undefined) return { files: [] };
-  if ("path" in nearest) {
-    const dir = dirname(nearest.path);
+export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList {
+  const resolved = targetFor(deps, target);
+  if ("path" in resolved) {
+    const dir = dirname(resolved.path);
     return {
-      current: nearest.path,
+      current: resolved.path,
       dir,
-      files: sortedPaths([nearest.path, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]),
+      files: sortedPaths([resolved.path, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]),
+      origin: resolved.origin,
     };
   }
-  // A directory the search could not open is listed as itself, with no files: an empty `files`
-  // beside a directory means "looked, found none", and that is a claim this listing cannot make.
-  if ("unlistableDir" in nearest) return { dir: nearest.unlistableDir, files: [], unreadableDir: nearest.unlistableDir };
-  return { dir: nearest.dir, files: nearest.names.map((name) => join(nearest.dir, name)) };
+  if ("unlistable" in resolved) return { dir: resolved.unlistable.dir, files: [], unreadableDir: resolved.unlistable.dir };
+  if ("ambiguity" in resolved) return { dir: resolved.ambiguity.dir, files: resolved.ambiguity.names.map((name) => join(resolved.ambiguity.dir, name)) };
+  // Nothing resolved, so there is nothing to list and one thing to say: which directory the
+  // search walked up from. Without it the card can only point at "the plugin's own resolution",
+  // which names no directory and so tells a person nowhere to put a file.
+  if ("notFound" in resolved) return { files: [], searchedFrom: resolved.notFound.searchedDir };
+  // See `readTeamAnswer`: a resolution this surface cannot produce is a bug, not a listing.
+  throw new Error(resolved.error);
 }
 
 /**
@@ -636,14 +721,22 @@ export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): Team
  * all, which is what keeps `plugin check` free of side effects.
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
-  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps) });
-  const located = resolveTeamFile(deps);
-  if (located === undefined) return refused(refusalFor(teamAnswer(deps)));
+  const target = requestedTarget(input);
+  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
+  const located = resolveTeamFile(deps, target);
+  if (located === undefined) return refused(refusalFor(teamAnswer(deps, target)));
+  // The switch and the roster have to describe one file. A request that named a path is
+  // answered against that path by every other surface, so a write that landed anywhere else
+  // would be editing a file the person on screen is not looking at, and the refusal is the
+  // only thing standing between the two.
+  if (target !== undefined && resolve(deps.cwd, target) !== located.path) {
+    return refused(`the change named ${target}, which is not the file the plugin reads (${located.path})`);
+  }
   const loaded = loadTeamFile(located.path, deps.readFs);
   if (!loaded.ok) return refused(loaded.failure);
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
-  if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps) };
+  if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
   if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
 
   const document = JSON.parse(loaded.text) as { members?: Record<string, unknown>[] };
@@ -655,7 +748,7 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   return {
     status: outcome.status,
     ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-    team: teamAnswer(deps),
+    team: teamAnswer(deps, target),
   };
 }
 
@@ -665,9 +758,9 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
  * The scan runs where the host facts are, and answers in classes: a panel that held the
  * matched text would put on screen the very thing the export is not allowed to carry.
  */
-export function scrubTeam(deps: WorkerDeps): ScrubAnswer {
+export function scrubTeam(deps: WorkerDeps, target?: ReadTarget): ScrubAnswer {
   const none: ScrubAnswer = { fields: 0, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
-  const located = resolveTeamFile(deps);
+  const located = resolveTeamFile(deps, target);
   if (located === undefined) return none;
   const loaded = loadTeamFile(located.path, deps.readFs);
   if (!loaded.ok) return { ...none, path: loaded.path };
@@ -702,8 +795,8 @@ function acceptances(input: { accepted?: unknown } | undefined): ScrubAcceptance
  * acceptance only against the finding whose path, class and digest it names exactly. Whether
  * an export may go ahead is answered here and nowhere else.
  */
-export function teamReadiness(deps: WorkerDeps, accepted: readonly ScrubAcceptance[]): Readiness {
-  const answer = scrubTeam(deps);
+export function teamReadiness(deps: WorkerDeps, accepted: readonly ScrubAcceptance[], target?: ReadTarget): Readiness {
+  const answer = scrubTeam(deps, target);
   const report = { findings: answer.findings, counts: answer.counts, clean: answer.clean, summary: () => answer.lines };
   const left = unresolved(report, accepted);
   return { allowed: left.length === 0, unresolved: left, fields: answer.fields };
@@ -715,7 +808,8 @@ export type WorkerHandle = {
   check(): Promise<CheckResult>;
   /** The item's command: open the team file, or say where the panel is. */
   openTeam(): Promise<string | undefined>;
-  refresh(): Promise<WorkerStatus>;
+  /** Run the check and return its status. Aimed at a file a person named when `target` is given. */
+  refresh(target?: ReadTarget): Promise<WorkerStatus>;
   /** Every host method the worker called, in order. */
   calls(): { method: string; params: unknown }[];
 };
@@ -749,6 +843,31 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     });
   };
 
+  /**
+   * One check, aimed or not. A check that threw has to say so: left alone, the item keeps the
+   * line it had, which for a check that died on its first run means `Profiles: checking` forever
+   * - and nobody can tell a crashed check apart from a pending one, which is the one thing the
+   * pending state is allowed to look like.
+   *
+   * The crashed check is remembered only for the unaided one. It is a fact about the plugin's
+   * own check of its own file; a panel asking about a file it named gets its own answer, and a
+   * crash in one is not evidence about the other.
+   */
+  const checked = async (target: ReadTarget): Promise<WorkerStatus> => {
+    try {
+      const result = await runCheck(deps, target);
+      if (target === undefined) deadCheck = undefined;
+      return result.status;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (target === undefined) {
+        deadCheck = reason;
+        orca.log(`the check failed: ${reason}`);
+      }
+      return statusFrom({ state: "checkFailed", failure: reason }, [], []);
+    }
+  };
+
   const handle: WorkerHandle = {
     status: () => status,
     check: () => runCheck(deps),
@@ -764,24 +883,14 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       const said = barSays(status.team, status.problems.length, "");
       return `Agent Profiles: open the Agent Profiles panel in the right sidebar (${said})`;
     },
-    refresh: async () => {
-      try {
-        const result = await runCheck(deps);
-        deadCheck = undefined;
-        updateItem(result.status);
-        return result.status;
-      } catch (error) {
-        // A check that threw has to say so. Left alone, the item keeps the line it had, which for
-        // a check that died on its first run means `Profiles: checking` forever - and nobody can
-        // tell a crashed check apart from a pending one, which is the one thing the pending state
-        // is allowed to look like.
-        const reason = error instanceof Error ? error.message : String(error);
-        deadCheck = reason;
-        const failed = statusFrom({ state: "checkFailed", failure: reason }, [], []);
-        updateItem(failed);
-        orca.log(`the check failed: ${reason}`);
-        return failed;
-      }
+    refresh: async (target?: ReadTarget) => {
+      const next = await checked(target);
+      // Only a check that ran unaided repaints the item. A panel aiming at a file of its own is
+      // asking its own question, and an answer to it must not move the line every other window
+      // and the person's own status bar are reading. Clearing the box and pressing Check again
+      // is the deliberate act that brings the bar to the search, which is what the bar answers.
+      if (target === undefined) updateItem(next);
+      return next;
     },
     calls: () => [...calls],
   };
@@ -790,18 +899,45 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // The panel's side of the contract. Every answer is rebuilt from the file on disk when it
   // is asked for, so a panel that has been open since before the last save still shows what
   // the file holds; nothing here caches a team.
-  orca.panels.handle(STATUS_REQUEST, () => status);
-  orca.panels.handle(TEAM_LIST_REQUEST, () => teamList(deps));
-  orca.panels.handle(TEAM_STATUS_REQUEST, () => answerForPanels());
-  orca.panels.handle(SCRUB_REQUEST, () => scrubTeam(deps));
-  orca.panels.handle(RECHECK_REQUEST, () => handle.refresh());
-  orca.panels.handle(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input)));
+  // Every read-side handler takes the same optional target and resolves it afresh. None of them
+  // reads a target kept on the worker, because there is none to keep: two panels open on two
+  // files answer for the file each of them named, and a request that names none gets the search
+  // the worker can run without help.
+  //
+  // `status` runs the check rather than returning the last result. The team body beneath it
+  // always re-read the disk, and a status line that did not was how one screen came to hold two
+  // answers about one file - the bar still saying `no team file` over a roster it had just
+  // drawn. Asking the screen's question now, on the screen that asks it, is what makes the two
+  // agree; `answerForPanels` reports the crashed check for the unaided request only, since a
+  // crash in the plugin's own check is not evidence about a file somebody else named.
+  orca.panels.handle(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+    const target = requestedTarget(input);
+    return target === undefined ? handle.refresh() : checked(target);
+  });
+  orca.panels.handle(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
+  orca.panels.handle(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+    const target = requestedTarget(input);
+    return target === undefined ? answerForPanels() : teamAnswer(deps, target);
+  });
+  orca.panels.handle(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
+  orca.panels.handle(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
+  orca.panels.handle(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
   orca.panels.handle(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
-      return { status: "refused", reason: "the request names no member to change", team: teamAnswer(deps) } satisfies SetMemberResult;
+      // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
+      // is about the file that screen is showing and not about whatever the search reaches.
+      return {
+        status: "refused",
+        reason: "the request names no member to change",
+        team: teamAnswer(deps, requestedTarget(input)),
+      } satisfies SetMemberResult;
     }
-    const result = setMemberEnabled(deps, { name, enabled: input.enabled });
+    // The aim has to be handed over, not rediscovered. `setMemberEnabled` answers a request that
+    // names a path against that path, and every other surface on this screen does the same; a
+    // handler that rebuilt the input without the target would send the one write the panel can
+    // make to whatever the worker's own search reached, and then draw that other file's roster.
+    const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
     // Only a write that landed on a readable file is a change to announce: the answer carries the
     // path precisely in that state, so the event can never name a file the worker did not read.
     if (result.status !== "refused" && result.team.state === "team") {
@@ -857,6 +993,10 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
   return {
     env: process.env,
     cwd: process.cwd(),
+    // Step 4 of the order asks for a `team.json` beside the running file, and for the worker
+    // the running file is this bundle, so the answer is its own directory and not the cwd
+    // Orca left it in.
+    selfDir: dirname(fileURLToPath(moduleUrl)),
     roots: defaultRoots(),
     readFs: nodeReadFs,
     writeFs: nodeWriteFs,

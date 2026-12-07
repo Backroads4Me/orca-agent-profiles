@@ -85,7 +85,7 @@ test("an unlistable directory is the same answer to the worker, the MCP server a
     const walk = nearestTeamFile(lockedDir, realReadFs);
     assert.deepEqual(walk, { unlistableDir: lockedDir }, "the shared walk names the directory it could not list");
 
-    const worker = teamAnswer({ env: {}, cwd: lockedDir, readFs: realReadFs });
+    const worker = teamAnswer({ env: {}, cwd: lockedDir, selfDir: join(elsewhere, ".."), readFs: realReadFs });
     assert.deepEqual(worker, { state: "unlistable", dir: lockedDir }, "the worker says so rather than saying none");
 
     const server = resolveTeamSource({ argv: [], env: {}, serverDir: join(elsewhere, ".."), cwd: lockedDir, readFs: realReadFs });

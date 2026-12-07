@@ -19,13 +19,19 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { Readiness, SetMemberResult, TeamAnswer, TeamList, WorkerStatus } from "../src/shared/protocol.ts";
-import { PANEL_REQUESTS, TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
+import { PANEL_REQUESTS, SET_MEMBER_REQUEST, TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
+import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
-import { runCheck, scrubTeam, setMemberEnabled, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
+import { runCheck, scrubTeam, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
+import { askWorker } from "../tests/worker-host.ts";
 import {
+  answeredState,
+  FILE_NAMING_STATES,
   listingFor,
   PANEL_PRE_STATES,
+  PAIR_REQUIREMENTS,
+  ROUTELESS_STATES,
   STATE_ROWS,
   VIEWER_ROWS,
   VIEWER_SCREEN_ROWS,
@@ -121,6 +127,9 @@ function rowDeps(row: StateRow, dir: string, cwd: string, guarded: boolean): Wor
   return {
     env,
     cwd,
+    // No `team.json` beside this script's own directory, so step 4 of the order stays out of
+    // the way of a scenario whose whole point is what the search found.
+    selfDir: STATE_TABLE_ROOT,
     roots: { home: STATE_TABLE_ROOT, orcaRoot: join(STATE_TABLE_ROOT, ".orca") },
     readFs: nodeReadFs,
     writeFs: nodeWriteFs,
@@ -151,7 +160,7 @@ function writeFor(row: StateRow, deps: WorkerDeps): { answer: SetMemberResult; a
   // owns; the answer it returns is the file re-read from disk, which is the whole claim the
   // panel is allowed to make about a write.
   const unguarded = rowDeps(row, rowPaths(row).dir, rowPaths(row).cwd, false);
-  const answer = setMemberEnabled(unguarded, { name: row.write.name, enabled: row.write.enabled });
+  const answer = askWorker<SetMemberResult>(unguarded, SET_MEMBER_REQUEST, { name: row.write.name, enabled: row.write.enabled });
   return { answer, after: undefined };
 }
 
@@ -411,9 +420,9 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
     { surface: "lead", schema: leadSchema },
     // The team block is an entry of the document like the other two: the frame prints its declared
     // keys above the lead, so the rows are held against its schema too.
-    // SAFETY: zod keeps that object behind `shape`, and the gate only enumerates its declared keys
-    // through this cast - it never reads a value, so nothing typed can reach the check unsound.
-    { surface: "team", schema: (teamFileSchema as unknown as { shape: Record<string, unknown> }).shape.team },
+    // `objectShape` is the same unwrap the nested comparison below uses, so the team entry is read
+    // the way every other entry is and no cast is needed to reach `shape`.
+    { surface: "team", schema: objectShape(teamFileSchema)?.team },
   ];
   for (const { surface, schema } of entries) {
     const undrawn = VIEWER_UNDRAWN_FIELDS.filter((each) => each.surface === surface).map((each) => each.field);
@@ -524,6 +533,62 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
   }
 }
 
+/**
+ * Every answer the union can take, crossed with every route the resolver can report, has the rows
+ * it owes - and every pair that cannot occur says why.
+ *
+ * The two older gates compare states with states and origins with origins, so eight rows could
+ * share one pair and any of them vanish with the whole suite green: the coverage looked complete
+ * from each side and was missing in the product. This walks the product itself. The inventory in
+ * `PAIR_REQUIREMENTS` is compared in both directions, so a deleted row leaves its pair short of a
+ * declared row and an undeclared row is refused for arriving unannounced. A pair named by neither
+ * the inventory nor `ROUTELESS_STATES` is refused too, which is what stops the traversal being
+ * narrowed to dodge a pair.
+ */
+export function assertPairCoverage(rows: readonly StateRow[] = STATE_ROWS): void {
+  const routeless = new Map(ROUTELESS_STATES.map((each) => [each.state, each.why] as const));
+  const unstated = TEAM_ANSWER_STATES.filter(
+    (state) => !(FILE_NAMING_STATES as readonly string[]).includes(state) && !routeless.has(state),
+  );
+  if (unstated.length > 0) {
+    throw new Error(
+      `the answer union declares ${unstated.join(", ")} and the table says neither that it names a file nor why it cannot: add it to FILE_NAMING_STATES or to ROUTELESS_STATES with a reason`,
+    );
+  }
+  for (const state of TEAM_ANSWER_STATES) {
+    for (const origin of TEAM_TARGET_ORIGINS) {
+      const answering = rows.filter((row) => answeredState(row) === state && row.origin === origin);
+      const why = routeless.get(state);
+      if (why !== undefined) {
+        if (answering.length > 0) {
+          throw new Error(
+            `the ${state} state names no file (${why}), yet ${answering.map((row) => row.id).join(", ")} answer it as a file reached by "${origin}"`,
+          );
+        }
+        continue;
+      }
+      const required = PAIR_REQUIREMENTS.find((pair) => pair.state === state && pair.origin === origin);
+      if (required === undefined) {
+        throw new Error(
+          `nothing is required of the ${state} answer reached by "${origin}": name the rows that owe it in PAIR_REQUIREMENTS, or exclude the state in ROUTELESS_STATES with a reason`,
+        );
+      }
+      const actual = answering.map((row) => row.id);
+      const missing = required.rows.filter((id) => !actual.includes(id));
+      if (missing.length > 0) {
+        throw new Error(
+          `the ${state} answer reached by "${origin}" has no row ${missing.join(", ")}: those rows are what pin what a surface may claim about that pair`,
+        );
+      }
+      const undeclared = actual.filter((id) => !required.rows.includes(id));
+      if (undeclared.length > 0) {
+        throw new Error(
+          `the rows ${undeclared.join(", ")} answer the ${state} state reached by "${origin}" without being declared in PAIR_REQUIREMENTS, where they would go uncounted if they were deleted`,
+        );
+      }
+    }
+  }
+}
 /** Remove the generated tree. The build calls it so a 0o000 directory does not outlive the run. */
 export function cleanStateTableRoot(): void {
   chmodTree(STATE_TABLE_ROOT);

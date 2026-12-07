@@ -14,6 +14,9 @@
 // both printing one string - two surfaces that share a sentence can still disagree about where
 // a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
 import type { ProjectMode, ValidationLayer } from "./schema.ts";
+// `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
+// names reads the disk through `node:fs`, which has no business in a renderer's bundle.
+import type { TeamTargetOrigin } from "./team-target.ts";
 
 /** Requests the panel makes to the worker. Names are protocol: Orca routes by them. */
 export const STATUS_REQUEST = "agent-profiles.status" as const;
@@ -109,16 +112,22 @@ export type TeamStatusLead = {
  */
 export type TeamAnswer =
   | { state: "unchecked" }
-  | { state: "none" }
+  | {
+      state: "none";
+      /** The directory the walk ran up from, which is the one the advice names. */
+      searchedFrom: string;
+    }
   | { state: "unlistable"; dir: string }
-  | { state: "unreadable"; path: string; failure: string }
-  | { state: "invalid"; path: string; failure: string }
-  | { state: "refused"; path: string; failure: string }
+  | { state: "unreadable"; path: string; origin: TeamTargetOrigin; failure: string }
+  | { state: "invalid"; path: string; origin: TeamTargetOrigin; failure: string }
+  | { state: "refused"; path: string; origin: TeamTargetOrigin; failure: string }
   | { state: "ambiguous"; dir: string; names: string[] }
   | { state: "checkFailed"; failure: string }
   | {
       state: "team";
       path: string;
+      /** How this file was chosen, so a surface can name it instead of implying it. */
+      origin: TeamTargetOrigin;
       team: string;
       description?: string;
       lead: string;
@@ -169,8 +178,21 @@ export type WorkerStatus = {
   bar: StatusBarButton;
 };
 
+/**
+ * A team file a person named on a surface, carried with the request that reads it.
+ *
+ * It travels with every request rather than being held by the worker, so the worker has no
+ * aim of its own: two open panels can be looking at two files, and a request that names no
+ * file gets the search the worker can run unaided. `path` is the text as the person typed it;
+ * the resolver decides what it means.
+ */
+export type TeamRequestTarget = { path: string };
+
+/** The one field every read-side panel request carries: what to read, when the person named it. */
+export type TargetedRequest = { target?: TeamRequestTarget };
+
 /** What the panel may ask to change about one member: the only in-UI write the plugin has. */
-export type SetMemberInput = { name: string; enabled: boolean };
+export type SetMemberInput = { name: string; enabled: boolean } & TargetedRequest;
 
 /**
  * The answer to that write, and the only thing that establishes the `write` claim class.
@@ -217,9 +239,15 @@ export type Readiness = { allowed: boolean; unresolved: ScrubFinding[]; fields: 
 export type ScrubAcceptance = { path: string; rule: string; digest: string };
 
 /** The panel's answer to the readiness request: the acceptances it holds, as plain data. */
-export type ReadinessInput = { accepted: readonly ScrubAcceptance[] };
+export type ReadinessInput = { accepted: readonly ScrubAcceptance[] } & TargetedRequest;
 
-/** The team files the plugin knows of. A listing, not a switcher: the worker resolves which one. */
+/**
+ * The team files the plugin knows of. A listing, not a switcher: the worker resolves which one.
+ *
+ * `origin` says how the listed file was chosen, and the card must say it. "The plugin's own
+ * resolution" is true of a search and false of a path a person typed, and a card that used the
+ * first phrase for the second case would dress a person's own file in the plugin's authority.
+ */
 export type TeamList = {
   current?: string;
   dir?: string;
@@ -230,6 +258,10 @@ export type TeamList = {
    * would claim an absence the failed listing cannot support.
    */
   unreadableDir?: string;
+  /** How the listed file was chosen, or absent when nothing was chosen. */
+  origin?: TeamTargetOrigin;
+  /** The directory an unaided search walked up from, which its advice has to name. */
+  searchedFrom?: string;
 };
 
 // The two declarations below are the whole reason this module is shared rather than one file
@@ -239,12 +271,15 @@ export type TeamList = {
 // which is the cheaper place to find out.
 declare module "orca" {
   interface PluginRequests {
-    [STATUS_REQUEST]: { input: undefined; output: WorkerStatus };
-    [TEAM_LIST_REQUEST]: { input: undefined; output: TeamList };
-    [TEAM_STATUS_REQUEST]: { input: undefined; output: TeamAnswer };
+    // Every read-side request names what to read. A request that carries no target gets the
+    // search the worker can run unaided, and one that carries a target gets exactly that file:
+    // the aim travels with the request, so the worker holds none of its own.
+    [STATUS_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
+    [TEAM_LIST_REQUEST]: { input: TargetedRequest | undefined; output: TeamList };
+    [TEAM_STATUS_REQUEST]: { input: TargetedRequest | undefined; output: TeamAnswer };
     [SET_MEMBER_REQUEST]: { input: SetMemberInput; output: SetMemberResult };
-    [RECHECK_REQUEST]: { input: undefined; output: WorkerStatus };
-    [SCRUB_REQUEST]: { input: undefined; output: ScrubAnswer };
+    [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
+    [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };
     [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
   }
 

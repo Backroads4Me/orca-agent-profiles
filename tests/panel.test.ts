@@ -24,7 +24,8 @@ import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
+import { assertPairCoverage, checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
+import { askWorker } from "./worker-host.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   PANEL_REQUESTS,
@@ -53,6 +54,7 @@ import {
 } from "../src/panel/display-state.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
+import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import * as worker from "../src/worker/main.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
@@ -77,6 +79,7 @@ function sourceFiles(dir: string, into: string[] = []): string[] {
 const CLEAN_TEAM: TeamAnswer = {
   state: "team",
   path: CHECKED_TEAM,
+  origin: "working directory",
   team: "Delivery",
   description: "The team that ships this repository.",
   lead: "Coordinator",
@@ -106,6 +109,7 @@ const CLEAN_STATUS: WorkerStatus = {
 const BROKEN_TEAM: TeamAnswer = {
   state: "team",
   path: CHECKED_TEAM,
+  origin: "working directory",
   team: "Delivery",
   description: "The team that ships this repository.",
   lead: "Coordinator",
@@ -551,7 +555,7 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
 });
 
 test("the panel asks nothing Orca would refuse, and drops no props", async () => {
-  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM, [SCRUB_REQUEST]: DIRTY_SCAN }), answers({ [TEAM_STATUS_REQUEST]: { state: "none" } })]) {
+  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM, [SCRUB_REQUEST]: DIRTY_SCAN }), answers({ [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: CHECKED_TEAM.slice(0, CHECKED_TEAM.lastIndexOf("/")) } })]) {
     const view = await openPanel(requests);
     try {
       assert.deepEqual(view.refusals, [], "no host call here is one a panel may not make");
@@ -758,6 +762,132 @@ test("the panel bundle that ships is a panel's bundle", () => {
   const bundle = readFileSync(built, "utf8");
   assert.match(bundle, /agent-profiles\.teamStatus/, "and it is really the panel that bundled");
   assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");
+});
+
+// The aim. Orca gives a panel a focused workspace's id, branch and display name and no path of
+// its own, and there is no open document to read a file from and no picker to choose one with,
+// so a path somebody types is the one way this surface can be pointed at a team file. Three
+// things are worth proving about it, and none of them is visible in a screenshot: the path
+// travels with every request the screen makes including the write, clearing the box is how the
+// plugin's own search comes back, and nothing about the aim survives the closing of the panel.
+test("the path in the Team file box travels with every request the screen makes", async () => {
+  const base: Record<string, unknown> = { ...answers() };
+  const seen = new Map<string, unknown[]>();
+  const recording: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(base)) {
+    recording[name] = (input: unknown) => {
+      const bucket = seen.get(name) ?? [];
+      bucket.push(structuredClone(input));
+      seen.set(name, bucket);
+      return value;
+    };
+  }
+  const view = await openPanel(recording as MockRequests);
+  try {
+    const path = "/project/chosen/my.team.json";
+    await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
+    await view.press({ type: "Button", text: "Aim" });
+    await view.settled();
+
+    const lastAsked = (name: string): { target?: { path: string } } | undefined => (seen.get(name) ?? []).at(-1) as { target?: { path: string } } | undefined;
+    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, SCRUB_REQUEST, READINESS_REQUEST]) {
+      assert.equal(lastAsked(name)?.target?.path, path, `${name} has to be asked about the file on screen; it was asked with ${JSON.stringify(lastAsked(name))}`);
+    }
+
+    // The toggle is the one write, and a write addressed to wherever the worker's own search
+    // lands would edit a file this person is not looking at.
+    await view.toggle({ type: "Switch", label: "Verifier" });
+    await view.settled();
+    const toggle = lastAsked(SET_MEMBER_REQUEST);
+    assert.equal(toggle?.target?.path, path, "the change is addressed to the file on screen");
+
+    // Before the press nothing was aimed. A request that always carried the field would make
+    // every question an aimed one, and the search the worker runs unaided would never happen.
+    const first = (seen.get(TEAM_STATUS_REQUEST) ?? [])[0] as { target?: unknown } | undefined;
+    assert.equal(first?.target, undefined, "and a panel that has aimed nothing asks the unaimed question");
+
+    // An aim is a question asked now, not a preference. A remembered one would have this panel
+    // reading, on its next opening, a file nobody chose today.
+    const persisted = Object.keys(view.persisted.storage).filter((key) => key !== MEMBER_SORT_KEY && key !== SECTIONS_KEY);
+    assert.deepEqual(persisted, [], "and nothing about the aim is kept for the next time the panel opens");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("clearing the Team file box and pressing Aim asks the plugin's own search again", async () => {
+  const base: Record<string, unknown> = { ...answers() };
+  const asked: unknown[] = [];
+  const recording: Record<string, unknown> = {
+    ...base,
+    [TEAM_STATUS_REQUEST]: (input: unknown) => {
+      asked.push(structuredClone(input));
+      return CLEAN_TEAM;
+    },
+  };
+  const view = await openPanel(recording as MockRequests);
+  try {
+    await view.type({ type: "Input", label: "Team file" }, "/project/chosen/my.team.json", { replace: true });
+    await view.press({ type: "Button", text: "Aim" });
+    await view.settled();
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, "/project/chosen/my.team.json", "the aim is in force");
+
+    // Clearing the box is the way back, and it has to be a press like any other: a panel that
+    // kept the last aim it was ever given would leave a person unable to get the search back
+    // without closing the sidebar.
+    await view.type({ type: "Input", label: "Team file" }, "   ", { replace: true });
+    await view.press({ type: "Button", text: "Aim" });
+    await view.settled();
+    assert.equal((asked.at(-1) as { target?: unknown })?.target, undefined, "blank text is no aim, and the next request is the unaided search");
+
+    // Typing without pressing changes only the box. The screen answers the last press, so a
+    // half-typed path cannot retarget the roster under somebody's cursor.
+    const before = asked.length;
+    await view.type({ type: "Input", label: "Team file" }, "/project/half-typed.team.json", { replace: true });
+    await view.settled();
+    assert.equal(asked.length, before, "and editing the box asks nothing until Aim is pressed");
+  } finally {
+    await view.unmount();
+  }
+});
+
+// A person standing in the panel has one lever: the box above these cards. An environment
+// variable Orca strips from the worker before this process ever starts, and a command flag no
+// panel can pass, are both instructions nobody here can follow - and the panel used to name the
+// first of them twice. The CLI and the MCP server keep those sentences, because those surfaces
+// really do have the flags; this one does not, so the screen has to say something somebody
+// standing in front of it can actually do, and name the directory it really looked in.
+test("the panel never tells a person to pull a lever this surface does not have", async () => {
+  const unreachable = ["AGENT_PROFILES_TEAM", "--file", "--team"];
+  // The three screens that used to reach for a variable or a flag: the card with nothing in it,
+  // the body with no team to draw, and the card that found two candidates and will not guess.
+  const noListing: TeamList = { files: [], searchedFrom: "/project/work" };
+  const screens = [
+    answers(),
+    answers({ [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" }, [TEAM_LIST_REQUEST]: noListing }),
+    answers({ [TEAM_STATUS_REQUEST]: { state: "ambiguous", dir: "/project/work", names: ["one.team.json", "two.team.json"] }, [TEAM_LIST_REQUEST]: noListing }),
+  ];
+  for (const requests of screens) {
+    const view = await openPanel(requests);
+    try {
+      const onScreen = drawn(view).join(" | ");
+      for (const lever of unreachable) {
+        assert.ok(!onScreen.includes(lever), `the screen offers "${lever}", which no panel can pass; it drew ${onScreen}`);
+      }
+    } finally {
+      await view.unmount();
+    }
+  }
+
+  // And the advice that replaces them is about this surface and this directory.
+  const none = await openPanel(answers({ [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" }, [TEAM_LIST_REQUEST]: { files: [], searchedFrom: "/project/work" } }));
+  try {
+    const onScreen = drawn(none).join(" | ");
+    assert.ok(onScreen.includes("Team file box"), `the advice names the one control that works here; it drew ${onScreen}`);
+    assert.ok(onScreen.includes("/project/work"), `and it names the directory the search actually walked up from; it drew ${onScreen}`);
+  } finally {
+    await none.unmount();
+  }
 });
 
 test("the panel and the worker agree on one host, through the real handlers", async () => {
@@ -1046,6 +1176,9 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
     const rowDeps: worker.WorkerDeps = {
       env: {},
       cwd: dir,
+      // A directory of the plugin's own that no row writes into, so step 4 of the order stays
+      // inert and each row answers from the lever it actually set.
+      selfDir: join(tree.dir, "plugin-self"),
       roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
       readFs: nodeReadFs,
       writeFs: nodeWriteFs,
@@ -1056,10 +1189,16 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
     };
     // What the file said before the write, read by the same worker. A toggle row's screen starts
-    // here and lands on `written.team`, which is what makes the switch's move a fact about the disk
-    // rather than about the click. Both are recorded outputs; this table types no facts of its own.
-    const pre = toggle === undefined ? undefined : worker.teamAnswer(rowDeps);
-    const written = toggle === undefined ? undefined : worker.setMemberEnabled(rowDeps, { name: toggle.name, enabled: toggle.enabled });
+    // The aim the row presses, resolved against the tree the row is laid out in. The box and the
+    // button are driven for real below, so what the screen shows is the answer to a path somebody
+    // typed and not to a fixture handed to the panel.
+    const aimed = row.aim === undefined ? undefined : { path: join(tree.dir, row.aim) };
+    const pre = toggle === undefined ? undefined : worker.teamAnswer(rowDeps, aimed?.path);
+    const written = toggle === undefined ? undefined : askWorker<SetMemberResult>(rowDeps, SET_MEMBER_REQUEST, {
+      name: toggle.name,
+      enabled: toggle.enabled,
+      ...(aimed === undefined ? {} : { target: aimed }),
+    });
     if (written !== undefined && toggle !== undefined) {
       assert.equal(written.status, toggle.expect, `${row.id}: the worker's own answer to the toggle`);
     }
@@ -1075,12 +1214,16 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       // roster, so the roster a person pressed a switch on is the declared one.
       const detail = row.mock?.detail ?? pre;
       const status = row.mock?.status ?? (pre === undefined ? undefined : worker.statusFrom(pre, [], []));
+      // The card comes off the disk too, for the same reason: which files the plugin knows of, and
+      // which one it is showing, are the listing's facts and the worker is the one that resolves
+      // them. A toggle row whose card was left blank could not be held to naming the file on it.
+      const listing = row.mock?.listing ?? (pre === undefined ? undefined : worker.teamList(rowDeps, aimed?.path));
       const refuses = (): never => {
         throw new Error("the worker is not answering in this row");
       };
       requests = {
         [STATUS_REQUEST]: silent ? refuses : status,
-        [TEAM_LIST_REQUEST]: silent ? refuses : row.mock?.listing,
+        [TEAM_LIST_REQUEST]: silent ? refuses : listing,
         [TEAM_STATUS_REQUEST]: silent ? refuses : detail,
         [SET_MEMBER_REQUEST]: () => {
           togglesAsked += 1;
@@ -1108,15 +1251,23 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       view = await mount(panel, { host });
       await view.settled();
       // The worker's own status for this tree: the panel's digit and its listed lines are held to
-      // this, so the comparison is against what the worker said and not against the screen.
-      // The worker's own answer to the panel's status request, taken from the handler the worker
-      // registered: the panel's digit and its listed lines are held to this, so the comparison is
-      // against what the worker said and never against the screen.
-      said = await mounted.request(STATUS_REQUEST);
+      // this, so the comparison is against what the worker said and not against the screen. Taken
+      // from the handler the worker registered, and asked with the row's aim, because that is the
+      // question the screen above actually asked.
+      said = await mounted.request(STATUS_REQUEST, aimed === undefined ? undefined : { target: aimed });
       requests = written === undefined ? {} : { [SET_MEMBER_REQUEST]: written };
     }
     const shown = view ?? (await mount(panel, { host: mockHost({ requests }) }));
     if (view === undefined) await shown.settled();
+    if (aimed !== undefined) {
+      // Driven the way a person drives it, under either driver: the path is typed into the box and
+      // the button pressed, so no aimed row - real or declared - is handed its answer behind the
+      // control. A declared row that was never aimed would draw the unaimed screen and still pass,
+      // which is the hole this closes.
+      await shown.type({ type: "Input", label: "Team file" }, aimed.path, { replace: true });
+      await shown.press({ type: "Button", text: "Aim" });
+      await shown.settled();
+    }
     return {
       view: shown,
       tree,
@@ -1163,6 +1314,46 @@ test("the state table speaks to every state the answer union declares", () => {
     assert.ok(covered.has(state), `the answer union declares "${state}" and the state table has no row for it`);
   }
   assert.equal(covered.size, TEAM_ANSWER_STATES.length, "and no row speaks to a state the union does not have");
+});
+
+/**
+ * Every route a file can arrive by has a row. The bar's tooltip names the route out loud, so an
+ * origin no row speaks to is a sentence no test holds to anything: the state coverage above says
+ * every answer is drawn, and says nothing about the five ways the same answer can be reached.
+ * The two directions are checked, because a row that leaves its route undeclared is the same
+ * hole seen from the other side.
+ */
+test("every way a file can arrive has a row that says what may be claimed about it", () => {
+  const named = STATE_ROWS.filter((row) => row.origin !== undefined);
+  for (const origin of TEAM_TARGET_ORIGINS) {
+    assert.ok(
+      named.some((row) => row.origin === origin),
+      `the resolver can report an answer whose file arrived by "${origin}" and no row says what a surface may say about it`,
+    );
+  }
+  for (const row of STATE_ROWS) {
+    const answered = row.answer ?? row.mock?.detail?.state;
+    const namesAFile = answered === "team" || answered === "unreadable" || answered === "invalid" || answered === "refused";
+    if (namesAFile) {
+      assert.ok(row.origin !== undefined, `${row.id}: an answer that names a file has to say how it was reached, because the bar says it out loud`);
+    } else if (row.origin !== undefined) {
+      assert.fail(`${row.id}: declares an origin but answers for no file, so the bar would name a route it never resolved`);
+    }
+  }
+});
+
+/**
+ * Every answer the union can take, for every route the resolver can report, has the rows it owes.
+ *
+ * The two gates above hold from each side: one walks the states, one walks the origins. Neither
+ * walks the product, and the product is where the table was thin - eight rows answered for
+ * (team, working directory) together, so any seven of them could be deleted and both gates stayed
+ * green, because the state was still covered by the eighth and the origin by anything. The gate is
+ * the build's, so this asserts the same thing the build asserts: a row that disappears leaves its
+ * pair short of a declared row, and the refusal names the pair.
+ */
+test("every answer has a row for every route a file can arrive by", () => {
+  assertPairCoverage();
 });
 
 /**
@@ -1267,11 +1458,32 @@ for (const row of STATE_ROWS) {
         const disk = readdirSync(run.tree.dir)
           .filter((name) => name.endsWith(".team.json"))
           .map((name) => readFileSync(join(run.tree.dir, name), "utf8"));
+        // An aim puts two readable team files in reach at once, and a write that landed on the one
+        // the search reaches satisfies a check read across the whole tree. So the aimed rows name
+        // both files: the aimed one has to hold what the press asked for, and the one nobody
+        // pointed at has to be byte for byte the fixture the row laid down.
+        const aimedText = row.aim === undefined ? undefined : readFileSync(join(run.tree.dir, row.aim), "utf8");
         if (toggle.fileMustContain !== undefined) {
-          assert.ok(disk.some((text) => text.includes(toggle.fileMustContain ?? "")), `${row.id}: a saved toggle has to move bytes on disk`);
+          assert.ok(
+            (aimedText ?? disk.join("\n")).includes(toggle.fileMustContain),
+            `${row.id}: a saved toggle has to move bytes on disk, and under an aim they have to be the aimed file's`,
+          );
         }
         if (toggle.fileUnchanged !== undefined) {
-          assert.ok(disk.every((text) => text.includes(toggle.fileUnchanged ?? "")), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
+          if (aimedText === undefined) {
+            assert.ok(disk.every((text) => text.includes(toggle.fileUnchanged ?? "")), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
+          } else {
+            assert.ok(aimedText.includes(toggle.fileUnchanged), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
+          }
+        }
+        if (toggle.untouchedFile !== undefined) {
+          const laid = row.files?.[toggle.untouchedFile];
+          assert.ok(laid !== undefined, `${row.id}: the file an aimed row says must not move is not one of the files that row lays down`);
+          assert.equal(
+            readFileSync(join(run.tree.dir, toggle.untouchedFile), "utf8"),
+            laid,
+            `${row.id}: the file the plugin's own search would have reached is byte for byte what the row wrote, so the aim is what chose the file`,
+          );
         }
         if (toggle.expect === "refused") {
           assert.ok(after.includes(WORDING.refusedChange.title), `${row.id}: a refusal is the worker answering, under the one title the table gives it`);
