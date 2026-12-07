@@ -509,8 +509,8 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
         <Text muted>Nothing is waiting on a fact this host cannot supply.</Text>
       ) : (
         <Stack gap="xs">
-          {held.map((issue) => (
-            <Row key={`${issue.path}:${issue.message}`} gap="sm" align="start" wrap>
+          {held.map((issue, index) => (
+            <Row key={`held.${String(index)}`} gap="sm" align="start" wrap>
               <Badge tone="neutral">unverified</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>

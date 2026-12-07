@@ -381,62 +381,90 @@ test("the panel itself says which findings are only possible", async () => {
 // the probes below put a long value where each limit bites and assert that nothing was dropped
 // and nothing warned, rather than merely that what survived was short.
 test("a long team file still draws the whole roster, with nothing dropped", async () => {
-  const longProp = "p".repeat(1_025);
-  const longChild = "c".repeat(20_000);
-  const longPath = `/${"d".repeat(2_000)}/team.team.json`;
-  const over: TeamStatus = {
-    ...CLEAN_TEAM,
-    path: longPath,
-    team: longChild,
-    description: longChild,
-    members: [
-      { ...CLEAN_TEAM.members[0]!, name: longProp, whenToUse: longProp },
-      { ...CLEAN_TEAM.members[1]!, notFor: longProp },
-    ],
-    // A validator line whose path carries a key nobody typed, which reaches a row key and a
-    // text child, and a privacy finding whose path and rule are the same length, which reach a
-    // ListItem key, a title and a description.
-    issues: [
-      ...CLEAN_TEAM.issues,
-      { path: `${"i".repeat(1_025)}.agent`, message: "an entry about a field this long named", layer: "structure" },
-    ],
-    held: [],
-  };
-  const longFinding: ScrubAnswer = {
-    ...DIRTY_SCAN,
-    lines: [],
-    findings: [{ path: `${"f".repeat(1_025)}.whenToUse`, rule: "r".repeat(1_025), tier: "definite", count: 1, digest: "a".repeat(64) }],
-  };
-  const view = await openPanel(
-    answers({
-      [TEAM_STATUS_REQUEST]: over,
-      [TEAM_LIST_REQUEST]: { current: longPath, dir: `/${"d".repeat(2_000)}`, files: [longPath] },
-      [SCRUB_REQUEST]: longFinding,
-    }),
-  );
-  try {
-    await view.settled();
-    assert.deepEqual(view.warnings, [], "Orca dropped no prop of what the panel drew");
-    assert.deepEqual(view.errors, [], "and refused no part of the render");
-    assert.deepEqual(
-      view.rowsOf({ type: "Table" }),
-      ["members.0", "members.1"],
-      "a 1,025-character whenToUse and member name cost the roster nothing",
+  // The host validates every prop at 1,024 characters, and past that it refuses the whole
+  // render rather than dropping one attribute. Two lengths are measured: just past the cap, and
+  // well past it, because a clipped value that happens to land under the cap proves nothing.
+  for (const length of [1_025, 2_049]) {
+    const longProp = "p".repeat(length);
+    const longChild = "c".repeat(20_000);
+    const longPath = `/${"d".repeat(2_000)}/team.team.json`;
+    // The validator's own sentence for an `effort` nothing on this host can answer
+    // (schema.ts:438-447), carrying a model id long enough to swamp it. `path:message` of this
+    // entry is what the held row built its React key from, so its length is that key's length.
+    const heldEntry = {
+      path: "members.0.effort",
+      message: `could not check on this host: nothing says which efforts agent "claude" accepts with model "m${"x".repeat(length)}"`,
+    };
+    const heldKey = `${heldEntry.path}:${heldEntry.message}`;
+    const over: TeamStatus = {
+      ...CLEAN_TEAM,
+      path: longPath,
+      team: longChild,
+      description: longChild,
+      members: [
+        { ...CLEAN_TEAM.members[0]!, name: longProp, whenToUse: longProp },
+        { ...CLEAN_TEAM.members[1]!, notFor: longProp },
+      ],
+      // A validator line whose path carries a key nobody typed, which reaches a row key and a
+      // text child, and a privacy finding whose path and rule are the same length, which reach
+      // a ListItem key, a title and a description.
+      issues: [
+        ...CLEAN_TEAM.issues,
+        { path: `${"i".repeat(length)}.agent`, message: "an entry about a field this long named", layer: "structure" },
+        { ...heldEntry, layer: "unverified" as const },
+      ],
+      held: [heldEntry],
+    };
+    const longFinding: ScrubAnswer = {
+      ...DIRTY_SCAN,
+      lines: [],
+      findings: [{ path: `${"f".repeat(length)}.whenToUse`, rule: "r".repeat(length), tier: "definite", count: 1, digest: "a".repeat(64) }],
+    };
+    // The key the held row built for itself out of this entry. The probe only means anything if
+    // that key is one the host would refuse, so the length is asserted rather than assumed.
+    assert.ok(heldKey.length > 1_024, `the held row's old key was only ${String(heldKey.length)} characters`);
+    const view = await openPanel(
+      answers({
+        [TEAM_STATUS_REQUEST]: over,
+        [TEAM_LIST_REQUEST]: { current: longPath, dir: `/${"d".repeat(2_000)}`, files: [longPath] },
+        [SCRUB_REQUEST]: longFinding,
+      }),
     );
-    const switches = view.findAll({ type: "Switch" });
-    assert.equal(switches.length, CLEAN_TEAM.members.length, "both toggles are on the screen");
-    for (const element of switches) {
-      assert.ok((element.label ?? "").length <= 1_024, `the Switch label is a prop: ${(element.label ?? "").length} characters`);
+    try {
+      await view.settled();
+      assert.deepEqual(view.warnings, [], `Orca dropped no prop of what the panel drew at ${String(length)} characters`);
+      assert.deepEqual(view.errors, [], "and refused no part of the render");
+      assert.deepEqual(
+        view.rowsOf({ type: "Table" }),
+        ["members.0", "members.1"],
+        `a ${String(length)}-character whenToUse and member name cost the roster nothing`,
+      );
+      const switches = view.findAll({ type: "Switch" });
+      assert.equal(switches.length, CLEAN_TEAM.members.length, "both toggles are on the screen");
+      for (const element of switches) {
+        assert.ok((element.label ?? "").length <= 1_024, `the Switch label is a prop: ${(element.label ?? "").length} characters`);
+      }
+      // The held row is the one whose key came from this entry, so it is asserted as something
+      // drawn, not as text somewhere: a render the host rejected has no roster and no toggles
+      // either, which is how this probe originally came to pass over a refused panel.
+      assert.ok(
+        drawn(view).includes("Held back from Import and Install"),
+        "and the held list is still a card on the screen",
+      );
+      assert.ok(
+        drawn(view).some((text) => text.startsWith("members.0.effort: could not check on this host")),
+        "with its own line readable, clipped rather than gone",
+      );
+      for (const text of drawn(view)) {
+        assert.ok(Buffer.byteLength(text, "utf8") <= 16_384, `Orca drops a text node over 16 KiB; this one is ${Buffer.byteLength(text, "utf8")} bytes`);
+      }
+      assert.ok(
+        drawn(view).some((text) => text.includes("1 of 2 shown to the lead")),
+        "the card is still describing the real roster, not a placeholder",
+      );
+    } finally {
+      await view.unmount();
     }
-    for (const text of drawn(view)) {
-      assert.ok(Buffer.byteLength(text, "utf8") <= 16_384, `Orca drops a text node over 16 KiB; this one is ${Buffer.byteLength(text, "utf8")} bytes`);
-    }
-    assert.ok(
-      drawn(view).some((text) => text.includes("1 of 2 shown to the lead")),
-      "the card is still describing the real roster, not a placeholder",
-    );
-  } finally {
-    await view.unmount();
   }
 });
 
@@ -462,17 +490,47 @@ test("the check fixture answers the names the worker registers", () => {
     );
   }
 });
+/**
+ * The panel entry the manifest names. Orca loads that file, the build writes it, and the check
+ * fixture belongs beside it, so anything measuring the shipped panel measures this path rather
+ * than a second copy of the name: a build and a manifest that disagree would otherwise have the
+ * suite certify a file the host never loads.
+ */
+function manifestPanelEntry(): string {
+  const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as { contributes?: { panels?: { entry?: string }[] } };
+  const entry = manifest.contributes?.panels?.[0]?.entry;
+  assert.equal(typeof entry, "string", "the manifest names a panel entry");
+  return String(entry);
+}
+
+// Both sides of the wire read these names from one constant, so renaming one keeps every test
+// green while splitting anything else that reads the wire. The literals are written out here so
+// a rename has to be a decision made in a test as well as in the source.
+test("the panel and the worker are wired by the names they are meant to use", () => {
+  assert.deepEqual(
+    [...PANEL_REQUESTS].sort(),
+    [
+      "agent-profiles.readiness",
+      "agent-profiles.recheck",
+      "agent-profiles.scrub",
+      "agent-profiles.setMember",
+      "agent-profiles.status",
+      "agent-profiles.teamList",
+      "agent-profiles.teamStatus",
+    ].sort(),
+    "the requests the panel may ask, by name",
+  );
+  assert.equal(TEAM_CHANGED_EVENT, "agent-profiles.teamChanged", "and the one event the worker posts after a save");
+});
 
 // `orca plugin check` finds the scenarios by looking beside the entry the manifest names, so
 // that is where the build has to put them. A destination spelled independently of the manifest
 // survives an entry rename as a fixture nobody looks for, and the check then reports no
 // scenarios while still exiting 0.
 test("the check fixture sits beside the panel entry the manifest names", () => {
-  const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as { contributes?: { panels?: { entry?: string }[] } };
-  const entry = manifest.contributes?.panels?.[0]?.entry;
-  assert.equal(typeof entry, "string", "the manifest names a panel entry");
+  const entry = manifestPanelEntry();
   // The host's own rule: the entry's stem, plus `.check.ts`.
-  const fixture = join(repoRoot, `${String(entry).replace(/\.[^./]+$/, "")}.check.ts`);
+  const fixture = join(repoRoot, `${entry.replace(/\.[^./]+$/, "")}.check.ts`);
   assert.ok(existsSync(fixture), `plugin check looks for ${entry}.check.ts beside the entry it loads, and ${fixture} is not there`);
   assert.equal(
     readFileSync(fixture, "utf8"),
@@ -490,7 +548,8 @@ test("the panel bundle that ships is a panel's bundle", () => {
   // 1 MiB is what one file may take in the browser sandbox (D37), and the way to blow it is to
   // import the schema into a panel: the validator and its zod are the worker's, and asking the
   // worker is what keeps this file a fraction of the budget.
-  const built = join(repoRoot, "dist", "panel.mjs");
+  const entry = manifestPanelEntry();
+  const built = join(repoRoot, entry);
   assert.ok(existsSync(built), `build before testing: ${built} is missing`);
   let newest = 0;
   let newestFile = "";
@@ -503,12 +562,12 @@ test("the panel bundle that ships is a panel's bundle", () => {
   }
   assert.ok(
     statSync(built).mtimeMs >= newest,
-    `dist/panel.mjs is older than ${newestFile}: run \`npm run build\` before \`npm run test\``,
+    `${entry} is older than ${newestFile}: run \`npm run build\` before \`npm run test\``,
   );
 
   const bytes = statSync(built).size;
-  assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `dist/panel.mjs is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
-  assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `dist/panel.mjs should be a fraction of the budget, not all of it: ${bytes} bytes`);
+  assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${entry} is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+  assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `${entry} should be a fraction of the budget, not all of it: ${bytes} bytes`);
   const bundle = readFileSync(built, "utf8");
   assert.match(bundle, /agent-profiles\.teamStatus/, "and it is really the panel that bundled");
   assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");

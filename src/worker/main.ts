@@ -386,12 +386,16 @@ export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): Team
 /**
  * Show one member to the lead, or hide it: the only change a panel may make.
  *
- * Three things keep the write honest. The file is edited as its own text parsed back into an
- * object, not as the validator's normalised team, because the schema drops what it does not
- * know and a save must not quietly delete a field a newer Orca understands. The answer is the
- * status of the file as it now stands on disk, re-read and re-validated, so the panel draws
- * what the worker found rather than what the click implied. And under the plugin-check guard
- * nothing is written at all, which is what keeps `plugin check` free of side effects.
+ * Four things keep the write honest. The file is edited as its own text parsed back into an
+ * object, not as the validator's normalised team, so the keys the person wrote and the order
+ * they wrote them in come back out of the save and none of the validator's defaults are written
+ * into the file. Nothing is written that the validator will not accept: an unknown key is a
+ * structure problem at load, so that file is refused with the line naming it and its text on
+ * disk is left alone, which is what a file carrying a field only a newer Orca knows does. The
+ * answer is the status of the file as it now stands on disk, re-read and re-validated, so the
+ * panel draws what the worker found rather than what the click implied. And under the
+ * plugin-check guard nothing is written at all, which is what keeps `plugin check` free of side
+ * effects.
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamStatus(deps) });
