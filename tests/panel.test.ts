@@ -17,7 +17,7 @@
 // `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
@@ -35,6 +35,7 @@ import {
   SECTIONS_KEY,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
+  TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   type ReadinessInput,
@@ -445,6 +446,62 @@ test("the panel and the worker agree on one host, through the real handlers", as
       assert.ok(
         mounted.posts.some((post) => post.event === "agent-profiles.teamChanged") === false,
         "a refused change posts nothing, so no panel is told to re-read a file that did not change",
+      );
+    } finally {
+      await view.unmount();
+      await mounted.deactivate();
+    }
+  } finally {
+    if (before === undefined) delete process.env["AGENT_PROFILES_TEAM"];
+    else process.env["AGENT_PROFILES_TEAM"] = before;
+    tree.remove();
+  }
+});
+
+// The status line, the MCP server and an open panel all describe one file, so the answer a
+// panel gets has to be what the disk holds when it asks. A team built once per activation
+// would pass every test that mounts a worker and never touches the file again, which is what
+// this file did until this test; the toggle below is what forces a second answer out of the
+// same activation.
+test("a panel that stayed open across a save shows the file as it is now", async () => {
+  const tree = tempTree("agent-profiles-panel-");
+  const before = process.env["AGENT_PROFILES_TEAM"];
+  try {
+    const file = tree.write("team.team.json", validTeamText());
+    process.env["AGENT_PROFILES_TEAM"] = file;
+    const host = mockHost();
+    const mounted = await mountWorker(worker, { host });
+    const view = await mount(panel, { host });
+    try {
+      await view.settled();
+      assert.ok(
+        drawn(view).some((text) => text.includes("Writes the change, runs the tests and pushes the branch.")),
+        "the panel first draws what the file said when it opened",
+      );
+
+      // Somebody else edits the file while the panel is open: another window, a git checkout,
+      // or the MCP server. Asking the worker anything must answer from that text.
+      writeFileSync(file, validTeamText().replace("Writes the change, runs the tests and pushes the branch.", "Writes the change on the ci box."), "utf8");
+      // Two ways a person finds out, and both have to land on the file: the worker's own
+      // `teamChanged` post, which is what any save sends to every open panel, and the Refresh
+      // button, which re-asks from the panel side.
+      await view.post(TEAM_CHANGED_EVENT, { path: file, reason: "saved" });
+      await view.settled();
+      assert.ok(
+        drawn(view).some((text) => text.includes("Writes the change on the ci box.")),
+        "the post alone brings the open panel to the file as it now stands",
+      );
+
+      await view.press({ type: "Button", text: "Refresh" });
+      await view.settled();
+
+      assert.ok(
+        drawn(view).some((text) => text.includes("Writes the change on the ci box.")),
+        "and so does a re-ask: the open panel shows the edited line, not the team the activation first read",
+      );
+      assert.ok(
+        !drawn(view).some((text) => text.includes("runs the tests and pushes the branch.")),
+        "and the text that is no longer in the file has left the screen",
       );
     } finally {
       await view.unmount();

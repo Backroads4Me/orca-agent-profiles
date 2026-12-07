@@ -30,8 +30,14 @@ import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_COMMAND,
   PLUGIN_OWNERSHIP,
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  SET_MEMBER_REQUEST,
   STATUS_BAR_ID,
   STATUS_REQUEST,
+  TEAM_CHANGED_EVENT,
+  TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   activateWorker,
   checkingStatus,
@@ -42,6 +48,8 @@ import {
   statusFrom,
   teamStatus,
   underPluginCheck,
+  type SetMemberResult,
+  type TeamStatus,
   type WorkerDeps,
 } from "../src/worker/main.ts";
 import type { OrcaWorkerApi } from "orca/worker";
@@ -67,6 +75,8 @@ type MockOrca = {
   logs: string[];
   commands: Map<string, (args: unknown) => unknown>;
   requests: Map<string, (input: unknown) => unknown>;
+  /** What the worker sent with `orca.panels.post`, in order: the only way a panel is told to re-read. */
+  posts: { event: string; payload?: unknown }[];
   /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
   workspaces: { id: string; kind: "worktree" | "folder"; path: string }[];
   /** Set to make every host call throw, the way a refused or missing method does. */
@@ -80,6 +90,7 @@ function mockOrca(): MockOrca {
     logs: [],
     commands: new Map(),
     requests: new Map(),
+    posts: [],
     workspaces: [],
     failCalls: false,
   };
@@ -96,7 +107,9 @@ function mockOrca(): MockOrca {
         mock.requests.set(name, handler);
         return { dispose: () => mock.requests.delete(name) };
       },
-      post: () => undefined,
+      post: (event: string, payload?: unknown) => {
+        mock.posts.push({ event, payload });
+      },
     },
     host: {
       has: () => true,
@@ -621,4 +634,112 @@ test("productionDeps reaches only the paths the plugin owns", () => {
   assert.equal(typeof deps.serverBytes, "function");
   assert.equal(typeof deps.probe, "function");
   assert.equal(deps.hostFacts({ HOME: "/srv/someone" }).home, "/srv/someone");
+});
+
+// ---------------------------------------------------------------------------
+// The panel's one mutation, taken all the way to disk.
+//
+// `plugin check` runs the worker under the guard, so the write branch below is the only
+// place in the suite where a save actually happens, and it is the branch a person using the
+// panel is on. Three things are worth pinning there and none of them is visible from the
+// refused branch: which member of the array the edit lands on, what an enabled member looks
+// like in the file, and what the file still holds afterwards that the validator knows
+// nothing about.
+// ---------------------------------------------------------------------------
+
+test("the member toggle edits the member it names, and writes the file back whole", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    // The save edits the file's own text rather than the validator's normalised team, so the
+    // keys and their order stay the file's: the parsed team fills in a default for every field
+    // the file left out, and writing that back would grow the file on a click. (An unknown key
+    // cannot reach a save at all - the shape rule refuses it at load - so what the text-based
+    // write protects today is the key set and order, not a field from a newer Orca.)
+    const path = teamFile(tree, VALID_TEAM);
+    const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+    await handle.refresh();
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+
+    const hidden = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
+    assert.equal(hidden.status, "saved", `hiding the second member is a write: ${hidden.reason ?? "no reason given"}`);
+    const written = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & { members: Record<string, unknown>[] };
+    assert.equal(written.members[1]?.["enabled"], false, "the member that was named is the one that changed");
+    assert.equal(written.members[0]?.["enabled"], undefined, "and the one that was not named is untouched");
+    assert.deepEqual(Object.keys(written.members[0] ?? {}), Object.keys(original.members[0] ?? {}), "an untouched member keeps exactly the keys the file gave it, with none of the validator's defaults filled in beside it");
+    assert.deepEqual(Object.keys(written.members[1] ?? {}), [...Object.keys(original.members[1] ?? {}), "enabled"], "the edited member gains the one key, and nothing else");
+    assert.equal(hidden.team.members[1]?.enabled, false, "the answer is the file re-read, not the click replayed");
+    assert.deepEqual(orca.posts, [{ event: TEAM_CHANGED_EVENT, payload: { path, reason: "saved" } }], "open panels are told to re-read the file that changed");
+
+    const shown = toggle({ name: "Verifier", enabled: true }) as SetMemberResult;
+    assert.equal(shown.status, "saved", "showing it again is a write too");
+    const again = JSON.parse(readFileSync(path, "utf8")) as { members: Record<string, unknown>[] };
+    assert.equal("enabled" in (again.members[1] ?? {}), false, "an enabled member holds no `enabled` key: the file reads as it did before the toggle");
+
+    const refused = toggle({ name: "Nobody", enabled: false }) as SetMemberResult;
+    assert.equal(refused.status, "refused", "a name the roster does not hold is refused, not written");
+    assert.equal(orca.posts.length, 2, "and a change that never reached the disk tells no panel to re-read");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The status line, the panel and the MCP server all describe one file, so what a request
+// answers has to be what the disk holds when it is asked. A team kept for the life of the
+// activation would survive every test that mounts a worker once and never touches the file
+// again, which is what the suite did until this test.
+test("one activation answers twice from the disk, so a panel open across a save shows the file", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const ask = (): TeamStatus => orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamStatus;
+
+    const before = ask();
+    assert.equal(before.members[1]?.whenToUse, "Runs the whole suite and reports what fails.", "the first answer is the file");
+
+    // Somebody else edits the file while the panel is open: another window, a git checkout,
+    // or the MCP server. The panel's next answer has to come from that text.
+    teamFile(tree, VALID_TEAM.replace("Runs the whole suite and reports what fails.", "Runs the whole suite on the ci box."));
+    const after = ask();
+    assert.equal(after.members[1]?.whenToUse, "Runs the whole suite on the ci box.", "the same activation, with no restart, answers from the file as it now stands");
+    assert.notEqual(after.members[1]?.whenToUse, before.members[1]?.whenToUse, "nothing about the team is held for the life of the activation");
+  } finally {
+    tree.remove();
+  }
+});
+
+// Amendment 17 lists the host methods a worker may reach. Naming the methods the worker must
+// not use, one at a time, only proves those; the allowlist is what makes an invented call, in
+// any handler, a failing test.
+const HOST_METHODS = ["editor.open", "statusBar.update", "workspace.list"];
+
+test("every host method the worker reaches is one amendment 17 allows", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    await handle.openTeam();
+    await handle.check();
+    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, SCRUB_REQUEST, RECHECK_REQUEST]) {
+      await orca.requests.get(name)?.(undefined);
+    }
+    await orca.requests.get(READINESS_REQUEST)?.({ accepted: [] });
+    await orca.requests.get(SET_MEMBER_REQUEST)?.({ name: "Engineer", enabled: false });
+
+    const reached = [...new Set(orca.calls.map((call) => call.method))].sort();
+    assert.deepEqual(reached, HOST_METHODS, "the worker reached each allowed method and nothing else");
+    for (const method of reached) {
+      assert.ok(HOST_METHODS.includes(method), `the worker called ${method}, which amendment 17 does not list`);
+    }
+  } finally {
+    tree.remove();
+  }
 });
