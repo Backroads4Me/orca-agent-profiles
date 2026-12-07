@@ -601,6 +601,24 @@ export const NOT_SAID = "the file does not say";
 export const FILE_SAYS_BLANK = "the file says it is blank";
 
 /** What a refused file draws: no field at all, so a row's `expect` says never. */
+/**
+ * What a refused file does draw. A refused page is not an empty page: the frame names the key the
+ * strict rules refused, says who can fix it, and says plainly that nothing is shown until the file
+ * can be read. Those three sentences are what the refused rows hold, so a frame that drew no
+ * members and said nothing would fail its own rows rather than pass on a blank screen.
+ */
+export const VIEWER_REFUSAL = {
+  /** The key the strict rules refused by name (D53), which is all of the file anyone may be told about. */
+  key: "team is missing or is not an object",
+  /** Why, in the frame's own words: the decoder's sentence, which names that key. */
+  reason: "this is not a team file: team is missing or is not an object",
+  headline:
+    "This file is not shown as a team: this is not a team file: team is missing or is not an object. Ask your agent to fix that key; the file is left exactly as it is.",
+  problem: "file: this is not a team file: team is missing or is not an object",
+  empty: "Nothing is shown until the file can be read as a team.",
+} as const;
+
+/** What a refused file draws for a field: nothing at all, so a row's `expect` says never. */
 export const NEVER_DRAWN = "<never drawn>";
 
 /** One field of one surface of the open file, as drawn. */
@@ -824,6 +842,16 @@ for (const [field, label] of Object.entries(LEAD_FIELDS)) {
   viewerRows.push(viewerRow("lead", field, "refused", label, NEVER_DRAWN));
 }
 
+// And what the refused page does draw. A refused file is not an empty page: the frame names the
+// key the strict rules refused, says who can fix it, and says plainly that nothing is shown until
+// the file can be read. A frame that cleared the page and said nothing would fail these three rows
+// for each surface, which is the whole difference between a refused screen and a blank one.
+for (const surface of VIEWER_SURFACES) {
+  viewerRows.push(viewerRow(surface, "#headline", "refused", "#headline", VIEWER_REFUSAL.headline));
+  viewerRows.push(viewerRow(surface, "#problem", "refused", "#problem", VIEWER_REFUSAL.problem));
+  viewerRows.push(viewerRow(surface, "#empty", "refused", "#empty", VIEWER_REFUSAL.empty));
+}
+
 /** The contract, frozen: one row per declared field per rendering it can answer for. */
 export const VIEWER_ROWS: readonly ViewerRow[] = viewerRows;
 
@@ -918,9 +946,11 @@ export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering
 /** The document bytes one group hands the frame. */
 export function viewerText(surface: ViewerSurface, rendering: ViewerRendering): string {
   if (rendering === "refused") {
-    // The strict rule D53 refuses by name, held beside a well-formed team: nothing here
-    // can be drawn, so no field of either entry may appear.
-    return '{"schemaVersion": 1, "team": "not an object", "lead": {}, "members": []}\n';
+    // The same full file the `present` group mounts, with the one key the strict rules refuse by
+    // name (D53) turned into a string. Every value the refused rows forbid is in these bytes, so a
+    // field that drew itself out of a partially-parsed file is caught by its own row.
+    const file = viewerFixture(surface, "present");
+    return `${JSON.stringify({ ...file, team: "not an object" }, null, 2)}\n`;
   }
   return `${JSON.stringify(viewerFixture(surface, rendering), null, 2)}\n`;
 }
@@ -930,5 +960,11 @@ export function viewerText(surface: ViewerSurface, rendering: ViewerRendering): 
  * schema declares, in both directions.
  */
 export function viewerFields(surface: ViewerSurface): string[] {
-  return [...new Set(VIEWER_ROWS.filter((row) => row.surface === surface).map((row) => row.field))];
+  // Screen rows (`#headline`, `#problem`, `#empty`) are sentences the page owes, not fields of the
+  // file, so they take no part in the comparison with the schema.
+  return [
+    ...new Set(
+      VIEWER_ROWS.filter((row) => row.surface === surface && !row.field.startsWith("#")).map((row) => row.field),
+    ),
+  ];
 }

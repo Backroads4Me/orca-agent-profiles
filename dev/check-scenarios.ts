@@ -329,12 +329,21 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
   // exposing `shape` would hand back no keys at all, which the stale-row check below turns
   // into a failure naming every field rather than a silent pass.
   const entries: [ViewerSurface, Record<string, unknown>, readonly string[]][] = [
+    // SAFETY: zod exposes the declared keys as `shape`; the gate only enumerates their names and
+    // asserts nothing about their types through this. A zod without `shape` yields no keys, which
+    // the missing-row and stale-row checks below turn into a failure naming every field.
     ["profile", (memberSchema as unknown as { shape: Record<string, unknown> }).shape, []],
+    // SAFETY: the same read on the lead, with `whenToUse` omitted because the lead schema declares
+    // it as `never` and its absence from the rows is held by its own test in `team-editor.test.ts`.
     ["lead", (leadSchema as unknown as { shape: Record<string, unknown> }).shape, ["whenToUse"]],
   ];
   for (const [surface, shape, omit] of entries) {
     const fields = declaredFields(shape, omit);
-    const named = new Set(rows.filter((row) => row.surface === surface).map((row) => row.field));
+    // A field named `#…` is a screen row: a sentence the page owes that belongs to no field of the
+    // file. It is checked like any other row, and it takes no part in the comparison with the schema.
+    const named = new Set(
+      rows.filter((row) => row.surface === surface && !row.field.startsWith("#")).map((row) => row.field),
+    );
     const missing = fields.filter((field) => !named.has(field));
     if (missing.length > 0) {
       throw new Error(

@@ -39,7 +39,9 @@ import {
   FILE_SAYS_BLANK,
   NEVER_DRAWN,
   NOT_SAID,
+  VIEWER_REFUSAL,
   VIEWER_ROWS,
+  VIEWER_VALUES,
   viewerFields,
   viewerGroups,
   viewerText,
@@ -1570,25 +1572,78 @@ function drawnEntry(root: FakeElement, surface: ViewerSurface): DrawnEntry {
     heading: entry?.every("h2").find((node) => node.className === "member-name")?.textContent,
     labels: entry === undefined ? [] : entry.every("dt").map((node) => node.textContent),
     page: root.drawnText(),
+    // What a refused page owes, read off the page rather than off an entry, because a refused file
+    // has no entry to read: the reason, who can fix it, and the plain statement that nothing shows.
+    fieldCount: root.every("div").filter((node) => node.className === "field").length,
+    roster: memberRows(root).length,
+    leadCard: root.every("section").some((node) => node.className === "lead"),
+    screens: {
+      "#headline": headlineText(root) === "" ? undefined : headlineText(root),
+      "#problem": cardLines(root, "problems").find((line) => line.startsWith("file: ")),
+      "#empty": root.every("p").find((node) => node.className === "empty")?.textContent,
+    },
   };
 }
 
-type DrawnEntry = { fields: Record<string, string>; heading: string | undefined; labels: string[]; page: string };
+type DrawnEntry = {
+  fields: Record<string, string>;
+  heading: string | undefined;
+  labels: string[];
+  page: string;
+  /** Every `div.field` on the page, however it got there. A refused file draws none. */
+  fieldCount: number;
+  /** Member rows and the lead card: a file the viewer never read has neither. */
+  roster: number;
+  leadCard: boolean;
+  /** The sentences a refused page must hold, keyed by the label the rows name them with. */
+  screens: Record<string, string | undefined>;
+};
+
+/** Every string the fixture holds for one surface, arrays and nested objects flattened. */
+function ownValues(value: unknown): string[] {
+  if (typeof value === "string") return value.trim().length >= 2 ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap(ownValues);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(ownValues);
+  return [];
+}
+
+/** Whether the page carries the author's own text, at word edges rather than inside another word. */
+function ownText(page: string, value: string): boolean {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(page);
+}
 
 for (const group of viewerGroups()) {
   test(`the viewer draws each ${group.surface} field as the file declares it (${group.rendering})`, async () => {
     assert.ok(group.rows.length > 0, "a group with no rows would prove nothing by mounting nothing");
     const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
     if (group.rendering === "refused") {
-      // The file never became a team, so no field of it may appear: not an empty value,
-      // not a default, not one field read from somewhere the document did not supply.
-      assert.deepEqual(drawn.fields, {}, "no field of either entry is drawn over a file that could not be read");
+      // A refused file is not an empty page. The frame names the key the strict rules refused, says
+      // who can fix it, and says plainly that nothing is shown until the file can be read; and none
+      // of the file's own contents may be on it, because none of it was read. The sentences are what
+      // these rows hold: without them the field rows would pass on a screen that showed nothing.
+      assert.equal(drawn.fieldCount, 0, "no field of either entry is drawn over a file that could not be read");
       assert.equal(drawn.heading, undefined, "and neither entry's name is drawn");
+      assert.equal(drawn.roster, 0, "a file the viewer never read draws no roster");
+      assert.equal(drawn.leadCard, false, "and no lead card");
       for (const row of group.rows) {
-        assert.equal(row.expect, NEVER_DRAWN, `${row.id}: a refused row expects nothing`);
-        assert.ok(!drawn.labels.includes(row.label), `${row.id}: the label ${row.label} appeared over a refused file`);
+        if (row.expect === NEVER_DRAWN) {
+          assert.ok(!drawn.labels.includes(row.label), `${row.id}: the label ${row.label} appeared over a refused file`);
+          continue;
+        }
+        const actual = drawn.screens[row.label];
+        assert.equal(
+          actual,
+          row.expect,
+          `${row.id}: a refused page must read ${JSON.stringify(row.expect)}, and read ${JSON.stringify(actual)}`,
+        );
       }
-      assert.match(drawn.page, /team is missing or is not an object/, "and the page says which key stopped it");
+      for (const value of ownValues(VIEWER_VALUES[group.surface])) {
+        assert.ok(
+          !ownText(drawn.page, value),
+          `${group.surface}: the refused page carries ${JSON.stringify(value)} out of a file that was never read`,
+        );
+      }
       return;
     }
     for (const row of group.rows) {
@@ -1604,6 +1659,31 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
   for (const group of viewerGroups()) {
     const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
     assert.ok(!drawn.page.includes("not set"), `${group.surface}/${group.rendering} still prints "not set"`);
+  }
+});
+
+test("the refused fixture is the file the refused rows describe", () => {
+  // The rows fix the three sentences, so the fixture has to be the file that earns them. A fixture
+  // that stopped breaking the key the sentences name would leave the rows asserting a refusal
+  // nobody produced, and a fixture emptied of its values would let a leaked field pass unseen.
+  for (const surface of ["profile", "lead"] as const) {
+    const text = viewerText(surface, "refused");
+    assert.ok(
+      text.includes('"team": "not an object"'),
+      `${surface}: the refused fixture no longer breaks the key the rows name`,
+    );
+    assert.ok(
+      text.includes(VIEWER_VALUES[surface].agent) && text.includes(VIEWER_VALUES[surface].model),
+      `${surface}: the refused fixture carries the file's own values, so a leak is something the rows can see`,
+    );
+    assert.ok(
+      VIEWER_REFUSAL.headline.includes(VIEWER_REFUSAL.key),
+      "the headline quotes the key the rules refused",
+    );
+    assert.ok(
+      VIEWER_REFUSAL.problem.endsWith(VIEWER_REFUSAL.reason),
+      "and the card line is that key, at the path that names it",
+    );
   }
 });
 
@@ -1705,19 +1785,20 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
   }
 });
 
-test("every default the frame prints comes from one module, and the frame names none of them itself", () => {
+test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
   // The frame may render a default; it may not own one. Each of the four lives in
   // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file
-  // under `src/editor/` or `src/cli/` writes one of the values as a literal. The frame renders
-  // defaults and the CLI reads the flag that takes one; neither may own the spelling.
-  const editorSources = ["src/editor", "src/cli"].flatMap((dir) =>
+  // under `src/editor/`, `src/cli/` or `src/worker/` writes one of the values as a literal. The
+  // frame renders defaults, the CLI reads the flag that takes one, and the worker settles the
+  // answer's own `enabled` and `selection`; none of the three may own the spelling.
+  const editorSources = ["src/editor", "src/cli", "src/worker"].flatMap((dir) =>
     readdirSync(`${repoRoot}/${dir}`)
       .filter((name) => name.endsWith(".ts"))
       .map((name) => [`${dir}/${name}`, readFileSync(`${repoRoot}/${dir}/${name}`, "utf8")] as const),
   );
   for (const [name, source] of editorSources) {
     for (const literal of ['"auto"', '"named-only"', '"pr-only"', '"local-merge"', '"read-only"']) {
-      assert.ok(!source.includes(literal), `src/editor/${name} names the default ${literal} itself`);
+      assert.ok(!source.includes(literal), `${name} names the default ${literal} itself`);
     }
   }
   const defaults = readFileSync(`${repoRoot}/src/shared/defaults.ts`, "utf8");
