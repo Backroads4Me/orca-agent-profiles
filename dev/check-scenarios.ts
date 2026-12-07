@@ -28,6 +28,8 @@ import {
   PANEL_PRE_STATES,
   STATE_ROWS,
   VIEWER_ROWS,
+  VIEWER_SCREEN_ROWS,
+  VIEWER_SURFACES,
   type StateRow,
   type ViewerRendering,
   type ViewerRow,
@@ -407,10 +409,10 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
   const entries: { surface: ViewerSurface; schema: unknown }[] = [
     { surface: "profile", schema: memberSchema },
     { surface: "lead", schema: leadSchema },
-    // The team block is an entry of the document like the other two: the frame prints its declared
-    // keys above the lead, so they are compared with its schema too.
-    // SAFETY: the document schema keeps its `team` object behind `shape`; the gate only enumerates
-    // that object's declared keys through this and asserts nothing about their types.
+    // SAFETY: zod keeps the document's `team` object behind `shape`; the gate only enumerates that
+    // object's declared keys through this and asserts nothing about their types. The team block is
+    // an entry of the document like the other two: the frame prints its declared keys above the
+    // lead, so they are compared with its schema too.
     { surface: "team", schema: (teamFileSchema as unknown as { shape: Record<string, unknown> }).shape.team },
   ];
   for (const { surface, schema } of entries) {
@@ -494,6 +496,21 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
           `the ${surface} field ${field} prints "${row.expect}", but the default the schema applies is ${value}; the frame may not name a default of its own`,
         );
       }
+    }
+  }
+  // A row that exists to pin a sentence is only load-bearing if losing it stops the build. The
+  // screen rows belong to no field, so nothing in the schema comparison above would notice their
+  // absence, and three older tests assert the same sentences over an invalid-JSON fixture: a table
+  // held up from outside itself is a table that can be thinned without anyone noticing.
+  for (const surface of VIEWER_SURFACES) {
+    const lost = VIEWER_SCREEN_ROWS.filter(
+      (screen) =>
+        !rows.some((row) => row.surface === surface && row.field === screen && row.rendering === "refused"),
+    );
+    if (lost.length > 0) {
+      throw new Error(
+        `tests/state-table.ts has no ${lost.join(", ")} row for the ${surface} refused page: those sentences are what tell a refused file apart from a blank screen`,
+      );
     }
   }
   const ids = rows.map((row) => row.id);
