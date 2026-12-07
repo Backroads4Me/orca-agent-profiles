@@ -29,24 +29,63 @@
 // have refused it" are two independent facts.
 
 import { hostname, userInfo } from "node:os";
+import { dirname, join } from "node:path";
 
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
+import {
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  SET_MEMBER_REQUEST,
+  STATUS_REQUEST,
+  TEAM_CHANGED_EVENT,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  type Readiness,
+  type ReadinessInput,
+  type ScrubAnswer,
+  type SetMemberInput,
+  type SetMemberResult,
+  type TeamList,
+  type TeamStatus,
+  type TeamStatusIssue,
+  type TeamStatusMember,
+  type WorkerStatus,
+} from "../shared/protocol.ts";
+import { exportAllowed, scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
-import { loadTeamFile, nearestTeamFile, nodeReadFs, type LoadedTeamFile, type ReadFs } from "./teams.ts";
+import {
+  loadTeamFile,
+  listTeamFiles,
+  nearestTeamFile,
+  nodeReadFs,
+  saveTeamFile,
+  teamFileText,
+  type LoadedTeamFile,
+  type ReadFs,
+} from "./teams.ts";
 
 /** The item `contributes.statusBarItems` declares, and the only one this worker updates. */
 export const STATUS_BAR_ID = "status";
 /** The command `contributes.commands` declares, wired to the item's `command` field. */
 export const OPEN_TEAM_COMMAND = "agent-profiles.openTeam";
-/** The panel request that reads the status line's data. S8 moves it into `shared/protocol.ts`. */
-export const STATUS_REQUEST = "agent-profiles.status";
-/** The panel request that reads the resolved team file and what the validator said of it. */
-export const TEAM_STATUS_REQUEST = "agent-profiles.teamStatus";
+// The panel request and event names are the shared contract in `src/shared/protocol.ts`;
+// they are re-exported here because the worker is the side that registers them.
+export {
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  SET_MEMBER_REQUEST,
+  STATUS_REQUEST,
+  TEAM_CHANGED_EVENT,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+} from "../shared/protocol.ts";
 
 /**
  * The name and version the stable copy is stamped with.
@@ -127,21 +166,9 @@ function firstText(...values: (string | undefined)[]): string | undefined {
   return undefined;
 }
 
-/** What the status line shows. */
-export type WorkerStatus = {
-  /** `Profiles: checking`, `Profiles: OK`, or `Profiles: N`. */
-  text: string;
-  tone: "neutral" | "success" | "warning";
-  tooltip: string;
-  /** The problems behind the count, one line each. */
-  problems: string[];
-  /** Whether the first check has finished. */
-  checked: boolean;
-  /** The team file the count is about, when one could be resolved. */
-  teamFile?: string;
-  /** Host facts the check could not read, named rather than dropped. */
-  hostFactsUnavailable: string[];
-};
+// The status line's shape, and every shape a panel request answers with, is the shared
+// contract in `src/shared/protocol.ts`; the worker is the side that builds them.
+export type { Readiness, ScrubAnswer, SetMemberResult, TeamList, TeamStatus, TeamStatusIssue, TeamStatusLead, TeamStatusMember, WorkerStatus } from "../shared/protocol.ts";
 
 /** The status before any check has run. */
 export function checkingStatus(): WorkerStatus {
@@ -278,39 +305,37 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
   }
 }
 
-/** One member as the panel reads it. */
-export type TeamStatusMember = {
-  name: string;
-  enabled: boolean;
-  selection: string;
-  whenToUse: string;
-  notFor: string;
-  writes: boolean;
-};
 
-/** The team a panel shows: the resolved file's members and what the validator said. */
-export type TeamStatus = {
-  path?: string;
-  failure?: string;
-  team?: string;
-  lead?: string;
-  members: TeamStatusMember[];
-  problems: string[];
-  /** Entries held back from the destructive paths, named here and counted nowhere. */
-  held: { path: string; message: string }[];
-};
-
+/**
+ * The team one panel draws: the resolved file's fields, its members, and the validator's
+ * whole answer with the layer of every entry.
+ *
+ * The panel gets the entries themselves, addressed by the dotted paths the validator uses,
+ * rather than a panel-shaped summary, so the badges and the problem list cannot invent rules
+ * the validator does not have. `problems` stays what the status line counts, which is why the
+ * two surfaces can never report different numbers of blocking problems.
+ */
 export function teamStatus(deps: WorkerDeps): TeamStatus {
-  const empty: TeamStatus = { members: [], problems: [], held: [] };
+  const empty: TeamStatus = { members: [], problems: [], held: [], issues: [] };
   const located = resolveTeamFile(deps);
   if (located === undefined) return empty;
   const loaded = loadTeamFile(located.path, deps.readFs);
   if (!loaded.ok) return { ...empty, path: loaded.path, failure: loaded.failure, problems: [loaded.failure] };
   const team = loaded.team;
+  const validation = loaded.validation;
   return {
     path: loaded.path,
     team: team.team.name,
+    ...(team.team.description === undefined ? {} : { description: team.team.description }),
     lead: team.lead.name,
+    leadProfile: {
+      name: team.lead.name,
+      bot: team.lead.bot,
+      agent: team.lead.agent,
+      ...(team.lead.model === undefined ? {} : { model: team.lead.model }),
+      dispatchSkill: team.lead.dispatchSkill === true,
+      projectMode: team.lead.defaults?.projectMode ?? "pr-only",
+    },
     members: team.members.map((member) => ({
       name: member.name,
       enabled: member.enabled !== false,
@@ -318,10 +343,132 @@ export function teamStatus(deps: WorkerDeps): TeamStatus {
       whenToUse: member.whenToUse ?? "",
       notFor: member.notFor ?? "",
       writes: member.writes === true,
+      agent: member.agent,
+      model: member.model ?? "",
     })),
-    problems: gateIssues(loaded.validation, "save").map((issue) => `${issue.path}: ${issue.message}`),
-    held: loaded.validation.unverified.map((entry) => ({ path: entry.path, message: entry.message })),
+    problems: gateIssues(validation, "save").map((issue) => `${issue.path}: ${issue.message}`),
+    held: validation.unverified.map((entry) => ({ path: entry.path, message: entry.message })),
+    issues: [
+      ...validation.issues.map((issue) => ({ path: issue.path, message: issue.message, layer: issue.layer })),
+      ...validation.unverified.map((entry) => ({ path: entry.path, message: entry.message, layer: "unverified" as const })),
+    ],
   };
+}
+
+/** Sorted, de-duplicated paths, so a named file listed once does not appear twice. */
+function sortedPaths(paths: readonly string[]): string[] {
+  return [...new Set(paths)].sort((left, right) => left.localeCompare(right));
+}
+
+/**
+ * The team files the plugin knows of, and the one its surfaces show.
+ *
+ * The list is the directory the one resolution rule reached (D15), filtered the way
+ * `listTeamFiles` filters it. It is a listing and not a switcher: a panel that could point
+ * the worker at any path would read files no surface had chosen, and would show problems
+ * the status line is not counting.
+ */
+export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): TeamList {
+  const named = envText(deps.env, "AGENT_PROFILES_TEAM");
+  if (named !== undefined) {
+    const dir = dirname(named);
+    return { current: named, dir, files: sortedPaths([named, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]) };
+  }
+  const nearest = nearestTeamFile(deps.cwd, deps.readFs);
+  if (nearest === undefined) return { files: [] };
+  if ("path" in nearest) {
+    const dir = dirname(nearest.path);
+    return {
+      current: nearest.path,
+      dir,
+      files: sortedPaths([nearest.path, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]),
+    };
+  }
+  return { dir: nearest.dir, files: nearest.names.map((name) => join(nearest.dir, name)) };
+}
+
+/**
+ * Show one member to the lead, or hide it: the only change a panel may make.
+ *
+ * Three things keep the write honest. The file is edited as its own text parsed back into an
+ * object, not as the validator's normalised team, because the schema drops what it does not
+ * know and a save must not quietly delete a field a newer Orca understands. The answer is the
+ * status of the file as it now stands on disk, re-read and re-validated, so the panel draws
+ * what the worker found rather than what the click implied. And under the plugin-check guard
+ * nothing is written at all, which is what keeps `plugin check` free of side effects.
+ */
+export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
+  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamStatus(deps) });
+  const located = resolveTeamFile(deps);
+  if (located === undefined) return refused("no team file could be resolved");
+  const loaded = loadTeamFile(located.path, deps.readFs);
+  if (!loaded.ok) return refused(loaded.failure);
+  const index = loaded.team.members.findIndex((member) => member.name === input.name);
+  if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
+  if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamStatus(deps) };
+  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
+
+  const document = JSON.parse(loaded.text) as { members?: Record<string, unknown>[] };
+  const member = document.members?.[index];
+  if (member === undefined) return refused(`${loaded.path} does not hold a member at position ${String(index)}`);
+  if (input.enabled) delete member["enabled"];
+  else member["enabled"] = false;
+  const outcome = saveTeamFile(loaded.path, teamFileText(document), deps.writeFs);
+  return {
+    status: outcome.status,
+    ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+    team: teamStatus(deps),
+  };
+}
+
+/**
+ * What an export of the current team would carry that looks private.
+ *
+ * The scan runs where the host facts are, and answers in classes: a panel that held the
+ * matched text would put on screen the very thing the export is not allowed to carry.
+ */
+export function scrubTeam(deps: WorkerDeps): ScrubAnswer {
+  const none: ScrubAnswer = { fields: 0, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
+  const located = resolveTeamFile(deps);
+  if (located === undefined) return none;
+  const loaded = loadTeamFile(located.path, deps.readFs);
+  if (!loaded.ok) return { ...none, path: loaded.path };
+  const host = deps.hostFacts(deps.env);
+  const fields = scrubFieldsOf(loaded.team);
+  const report = scrubFields(fields, host);
+  return {
+    path: loaded.path,
+    fields: fields.length,
+    clean: report.clean,
+    counts: report.counts,
+    findings: report.findings,
+    lines: report.summary(),
+    unavailable: [...host.unavailable],
+  };
+}
+
+/**
+ * The acceptances as they arrived from a panel. Nothing here decides whether they are true:
+ * the shape is checked by `unresolved` and each digest is matched against the file on disk,
+ * so a list from anywhere resolves only the findings it was made against (amendment 74).
+ */
+function acceptances(input: { accepted?: unknown } | undefined): ScrubAcceptance[] {
+  return Array.isArray(input?.accepted) ? (input.accepted as ScrubAcceptance[]) : [];
+}
+
+/**
+ * What still blocks an export once the owner's acceptances are counted in.
+ *
+ * The acceptances arrive from a panel, which cannot prove who sent them, so they are data and
+ * nothing more: the report is recomputed from the file on disk, and the scrubber resolves an
+ * acceptance only against the finding whose path, class and digest it names exactly. Whether
+ * an export may go ahead is answered here and nowhere else.
+ */
+export function teamReadiness(deps: WorkerDeps, accepted: readonly ScrubAcceptance[]): Readiness {
+  const answer = scrubTeam(deps);
+  const report = { findings: answer.findings, counts: answer.counts, clean: answer.clean, summary: () => answer.lines };
+  const left = unresolved(report, accepted);
+  return { allowed: left.length === 0, unresolved: left, fields: answer.fields };
 }
 
 /** What `activateWorker` produced, so a test can look at it without Orca. */
@@ -379,8 +526,27 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   };
 
   orca.commands.register(OPEN_TEAM_COMMAND, () => handle.openTeam());
+  // The panel's side of the contract. Every answer is rebuilt from the file on disk when it
+  // is asked for, so a panel that has been open since before the last save still shows what
+  // the file holds; nothing here caches a team.
   orca.panels.handle(STATUS_REQUEST, () => status);
+  orca.panels.handle(TEAM_LIST_REQUEST, () => teamList(deps));
   orca.panels.handle(TEAM_STATUS_REQUEST, () => teamStatus(deps));
+  orca.panels.handle(SCRUB_REQUEST, () => scrubTeam(deps));
+  orca.panels.handle(RECHECK_REQUEST, () => handle.refresh());
+  orca.panels.handle(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input)));
+  orca.panels.handle(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
+    const name = typeof input?.name === "string" ? input.name : "";
+    if (name === "" || typeof input?.enabled !== "boolean") {
+      return { status: "refused", reason: "the request names no member to change", team: teamStatus(deps) } satisfies SetMemberResult;
+    }
+    const result = setMemberEnabled(deps, { name, enabled: input.enabled });
+    if (result.team.path !== undefined && result.status !== "refused") {
+      // Open panels re-read rather than keeping the answer they were given.
+      orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
+    }
+    return result;
+  });
 
   orca.log(
     underPluginCheck(deps.env)
