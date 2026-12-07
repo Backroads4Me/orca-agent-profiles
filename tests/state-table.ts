@@ -33,6 +33,7 @@ import type {
   WorkerStatus,
 } from "../src/shared/protocol.ts";
 import { barDir, statusFrom } from "../src/worker/main.ts";
+import type { TeamTargetOrigin } from "../src/shared/team-target.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 /** How a row is produced: the real worker over a real tree, or an answer no real file yields. */
@@ -309,6 +310,13 @@ export type StateRow = {
    */
   bar?: { text: string; tone: StatusTone; says: string };
   /** The answer the worker must produce. */
+  /**
+   * How the file this row answers for was reached, for the rows that name one. The bar says this
+   * out loud, so the build gate requires an origin for every answer that carries one and an
+   * answer for every origin the resolver can report: a route no row speaks to is a route no test
+   * says what may be claimed about it.
+   */
+  origin?: TeamTargetOrigin;
   answer?: TeamAnswerState;
   /** Sentences every surface of this row draws. */
   allowed: string[];
@@ -470,6 +478,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "worker",
     note: "The file AGENT_PROFILES_TEAM names has nothing readable at it.",
     env: { AGENT_PROFILES_TEAM: "missing.team.json" },
+    origin: "environment",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "unreadable",
     allowed: ["missing.team.json"],
@@ -482,6 +491,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The same unreadable file found by the search rather than named: the route changes the wording, never the count.",
     files: { "found.team.json/keep.txt": "" },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "unreadable",
     allowed: ["found.team.json"],
@@ -494,6 +504,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The bytes are there and are not JSON: a different fact from a refusal, with its own sentence.",
     files: { "bad.team.json": NOT_JSON_TEAM },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "invalid",
     allowed: ["is not valid JSON"],
@@ -506,6 +517,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The bytes parsed and the shape rules refused them: the key is named, and nothing may read as healthy.",
     files: { "future.team.json": refusedTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "refused",
     allowed: ["futureField", "unrecognized key"],
@@ -530,6 +542,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "A file read as a team with a defect that blocks a save: the bar's number and the panel's lines are the same lines.",
     files: { "team.team.json": blockingTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "team",
     allowed: ["members.0.whenToUse"],
@@ -542,6 +555,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "A file read as a team with nothing counted against it: the only state that earns the success tone.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["no problems"],
@@ -552,6 +566,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     state: "team",
     drive: "mock",
     note: "A team with no entry at all, which this branch's loader cannot answer: it validates without host facts, so host rules stay unverified.",
+    origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["no problems", "Nothing is waiting on a fact this host cannot supply."],
     forbidden: ["absence", "installation", "write"],
@@ -562,6 +577,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     state: "team",
     drive: "mock",
     note: "A slot this host could not check: named, never counted, and never called missing.",
+    origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["members.0.effort", WORDING.unchecked],
     forbidden: ["absence", "installation", "write"],
@@ -596,6 +612,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The toggle's write landed and the file was re-read, which is the whole of what a save confirms.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["Reviewer"],
@@ -612,6 +629,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The toggle was already where it was pressed, so the write was a byte-equal no-op.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["Reviewer"],
@@ -626,6 +644,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The worker answered and declined: a refusal is an answer, and the file is left as it was.",
     files: { "future.team.json": refusedTeamText() },
     cwd: "root",
+    origin: "working directory",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "refused",
     allowed: ["futureField", WORDING.refusedChange.title],
@@ -683,6 +702,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     cwd: "empty",
     files: { "sibling/named.team.json": validTeamText() },
     aim: "sibling/named.team.json",
+    origin: "panel",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["named.team.json", "the path you typed in the Team file box"],
@@ -698,6 +718,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     cwd: "root",
     files: { "searched.team.json": validTeamText() },
     aim: "nowhere.team.json",
+    origin: "panel",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "unreadable",
     allowed: ["nowhere.team.json"],
@@ -713,10 +734,62 @@ export const STATE_ROWS: readonly StateRow[] = [
     cwd: "root",
     files: { "searched.team.json": validTeamText(), "future.team.json": refusedTeamText() },
     aim: "future.team.json",
+    origin: "panel",
     bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "refused",
     allowed: ["future.team.json", "futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
+  },
+  // ---------------------------------------------------------------------------
+  // The two origins no other row reaches. Each is a route a file can arrive by and a
+  // sentence the bar says about it, so each needs a row of its own: an origin no row
+  // speaks to is an origin no test says what may be claimed about a file that arrived
+  // that way, and the build gate now refuses that.
+  // ---------------------------------------------------------------------------
+  {
+    id: "S9-beside-team",
+    state: "team",
+    // The panel is handed the answer; only the worker suite hands a worker a directory of its own
+    // to be beside, so the screen is drawn from a declared answer and the worker row over the
+    // row's own tree is what proves the route is real.
+    drive: "mock",
+    workerRow: true,
+    // The check child resolves beside its own bundle, not beside anything this row lays down,
+    // so it would draw the unaimed search and testify to a file it never read.
+    checkScenario: false,
+    note: "The file beside the running file: the one step of the order a working directory cannot reach, and the only way a plugin installed with no team of its own answers for the team it ships with.",
+    cwd: "empty",
+    files: { "plugin-self/team.json": validTeamText() },
+    origin: "beside",
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    answer: "team",
+    allowed: ["team.json"],
+    forbidden: ["absence", "installation", "write"],
+    mock: {
+      detail: { ...CLEAN_ANSWER, origin: "beside" },
+      listing: listingFor({ ...CLEAN_ANSWER, origin: "beside" }),
+      status: mockStatus({ ...CLEAN_ANSWER, origin: "beside" }),
+    },
+  },
+  {
+    id: "S10-argument-team",
+    state: "team",
+    drive: "mock",
+    // The panel is handed this answer; no panel has a command line, so the route is declared
+    // rather than driven. What the row pins is what the panel says about a file a command named,
+    // which is a claim the panel makes and nothing else settles.
+    checkScenario: false,
+    note: "A file a command named with its file flag: the screen says the command named it and claims nothing beyond the read.",
+    origin: "argument",
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    answer: "team",
+    allowed: ["agent-profiles-clean.team.json"],
+    forbidden: ["absence", "installation", "write"],
+    mock: {
+      detail: { ...CLEAN_ANSWER, origin: "argument" },
+      listing: listingFor({ ...CLEAN_ANSWER, origin: "argument" }),
+      status: mockStatus({ ...CLEAN_ANSWER, origin: "argument" }),
+    },
   },
 ];
 

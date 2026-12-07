@@ -937,26 +937,33 @@ test("the line the bar carries and the screen the panel draws come from one chec
 test("a panel aiming at a file of its own leaves the line the bar is carrying alone", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
-    teamFile(tree, VALID_TEAM);
+    // The two answers have to look different on the line, or "the bar did not move" would prove
+    // nothing: two clean teams leave the same text whichever one the line is answering for.
+    teamFile(tree, refusedTeamText());
     const aimed = tree.write("elsewhere/other.team.json", VALID_TEAM.replace('"Test team"', '"Aimed team"'));
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
-    await handle.refresh();
-    const pushedBefore = orca.calls.filter((call) => call.method === "statusBar.update").length;
+    const unaided = await handle.refresh();
+    assert.equal(unaided.bar.text, "Profiles: 1", "the file the search reaches is the refused one, and that is what the line carries");
 
     const status = await handle.refresh(aimed);
     assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
     assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
-    const pushedAfter = orca.calls.filter((call) => call.method === "statusBar.update").length;
-    assert.equal(pushedAfter, pushedBefore, "and the item in the bar is not touched by an answer addressed to one panel");
-
-    const unaimed = await handle.refresh();
-    assert.equal("path" in unaimed.team ? unaimed.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
+    assert.equal(status.bar.text, "Profiles: OK", "and taken on its own this answer would have lit the line green");
+    const pushed = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
     assert.equal(
-      orca.calls.filter((call) => call.method === "statusBar.update").length,
-      pushedBefore + 1,
-      "and that is the act that repaints the line",
+      pushed.text,
+      "Profiles: 1",
+      "and the item in the bar still carries the unaided answer, because an answer addressed to one panel is that panel's",
     );
+
+    // Replacing the refused file and asking with no aim is the deliberate act that brings the
+    // line round, which is the only thing that moves it.
+    teamFile(tree, VALID_TEAM);
+    const again = await handle.refresh();
+    assert.equal("path" in again.team ? again.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
+    const moved = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
+    assert.equal(moved.text, "Profiles: OK", "and that is the act that repaints the line");
   } finally {
     tree.remove();
   }

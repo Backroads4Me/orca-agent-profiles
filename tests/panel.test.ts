@@ -53,6 +53,7 @@ import {
 } from "../src/panel/display-state.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
+import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import * as worker from "../src/worker/main.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
@@ -1303,6 +1304,32 @@ test("the state table speaks to every state the answer union declares", () => {
     assert.ok(covered.has(state), `the answer union declares "${state}" and the state table has no row for it`);
   }
   assert.equal(covered.size, TEAM_ANSWER_STATES.length, "and no row speaks to a state the union does not have");
+});
+
+/**
+ * Every route a file can arrive by has a row. The bar's tooltip names the route out loud, so an
+ * origin no row speaks to is a sentence no test holds to anything: the state coverage above says
+ * every answer is drawn, and says nothing about the five ways the same answer can be reached.
+ * The two directions are checked, because a row that leaves its route undeclared is the same
+ * hole seen from the other side.
+ */
+test("every way a file can arrive has a row that says what may be claimed about it", () => {
+  const named = STATE_ROWS.filter((row) => row.origin !== undefined);
+  for (const origin of TEAM_TARGET_ORIGINS) {
+    assert.ok(
+      named.some((row) => row.origin === origin),
+      `the resolver can report an answer whose file arrived by "${origin}" and no row says what a surface may say about it`,
+    );
+  }
+  for (const row of STATE_ROWS) {
+    const answered = row.answer ?? row.mock?.detail?.state;
+    const namesAFile = answered === "team" || answered === "unreadable" || answered === "invalid" || answered === "refused";
+    if (namesAFile) {
+      assert.ok(row.origin !== undefined, `${row.id}: an answer that names a file has to say how it was reached, because the bar says it out loud`);
+    } else if (row.origin !== undefined) {
+      assert.fail(`${row.id}: declares an origin but answers for no file, so the bar would name a route it never resolved`);
+    }
+  }
 });
 
 /**

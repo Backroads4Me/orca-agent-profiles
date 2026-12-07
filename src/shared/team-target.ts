@@ -145,16 +145,20 @@ export type LoadedTeamFile =
       failure: string;
     };
 
-/** How a resolved team file was chosen, named so a report can say it. */
 /**
  * How a resolved team file was chosen, named so a report can say it.
  *
- * `panel` is the fifth and the only one a person supplies by hand: the path they typed into
- * the panel's Team file box, carried with the request that reads it. It is its own member and
- * never `argument`, because "the command named this file" and "the person named this file on
- * a screen" are different facts and the bar's tooltip has to be able to tell them apart.
+ * `panel` is the only one a person supplies by hand: the path they typed into the panel's Team
+ * file box, carried with the request that reads it. It is its own member and never `argument`,
+ * because "the command named this file" and "the person named this file on a screen" are
+ * different facts and the bar's tooltip has to be able to tell them apart.
+ *
+ * The list is written once and the type is read off it: an origin no state-table row speaks to
+ * is an origin no test says what may be claimed about it, and the build gate refuses that.
  */
-export type TeamTargetOrigin = "argument" | "panel" | "environment" | "beside" | "working directory";
+export const TEAM_TARGET_ORIGINS = ["argument", "panel", "environment", "beside", "working directory"] as const;
+/** Every way a file can arrive, as a type. */
+export type TeamTargetOrigin = (typeof TEAM_TARGET_ORIGINS)[number];
 
 /** What a resolution produced: one file, a directory holding a choice, or the reason not. */
 export type TeamTarget =
