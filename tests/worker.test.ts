@@ -686,6 +686,37 @@ test("the member toggle edits the member it names, and writes the file back whol
   }
 });
 
+// The schema is strict on purpose (D53), so a file carrying a key this version cannot name is
+// refused rather than tidied. Two halves matter: the refusal has to name the key, because that
+// line is all the panel has to show, and the file has to come back byte for byte, because that
+// is what makes a refusal cost nobody any data.
+test("a team file carrying an unknown key is refused by name and left as it was written", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const text = `${JSON.stringify(withUnknown, null, 2)}\n`;
+    const path = teamFile(tree, text);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+    await handle.refresh();
+    const status = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamStatus;
+    assert.match(status.failure ?? "", /futureField/, "the answer that reaches the panel names the key it could not understand");
+    assert.match(status.failure ?? "", /unrecognized key/, "and says what is wrong with it, not merely that the file failed");
+    assert.deepEqual(status.members, [], "no team is guessed from a file the shape rule refused");
+
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+    const result = toggle({ name: "Engineer", enabled: false }) as SetMemberResult;
+    assert.equal(result.status, "refused", "the toggle refuses a file that never validated");
+    assert.match(result.reason ?? "", /futureField/, "and the reason it gives the panel names the key");
+    assert.equal(readFileSync(path, "utf8"), text, "and the file on disk is byte for byte the file that went in");
+    assert.deepEqual(orca.posts, [], "a refusal tells no panel to re-read a file that did not change");
+  } finally {
+    tree.remove();
+  }
+});
+
 // The status line, the panel and the MCP server all describe one file, so what a request
 // answers has to be what the disk holds when it is asked. A team kept for the life of the
 // activation would survive every test that mounts a worker once and never touches the file
