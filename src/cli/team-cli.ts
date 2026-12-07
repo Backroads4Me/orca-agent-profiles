@@ -715,11 +715,18 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
   const loaded = loadTeamFile(target.path, deps.readFs);
   if (!loaded.ok) return refuse(deps, readRefusal(loaded.path, loaded.failure));
 
-  const answer = loaded.validation;
   // Which findings block is the validator's answer, not this command's opinion: the save gate
   // decides structure, and a host layer only counts when the run was told to ask the host. A
   // host rule that could not be answered stays unverified, which is amendment 2's rule for a
-  // read-only consumer.
+  // read-only consumer. Asking the host re-runs the same validator on the team the validator
+  // itself produced, the way the worker's own checks do; nothing is re-parsed here.
+  let answer = loaded.validation;
+  let hostReason: string | undefined;
+  if (command.host) {
+    const gathered = deps.hostFacts();
+    if ("host" in gathered) answer = validateTeam(loaded.team, gathered.host);
+    else hostReason = gathered.reason;
+  }
   const blocking = [...gateIssues(answer, "save"), ...(command.host ? answer.issues.filter((issue) => issue.layer === "host") : [])];
   if (command.json) {
     deps.out(
@@ -741,6 +748,9 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
     deps.out(`${MESSAGE_PREFIX} ${target.path} (${target.origin})`);
     printReport(deps, answer);
     if (blocking.length === 0) deps.out(`${MESSAGE_PREFIX} ${target.path} is clean`);
+  }
+  if (hostReason !== undefined) {
+    deps.err(`${MESSAGE_PREFIX} host facts could not be read (${hostReason}); every host rule is unverified`);
   }
   return blocking.length > 0 ? EXIT_INVALID : EXIT_OK;
 }

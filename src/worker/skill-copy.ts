@@ -20,6 +20,12 @@
 //
 // Every write goes through `fs-writer.ts`, the single writer under `src/**`, so a byte-equal
 // re-install really writes nothing.
+// This module is not called yet. The worker installs it the way it installs the stable server
+// copy, and the one line that seam needs in `main.ts` (S8) is:
+//
+//   installSkill({ skill: bundledSkillBytes(import.meta.url), ownership, fs: nodeWriteFs });
+//
+// placed beside the existing `installStableCopy` call, so one install failure reports both files.
 import { readFileSync } from "node:fs";
 
 import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE } from "../shared/paths.ts";

@@ -91,6 +91,11 @@ test("the gate reads every shipped text file, not the ones with a known extensio
     "package-lock.json",
     ".gitignore",
     "dev/privacy-gate.ts",
+    // The shipped skill is guidance an agent session reads verbatim, so a name in it ships to
+    // every host the plugin installs on. The CLI is the program that skill tells people to run.
+    "skills/agent-profiles-team/SKILL.md",
+    "src/cli/team-cli.ts",
+    "dev/team-cli-build.ts",
   ]) {
     assert.ok(files.has(shipped), `${shipped} is committed and must be scanned`);
   }

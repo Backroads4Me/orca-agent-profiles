@@ -81,8 +81,27 @@ export function distBytes(path: string): Uint8Array {
   return new Uint8Array(readFileSync(path));
 }
 
-// Run it directly to produce the artifacts without rebuilding the manifest entries.
+// Run it directly to produce the artifacts without rebuilding the manifest entries:
+// `node dev/team-cli-build.ts [--out <dir>]`. The tests run it this way, which is the way the
+// plugin's own tests run their build: the harness that loads plugin code has no bundler, so a
+// test may not import this module, only invoke it.
+function argvOutDir(argv: readonly string[]): string | undefined {
+  const at = argv.indexOf("--out");
+  if (at === -1) return undefined;
+  const value = argv[at + 1];
+  if (value === undefined || value.trim() === "" || value.startsWith("--")) {
+    throw new Error("team-cli build: --out names a directory");
+  }
+  return value;
+}
+
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const built = await buildTeamArtifacts();
-  console.error(`built ${built.cli} and ${built.skill}`);
+  try {
+    const outDir = argvOutDir(process.argv.slice(2));
+    const built = await buildTeamArtifacts(outDir === undefined ? {} : { outDir });
+    console.error(`built ${built.cli} and ${built.skill}`);
+  } catch (error) {
+    console.error(`team-cli build: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }
