@@ -1708,10 +1708,13 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
 test("every default the frame prints comes from one module, and the frame names none of them itself", () => {
   // The frame may render a default; it may not own one. Each of the four lives in
   // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file
-  // under `src/editor/` writes one of the values as a literal.
-  const editorSources = readdirSync(`${repoRoot}/src/editor`)
-    .filter((name) => name.endsWith(".ts"))
-    .map((name) => [name, readFileSync(`${repoRoot}/src/editor/${name}`, "utf8")] as const);
+  // under `src/editor/` or `src/cli/` writes one of the values as a literal. The frame renders
+  // defaults and the CLI reads the flag that takes one; neither may own the spelling.
+  const editorSources = ["src/editor", "src/cli"].flatMap((dir) =>
+    readdirSync(`${repoRoot}/${dir}`)
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => [`${dir}/${name}`, readFileSync(`${repoRoot}/${dir}/${name}`, "utf8")] as const),
+  );
   for (const [name, source] of editorSources) {
     for (const literal of ['"auto"', '"named-only"', '"pr-only"', '"local-merge"', '"read-only"']) {
       assert.ok(!source.includes(literal), `src/editor/${name} names the default ${literal} itself`);
