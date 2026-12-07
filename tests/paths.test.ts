@@ -76,7 +76,10 @@ function withoutTesting<T>(body: () => T): T {
  */
 function browserReachableSharedModules(): string[] {
   return readdirSync(join(repoRoot, "src/shared"))
-    .filter((name) => name.endsWith(".ts") && !["paths-node.ts", "cli.ts", "model-sources.ts"].includes(name))
+    // `team-target.ts` belongs to the Node half: it is the resolver the worker, the CLI and
+    // the MCP server share, and its default filesystem surface reads the disk. The panel and
+    // the editor reach team files only through the worker, so it stays out of their bundles.
+    .filter((name) => name.endsWith(".ts") && !["paths-node.ts", "cli.ts", "model-sources.ts", "team-target.ts"].includes(name))
     .sort();
 }
 

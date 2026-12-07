@@ -35,6 +35,28 @@ export const MCP_SERVER_MAIN_EXPORT = "main";
 /** A team file is any file named `<team>.team.json` (brief 122). */
 export const TEAM_FILE_SUFFIX = ".team.json";
 
+/** The stable copy of the owner-side team CLI's file name inside it. */
+export const TEAM_CLI_FILE = "team-cli.mjs";
+
+/** The stable copy of the team CLI, as segments under the home directory. */
+export const TEAM_CLI_SEGMENTS = [...STABLE_COPY_DIR_SEGMENTS, TEAM_CLI_FILE] as const;
+
+/** The skills root every agent on the host reads, under the home directory. */
+export const SHARED_SKILLS_DIR_NAME = ".agents";
+
+/**
+ * The folder the editing skill is installed under.
+ *
+ * It carries the plugin's name because `~/.agents/skills` is shared with every other
+ * agent's skills on the host, so a name as short as `team` would collide.
+ */
+export const SKILL_NAME = "agent-profiles-team";
+
+/** The one file a skill folder's guidance lives in. */
+export const SKILL_FILE = "SKILL.md";
+
+/** The skill's path segments under the home directory. */
+export const SKILL_SEGMENTS = [SHARED_SKILLS_DIR_NAME, "skills", SKILL_NAME, SKILL_FILE] as const;
 /** The two roots every path in the plugin is resolved against. */
 export type PathRoots = {
   /** The user's home directory. */
@@ -114,4 +136,20 @@ export function stableCopyDir(roots: PathRoots): string {
 /** The stable copy of the MCP server itself. */
 export function stableServerPath(roots: PathRoots): string {
   return append(stableCopyDir(roots), [MCP_SERVER_FILE]);
+}
+
+/** The stable copy of the team CLI itself. */
+export function teamCliPath(roots: PathRoots): string {
+  return append(stableCopyDir(roots), [TEAM_CLI_FILE]);
+}
+
+/**
+ * The skill's installed file: `<home>/.agents/skills/agent-profiles-team/SKILL.md`.
+ *
+ * This is the shared skills root Orca's own installer writes to and that agent sessions
+ * read directly, which is why the worker installs there rather than into one bot's folder:
+ * the skill's reader is the owner's agent, not the lead bot.
+ */
+export function skillPath(roots: PathRoots): string {
+  return append(roots.home, SKILL_SEGMENTS);
 }

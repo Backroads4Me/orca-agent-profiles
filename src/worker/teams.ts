@@ -13,44 +13,25 @@
 // Writes go to `fs-writer.ts`, the one module with the fs write APIs, so a byte-equal
 // re-save writes nothing and no write is ever visible half-finished.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
-import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { validateTeam, type TeamFile, type ValidationResult } from "../shared/schema.ts";
+import { nodeReadFs, type ReadFs } from "../shared/team-target.ts";
 import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 
-/** A filesystem surface for reading, injectable so a test needs no disk. */
-export type ReadFs = {
-  exists(path: string): boolean;
-  read(path: string): string | undefined;
-  /** Directory entries, or `undefined` when `dir` is not a directory. */
-  list(dir: string): string[] | undefined;
-};
-
-/** The real filesystem, read-only. */
-export const nodeReadFs: ReadFs = {
-  exists: (path) => existsSync(path),
-  read(path) {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return undefined;
-    }
-  },
-  list(dir) {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return undefined;
-    }
-  },
-};
-
-function byName(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
+// The read side of the filesystem and the team-file walk live in `src/shared/team-target.ts`
+// so the read-only MCP server can bundle them without reaching this module's write APIs. They
+// are re-exported below, which keeps `teams.ts` the one module a caller imports for team files.
+export {
+  BESIDE_TEAM_FILE,
+  listTeamFiles,
+  nearestTeamFile,
+  nodeReadFs,
+  resolveTeamTarget,
+  TEAM_FILE_ENVIRONMENT_VARIABLE,
+  type NearestTeamFile,
+  type ReadFs,
+  type TeamTarget,
+  type TeamTargetOrigin,
+} from "../shared/team-target.ts";
 
 /** A team file that could be read and understood, or the reason it could not be used. */
 export type LoadedTeamFile =
@@ -94,36 +75,6 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
   return { ok: true, path, text, team: validation.data, validation };
 }
 
-/** The team files in one directory, by name, sorted, `.team.json` only. */
-export function listTeamFiles(dir: string, fs: ReadFs = nodeReadFs): string[] {
-  const entries = fs.list(dir);
-  if (entries === undefined) return [];
-  return entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
-}
-
-/** Where a nearest-team-file search ended. */
-export type NearestTeamFile = { path: string } | { dir: string; names: string[] };
-
-/**
- * The nearest team file at or above `start`, or `undefined`.
- *
- * "Nearest" is walked upward a directory at a time, and the first directory holding any
- * `*.team.json` wins. When it holds more than one there is no ordering between them, so the
- * answer names the directory and its candidates rather than picking the first sorted name:
- * installing a team the owner never chose is the worse error.
- */
-export function nearestTeamFile(start: string, fs: ReadFs = nodeReadFs, stopAt?: string): NearestTeamFile | undefined {
-  let dir = start;
-  for (;;) {
-    const names = listTeamFiles(dir, fs);
-    if (names.length === 1) return { path: join(dir, names[0] ?? "") };
-    if (names.length > 1) return { dir, names: [...names].sort(byName) };
-    if (stopAt !== undefined && dir === stopAt) return undefined;
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
 
 /** What saving a team file did. */
 export type SaveOutcome = {

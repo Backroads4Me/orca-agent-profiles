@@ -15,7 +15,18 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { ORCA_ROOT_DIR_NAME, MCP_SERVER_FILE, STABLE_COPY_SEGMENTS, stableCopyDir, stableServerPath, type PathRoots } from "./paths.ts";
+import {
+  MCP_SERVER_FILE,
+  ORCA_ROOT_DIR_NAME,
+  SKILL_SEGMENTS,
+  STABLE_COPY_SEGMENTS,
+  TEAM_CLI_FILE,
+  skillPath,
+  stableCopyDir,
+  stableServerPath,
+  teamCliPath,
+  type PathRoots,
+} from "./paths.ts";
 
 /** Set by the test harness and by `orca-ide plugin check`; it makes the tripwire below live. */
 export const TESTING_ENVIRONMENT_VARIABLE = "APS_TESTING";
@@ -76,4 +87,27 @@ export function resolveStableServerPath(roots?: Partial<PathRoots>): string {
   return assertTestSafePath(stableServerPath({ ...defaultRoots(), ...roots }));
 }
 
-export { MCP_SERVER_FILE, STABLE_COPY_SEGMENTS, type PathRoots };
+/** The stable copy of the team CLI, guarded the same way. */
+export function resolveTeamCliPath(roots?: Partial<PathRoots>): string {
+  return assertTestSafePath(teamCliPath({ ...defaultRoots(), ...roots }));
+}
+
+/**
+ * The skill's installed file, guarded the same way.
+ *
+ * It sits under the home directory but outside `.orca`, so the tripwire's protected
+ * roots do not cover it on their own: a test that forgot to redirect the roots would
+ * write into the owner's live skills folder. The same guard therefore names this one
+ * path outright.
+ */
+export function resolveSkillPath(roots?: Partial<PathRoots>): string {
+  const target = assertTestSafePath(skillPath({ ...defaultRoots(), ...roots }));
+  if (isTestMode() && target === skillPath(defaultRoots())) {
+    throw new Error(
+      `agent-profiles: ${TESTING_ENVIRONMENT_VARIABLE} is set and ${target} is the live host skill folder; a test must inject its own roots`,
+    );
+  }
+  return target;
+}
+
+export { MCP_SERVER_FILE, SKILL_SEGMENTS, STABLE_COPY_SEGMENTS, TEAM_CLI_FILE, type PathRoots };
