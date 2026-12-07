@@ -23,19 +23,37 @@ import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
 
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
+import { tempTree } from "../dev/fixtures.ts";
 import { decodeTeam, UnrepresentableDocument } from "../src/editor/team-document.ts";
 import {
   createDisplayStateStore,
   DURABLE_KEYS,
   DISPLAY_STATE_KEY,
   headlineTone,
-  MEMBER_FIELDS,
   startTeamViewer,
   type FrameStorage,
 } from "../src/editor/team-editor.ts";
+import { PROFILE_FIELDS } from "../src/editor/declared-fields.ts";
+import {
+  CLAIMS,
+  FILE_SAYS_BLANK,
+  NEVER_DRAWN,
+  NOT_SAID,
+  VIEWER_REFUSAL,
+  VIEWER_ROWS,
+  VIEWER_VALUES,
+  viewerFields,
+  viewerGroups,
+  viewerText,
+  type ViewerRendering,
+  type ViewerSurface,
+} from "./state-table.ts";
 import { BADGE_SLOTS, badgeFor, teamStatus, type BadgeLayer, type BadgeSlot, type BadgeTone } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
-import { gateIssues, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
+import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
+import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
+import { TEAM_FILE_ENVIRONMENT_VARIABLE, nodeReadFs } from "../src/shared/team-target.ts";
+import { teamAnswer } from "../src/worker/main.ts";
 import type { EditorContent, EditorSession, EditorSessionOptions, OrcaFrameApi } from "orca/frame";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -447,7 +465,11 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       await editor.viewer.ready();
       await settle();
 
-      assert.match(headlineText(root), /not valid JSON/);
+      assert.match(headlineText(root), /This file is not shown as a team\./, "the headline says the state in the plugin's own voice");
+      assert.ok(
+        cardLines(root, "problems").some((line) => /^file: this is not a team file: it is not valid JSON/.test(line)),
+        `the decoder's reason is on the card that names what is wrong: ${cardLines(root, "problems").join(" | ")}`,
+      );
       assert.deepEqual(memberRows(root), [], "and no member is shown for a file it never read");
 
       editorHost.replace(textOf(teamOf(["Engineer", "Reviewer"])));
@@ -498,7 +520,7 @@ test("a file that stops being readable says so instead of showing the old team",
       process.off("unhandledRejection", watch);
       assert.deepEqual(rejections, [], "and nothing the viewer does with it fails behind the host's back");
 
-      assert.match(headlineText(root), /not valid JSON/);
+      assert.match(headlineText(root), /Ask your agent to fix the file;/, "and the headline sends the person to the one party that can act");
       assert.deepEqual(memberRows(root), [], "the team it read a moment ago is not left on screen as if it were current");
       assert.ok(
         cardLines(root, "problems").some((line) => /^file: /.test(line)),
@@ -771,7 +793,7 @@ test("a refused file is described as a file that cannot be read, not as a team w
       await editor.viewer.ready();
       await settle();
 
-      assert.match(headlineText(root), /ask your agent to fix that key/i);
+      assert.match(headlineText(root), /ask your agent to fix the file/i, "the headline says who can act");
       assert.match(headlineText(root), /left exactly as it is/i, "and says the viewer changed nothing");
       assert.ok(
         cardLines(root, "problems").some((line) => /^file: this is not a team file: it is not valid JSON/.test(line)),
@@ -810,22 +832,52 @@ test("the viewer draws the lead, then one row per member with the slots it choos
       const lead = root.every("section").find((node) => node.className === "lead");
       assert.ok(lead !== undefined, "the lead is drawn as the file names it, above the members");
       assert.equal(lead?.every("h2")[0]?.textContent, "Lead");
-      assert.deepEqual(fieldsOf(lead as FakeElement), { Bot: "lead-bot", Agent: "pi", "Model (intended)": "not set" });
+      assert.deepEqual(fieldsOf(lead as FakeElement), {
+        Bot: "lead-bot",
+        Agent: "pi",
+        "Model (intended)": NOT_SAID,
+        Instructions: NOT_SAID,
+        "Dispatch skill": `enabled (the default: ${NOT_SAID})`,
+        "Project mode": `pr-only (the default: ${NOT_SAID})`,
+        Icon: NOT_SAID,
+        Color: NOT_SAID,
+      });
 
       const rows = memberRows(root);
       assert.deepEqual(rows.map(rowNames), ["Engineer", "Reviewer"]);
       assert.deepEqual(fieldsOf(rows[1] as FakeElement), {
         "When to use": WHEN,
-        "Not for": "not set",
+        "Not for": NOT_SAID,
         Agent: "pi",
         Model: "gpt-test",
         Effort: "low",
-        Instructions: "not set",
-        Selectable: "auto",
+        Instructions: NOT_SAID,
+        Writes: "false",
+        Folders: NOT_SAID,
+        Selectable: `auto (the default: ${NOT_SAID})`,
+        Fallback: NOT_SAID,
+        Enabled: `enabled (the default: ${NOT_SAID})`,
+        Icon: NOT_SAID,
+        Color: NOT_SAID,
       });
       assert.deepEqual(
-        MEMBER_FIELDS.map((each) => each.label),
-        ["When to use", "Not for", "Agent", "Model", "Effort", "Instructions"],
+        PROFILE_FIELDS.map((each) => each.label),
+        [
+          "When to use",
+          "Not for",
+          "Agent",
+          "Model",
+          "Effort",
+          "Instructions",
+          "Writes",
+          "Folders",
+          "Selectable",
+          "Fallback",
+          "Enabled",
+          "Icon",
+          "Color",
+        ],
+        "every field the member schema declares is printed, in the order it declares them",
       );
       editor.dispose();
     });
@@ -897,7 +949,7 @@ test("an absent model is said as an absence, not as a value", async () => {
       await settle();
 
       const row = memberRows(root)[0] as FakeElement;
-      assert.equal(fieldsOf(row)["Model"], "not set", "the file holds no model, and the row says so");
+      assert.equal(fieldsOf(row)["Model"], NOT_SAID, "the file holds no model, and the row says the file does not say");
       assert.ok(
         row.every("li").some((line) => /no model set; the agent's own default runs/.test(line.textContent)),
         "and the validator's line says what that absence means for the run",
@@ -1484,3 +1536,531 @@ function cardLines(root: FakeElement, kind: "problems" | "held"): string[] {
 function cardEmpty(root: FakeElement, kind: "problems" | "held"): string | undefined {
   return card(root, kind)?.every("p").find((node) => node.className === "card-empty")?.textContent;
 }
+
+// ---------------------------------------------------------------------------
+// The declared fields: every field of the file, printed as the file declares it.
+//
+// These tests are generated from `VIEWER_ROWS` in `tests/state-table.ts`, one row per
+// declared field per way a file can hold it, for the same reason the panel's screens are:
+// a screen whose expectations are written beside it is a screen that can drift from the
+// file it claims to display. The rows fix the sentences; the fixtures below are the only
+// thing that varies between them.
+// ---------------------------------------------------------------------------
+
+/** Mount one group's file and read back what the frame drew. */
+async function drawGroup<Out>(surface: ViewerSurface, rendering: ViewerRendering, run: (root: FakeElement) => Out): Promise<Out> {
+  const editorHost = mockEditorHost({ text: viewerText(surface, rendering) });
+  const stored = new Map<string, unknown>();
+  try {
+    return await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+      const drawn = run(root);
+      editor.dispose();
+      return drawn;
+    });
+  } finally {
+    editorHost.dispose();
+  }
+}
+
+/** The entry the rows of one surface read: the lead's card, or the first member's row. */
+function drawnEntry(root: FakeElement, surface: ViewerSurface): DrawnEntry {
+  // Each surface is the block the frame draws for that entry of the file: the member row, the
+  // lead card, or the team block above them. A row is read out of its own block, so a value that
+  // reached the wrong block is a row that fails rather than a page that happens to mention it.
+  const entry =
+    surface === "lead"
+      ? root.every("section").find((node) => node.className === "lead")
+      : surface === "team"
+        ? root.every("dl").find((node) => node.className === "team-fields")
+        : memberRows(root)[0];
+  return {
+    fields: entry === undefined ? {} : fieldsOf(entry),
+    heading: entry?.every("h2").find((node) => node.className === "member-name")?.textContent,
+    labels: entry === undefined ? [] : entry.every("dt").map((node) => node.textContent),
+    page: root.drawnText(),
+    // What a refused page owes, read off the page rather than off an entry, because a refused file
+    // has no entry to read: the reason, who can fix it, and the plain statement that nothing shows.
+    fieldCount: root.every("div").filter((node) => node.className === "field").length,
+    roster: memberRows(root).length,
+    leadCard: root.every("section").some((node) => node.className === "lead"),
+    screens: {
+      "#headline": headlineText(root) === "" ? undefined : headlineText(root),
+      "#problem": cardLines(root, "problems").find((line) => line.startsWith("file: ")),
+      "#empty": root.every("p").find((node) => node.className === "empty")?.textContent,
+    },
+  };
+}
+
+type DrawnEntry = {
+  fields: Record<string, string>;
+  heading: string | undefined;
+  labels: string[];
+  page: string;
+  /** Every `div.field` on the page, however it got there. A refused file draws none. */
+  fieldCount: number;
+  /** Member rows and the lead card: a file the viewer never read has neither. */
+  roster: number;
+  leadCard: boolean;
+  /** The sentences a refused page must hold, keyed by the label the rows name them with. */
+  screens: Record<string, string | undefined>;
+};
+
+/** Every string the fixture holds for one surface, arrays and nested objects flattened. */
+function ownValues(value: unknown): string[] {
+  if (typeof value === "string") return value.trim().length >= 2 ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap(ownValues);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(ownValues);
+  return [];
+}
+
+/** Every string the fixtures put in the file, from every block of it. */
+function fileValues(): string[] {
+  // The refused page is drawn over a file whose member, lead and team block all carry text, so a
+  // leak is any of them: forbidding only the surface under test would let the team's name, or the
+  // other entry's, reach a page that was never allowed to read the file.
+  return ownValues(VIEWER_VALUES);
+}
+
+/** Whether the page carries the author's own text, at word edges rather than inside another word. */
+function ownText(page: string, value: string): boolean {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(page);
+}
+
+for (const group of viewerGroups()) {
+  test(`the viewer draws each ${group.surface} field as the file declares it (${group.rendering})`, async () => {
+    assert.ok(group.rows.length > 0, "a group with no rows would prove nothing by mounting nothing");
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
+    if (group.rendering === "refused") {
+      // A refused file is not an empty page. The frame names the key the strict rules refused, says
+      // who can fix it, and says plainly that nothing is shown until the file can be read; and none
+      // of the file's own contents may be on it, because none of it was read. The sentences are what
+      // these rows hold: without them the field rows would pass on a screen that showed nothing.
+      assert.equal(drawn.fieldCount, 0, "no field of either entry is drawn over a file that could not be read");
+      assert.equal(drawn.heading, undefined, "and neither entry's name is drawn");
+      assert.equal(drawn.roster, 0, "a file the viewer never read draws no roster");
+      assert.equal(drawn.leadCard, false, "and no lead card");
+      for (const row of group.rows) {
+        if (row.expect === NEVER_DRAWN) {
+          assert.ok(!drawn.labels.includes(row.label), `${row.id}: the label ${row.label} appeared over a refused file`);
+          continue;
+        }
+        const actual = drawn.screens[row.label];
+        assert.equal(
+          actual,
+          row.expect,
+          `${row.id}: a refused page must read ${JSON.stringify(row.expect)}, and read ${JSON.stringify(actual)}`,
+        );
+      }
+      for (const value of fileValues()) {
+        assert.ok(
+          !ownText(drawn.page, value),
+          `${group.surface}: the refused page carries ${JSON.stringify(value)} out of a file that was never read`,
+        );
+      }
+      return;
+    }
+    for (const row of group.rows) {
+      const actual = row.label === "#heading" ? drawn.heading : drawn.fields[row.label];
+      assert.equal(actual, row.expect, `${row.id}: the file says ${JSON.stringify(row.expect)}, the page said ${JSON.stringify(actual)}`);
+    }
+  });
+}
+
+test("the frame prints no 'not set' anywhere, in any state", async () => {
+  // The wording the ruling replaced: `not set` does not say whether the file left a key
+  // out or filled it with nothing, which is the ambiguity a screen may not keep.
+  for (const group of viewerGroups()) {
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
+    assert.ok(!drawn.page.includes("not set"), `${group.surface}/${group.rendering} still prints "not set"`);
+  }
+});
+
+test("the refused fixture is the file the refused rows describe", () => {
+  // The rows fix the three sentences, so the fixture has to be the file that earns them. A fixture
+  // that stopped breaking the key the sentences name would leave the rows asserting a refusal
+  // nobody produced, and a fixture emptied of its values would let a leaked field pass unseen.
+  for (const surface of ["profile", "lead"] as const) {
+    const text = viewerText(surface, "refused");
+    assert.ok(
+      text.includes('"team": "not an object"'),
+      `${surface}: the refused fixture no longer breaks the key the rows name`,
+    );
+    assert.ok(
+      text.includes(VIEWER_VALUES[surface].agent) && text.includes(VIEWER_VALUES[surface].model),
+      `${surface}: the refused fixture carries the file's own values, so a leak is something the rows can see`,
+    );
+    assert.match(
+      VIEWER_REFUSAL.headline,
+      /^This file is not shown as a team\. Ask your agent to fix the file; it is left exactly as it is\.$/,
+      "one sentence about what happened to the file, one about who can act on it",
+    );
+    assert.ok(
+      !VIEWER_REFUSAL.headline.includes(VIEWER_REFUSAL.reason),
+      "and the headline does not restate the decoder, whose exact words belong on the card",
+    );
+    assert.ok(
+      VIEWER_REFUSAL.problem.endsWith(VIEWER_REFUSAL.reason) &&
+        VIEWER_REFUSAL.problem.includes(VIEWER_REFUSAL.key),
+      "while the card line carries the decoder's words, at the path that names the key an agent has to fix",
+    );
+  }
+});
+
+test("a slot the file filled with spaces is what the file holds, not a key it never wrote", async () => {
+  // The viewer reports the bytes; the lead is the surface where a spaced slot arrives as
+  // no value at all. Both are true and neither is stated on the wrong page.
+  const team = teamOf(["Engineer"]);
+  team.members[0].agent = "   ";
+  team.members[0].model = " ";
+  const editorHost = mockEditorHost({ text: textOf(team) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+      const fields = fieldsOf(memberRows(root)[0] as FakeElement);
+      assert.equal(fields.Agent, FILE_SAYS_BLANK, "the file carries the key and holds nothing in it");
+      assert.equal(fields.Model, FILE_SAYS_BLANK);
+      assert.notEqual(fields.Agent, NOT_SAID, "and that is not the same sentence as a missing key");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a value the schema would refuse prints the file's own bytes", async () => {
+  // The viewer has not validated the file, and a field it cannot type-check has one honest
+  // rendering left: what is written there. The validator's line under the row calls it bad.
+  const team = teamOf(["Engineer"]) as unknown as TeamFile;
+  (team.members[0] as unknown as Record<string, unknown>).folders = "docs/";
+  (team.members[0] as unknown as Record<string, unknown>).writes = "yes";
+  const editorHost = mockEditorHost({ text: textOf(team) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+      const fields = fieldsOf(memberRows(root)[0] as FakeElement);
+      assert.equal(fields.Folders, '"docs/"', "the file's own text, quotes and all");
+      assert.equal(fields.Writes, '"yes"');
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("the lead has no whenToUse, and the frame prints no such field", async () => {
+  // `leadSchema` declares the key as `never` so it can be refused by name; a viewer that
+  // drew the field anyway would be offering a slot that can only ever hold an error.
+  const drawn = await drawGroup("lead", "present", (root) => drawnEntry(root, "lead"));
+  assert.ok(!drawn.labels.includes("When to use"), "a lead is never chosen by itself");
+});
+
+test("the defaults the frame prints are the ones the plugin applies", async () => {
+  // Not "the constant equals `auto`", which passes after a drift. The same file is read by
+  // the worker's own answer, and the frame's sentence has to name the value that answer
+  // settled on; where the answer leaves the field silent, the schema's constant is the one
+  // authority for it, and the frame prints that same constant's word.
+  const tree = tempTree("agent-profiles-editor-defaults-");
+  try {
+    const path = tree.write("defaults.team.json", viewerText("lead", "default"));
+    const deps = { env: { [TEAM_FILE_ENVIRONMENT_VARIABLE]: path }, cwd: tree.dir, readFs: nodeReadFs };
+    const answer = teamAnswer(deps);
+    assert.equal(answer.state, "team", "the fixture is a team the loader accepts");
+    if (answer.state !== "team") return;
+    const member = answer.members[0];
+    assert.ok(member !== undefined, "the answer carries the member the frame is drawing");
+    const profileFields = await drawGroup("profile", "default", (root) => drawnEntry(root, "profile"));
+    const leadFields = await drawGroup("lead", "default", (root) => drawnEntry(root, "lead"));
+    assert.equal(
+      profileFields.fields.Selectable,
+      `${member?.selection ?? SELECTION_DEFAULT} (the default: ${NOT_SAID})`,
+      "the frame names the selection the worker's answer settled on, and labels it the default",
+    );
+    assert.equal(
+      profileFields.fields.Enabled,
+      `${member?.enabled === true ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
+      "and the enabled bit the worker's answer settled on",
+    );
+    assert.equal(member?.selection, SELECTION_DEFAULT, "one source for the selection default");
+    assert.equal(answer.leadProfile.dispatchSkill, undefined, "the answer carries silence, not a value");
+    assert.equal(
+      leadFields.fields["Dispatch skill"],
+      `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
+      "so the frame names the schema's default and says where it came from",
+    );
+    assert.equal(answer.leadProfile.projectMode, undefined, "and the same for the project mode");
+    assert.equal(
+      leadFields.fields["Project mode"],
+      `${PROJECT_MODE_DEFAULT} (the default: ${NOT_SAID})`,
+    );
+    assert.equal(MEMBER_ENABLED_DEFAULT, true, "the enabled default is the schema's, not the frame's");
+  } finally {
+    tree.remove();
+  }
+});
+
+/** The values the schema decides, which only `src/shared/defaults.ts` may spell. */
+const SHARED_DEFAULT_VALUES: readonly string[] = [
+  SELECTION_DEFAULT,
+  "named-only",
+  PROJECT_MODE_DEFAULT,
+  "local-merge",
+  "read-only",
+];
+
+/** The constants `src/shared/defaults.ts` exports those values from. */
+const SHARED_DEFAULT_NAMES: readonly string[] = [
+  "SELECTION_DEFAULT",
+  "MEMBER_ENABLED_DEFAULT",
+  "DISPATCH_SKILL_DEFAULT",
+  "PROJECT_MODE_DEFAULT",
+];
+
+/**
+ * Every string literal in a source file, with the line it sits on, skipping comments.
+ *
+ * The ban below refuses a second owner of a default, and a value can be owned in more than one
+ * spelling: single, double and backtick quotes, and a word assembled from quoted fragments on the
+ * same line, which is what `["au","to"].join("")` and `"au" + "to"` both are. Comments are prose
+ * about a value rather than a use of it, so they are walked past; a template with an interpolation
+ * is not a spelling of anything and is skipped rather than guessed at.
+ */
+function stringLiterals(source: string): { value: string; line: number }[] {
+  const found: { value: string; line: number }[] = [];
+  let index = 0;
+  let line = 1;
+  const skipTo = (stop: (at: number) => boolean): void => {
+    while (index < source.length) {
+      if (stop(index)) return;
+      if (source[index] === "\n") line += 1;
+      index += 1;
+    }
+  };
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\n") {
+      line += 1;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      skipTo((at) => source[at] === "\n");
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      index += 2;
+      skipTo((at) => source[at] === "*" && source[at + 1] === "/");
+      index += 2;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      let value = "";
+      let closed = false;
+      let interpolated = false;
+      let cursor = index + 1;
+      while (cursor < source.length) {
+        const next = source[cursor];
+        if (next === "\\") {
+          value += source[cursor + 1] ?? "";
+          cursor += 2;
+          continue;
+        }
+        if (next === quote) {
+          closed = true;
+          cursor += 1;
+          break;
+        }
+        if (next === "\n" && quote !== "`") break;
+        if (quote === "`" && next === "$" && source[cursor + 1] === "{") {
+          interpolated = true;
+          break;
+        }
+        value += next;
+        cursor += 1;
+      }
+      for (let at = index; at < cursor; at += 1) if (source[at] === "\n") line += 1;
+      if (closed && !interpolated && value !== "") found.push({ value, line });
+      index = cursor;
+      continue;
+    }
+    index += 1;
+  }
+  return found;
+}
+
+/**
+ * The line on which a source spells `value`: as one literal, or as quoted fragments standing next
+ * to each other, which is how a default assembled from pieces reaches the page.
+ */
+function spelledOnLine(source: string, value: string): number | undefined {
+  const byLine = new Map<number, string[]>();
+  for (const literal of stringLiterals(source)) {
+    byLine.set(literal.line, [...(byLine.get(literal.line) ?? []), literal.value]);
+  }
+  for (const [line, values] of byLine) {
+    for (let start = 0; start < values.length; start += 1) {
+      let joined = "";
+      for (let end = start; end < values.length && end < start + 6; end += 1) {
+        joined += values[end];
+        if (joined === value) return line;
+        if (joined.length >= value.length) break;
+      }
+    }
+  }
+  return undefined;
+}
+
+test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
+  // The frame may render a default; it may not own one. Each of the four lives in
+  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file under
+  // `src/editor/`, `src/cli/` or `src/worker/` spells one of the values as text of its own - in
+  // any of the three quote styles, or as fragments joined on a line. The frame renders defaults,
+  // the CLI reads the flag that takes one, and the worker settles the answer's own `enabled` and
+  // `selection`; none of the three may own the spelling, because a hand-written default is
+  // behaviourally invisible until the constant moves and one surface does not.
+  const scannedSources = ["src/editor", "src/cli", "src/worker"].flatMap((dir) =>
+    readdirSync(`${repoRoot}/${dir}`)
+      .filter((name) => name.endsWith(".ts"))
+      .map((name) => [`${dir}/${name}`, readFileSync(`${repoRoot}/${dir}/${name}`, "utf8")] as const),
+  );
+  for (const [name, source] of scannedSources) {
+    for (const value of SHARED_DEFAULT_VALUES) {
+      const line = spelledOnLine(source, value);
+      assert.equal(
+        line,
+        undefined,
+        `${name}${line === undefined ? "" : `:${line}`} spells the default ${JSON.stringify(value)} as text of its own; the value lives in src/shared/defaults.ts`,
+      );
+    }
+  }
+  // A default computed from parts is a second owner too, and no scan of text can rule that out in
+  // general. So the two places that settle a default are read structurally instead: every default
+  // sentence the frame prints has to be `defaulted(<constant>)` naming a constant defaults.ts
+  // exports, and the answer has to settle with `?? <constant>`. Anything else that reads correctly
+  // today still fails, which is the case that matters.
+  const declared = readFileSync(`${repoRoot}/src/editor/declared-fields.ts`, "utf8");
+  const printed = declared.match(/defaultText:/g) ?? [];
+  const named = [...declared.matchAll(/defaultText:\s*defaulted\(\s*([A-Z0-9_]+)\s*\)/g)].map(
+    (match) => match[1] ?? "",
+  );
+  assert.equal(
+    named.length,
+    printed.length,
+    `the frame prints ${String(printed.length)} defaults and ${String(named.length)} of them name a constant from defaults.ts; a default built any other way is a second owner of it`,
+  );
+  for (const name of named) {
+    assert.ok(
+      SHARED_DEFAULT_NAMES.includes(name),
+      `the frame builds a default sentence from ${name}, which src/shared/defaults.ts does not export`,
+    );
+  }
+  const worker = readFileSync(`${repoRoot}/src/worker/main.ts`, "utf8");
+  for (const name of ["SELECTION_DEFAULT", "MEMBER_ENABLED_DEFAULT"]) {
+    assert.match(
+      worker,
+      new RegExp(`\\?\\? ${name}\\b`),
+      `the answer settles that member field with ${name}, not with a value of its own`,
+    );
+  }
+  const defaults = readFileSync(`${repoRoot}/src/shared/defaults.ts`, "utf8");
+  for (const name of SHARED_DEFAULT_NAMES) {
+    assert.match(defaults, new RegExp(`export const ${name}\\b`), `${name} is declared in defaults.ts`);
+  }
+  const fields = readFileSync(`${repoRoot}/src/editor/declared-fields.ts`, "utf8");
+  assert.match(
+    fields,
+    /import \{[^}]*SELECTION_DEFAULT[^}]*\} from "\.\.\/shared\/defaults\.ts"/,
+    "the renderer takes the default from defaults.ts rather than from anywhere else",
+  );
+  const schema = readFileSync(`${repoRoot}/src/shared/schema.ts`, "utf8");
+  assert.match(schema, /z\.enum\(SELECTIONS\)/, "the schema builds its selection enum from the same tuple");
+});
+
+test("the rows speak to every field the schema declares, and to no field it does not", () => {
+  // The test-side mirror of the build gate in `dev/check-scenarios.ts`: the schema is the
+  // only thing that decides what a field is, so a field added there without a row fails
+  // both, and a row left behind when a field goes fails this one.
+  const declared = (shape: Record<string, unknown>, omit: readonly string[]): string[] =>
+    Object.keys(shape)
+      .filter((key) => !omit.includes(key))
+      .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
+  const memberShape = (memberSchema as unknown as { shape: Record<string, unknown> }).shape;
+  const leadShape = (leadSchema as unknown as { shape: Record<string, unknown> }).shape;
+  assert.deepEqual(
+    viewerFields("profile").sort(),
+    declared(memberShape, []).sort(),
+    "every member field has rows, and no row names a field the member schema does not have",
+  );
+  assert.deepEqual(
+    viewerFields("lead").sort(),
+    declared(leadShape, ["whenToUse"]).sort(),
+    "every lead field has rows; the never-field `whenToUse` is held by its own test",
+  );
+  const ids = VIEWER_ROWS.map((row) => row.id);
+  assert.equal(new Set(ids).size, ids.length, "no two rows share an id");
+  for (const row of VIEWER_ROWS) {
+    assert.ok(row.expect !== "", `${row.id} fixes no sentence`);
+    for (const class_ of row.forbidden) {
+      const words = CLAIMS[class_].words ?? [];
+      for (const word of words) {
+        assert.ok(
+          !new RegExp(`\\b${word}\\b`, "i").test(row.expect),
+          `${row.id} makes the ${class_} claim it forbids: ${row.expect}`,
+        );
+      }
+    }
+  }
+});
+
+test("the frame Orca loads contains none of the editor's old write path", () => {
+  // The viewer's write path was deleted in S9. These are the names it was built from: a
+  // bundle that grew one back would be a viewer that can write, whatever its code says.
+  const html = readFileSync(`${repoRoot}/${EDITOR_OUT}`, "utf8");
+  for (const name of [
+    "mergeTeamWithAudit",
+    "discardCost",
+    "saveBlocked",
+    "editMemberAt",
+    "setMemberEnabledAt",
+    "applyEdit",
+  ]) {
+    assert.ok(!html.includes(name), `the shipped frame still contains ${name}`);
+  }
+});
+
+test("tone and counting are defined where they are defined, and not in the frame", () => {
+  // The frame reads a team and says what the file says. A tone function or a counting loop
+  // copied into it is the second voice that disagrees with the bar's own.
+  const sources: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(`${repoRoot}/${dir}`, { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(ts|tsx)$/.test(entry.name)) sources.push(path);
+    }
+  };
+  walk("src");
+  const definers = (name: string): string[] =>
+    sources
+      .filter((file) =>
+        new RegExp(`^(?:export\\s+)?(?:async\\s+)?(?:function|const|type)\\s+${name}\\b`, "m").test(
+          readFileSync(`${repoRoot}/${file}`, "utf8"),
+        ),
+      )
+      .sort();
+  assert.deepEqual(definers("statusTone"), ["src/shared/protocol.ts"], "one tone rule for every surface");
+  assert.deepEqual(definers("CountedLines"), ["src/panel/panel.tsx"], "one list of counted lines");
+  assert.deepEqual(definers("countedLines"), ["src/panel/panel.tsx"], "and one thing that builds it");
+  assert.deepEqual(definers("headlineTone"), ["src/editor/team-editor.ts"], "the frame's own heading tone stays the frame's");
+  assert.deepEqual(definers("declaredText"), ["src/editor/declared-fields.ts"], "one renderer of a declared field");
+});

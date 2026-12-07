@@ -28,3 +28,27 @@ export const DISPATCH_SKILL_DEFAULT = true;
 
 /** The mode the plugin runs in when the lead's `defaults` do not name one (design part 2). */
 export const PROJECT_MODE_DEFAULT: ProjectMode = "pr-only";
+
+/**
+ * How a member may be chosen, the two tokens the schema admits. The literal lives here and
+ * nowhere else so the schema, the viewer and the owner's CLI read the same pair: `schema.ts`
+ * builds its enum from this tuple rather than spelling the words again.
+ */
+export const SELECTIONS = ["auto", "named-only"] as const;
+
+/** One way a member is chosen, one of the two the schema admits. */
+export type Selection = (typeof SELECTIONS)[number];
+
+/**
+ * What `selection` means when the file does not say: the lead may choose the member. The
+ * field is optional on disk, so a surface that printed a chosen value here would be
+ * reporting a decision the author never made; the default is named and labelled instead.
+ */
+export const SELECTION_DEFAULT: Selection = "auto";
+
+/**
+ * What `enabled` means when the file does not say: the member is shown to the lead. A
+ * member the file never mentions is present, not hidden, and a surface that read the
+ * silence as `false` would report the lead as unable to choose someone the team holds.
+ */
+export const MEMBER_ENABLED_DEFAULT = true;

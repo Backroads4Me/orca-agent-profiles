@@ -54,6 +54,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runCli, type CliResult } from "../shared/cli.ts";
+import { SELECTIONS } from "../shared/defaults.ts";
 import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
 import { gatherHostFacts } from "../shared/model-sources.ts";
 import { PRESETS, copyPreset, presetById } from "../shared/presets.ts";
@@ -75,8 +76,6 @@ export const EXIT_REFUSED = 2;
 /** Every line that is not a report line or a diff carries this, so the output stays grep-able. */
 export const MESSAGE_PREFIX = "agent-profiles:";
 
-/** The values `--selection` accepts; the schema owns the meaning, this only reads the flag. */
-const SELECTION_CHOICES = ["auto", "named-only"] as const;
 
 /** How one flag's value is read. */
 type FlagKind = "text" | "list" | "choice" | "boolean-text" | "integer";
@@ -105,7 +104,8 @@ const MEMBER_FLAGS: Record<string, FlagSpec> = {
   instructions: { kind: "text" },
   writes: { kind: "boolean-text" },
   folders: { kind: "list" },
-  selection: { kind: "choice", choices: SELECTION_CHOICES },
+  // The values `--selection` accepts; the schema owns the meaning, this only reads the flag.
+  selection: { kind: "choice", choices: SELECTIONS },
   enabled: { kind: "boolean-text" },
   icon: { kind: "text" },
   color: { kind: "text" },

@@ -48,6 +48,7 @@ import { dirname, join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
+import { MEMBER_ENABLED_DEFAULT, SELECTION_DEFAULT } from "../shared/defaults.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
 import {
@@ -563,8 +564,10 @@ function teamAnswerOf(loaded: ReadableTeamFile): TeamAnswer {
     },
     members: team.members.map((member) => ({
       name: member.name,
-      enabled: member.enabled !== false,
-      selection: member.selection ?? "auto",
+      // The two fields the schema decides for a silent file, settled here from the same constants
+      // the schema's enum and the frame's default sentences read.
+      enabled: member.enabled ?? MEMBER_ENABLED_DEFAULT,
+      selection: member.selection ?? SELECTION_DEFAULT,
       whenToUse: member.whenToUse ?? "",
       notFor: member.notFor ?? "",
       writes: member.writes === true,

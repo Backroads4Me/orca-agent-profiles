@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 740,330 bytes in the panel's shape and 779,970 in the editor's;
+for `platform: browser` measures 740,487 bytes in the panel's shape and 780,072 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 763,578 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 766,658 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
@@ -780,7 +780,7 @@ file it was asked to touch, and each is held where it runs:
   imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
 - Host facts are opt-in. `validate` gathers them only when `--host` is given (`:742`), and only then
   does a host-layer issue join `blocking` (`:747`); a write is gated by the structure layer alone
-  (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:517-519`), so a host nobody asked about cannot
+  (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:535-537`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
   proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:646-647`,
   called at `:806` and `:851`) and a definite match refuses it, while a class that could not be read
@@ -800,6 +800,50 @@ the shared one, which is how two file-naming surfaces come to disagree about one
 resolution across the worker, the MCP server and the CLI, and `tests/team-cli-artifact.test.ts` holds
 the built `dist/team-cli.mjs` and its installed name.
 Status: accepted, owner-side team CLI.
+
+**D57 - the frame reads the document, the worker answers for status, and one test keeps them honest.**
+The custom editor's authority is the bytes of the open document. It draws what the file declares,
+`the file says it is blank` for a key the file filled with nothing, and `the file does not say` for a
+key the file never mentions. It never calls the worker. The worker is the authority for status: the
+panel and the status bar report what `teamAnswer` established, including what this host could not
+check. Putting the worker behind the same screen as the document would give one page two answers to
+compare, which is the drift the state table exists to prevent. What keeps the two surfaces agreeing
+is a test that reads one file through both: `the defaults the plugin prints are the ones the plugin
+applies` runs the same team through `teamAnswer` and through the frame. For `Selectable` and
+`Enabled` the tie is with the answer itself: the frame's sentence must name the value `teamAnswer`
+settled, so a frame that printed a default of its own fails, and so does a worker that settled on a
+different one. For `Dispatch skill` and `Project mode` the answer carries no value to tie to: the
+worker settles neither for the lead, and the test asserts that silence on the answer and requires the
+frame's sentence to name the constant in `defaults.ts`. Those two are therefore held by the shared
+constant and by the answer staying silent about them, not by a settled value, because nothing settles
+one: the schema's decision is applied where it is read, by each surface that needs it.
+
+The values have one home. `src/shared/defaults.ts` holds them, `src/shared/schema.ts` builds its
+enums from the same tuples and re-exports the constants, and every consumer reads them from there:
+the frame's renderer, the CLI's `--selection` flag, and the worker's own answer, which settles the
+`enabled` and `selection` of the members it reports. What that test enforces, precisely: no file in
+`src/editor/`, `src/cli/` or `src/worker/` holds a string literal - single, double or backtick quoted -
+equal to one of the five values, and none holds a run of adjacent literals on one line that joins to
+one; every `defaultText:` in `src/editor/declared-fields.ts` is `defaulted(CONSTANT)` naming a
+constant `defaults.ts` exports; and `src/worker/main.ts` settles those two fields with
+`?? SELECTION_DEFAULT` and `?? MEMBER_ENABLED_DEFAULT`. Prose about a value is walked past rather than
+counted, and a default produced by computation instead of by adjacent literals is refused by the two
+structural rules, which is what a second owner of a settled value looks like.
+
+A refused file gets a page of its own rather than an empty one. The headline is the plugin's own
+sentence: what happened to the file, and who can act on it. The decoder's exact words appear once, on
+the card beneath, at the path that names the key an agent has to fix. Those three sentences are rows
+of `tests/state-table.ts` beside the field rows, so a viewer that cleared the page and said nothing
+fails its own rows instead of passing on a blank screen.
+`dev/check-scenarios.ts` holds the rows against the schemas in both directions - the member's, the
+lead's and the team block's - and `build.mjs` runs that check before anything bundles. It walks each
+entry's declared keys to every depth, so a key with no row, or a row whose field has gone, stops the
+build and is named. Two lists carry the keys that legitimately have no row of their own, each with the
+reason beside it: the one declared key the frame never draws, and the nested object it prints as one
+line, whose sub-keys that line's own sentence has to name. The three sentences of the refused page are
+required by the same gate, from the same list the table builds them from.
+Status: accepted, S10.
+
 ## Lead, models and the converter
 
 **D21 - the lead's `model` is optional and always labelled intended; no mismatch warning.**

@@ -23,6 +23,7 @@ import type { OrcaFrameApi } from "orca/frame";
 import type { Lead, Member } from "../shared/schema.ts";
 import { badgeFor, type Badge, type MemberStatus, type TeamStatus } from "./team-status.ts";
 import { createTeamViewer, type TeamViewer } from "./team-viewer.ts";
+import { declaredText, LEAD_FIELDS, PROFILE_FIELDS, TEAM_FIELDS } from "./declared-fields.ts";
 
 /** Where the viewer's display state lives. It is storage, never a key in the team file. */
 export const DISPLAY_STATE_KEY = "editor.display";
@@ -100,27 +101,6 @@ export function createDisplayStateStore(frame: { storage: FrameStorage }): Displ
   };
 }
 
-/** The member fields the viewer prints, with the label a person reads beside each. */
-export type MemberTextField = "whenToUse" | "notFor" | "agent" | "model" | "effort" | "instructions";
-
-export const MEMBER_FIELDS: readonly { field: MemberTextField; label: string }[] = [
-  { field: "whenToUse", label: "When to use" },
-  { field: "notFor", label: "Not for" },
-  { field: "agent", label: "Agent" },
-  { field: "model", label: "Model" },
-  { field: "effort", label: "Effort" },
-  { field: "instructions", label: "Instructions" },
-];
-
-/**
- * What the file says about one field. A key the author left out reads `not set`, which is a fact
- * about the file; what that absence means for the run is the validator's line under the member,
- * not this line's claim.
- */
-export function memberText(member: Member, field: MemberTextField): string {
-  const value: unknown = member[field];
-  return typeof value === "string" && value !== "" ? value : "not set";
-}
 
 /** The heading's tone, so the stylesheet can colour it without reading the text. */
 export function headlineTone(status: TeamStatus): "problem" | "unverified" | "ok" {
@@ -167,9 +147,11 @@ function badgeSpan(badge: Badge | undefined): HTMLElement | undefined {
 }
 
 /**
- * The lead as the file names it. A lead is never chosen by itself, so it has no `whenToUse`; its
- * model is always shown as intended, because no supported source reports which model a bot's own
- * chat is running on.
+ * The lead as the file names it, field by field. A lead is never chosen by itself, so it
+ * has no `whenToUse`; its model is always shown as intended, because no supported source
+ * reports which model a bot's own chat is running on. Every field is printed by the one
+ * renderer the member rows use, so the two entries of the file cannot drift apart in what
+ * they claim about a key the file never carried.
  */
 function leadCard(lead: Lead, badge: Badge | undefined): HTMLElement {
   const card = document.createElement("section");
@@ -178,22 +160,17 @@ function leadCard(lead: Lead, badge: Badge | undefined): HTMLElement {
   const head = document.createElement("header");
   const name = document.createElement("h2");
   name.className = "member-name";
-  name.textContent = typeof lead.name === "string" ? lead.name : "(no name)";
+  name.textContent = typeof lead.name === "string" && lead.name !== "" ? lead.name : "(no name)";
   head.append(name);
   const mark = badgeSpan(badge);
   if (mark !== undefined) head.append(mark);
   card.append(head);
   const body = document.createElement("dl");
   body.className = "member-body";
-  body.append(field("Bot", typeof lead.bot === "string" ? lead.bot : "not set"));
-  body.append(field("Agent", typeof lead.agent === "string" && lead.agent !== "" ? lead.agent : "not set"));
-  body.append(field("Model (intended)", typeof lead.model === "string" ? lead.model : "not set"));
+  for (const spec of LEAD_FIELDS) {
+    body.append(field(spec.label, declaredText(lead, spec)));
+  }
   card.append(body);
-  const lines = linesList(
-    typeof lead.instructions === "string" && lead.instructions !== "" ? [`instructions: ${lead.instructions}`] : [],
-    "status",
-  );
-  if (lines !== undefined) card.append(lines);
   return card;
 }
 
@@ -247,10 +224,9 @@ function memberRow(
 
   const body = document.createElement("dl");
   body.className = "member-body";
-  for (const { field: key, label } of MEMBER_FIELDS) {
-    body.append(field(label, memberText(member, key)));
+  for (const spec of PROFILE_FIELDS) {
+    body.append(field(spec.label, declaredText(member, spec)));
   }
-  body.append(field("Selectable", member.selection === "named-only" ? "named-only" : "auto"));
   rowElement.append(body);
   return rowElement;
 }
@@ -317,8 +293,9 @@ export function renderTeamViewer(parts: EditorParts, viewer: TeamViewer, state: 
   );
 
   parts.team.textContent = "";
-  parts.team.append(field("Name", team.team.name));
-  parts.team.append(field("Description", team.team.description ?? "not set"));
+  for (const spec of TEAM_FIELDS) {
+    parts.team.append(field(spec.label, declaredText(team.team, spec)));
+  }
   parts.team.append(leadCard(team.lead, badgeFor("lead", status.entries)));
 
   parts.members.textContent = "";
