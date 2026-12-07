@@ -23,7 +23,23 @@ import { PANEL_REQUESTS, TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
 import { runCheck, scrubTeam, setMemberEnabled, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
-import { listingFor, PANEL_PRE_STATES, STATE_ROWS, type StateRow } from "../tests/state-table.ts";
+import {
+  listingFor,
+  PANEL_PRE_STATES,
+  STATE_ROWS,
+  VIEWER_ROWS,
+  type StateRow,
+  type ViewerRendering,
+  type ViewerRow,
+  type ViewerSurface,
+} from "../tests/state-table.ts";
+import { leadSchema, memberSchema } from "../src/shared/schema.ts";
+import {
+  DISPATCH_SKILL_DEFAULT,
+  MEMBER_ENABLED_DEFAULT,
+  PROJECT_MODE_DEFAULT,
+  SELECTION_DEFAULT,
+} from "../src/shared/defaults.ts";
 
 /** The root every generation uses, so the paths inside the emitted payloads are the same twice. */
 export const STATE_TABLE_ROOT = join(tmpdir(), "agent-profiles-state-table");
@@ -259,9 +275,135 @@ export default panelCheckScenarios;
 `;
 }
 
+/**
+ * The gate over the viewer rows, run by `build.mjs` so it holds before anything ships.
+ *
+ * The panel's table is held by the answer union, which is a closed list in code. The
+ * editor's is held by the schema, and the schema is where a field is invented: a field
+ * added to `memberSchema` or `leadSchema` with no row here would otherwise reach a person
+ * as a field the viewer quietly never prints. So the comparison goes both ways - a field
+ * with no row fails, and a row for a field the schema no longer has fails - and every
+ * field must answer for the renderings that define it: what the file declares, what the
+ * file never mentions, and what nothing can be said at all because the file was refused.
+ *
+ * Each failure names the field. "A field has no row" is not an error anyone can debug.
+ */
+const VIEWER_REQUIRED_RENDERINGS: readonly ViewerRendering[] = ["present", "absent", "refused"];
+
+/** The fields whose meaning the schema decides when the file is silent about them. */
+const VIEWER_DEFAULTED_FIELDS: Record<ViewerSurface, readonly string[]> = {
+  profile: ["selection", "enabled"],
+  lead: ["dispatchSkill", "defaults.projectMode"],
+};
+
+/** The fields that hold no value that could be empty: a boolean or an enum. */
+const VIEWER_NOT_BLANKABLE: Record<ViewerSurface, readonly string[]> = {
+  profile: ["writes", "selection", "enabled"],
+  lead: ["dispatchSkill", "defaults.projectMode"],
+};
+
+/**
+ * The value the schema applies when the key is absent, which the row's sentence has to
+ * name. A default the frame invented would agree with nothing, so the gate reads the same
+ * constants the rest of the plugin reads.
+ */
+const VIEWER_DEFAULT_WORDS: Record<string, string> = {
+  "profile.selection": SELECTION_DEFAULT,
+  "profile.enabled": MEMBER_ENABLED_DEFAULT ? "enabled" : "disabled",
+  "lead.dispatchSkill": DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled",
+  "lead.defaults.projectMode": PROJECT_MODE_DEFAULT,
+};
+
+/** The keys one entry of the file declares, with the nested and never-fields folded in. */
+function declaredFields(shape: Record<string, unknown>, omit: readonly string[]): string[] {
+  return Object.keys(shape)
+    .filter((key) => !omit.includes(key))
+    .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
+}
+
+export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): void {
+  // The gate needs one thing from the schema: the set of keys each entry declares. zod keeps
+  // that behind `shape`, whose precise type the gate has no use for, so it is read through
+  // the narrowest shape that says "an object with these keys". The cast is safe in the way
+  // that matters here: nothing zod does is asserted through it, and a zod that stopped
+  // exposing `shape` would hand back no keys at all, which the stale-row check below turns
+  // into a failure naming every field rather than a silent pass.
+  const entries: [ViewerSurface, Record<string, unknown>, readonly string[]][] = [
+    ["profile", (memberSchema as unknown as { shape: Record<string, unknown> }).shape, []],
+    ["lead", (leadSchema as unknown as { shape: Record<string, unknown> }).shape, ["whenToUse"]],
+  ];
+  for (const [surface, shape, omit] of entries) {
+    const fields = declaredFields(shape, omit);
+    const named = new Set(rows.filter((row) => row.surface === surface).map((row) => row.field));
+    const missing = fields.filter((field) => !named.has(field));
+    if (missing.length > 0) {
+      throw new Error(
+        `tests/state-table.ts has no viewer row for the ${surface} field ${missing.join(", ")}, which the schema declares`,
+      );
+    }
+    const stale = [...named].filter((field) => !fields.includes(field));
+    if (stale.length > 0) {
+      throw new Error(
+        `tests/state-table.ts carries viewer rows for the ${surface} field ${stale.join(", ")}, which the schema no longer declares`,
+      );
+    }
+    const checks: [readonly string[], readonly ViewerRendering[], string][] = [
+      [
+        fields,
+        VIEWER_REQUIRED_RENDERINGS,
+        "every declared field answers for what the file declares, what it never mentions, and what a refused file draws",
+      ],
+      [
+        VIEWER_DEFAULTED_FIELDS[surface],
+        ["default"],
+        "every field with a schema default is also drawn with the key absent and the default named",
+      ],
+      [
+        fields.filter((field) => !VIEWER_NOT_BLANKABLE[surface].includes(field)),
+        ["blank"],
+        "every field that can hold nothing is drawn holding nothing",
+      ],
+    ];
+    for (const [required, renderings, why] of checks) {
+      for (const rendering of renderings) {
+        const unrowed = required.filter(
+          (field) => !rows.some((row) => row.surface === surface && row.field === field && row.rendering === rendering),
+        );
+        if (unrowed.length > 0) {
+          throw new Error(
+            `tests/state-table.ts has no ${rendering} row for the ${surface} field ${unrowed.join(", ")}: ${why}`,
+          );
+        }
+      }
+    }
+    for (const field of VIEWER_DEFAULTED_FIELDS[surface]) {
+      const row = rows.find(
+        (each) => each.surface === surface && each.field === field && each.rendering === "default",
+      );
+      if (row === undefined) continue;
+      const value = VIEWER_DEFAULT_WORDS[`${surface}.${field}`];
+      if (!row.expect.startsWith(`${value} (the default:`)) {
+        throw new Error(
+          `the ${surface} field ${field} prints "${row.expect}", but the default the schema applies is ${value}; the frame may not name a default of its own`,
+        );
+      }
+    }
+  }
+  const ids = rows.map((row) => row.id);
+  const repeated = ids.filter((id, index) => ids.indexOf(id) !== index);
+  if (repeated.length > 0) {
+    throw new Error(`two viewer rows share the id ${repeated[0]}; the second would never be driven`);
+  }
+  const silent = rows.filter((row) => row.expect === "");
+  if (silent.length > 0) {
+    throw new Error(`the viewer rows ${silent.map((row) => row.id).join(", ")} fix no sentence a screen has to meet`);
+  }
+}
+
 /** Remove the generated tree. The build calls it so a 0o000 directory does not outlive the run. */
 export function cleanStateTableRoot(): void {
   chmodTree(STATE_TABLE_ROOT);
+
   for (const row of STATE_ROWS) {
     chmodTree(join(STATE_TABLE_ROOT, row.id));
     if (row.unlistable !== undefined) chmodTree(join(STATE_TABLE_ROOT, row.id, row.unlistable));

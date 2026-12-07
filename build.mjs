@@ -9,7 +9,7 @@
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
-import { checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
+import { assertViewerCoverage, checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 // The team CLI and the shipped editing skill, built by `dev/team-cli-build.ts`. The pair is
 // deliberately one import and one call (at the foot of this file) so a branch that adds a build
 // step merges beside it rather than rewriting it.
@@ -18,6 +18,11 @@ import { buildTeamArtifacts } from "./dev/team-cli-build.ts";
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
 const common = sharedCommon;
+
+// The viewer's contract with the schema, checked before anything is bundled: a declared
+// field with no row in `tests/state-table.ts` fails the build here rather than reaching a
+// person as a field the frame quietly never prints.
+assertViewerCoverage();
 
 // The manifest names the file Orca loads, so the manifest names the file this build writes.
 // The panel's check fixture has to land beside that entry, because `orca plugin check` looks

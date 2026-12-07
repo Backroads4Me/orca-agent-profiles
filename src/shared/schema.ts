@@ -29,7 +29,16 @@ import { z } from "../../node_modules/zod/index.js";
 
 import { isRelativeFolderPath, slugSegment } from "./paths.ts";
 import { nameKey, slotListed, slotValue } from "./slots.ts";
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, PROJECT_MODES, type ProjectMode } from "./defaults.ts";
+import {
+  DISPATCH_SKILL_DEFAULT,
+  MEMBER_ENABLED_DEFAULT,
+  PROJECT_MODE_DEFAULT,
+  PROJECT_MODES,
+  SELECTION_DEFAULT,
+  SELECTIONS,
+  type ProjectMode,
+  type Selection,
+} from "./defaults.ts";
 
 /** The only `schemaVersion` this build writes, and the newest one it reads. */
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -49,11 +58,20 @@ export const MIN_WHEN_TO_USE_LENGTH = 12;
 
 const relativePath = z.string();
 
-const selectionSchema = z.enum(["auto", "named-only"]);
+const selectionSchema = z.enum(SELECTIONS);
 
 // The defaults a team file may leave out live in `defaults.ts`, which this module re-exports: the
 // panel may not import them from here, because importing anything from this module brings zod.
-export { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, PROJECT_MODES, type ProjectMode };
+export {
+  DISPATCH_SKILL_DEFAULT,
+  MEMBER_ENABLED_DEFAULT,
+  PROJECT_MODE_DEFAULT,
+  PROJECT_MODES,
+  SELECTION_DEFAULT,
+  SELECTIONS,
+  type ProjectMode,
+  type Selection,
+};
 /**
  * A name or a word that has to say something.
  *

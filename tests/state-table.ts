@@ -560,3 +560,375 @@ export function statesCovered(): TeamAnswerState[] {
 export function workerRows(): StateRow[] {
   return STATE_ROWS.filter((row) => row.bar !== undefined && (row.workerRow === true || row.drive === "worker"));
 }
+
+// ---------------------------------------------------------------------------
+// The viewer rows: what the custom editor says about one declared field.
+//
+// The panel's contract is a state the `TeamAnswer` union declares. The editor's is
+// narrower and wider at once: it only ever draws one file it was handed, and it draws
+// every field that file's schema declares. So its rows are per field rather than per
+// state, for the same reason the panel's are: five rounds of review rejected screens
+// that said something the read had not established, and a screen written beside its
+// own expectations is how that happens.
+//
+// Three renderings every field must answer for, in the words the coordinator ruled:
+// the file declares a value, the file does not carry the key at all, and the file was
+// refused before any field could be drawn. A field that cannot tell those three apart
+// either prints a value the file never held or prints silence as a verdict. Two more
+// cover what the file holds without holding anything (`blank`) and what the schema
+// decides when the key is absent (`default`), which is the round-6 mutation: a lead
+// silent about `dispatchSkill` read as a person's `false`.
+//
+// `dev/check-scenarios.ts` holds this table against the schema itself at build time:
+// a field added to `memberSchema` or `leadSchema` with no row here fails
+// `npm run build`, and so does a row naming a field the schema no longer declares.
+// ---------------------------------------------------------------------------
+
+/** The two entries of the file the editor draws field by field. */
+export const VIEWER_SURFACES = ["profile", "lead"] as const;
+export type ViewerSurface = (typeof VIEWER_SURFACES)[number];
+
+/**
+ * How one field can appear in the file. `off` is the other side of a value with two
+ * sides - `false`, the second enum token - because a field only ever tested with its
+ * first value is a field whose second value was never read.
+ */
+export const VIEWER_RENDERINGS = ["present", "absent", "blank", "default", "off", "refused"] as const;
+export type ViewerRendering = (typeof VIEWER_RENDERINGS)[number];
+
+/** The two sentences a field that holds nothing can print. They are different facts. */
+export const NOT_SAID = "the file does not say";
+export const FILE_SAYS_BLANK = "the file says it is blank";
+
+/** What a refused file draws: no field at all, so a row's `expect` says never. */
+export const NEVER_DRAWN = "<never drawn>";
+
+/** One field of one surface of the open file, as drawn. */
+export type ViewerRow = {
+  /** `V-<surface>-<field>-<rendering>`, used as the test name. */
+  id: string;
+  surface: ViewerSurface;
+  /** The key as `memberSchema` or `leadSchema` spells it. The build gate compares these. */
+  field: string;
+  rendering: ViewerRendering;
+  /** The `dt` a person reads beside the value, or `#heading` for the name in the row's title. */
+  label: string;
+  /** The `dd` exactly as it must read, or `NEVER_DRAWN`. */
+  expect: string;
+  /** Claim classes this rendering may not make, whatever the value says. */
+  forbidden: readonly ClaimClass[];
+};
+
+/** Every field may make no claim about the machine, and none about what a run will do. */
+const VIEWER_FORBIDDEN: readonly ClaimClass[] = ["absence", "cleanliness", "installation", "count", "write"];
+
+/** One row, written out so the expected sentence is a literal and not a computation. */
+function viewerRow(
+  surface: ViewerSurface,
+  field: string,
+  rendering: ViewerRendering,
+  label: string,
+  expect: string,
+): ViewerRow {
+  return {
+    id: `V-${surface}-${field}-${rendering}`,
+    surface,
+    field,
+    rendering,
+    label,
+    expect,
+    forbidden: VIEWER_FORBIDDEN,
+  };
+}
+
+/** The text the fixtures below hold, written once so a row and its fixture cannot disagree. */
+export const VIEWER_VALUES = {
+  profile: {
+    name: "Reviewer",
+    whenToUse: "Reads the whole diff line by line and reports what it finds.",
+    notFor: "Writing the change it is reading.",
+    agent: "pi",
+    model: "provider/model",
+    effort: "high",
+    instructions: "Read every line before saying anything about it.",
+    folders: ["docs/", "src/"],
+    fallback: { agent: "codex", model: "provider/alt", effort: "low", when: "When the first agent is not offered" },
+    icon: "magnifier",
+    color: "#123456",
+  },
+  lead: {
+    name: "Lead",
+    bot: "lead-bot",
+    agent: "pi",
+    model: "provider/model",
+    instructions: "Plans the work, chooses the members and reports to the owner.",
+    icon: "compass",
+    color: "#abcdef",
+  },
+} as const;
+
+/** The fallback as one line: every sub-key the schema declares, each with what the file says. */
+function fallbackLine(parts: { agent?: string; model?: string; effort?: string; when?: string }): string {
+  // The same three answers the rest of the page gives: a sub-key the object never carried
+  // is silence, one that carried nothing is blank, and anything else is the author's text.
+  const say = (value: string | undefined): string =>
+    value === undefined ? NOT_SAID : value.trim() === "" ? FILE_SAYS_BLANK : value;
+  return `agent ${say(parts.agent)}; model ${say(parts.model)}; effort ${say(parts.effort)}; when ${say(parts.when)}`;
+}
+
+const PROFILE_FIELDS = {
+  name: "#heading",
+  whenToUse: "When to use",
+  notFor: "Not for",
+  agent: "Agent",
+  model: "Model",
+  effort: "Effort",
+  instructions: "Instructions",
+  writes: "Writes",
+  folders: "Folders",
+  selection: "Selectable",
+  fallback: "Fallback",
+  enabled: "Enabled",
+  icon: "Icon",
+  color: "Color",
+} as const satisfies Record<string, string>;
+
+const LEAD_FIELDS = {
+  name: "#heading",
+  bot: "Bot",
+  agent: "Agent",
+  model: "Model (intended)",
+  instructions: "Instructions",
+  dispatchSkill: "Dispatch skill",
+  "defaults.projectMode": "Project mode",
+  icon: "Icon",
+  color: "Color",
+} as const satisfies Record<string, string>;
+
+const pv = VIEWER_VALUES.profile;
+const lv = VIEWER_VALUES.lead;
+
+/**
+ * The rows. Written out one per line rather than generated: the expected sentence is
+ * the specification, and a table that computed its own expectations from the same
+ * rules as the renderer would only ever prove that two files agree with each other.
+ */
+const viewerRows: ViewerRow[] = [
+  // The profile, every field as the file declares it.
+  viewerRow("profile", "name", "present", PROFILE_FIELDS.name, pv.name),
+  viewerRow("profile", "whenToUse", "present", PROFILE_FIELDS.whenToUse, pv.whenToUse),
+  viewerRow("profile", "notFor", "present", PROFILE_FIELDS.notFor, pv.notFor),
+  viewerRow("profile", "agent", "present", PROFILE_FIELDS.agent, pv.agent),
+  viewerRow("profile", "model", "present", PROFILE_FIELDS.model, pv.model),
+  viewerRow("profile", "effort", "present", PROFILE_FIELDS.effort, pv.effort),
+  viewerRow("profile", "instructions", "present", PROFILE_FIELDS.instructions, pv.instructions),
+  viewerRow("profile", "writes", "present", PROFILE_FIELDS.writes, "true"),
+  viewerRow("profile", "folders", "present", PROFILE_FIELDS.folders, "docs/, src/"),
+  viewerRow("profile", "selection", "present", PROFILE_FIELDS.selection, "named-only"),
+  viewerRow("profile", "fallback", "present", PROFILE_FIELDS.fallback, fallbackLine(pv.fallback)),
+  viewerRow("profile", "enabled", "present", PROFILE_FIELDS.enabled, "enabled"),
+  viewerRow("profile", "icon", "present", PROFILE_FIELDS.icon, pv.icon),
+  viewerRow("profile", "color", "present", PROFILE_FIELDS.color, pv.color),
+
+  // The profile with none of the keys the file is allowed to leave out, and none of the
+  // ones it is not: a required key the author forgot is still silence about that key,
+  // and the validator's own line beneath the row is what reports it as a problem.
+  viewerRow("profile", "name", "absent", PROFILE_FIELDS.name, "(no name)"),
+  viewerRow("profile", "whenToUse", "absent", PROFILE_FIELDS.whenToUse, NOT_SAID),
+  viewerRow("profile", "notFor", "absent", PROFILE_FIELDS.notFor, NOT_SAID),
+  viewerRow("profile", "agent", "absent", PROFILE_FIELDS.agent, NOT_SAID),
+  viewerRow("profile", "model", "absent", PROFILE_FIELDS.model, NOT_SAID),
+  viewerRow("profile", "effort", "absent", PROFILE_FIELDS.effort, NOT_SAID),
+  viewerRow("profile", "instructions", "absent", PROFILE_FIELDS.instructions, NOT_SAID),
+  viewerRow("profile", "writes", "absent", PROFILE_FIELDS.writes, NOT_SAID),
+  viewerRow("profile", "folders", "absent", PROFILE_FIELDS.folders, NOT_SAID),
+  viewerRow("profile", "selection", "absent", PROFILE_FIELDS.selection, `auto (the default: ${NOT_SAID})`),
+  viewerRow("profile", "fallback", "absent", PROFILE_FIELDS.fallback, NOT_SAID),
+  viewerRow("profile", "enabled", "absent", PROFILE_FIELDS.enabled, `enabled (the default: ${NOT_SAID})`),
+  viewerRow("profile", "icon", "absent", PROFILE_FIELDS.icon, NOT_SAID),
+  viewerRow("profile", "color", "absent", PROFILE_FIELDS.color, NOT_SAID),
+
+  // The profile whose keys are all there and hold nothing. `agent: ""` is what a starter
+  // ships (amendment 5), and reading it as the absence of a key would report a file that
+  // never mentioned an agent. `folders: []` and `fallback: {}` hold nothing of their own.
+  viewerRow("profile", "name", "blank", PROFILE_FIELDS.name, "(no name)"),
+  viewerRow("profile", "whenToUse", "blank", PROFILE_FIELDS.whenToUse, FILE_SAYS_BLANK),
+  viewerRow("profile", "notFor", "blank", PROFILE_FIELDS.notFor, FILE_SAYS_BLANK),
+  viewerRow("profile", "agent", "blank", PROFILE_FIELDS.agent, FILE_SAYS_BLANK),
+  viewerRow("profile", "model", "blank", PROFILE_FIELDS.model, FILE_SAYS_BLANK),
+  viewerRow("profile", "effort", "blank", PROFILE_FIELDS.effort, FILE_SAYS_BLANK),
+  viewerRow("profile", "instructions", "blank", PROFILE_FIELDS.instructions, FILE_SAYS_BLANK),
+  viewerRow("profile", "folders", "blank", PROFILE_FIELDS.folders, FILE_SAYS_BLANK),
+  viewerRow("profile", "fallback", "blank", PROFILE_FIELDS.fallback, fallbackLine({ agent: "", when: "" })),
+  viewerRow("profile", "icon", "blank", PROFILE_FIELDS.icon, FILE_SAYS_BLANK),
+  viewerRow("profile", "color", "blank", PROFILE_FIELDS.color, FILE_SAYS_BLANK),
+
+  // The four fields the schema decides for itself when the file is silent, each from one
+  // constant in `src/shared/defaults.ts`, named and labelled instead of inferred.
+  viewerRow("profile", "selection", "default", PROFILE_FIELDS.selection, `auto (the default: ${NOT_SAID})`),
+  viewerRow("profile", "enabled", "default", PROFILE_FIELDS.enabled, `enabled (the default: ${NOT_SAID})`),
+
+  // The side of a value nothing else tests: `false`, and the second token of an enum.
+  viewerRow("profile", "writes", "off", PROFILE_FIELDS.writes, "false"),
+  viewerRow("profile", "enabled", "off", PROFILE_FIELDS.enabled, "disabled"),
+  viewerRow("profile", "selection", "off", PROFILE_FIELDS.selection, "auto"),
+
+  // The lead, every field as the file declares it.
+  viewerRow("lead", "name", "present", LEAD_FIELDS.name, lv.name),
+  viewerRow("lead", "bot", "present", LEAD_FIELDS.bot, lv.bot),
+  viewerRow("lead", "agent", "present", LEAD_FIELDS.agent, lv.agent),
+  viewerRow("lead", "model", "present", LEAD_FIELDS.model, lv.model),
+  viewerRow("lead", "instructions", "present", LEAD_FIELDS.instructions, lv.instructions),
+  viewerRow("lead", "dispatchSkill", "present", LEAD_FIELDS.dispatchSkill, "enabled"),
+  viewerRow("lead", "defaults.projectMode", "present", LEAD_FIELDS["defaults.projectMode"], "local-merge"),
+  viewerRow("lead", "icon", "present", LEAD_FIELDS.icon, lv.icon),
+  viewerRow("lead", "color", "present", LEAD_FIELDS.color, lv.color),
+
+  // The lead with the keys absent. This is the round-6 mutation: silence about
+  // `dispatchSkill` is not a person's `false`, and silence about a mode is not `pr-only`
+  // spoken as if the file had said it.
+  viewerRow("lead", "name", "absent", LEAD_FIELDS.name, "(no name)"),
+  viewerRow("lead", "bot", "absent", LEAD_FIELDS.bot, NOT_SAID),
+  viewerRow("lead", "agent", "absent", LEAD_FIELDS.agent, NOT_SAID),
+  viewerRow("lead", "model", "absent", LEAD_FIELDS.model, NOT_SAID),
+  viewerRow("lead", "instructions", "absent", LEAD_FIELDS.instructions, NOT_SAID),
+  viewerRow("lead", "dispatchSkill", "absent", LEAD_FIELDS.dispatchSkill, `enabled (the default: ${NOT_SAID})`),
+  viewerRow("lead", "defaults.projectMode", "absent", LEAD_FIELDS["defaults.projectMode"], `pr-only (the default: ${NOT_SAID})`),
+  viewerRow("lead", "icon", "absent", LEAD_FIELDS.icon, NOT_SAID),
+  viewerRow("lead", "color", "absent", LEAD_FIELDS.color, NOT_SAID),
+
+  viewerRow("lead", "name", "blank", LEAD_FIELDS.name, "(no name)"),
+  viewerRow("lead", "bot", "blank", LEAD_FIELDS.bot, FILE_SAYS_BLANK),
+  viewerRow("lead", "agent", "blank", LEAD_FIELDS.agent, FILE_SAYS_BLANK),
+  viewerRow("lead", "model", "blank", LEAD_FIELDS.model, FILE_SAYS_BLANK),
+  viewerRow("lead", "instructions", "blank", LEAD_FIELDS.instructions, FILE_SAYS_BLANK),
+  viewerRow("lead", "icon", "blank", LEAD_FIELDS.icon, FILE_SAYS_BLANK),
+  viewerRow("lead", "color", "blank", LEAD_FIELDS.color, FILE_SAYS_BLANK),
+
+  // The two lead fields with a schema default, with `defaults` itself left out entirely.
+  viewerRow("lead", "dispatchSkill", "default", LEAD_FIELDS.dispatchSkill, `enabled (the default: ${NOT_SAID})`),
+  viewerRow("lead", "defaults.projectMode", "default", LEAD_FIELDS["defaults.projectMode"], `pr-only (the default: ${NOT_SAID})`),
+
+  viewerRow("lead", "dispatchSkill", "off", LEAD_FIELDS.dispatchSkill, "disabled"),
+  viewerRow("lead", "defaults.projectMode", "off", LEAD_FIELDS["defaults.projectMode"], "read-only"),
+];
+
+// A field is only ever drawn over a file the viewer could read, so every field also
+// answers for the refused document: no field of either entry renders, and the page says
+// which key stopped it instead. Written per field because the rule is per field: a new
+// field that drew its value from somewhere other than the read would show up here first.
+for (const [field, label] of Object.entries(PROFILE_FIELDS)) {
+  viewerRows.push(viewerRow("profile", field, "refused", label, NEVER_DRAWN));
+}
+for (const [field, label] of Object.entries(LEAD_FIELDS)) {
+  viewerRows.push(viewerRow("lead", field, "refused", label, NEVER_DRAWN));
+}
+
+/** The contract, frozen: one row per declared field per rendering it can answer for. */
+export const VIEWER_ROWS: readonly ViewerRow[] = viewerRows;
+
+/** The rows of one group: one file on disk, one mount, one set of field assertions. */
+export function viewerRowsFor(surface: ViewerSurface, rendering: ViewerRendering): ViewerRow[] {
+  return VIEWER_ROWS.filter((row) => row.surface === surface && row.rendering === rendering);
+}
+
+/** The groups the suite mounts: every surface and rendering that has rows. */
+export function viewerGroups(): { surface: ViewerSurface; rendering: ViewerRendering; rows: ViewerRow[] }[] {
+  const groups: { surface: ViewerSurface; rendering: ViewerRendering; rows: ViewerRow[] }[] = [];
+  for (const surface of VIEWER_SURFACES) {
+    for (const rendering of VIEWER_RENDERINGS) {
+      const rows = viewerRowsFor(surface, rendering);
+      if (rows.length > 0) groups.push({ surface, rendering, rows });
+    }
+  }
+  return groups;
+}
+
+/**
+ * The file one group mounts, as the author left it. Plain objects rather than
+ * `TeamFile`: the viewer prints what the file holds, and a fixture typed as `TeamFile`
+ * could not leave a required key out without a cast.
+ */
+export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering): Record<string, unknown> {
+  const teamName = surface === "lead" ? "Lead viewer team" : "Profile viewer team";
+  const profile: Record<string, unknown> = {
+    name: pv.name,
+    whenToUse: pv.whenToUse,
+    notFor: pv.notFor,
+    agent: pv.agent,
+    model: pv.model,
+    effort: pv.effort,
+    instructions: pv.instructions,
+    writes: true,
+    folders: [...pv.folders],
+    selection: "named-only",
+    fallback: { ...pv.fallback },
+    enabled: true,
+    icon: pv.icon,
+    color: pv.color,
+  };
+  const lead: Record<string, unknown> = {
+    name: lv.name,
+    bot: lv.bot,
+    agent: lv.agent,
+    model: lv.model,
+    instructions: lv.instructions,
+    dispatchSkill: true,
+    defaults: { projectMode: "local-merge" },
+    icon: lv.icon,
+    color: lv.color,
+  };
+  if (rendering === "present" || rendering === "refused") {
+    // `refused` mounts the same well-formed file and then has the document broken below,
+    // so the only thing the two groups differ in is whether the bytes decode.
+    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+  }
+  if (rendering === "off") {
+    profile.writes = false;
+    profile.enabled = false;
+    profile.selection = "auto";
+    lead.dispatchSkill = false;
+    lead.defaults = { projectMode: "read-only" };
+    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+  }
+  if (rendering === "default") {
+    delete profile.selection;
+    delete profile.enabled;
+    delete lead.dispatchSkill;
+    delete lead.defaults;
+    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+  }
+  if (rendering === "blank") {
+    for (const key of ["name", "whenToUse", "notFor", "agent", "model", "effort", "instructions", "icon", "color"]) {
+      profile[key] = "";
+    }
+    profile.folders = [];
+    profile.fallback = { agent: "", when: "" };
+    for (const key of ["name", "bot", "agent", "model", "instructions", "icon", "color"]) {
+      lead[key] = "";
+    }
+    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+  }
+  // `absent`: the member and the lead carry nothing at all. `decodeTeam` only insists the
+  // entries are objects, so the viewer holds this and prints the file's silence field by
+  // field while the validator reports the missing required keys by path.
+  return { schemaVersion: 1, team: { name: teamName }, lead: {}, members: [{}] };
+}
+
+/** The document bytes one group hands the frame. */
+export function viewerText(surface: ViewerSurface, rendering: ViewerRendering): string {
+  if (rendering === "refused") {
+    // The strict rule D53 refuses by name, held beside a well-formed team: nothing here
+    // can be drawn, so no field of either entry may appear.
+    return '{"schemaVersion": 1, "team": "not an object", "lead": {}, "members": []}\n';
+  }
+  return `${JSON.stringify(viewerFixture(surface, rendering), null, 2)}\n`;
+}
+
+/**
+ * The fields each surface's rows speak to. The build gate compares this with what the
+ * schema declares, in both directions.
+ */
+export function viewerFields(surface: ViewerSurface): string[] {
+  return [...new Set(VIEWER_ROWS.filter((row) => row.surface === surface).map((row) => row.field))];
+}
