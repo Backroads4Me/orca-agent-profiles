@@ -60,9 +60,14 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Nothing in this branch installs, checks, or can check anything, so no surface may use the
   // vocabulary at all - the Lead card's `dispatchSkill` included.
   installation: { phrases: [], words: ["installed", "uninstalled", "installation"] },
-  // The count is `WorkerStatus.problems`, and only that. A surface that numbers something else -
-  // a candidate count, or held entries presented as problems - is a second count. Rows whose bar
-  // text carries no digit are checked for that separately, by the generated bar comparison.
+  // The count is `WorkerStatus.problems`, and only that. It has no phrases because a count is not a
+  // sentence: any wording can carry a wrong number and any wording can be reworded around, so a
+  // phrase list could only ever forbid a style. The class is enforced structurally instead, in
+  // `tests/panel.test.ts`: for every row the panel's listed problem lines (`Row`s keyed
+  // `blocking.N`) must be exactly the worker's `problems`, in order and in the worker's own words,
+  // and every digit the screen prints about problems - the badge's "N problems" and the card's
+  // "N counted" - must equal that list's length. A digit with no lines behind it, lines with no
+  // digit behind them, or a digit that disagrees is the same failure on any state.
   count: { phrases: [] },
   // Only a `saved` or `unchanged` write establishes anything about a write, and then only that the
   // file holds the value. No surface may promise what the lead will see.

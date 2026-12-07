@@ -538,26 +538,29 @@ function bodySlot(): OrcaNode {
     case "unlistable":
       return (
         <Callout tone="danger" title="The search could not read a directory" icon="error">
-          <Text>{clip(`could not read ${answer.dir} while looking for the team file. The worker cannot say what that directory holds.`)}</Text>
+          <Stack gap="xs">
+            <CountedLines lines={countedLines()} />
+            <Text muted>The worker cannot say what that directory holds, so it cannot say the search found nothing.</Text>
+          </Stack>
         </Callout>
       );
     case "unreadable":
       return (
         <Callout tone="danger" title="The team file could not be read" icon="error">
-          <Text>{clip(answer.failure)}</Text>
+          <CountedLines lines={countedLines()} />
         </Callout>
       );
     case "invalid":
       return (
         <Callout tone="danger" title="The team file is not valid JSON" icon="error">
-          <Text>{clip(answer.failure)}</Text>
+          <CountedLines lines={countedLines()} />
         </Callout>
       );
     case "refused":
       return (
         <Callout tone="danger" title="The team file was refused by the shape rules" icon="error">
           <Stack gap="xs">
-            <Text>{clip(answer.failure)}</Text>
+            <CountedLines lines={countedLines()} />
             <Text muted>Nothing from this file is drawn, because nothing in it has been read as a team.</Text>
           </Stack>
         </Callout>
@@ -718,6 +721,37 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
 }
 
 /**
+ * The lines the worker counted, listed in the order it counted them.
+ *
+ * The status badge's digit is this list's length, so wherever the panel numbers problems it also
+ * shows them: a digit with no lines under it is a number the answer never surfaced, which is what
+ * ruling §7.2 refuses ("the bar's count equals the panel's listed problem lines"). The rows are
+ * keyed by position for the same reason every other list here is, and `tests/panel.test.ts` holds
+ * the digit and these rows to be one quantity in every state that numbers.
+ */
+function CountedLines({ lines, layers }: { lines: readonly string[]; layers?: Map<string, TeamStatusIssue["layer"] | undefined> }): OrcaNode {
+  if (lines.length === 0) return null;
+  return (
+    <Stack gap="xs">
+      {lines.map((line, index) => {
+        const layer = layers?.get(line);
+        return (
+          <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
+            {layer === undefined ? null : <Badge tone={LAYER_TONE[layer]}>{layer}</Badge>}
+            <Text>{clip(line)}</Text>
+          </Row>
+        );
+      })}
+    </Stack>
+  );
+}
+
+/** What the worker counted, as it worded it. Empty until a check has said there is anything. */
+function countedLines(): string[] {
+  return read(status)?.problems ?? [];
+}
+
+/**
  * The problems the worker counted, listed in full.
  *
  * `WorkerStatus.problems` is the single list: the status line's digit is its length and this card
@@ -753,17 +787,7 @@ function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): Or
           </Text>
         </Callout>
       ) : (
-        <Stack gap="xs">
-          {lines.map((line, index) => {
-            const layer = layerOf.get(line);
-            return (
-              <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
-                {layer === undefined ? null : <Badge tone={LAYER_TONE[layer]}>{layer}</Badge>}
-                <Text>{clip(line)}</Text>
-              </Row>
-            );
-          })}
-        </Stack>
+        <CountedLines lines={lines} layers={layerOf} />
       )}
       {reported.length === 0 ? null : (
         <Stack gap="xs">

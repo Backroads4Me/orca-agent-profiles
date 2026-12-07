@@ -1037,7 +1037,7 @@ async function openRealPanel(name: (tree: TempTree) => string | undefined): Prom
  * answer no file on this branch yields - a team with nothing at all on it, a check that threw, the
  * panel before an answer arrives - declare that answer instead, and say so in the test name.
  */
-async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: TempTree; asked: () => number; close: () => Promise<void> }> {
+async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: TempTree; asked: () => number; said: () => WorkerStatus | undefined; close: () => Promise<void> }> {
   const tree = tempTree(`agent-profiles-state-${row.id}-`);
   const before = { team: process.env["AGENT_PROFILES_TEAM"], check: process.env["ORCA_PLUGIN_CHECK"] };
   // The worker resolves the team file from the process's own working directory, so a row that
@@ -1060,6 +1060,9 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
   };
   let view: TestPanel | undefined;
   let mounted: Awaited<ReturnType<typeof mountWorker>> | undefined;
+  // The status the row hands the panel, kept so the row can hold the screen to it: the panel's
+  // digit and its list of problem lines are compared against this, never against each other.
+  let said: WorkerStatus | undefined;
   try {
     for (const [relative, contents] of Object.entries(row.files ?? {})) tree.write(relative, contents);
     const kept = row.cwd === "empty" ? tree.write("empty/keep", "") : row.cwd === "unlistable" ? tree.write(`${row.unlistable ?? "unlistable"}/keep`, "") : tree.write("keep", "");
@@ -1130,6 +1133,12 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       mounted = await mountWorker(worker, { host });
       view = await mount(panel, { host });
       await view.settled();
+      // The worker's own status for this tree: the panel's digit and its listed lines are held to
+      // this, so the comparison is against what the worker said and not against the screen.
+      // The worker's own answer to the panel's status request, taken from the handler the worker
+      // registered: the panel's digit and its listed lines are held to this, so the comparison is
+      // against what the worker said and never against the screen.
+      said = await mounted.request(STATUS_REQUEST);
       requests = written === undefined ? {} : { [SET_MEMBER_REQUEST]: written };
     }
     const shown = view ?? (await mount(panel, { host: mockHost({ requests }) }));
@@ -1138,6 +1147,7 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       view: shown,
       tree,
       asked: () => togglesAsked,
+      said: () => said,
       close: async () => {
         await shown.unmount();
         if (mounted !== undefined) await mounted.deactivate();
@@ -1220,6 +1230,32 @@ test("a lead that says nothing about the dispatch skill is drawn as the default,
   }
 });
 
+test("the panel's count is the worker's count, not the panel's own", async () => {
+  // The count is one quantity: `WorkerStatus.problems`. The digit beside the panel's words and the
+  // problem lines it lists are the same list read twice, so a screen that numbers problems it never
+  // lists is saying a number the answer does not show. The unlistable row is where that shows: the
+  // worker counts one read failure, and no card on the screen carries the line it counted.
+  const row = STATE_ROWS.find((each) => each.id === "S2-unlistable");
+  assert.ok(row !== undefined, "the table has an unlistable row to ask this of");
+  const run = await openRowPanel(row);
+  try {
+    const badges = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
+    const numbered = badges.filter((each) => /^\d+ problems?$/.test(each));
+    assert.equal(numbered.length, 1, `the panel numbers its problems exactly once; it drew ${JSON.stringify(badges)}`);
+    const digit = Number((numbered[0] ?? "0").split(" ")[0]);
+    const listed = run.view
+      .findAll({ type: "Row" })
+      .filter((element) => (element.key ?? "").startsWith("blocking."));
+    assert.equal(
+      listed.length,
+      digit,
+      `the panel printed "${numbered[0] ?? ""}" but lists ${String(listed.length)} problem line(s); the digit and the list are one quantity. It drew ${drawn(run.view).join(" | ")}`,
+    );
+  } finally {
+    await run.close();
+  }
+});
+
 for (const row of STATE_ROWS) {
   test(`state ${row.id}: ${row.note}`, async () => {
     const run = await openRowPanel(row);
@@ -1282,6 +1318,36 @@ for (const row of STATE_ROWS) {
       // Bare words are checked where the panel chooses them itself: the badges. A held row's text is
       // the validator's own sentence, and quoting it is not this panel making a claim.
       forbidWords(uncheckedClaims(run.view), forbiddenWords(row), row.id);
+      // One quantity, read twice (ruling §7.2). The digit beside the panel's words and the problem
+      // lines it lists are the same `WorkerStatus.problems` the worker returned, so every row - not
+      // only the one a test happened to pick - fails if the screen numbers what the worker did not
+      // count, lists what it did not count, or counts a line the worker worded differently.
+      const counted = run.said();
+      if (counted !== undefined) {
+        const listed = run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith("blocking."));
+        assert.equal(
+          listed.length,
+          counted.problems.length,
+          `${row.id}: the worker counted ${String(counted.problems.length)} problem(s) and the screen lists ${String(listed.length)}; the digit and the list are one quantity`,
+        );
+        for (const [index, line] of counted.problems.entries()) {
+          const shown = listed[index];
+          assert.ok(
+            shown !== undefined && shown.text.includes(line),
+            `${row.id}: its problem line ${String(index)} is not the line the worker wrote (${line}); the screen drew ${shown?.text ?? "nothing"}`,
+          );
+        }
+        // Every digit the panel prints about problems, wherever it prints it: the badge's "N
+        // problems" and the card's "N counted" are two sentences about the one list, and a digit
+        // that agrees with neither is a number the answer never established.
+        const digits = onScreen
+          .map((each) => /^(\d+) (?:problems?|counted)\b/.exec(each))
+          .filter((match): match is RegExpExecArray => match !== null)
+          .map((match) => Number(match[1]));
+        for (const digit of digits) {
+          assert.equal(digit, counted.problems.length, `${row.id}: the panel prints "${String(digit)} problems" where the worker counted ${String(counted.problems.length)}`);
+        }
+      }
       assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
       assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
     } finally {
