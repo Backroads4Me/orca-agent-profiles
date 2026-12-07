@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 740,487 bytes in the panel's shape and 780,072 in the editor's;
+for `platform: browser` measures 740,498 bytes in the panel's shape and 780,083 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -833,6 +833,14 @@ on `selection` and `enabled`, `src/mcp-server/server.ts` on `selection` - is rea
 refused unless it falls back to an identifier naming one of those constants. A settle is matched
 against the syntax rather than against how the line reads, so a value no literal spells fails for not
 naming a constant, which is the case a text scan cannot see.
+Inside `src/shared/` the same test asks what the text is for rather than where it sits. Nothing there
+settles a value - the rule that decides whether a team has someone for the lead to send work to reads
+`SELECTION_DEFAULT`, the same constant every other surface reads - and only three files may spell one
+at all: `defaults.ts`, which is their home, `presets.ts`, where a starter team's author chose a value
+rather than the plugin deciding one, and `protocol.ts`, whose literal union is the answer's type and is
+admitted in type positions only. The list is closed from both ends: a file that spells one without a
+listing fails, and a listing whose file has stopped spelling one fails, so an exemption cannot be
+added without a reason beside it and cannot outlive the reason it was added for.
 
 A refused file gets a page of its own rather than an empty one. The headline is the plugin's own
 sentence: what happened to the file, and who can act on it. The decoder's exact words appear once, on

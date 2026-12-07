@@ -1838,7 +1838,7 @@ const SHARED_DEFAULT_NAMES: readonly string[] = [
  * default planted at its foot went unnoticed. The tokens come from the TypeScript parser instead,
  * which also keeps comments and regular expressions out of the answer.
  */
-function stringConstants(path: string, source: string): { value: string; line: number }[] {
+function stringConstants(path: string, source: string): { value: string; line: number; inType: boolean }[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   const list = (node: ts.Node): string[] | undefined =>
@@ -1867,13 +1867,14 @@ function stringConstants(path: string, source: string): { value: string; line: n
     }
     return undefined;
   };
-  const found: { value: string; line: number }[] = [];
-  const walk = (node: ts.Node): void => {
+  const found: { value: string; line: number; inType: boolean }[] = [];
+  const walk = (node: ts.Node, inType: boolean): void => {
+    const here = inType || ts.isTypeNode(node);
     const value = constant(node);
-    if (value !== undefined) found.push({ value, line: lineOf(node) });
-    ts.forEachChild(node, walk);
+    if (value !== undefined) found.push({ value, line: lineOf(node), inType: here });
+    ts.forEachChild(node, (child) => walk(child, here));
   };
-  ts.forEachChild(file, walk);
+  ts.forEachChild(file, (child) => walk(child, false));
   return found;
 }
 
@@ -1949,6 +1950,33 @@ const DEFAULT_SCANNED_DIRS: readonly string[] = [
 const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: readonly string[] }[] = [
   { file: "src/worker/main.ts", fields: ["selection", "enabled"] },
   { file: "src/mcp-server/server.ts", fields: ["selection"] },
+];
+
+/**
+ * The files under `src/shared/` that may hold one of the five values as text, each with the positions
+ * it may sit in and the reason it is there. The line is not which directory a file sits in, it is what
+ * the text is for: settling a value, or naming the vocabulary. `defaults.ts` is the home of the values;
+ * `presets.ts` holds a value a starter team's author chose, which is a decision and not a default;
+ * `protocol.ts` names the vocabulary in the answer's type, which is erased at run time. The test
+ * refuses a speller this list does not name, and refuses a listing whose file has stopped spelling, so
+ * an exemption cannot be added without a reason and cannot outlive the one it was written for.
+ */
+const SHARED_SPELLING_EXEMPTIONS: readonly {
+  readonly file: string;
+  readonly positions: "any" | "type";
+  readonly because: string;
+}[] = [
+  { file: "src/shared/defaults.ts", positions: "any", because: "it is the one home of the values" },
+  {
+    file: "src/shared/presets.ts",
+    positions: "any",
+    because: "a starter team's author chose it, so it is a value and not a default",
+  },
+  {
+    file: "src/shared/protocol.ts",
+    positions: "type",
+    because: "the answer's type names the vocabulary, and a type is erased at run time",
+  },
 ];
 
 test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
@@ -2113,6 +2141,42 @@ test("the frame Orca loads contains none of the editor's old write path", () => 
   ]) {
     assert.ok(!html.includes(name), `the shipped frame still contains ${name}`);
   }
+
+  // Inside `src/shared/` the question is what the text is for rather than where it sits. Nothing out
+  // there may settle one of the five values, and only the three files listed above may spell one at
+  // all - `protocol.ts` inside a type only. Both directions are checked: a speller with no listing
+  // fails, and a listing whose file no longer spells one fails too, because an exemption nobody needs
+  // is a hole with paperwork.
+  const sharedSpellings = new Map<string, readonly { value: string; line: number }[]>();
+  for (const name of readdirSync(`${repoRoot}/src/shared`).filter((each) => each.endsWith(".ts"))) {
+    const path = `src/shared/${name}`;
+    const spelled = stringConstants(path, readFileSync(`${repoRoot}/${path}`, "utf8")).filter(
+      (literal) => SHARED_DEFAULT_VALUES.includes(literal.value),
+    );
+    if (spelled.length === 0) continue;
+    sharedSpellings.set(path, spelled);
+    const permit = SHARED_SPELLING_EXEMPTIONS.find((each) => each.file === path);
+    assert.ok(
+      permit !== undefined,
+      `${path}:${String(spelled[0]?.line ?? 0)} spells the default ${JSON.stringify(spelled[0]?.value ?? "")} as text of its own; only the files listed in SHARED_SPELLING_EXEMPTIONS may, and each has to carry a reason`,
+    );
+    for (const literal of spelled) {
+      assert.ok(
+        permit !== undefined && (permit.positions === "any" || literal.inType),
+        `${path}:${String(literal.line)} spells ${JSON.stringify(literal.value)} as a value rather than naming it inside a type; ${path} is listed ${
+          permit === undefined ? "nowhere" : `for ${permit.positions} positions, because ${permit.because}`
+        }`,
+      );
+    }
+  }
+  const unearned = SHARED_SPELLING_EXEMPTIONS.filter((each) => !sharedSpellings.has(each.file)).map(
+    (each) => each.file,
+  );
+  assert.deepEqual(
+    unearned,
+    [],
+    `this test exempts ${unearned.join(", ")} from the default ban and no file there spells one any more; drop the listing rather than keep an exemption nobody needs`,
+  );
 });
 
 test("tone and counting are defined where they are defined, and not in the frame", () => {

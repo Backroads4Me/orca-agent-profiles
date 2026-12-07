@@ -349,7 +349,11 @@ export function structureRules(input: unknown): StructureIssue[] {
       issues.push({ path: at("fallback.effort"), message: "an effort is only meaningful together with a model" });
     }
 
-    if (member.writes === true && member.enabled !== false && (member.selection === undefined || member.selection === "auto")) {
+    if (
+      member.writes === true &&
+      member.enabled !== false &&
+      (member.selection === undefined || member.selection === SELECTION_DEFAULT)
+    ) {
       hasEnabledAutoWriter = true;
     }
   });
