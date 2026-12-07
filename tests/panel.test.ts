@@ -17,14 +17,14 @@
 // `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { panelCheckScenarios } from "../src/panel/panel.check.ts";
+import { checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   PANEL_REQUESTS,
@@ -40,9 +40,11 @@ import {
   type ScrubAnswer,
   type SetMemberResult,
   type TeamList,
-  type TeamStatus,
+  type TeamAnswer,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
+import { statusTone } from "../src/shared/protocol.ts";
+import { BAR_ONLY, barTextFor, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -51,6 +53,10 @@ import {
 import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
 import * as worker from "../src/worker/main.ts";
+import { nodeReadFs } from "../src/worker/teams.ts";
+import { nodeWriteFs } from "../src/worker/fs-writer.ts";
+import { TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
+import { CLAIMS, statesCovered, type StateRow, WORDING } from "./state-table.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
@@ -67,48 +73,52 @@ function sourceFiles(dir: string, into: string[] = []): string[] {
   return into;
 }
 
-const CLEAN_STATUS: WorkerStatus = {
-  text: "Profiles: OK",
-  tone: "success",
-  // The worker's own sentence for this state, not a summary of the panel's choosing: the status
-  // line on screen is the worker's, and a fixture that writes its own prose can hide a drift in it.
-  tooltip: `Agent Profiles: no problems. Team file: ${CHECKED_TEAM}`,
-  problems: [],
-  checked: true,
-  hostFactsUnavailable: [],
-};
-
-const CLEAN_TEAM: TeamStatus = {
+const CLEAN_TEAM: TeamAnswer = {
+  state: "team",
   path: CHECKED_TEAM,
   team: "Delivery",
+  description: "The team that ships this repository.",
   lead: "Coordinator",
   leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true, projectMode: "pr-only" },
   members: [
     { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change and pushes the branch.", notFor: "", writes: true },
     { name: "Verifier", enabled: false, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
   ],
-  problems: [],
-  held: [],
   issues: [],
 };
 
+/**
+ * The status line beside the team above. Its `bar` is the worker's own sentence, written by
+ * `statusFrom`, and the fixture is held to it below: a check fixture that types its own prose can
+ * pass while the real worker says something else, which is how the status bar and the panel first
+ * parted company.
+ */
+const CLEAN_STATUS: WorkerStatus = {
+  checked: true,
+  team: CLEAN_TEAM,
+  problems: [],
+  hostFactsUnavailable: [],
+  bar: { text: "Profiles: OK", tone: "success", tooltip: `Agent Profiles: no problems. Team file: ${CHECKED_TEAM}` },
+};
+
 /** One entry per layer, on three different members, so each badge and each list has one job. */
-const BROKEN_TEAM: TeamStatus = {
+const BROKEN_TEAM: TeamAnswer = {
+  state: "team",
   path: CHECKED_TEAM,
   team: "Delivery",
+  description: "The team that ships this repository.",
   lead: "Coordinator",
+  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true, projectMode: "pr-only" },
   members: [
     { name: "Engineer", enabled: true, selection: "auto", whenToUse: "", notFor: "", writes: true },
     { name: "Verifier", enabled: true, selection: "auto", whenToUse: "Reads the diff.", notFor: "", writes: false },
     { name: "Recorder", enabled: false, selection: "named-only", whenToUse: "Writes the summary.", notFor: "", writes: false },
   ],
-  problems: ["members.0.whenToUse: whenToUse is what the lead chooses the member by, and it is empty"],
-  held: [{ path: "members.1.agent", message: "could not check on this host: no host facts were supplied" }],
   issues: [
     { path: "members.0.whenToUse", message: "whenToUse is what the lead chooses the member by, and it is empty", layer: "structure" },
     { path: "members.1.agent", message: "the agent ghost is not one this host offers", layer: "host" },
     { path: "members.2.name", message: "Recorder repeats a name the file already uses", layer: "incomplete" },
-    { path: "members.1.agent", message: "could not check on this host: no host facts were supplied", layer: "unverified" },
+    { path: "members.1.agent", message: 'effort "ultra" is not on the list this host gave', layer: "unverified" },
   ],
 };
 
@@ -130,13 +140,31 @@ const DIRTY_SCAN: ScrubAnswer = {
 const LIST: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM] };
 
 /** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
+/**
+ * The status that belongs with an answer: the worker's own renderer over that answer, counting what
+ * its save gate counts. A mock that typed its own status line could put "no problems" above a
+ * roster carrying a defect that blocks a save, which is the parting the ruling forbids. The
+ * counting rule itself is pinned against the real worker in `tests/worker.test.ts`.
+ */
+function statusForTeam(answer: TeamAnswer): WorkerStatus {
+  const problems =
+    answer.state === "team"
+      ? answer.issues.filter((entry) => entry.layer === "structure").map((entry) => `${entry.path}: ${entry.message}`)
+      : [];
+  return worker.statusFrom(answer, problems, []);
+}
+
+/** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
+  const chosen = overrides[TEAM_STATUS_REQUEST];
+  const team = typeof chosen === "function" || chosen === undefined ? CLEAN_TEAM : chosen;
+  const said = statusForTeam(team);
   return {
-    [STATUS_REQUEST]: CLEAN_STATUS,
+    [STATUS_REQUEST]: said,
     [TEAM_LIST_REQUEST]: LIST,
-    [TEAM_STATUS_REQUEST]: CLEAN_TEAM,
-    [SET_MEMBER_REQUEST]: { status: "unchanged", team: CLEAN_TEAM } satisfies SetMemberResult,
-    [RECHECK_REQUEST]: CLEAN_STATUS,
+    [TEAM_STATUS_REQUEST]: team,
+    [SET_MEMBER_REQUEST]: { status: "unchanged", team } satisfies SetMemberResult,
+    [RECHECK_REQUEST]: said,
     [SCRUB_REQUEST]: CLEAN_SCAN,
     [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: CLEAN_SCAN.fields },
     ...overrides,
@@ -218,8 +246,17 @@ test("every problem the worker reported is on the screen, and one badge per memb
       "the badge is the slot that matters most: no whenToUse, an agent this host does not offer, and an entry about no single slot",
     );
     assert.ok(
-      drawn(view).some((text) => text === "3 reported, 1 of them blocking a save"),
-      "the count is what blocks a save, not everything the validator had to say",
+      drawn(view).some((text) => text === `${String(statusForTeam(BROKEN_TEAM).problems.length)} counted, the same lines the status line numbers`),
+      "the card numbers one list and says whose: the bar's, so the two surfaces cannot hold two counts of problems",
+    );
+    assert.equal(
+      statusForTeam(BROKEN_TEAM).bar.text,
+      "Profiles: 1",
+      "and the number the bar shows is that same count, not everything the validator had to say",
+    );
+    assert.ok(
+      drawn(view).some((text) => text === "Reported by the rules, not counted against a save."),
+      "what the rules reported without blocking a save keeps a heading of its own instead of being dropped or counted twice",
     );
   } finally {
     await view.unmount();
@@ -245,7 +282,7 @@ test("what this host could not answer is listed, and counted as no problem", asy
 
 test("the enabled toggle is one request, and the panel draws the answer it gets back", async () => {
   const asked: unknown[] = [];
-  const shown: TeamStatus = { ...CLEAN_TEAM, members: CLEAN_TEAM.members.map((member) => (member.name === "Verifier" ? { ...member, enabled: true } : member)) };
+  const shown: TeamAnswer = { ...CLEAN_TEAM, members: CLEAN_TEAM.members.map((member) => (member.name === "Verifier" ? { ...member, enabled: true } : member)) };
   const view = await openPanel(
     answers({
       [SET_MEMBER_REQUEST]: (input) => {
@@ -337,7 +374,7 @@ test("acceptances are memory only, and the worker answers whether an export may 
       // The worker keeps saying two findings are unresolved no matter what is accepted: the
       // panel's own view of what it accepted may never decide this (amendment 74).
       [READINESS_REQUEST]: (input) => {
-        sent.push(structuredClone(input));
+        sent.push(structuredClone(input ?? { accepted: [] }));
         return { allowed: false, unresolved: DIRTY_SCAN.findings, fields: DIRTY_SCAN.fields };
       },
     }),
@@ -441,7 +478,7 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
     assert.ok(held !== undefined, "the validator leaves this member's effort for a surface to hold back");
     const heldEntry = { path: held.path, message: held.message };
     const heldKey = `${heldEntry.path}:${heldEntry.message}`;
-    const over: TeamStatus = {
+    const over: TeamAnswer = {
       ...CLEAN_TEAM,
       path: longPath,
       team: longChild,
@@ -458,7 +495,6 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
         { path: `${"i".repeat(length)}.agent`, message: "an entry about a field this long named", layer: "structure" },
         { ...heldEntry, layer: "unverified" as const },
       ],
-      held: [heldEntry],
     };
     const longFinding: ScrubAnswer = {
       ...DIRTY_SCAN,
@@ -514,7 +550,7 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
 });
 
 test("the panel asks nothing Orca would refuse, and drops no props", async () => {
-  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM, [SCRUB_REQUEST]: DIRTY_SCAN }), answers({ [TEAM_STATUS_REQUEST]: { members: [], problems: [], held: [], issues: [] } })]) {
+  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM, [SCRUB_REQUEST]: DIRTY_SCAN }), answers({ [TEAM_STATUS_REQUEST]: { state: "none" } })]) {
     const view = await openPanel(requests);
     try {
       assert.deepEqual(view.refusals, [], "no host call here is one a panel may not make");
@@ -526,36 +562,62 @@ test("the panel asks nothing Orca would refuse, and drops no props", async () =>
   }
 });
 
-test("the check fixture answers the names the worker registers", () => {
-  for (const [scenario, given] of Object.entries(panelCheckScenarios)) {
+test("the check fixture answers the names the worker registers", async () => {
+  const scenarios = await scenariosFor();
+  assert.deepEqual(Object.keys(scenarios), scenarioNames(), "one scenario per row that renders, in the table's own order");
+  for (const [scenario, given] of Object.entries(scenarios)) {
     assert.deepEqual(
-      Object.keys(given.requests ?? {}).sort(),
+      Object.keys(given.requests).sort(),
       [...PANEL_REQUESTS].sort(),
       `${scenario}: the fixture answers every request the panel makes, so a render is not silently half-built`,
     );
   }
 });
 
-test("the check fixture's status line is the sentence the worker itself would write", () => {
-  for (const [scenario, given] of Object.entries(panelCheckScenarios)) {
-    const requests = given.requests ?? {};
-    const saidAnswer = requests[STATUS_REQUEST];
-    const answeredAnswer = requests[TEAM_STATUS_REQUEST];
-    const said = typeof saidAnswer === "function" ? undefined : saidAnswer;
-    const answered = typeof answeredAnswer === "function" ? undefined : answeredAnswer;
-    assert.ok(
-      said !== undefined && answered !== undefined,
-      `${scenario}: the fixture answers the status line and the team with plain values, which is what the worker sends`,
+/**
+ * The bar each scenario carries, measured against the ruling's table rather than against the
+ * fixture. The text is the sentence the state owns, the tone is the one `statusTone` gives that
+ * answer and that count, and the instruction to open the panel appears where a person standing at
+ * the bar needs it. This is the half that catches a wrong *rule*; the half that catches a fixture
+ * drifting from the worker is the byte comparison against `dist/panel.check.ts` below.
+ */
+test("every check scenario's status line obeys the ruling's table", async () => {
+  const scenarios = await scenariosFor();
+  for (const [scenario, given] of Object.entries(scenarios)) {
+    const row = STATE_ROWS.find((candidate) => scenarioNames([candidate])[0] === scenario);
+    assert.ok(row !== undefined, `${scenario}: a scenario with no row behind it is a screen nobody specified`);
+    const said = given.requests[STATUS_REQUEST] as WorkerStatus | string;
+    // One scenario is allowed to have no status line at all, and only one: the request that did not
+    // answer. A check cannot hold a request open, so that scenario's requests throw; asserting on a
+    // status it does not have would mean inventing one.
+    if (typeof said === "string") {
+      assert.equal(row.id, "P2-unanswered", `${scenario}: only the unanswered row may answer nothing`);
+      continue;
+    }
+    const problems = said.problems;
+    assert.equal(said.bar.text, barTextFor(said.team, problems), `${scenario}: the bar's text is the ruling's sentence for this answer, not the fixture's`);
+    assert.equal(said.bar.tone, statusTone(said.team, problems), `${scenario}: the tone is the ruling's, not the fixture's mood`);
+    assert.equal(
+      said.checked,
+      said.team.state !== "unchecked" && said.team.state !== "checkFailed",
+      `${scenario}: checked says the check finished, which a crashed one and a pending one both deny`,
     );
-    // The worker writes the status line from the problems it found and from which of the three
-    // team-file states it is in. The fixture is allowed no sentence of its own: a check that
-    // passes while the real worker would have said something else certifies nothing.
-    const file = answered.path === undefined ? undefined : { path: answered.path, refused: answered.failure !== undefined };
-    const expected = worker.statusFrom(said.problems, file, said.hostFactsUnavailable);
-    assert.equal(said.tooltip, expected.tooltip, `${scenario}: the tooltip is the worker's own words for this state`);
-    assert.equal(said.text, expected.text, `${scenario}: the count is the number of problems, counted as the worker counts them`);
-    assert.equal(said.tone, expected.tone, `${scenario}: the tone follows the count, not the fixture's mood`);
+    if (problems.length > 0) {
+      assert.ok(said.bar.tooltip.includes(BAR_ONLY[0]!), `${scenario}: a counted problem tells a person where to go read it`);
+    }
   }
+});
+
+/**
+ * The file `plugin check` renders from is the one the generator produces, byte for byte. Without
+ * this, the scenarios above could be the current truth while `dist/panel.check.ts` still showed a
+ * screen the worker stopped answering: the check would pass on a stale picture of the plugin.
+ */
+test("the check fixture on disk is what the generator produces", async () => {
+  const entry = manifestPanelEntry();
+  const fixture = `${entry.replace(/\.[^./]+$/, "")}.check.ts`;
+  const onDisk = readFileSync(join(repoRoot, fixture), "utf8");
+  assert.equal(onDisk, await checkFileText(), `${fixture}: the shipped scenarios are the current generator's output, so rebuild before trusting a green check`);
 });
 /**
  * The panel entry the manifest names. Orca loads that file, the build writes it, and the check
@@ -596,16 +658,14 @@ test("the panel and the worker are wired by the names they are meant to use", ()
 // scenarios while still exiting 0.
 test("the check fixture sits beside the panel entry the manifest names", () => {
   const entry = manifestPanelEntry();
-  // The host's own rule: the entry's stem, plus `.check.ts`.
+  // The host's own rule: the entry's stem, plus `.check.ts`. Nothing writes that address by hand
+  // any more - `build.mjs` derives it from the manifest it already read for the bundle, and the
+  // byte comparison below proves what sits there is what the generator makes.
   const fixture = join(repoRoot, `${entry.replace(/\.[^./]+$/, "")}.check.ts`);
-  assert.ok(existsSync(fixture), `plugin check looks for ${entry}.check.ts beside the entry it loads, and ${fixture} is not there`);
-  assert.equal(
-    readFileSync(fixture, "utf8"),
-    readFileSync(join(repoRoot, "src", "panel", "panel.check.ts"), "utf8"),
-    "and what sits there is the fixture this suite runs, not a copy the build left behind",
-  );
+  assert.ok(existsSync(fixture), `plugin check looks for ${entry.replace(/[^/]*\./, "")}check.ts beside the entry it loads, and ${fixture} is not there`);
+  const build = readFileSync(join(repoRoot, "build.mjs"), "utf8");
+  assert.match(build, /writeFileSync\(checkFixtureFor\(PANEL_ENTRY\)/, "and the build puts the generated fixture where the manifest's entry says it belongs");
 });
-
 // The manifest is the only place the panel's address is written. `build.mjs` used to spell the
 // bundle's output path a second time, so a manifest rename built a bundle the host never loads and
 // left the fixture beside nothing; taking the address from the manifest is what makes the two
@@ -655,6 +715,15 @@ test("the panel bundle that ships is a panel's bundle", () => {
   }
   assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${entry} is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
   assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `${entry} should be a fraction of the budget, not all of it: ${bytes} bytes`);
+  // Stated again where it is cheapest to read: the panel may import types from the schema, which
+  // leave nothing behind, but one value import there - a default, a rule - drags the validator and
+  // its zod into the file the renderer loads, and the size line above is what notices.
+  const source = readFileSync(join(repoRoot, "src", "panel", "panel.tsx"), "utf8");
+  assert.doesNotMatch(
+    source,
+    /^import \{[^}]*\} from "\.\.\/shared\/schema\.ts"/m,
+    "the panel asks the worker to validate; importing the schema here would bundle it into the browser",
+  );
   const bundle = readFileSync(built, "utf8");
   assert.match(bundle, /agent-profiles\.teamStatus/, "and it is really the panel that bundled");
   assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");
@@ -797,7 +866,7 @@ test("a file the shape rules refused is shown as refused, and nothing on it says
       );
       assert.deepEqual(
         callouts.map((element) => element.label),
-        ["The team file could not be read"],
+        ["The team file was refused by the shape rules"],
         "and the one callout drawn is the refusal itself",
       );
       for (const healthy of [
@@ -839,7 +908,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
   );
   try {
     assert.equal(
-      view.findAll({ type: "Callout", label: "The worker could not answer" }).length,
+      view.findAll({ type: "Callout", label: WORDING.unanswered.title }).length,
       1,
       "a request that failed is named on the screen while nothing has answered it since",
     );
@@ -852,7 +921,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
     await view.settled();
 
     assert.deepEqual(
-      view.findAll({ type: "Callout", label: "The worker could not answer" }),
+      view.findAll({ type: "Callout", label: WORDING.unanswered.title }),
       [],
       "once that same request answers, the panel stops claiming it is degraded",
     );
@@ -874,18 +943,6 @@ test("a panel whose worker answered again stops saying it could not answer", asy
 // where they run.
 // ---------------------------------------------------------------------------
 
-/** Words that state a fact somebody has to establish. A row forbids the set its own answer has
- * no authority for: a green callout over a file nobody read, and an absence word over a file
- * nobody answered about, are the two claims this panel has been caught making. */
-const CLAIMS = {
-  /** Only a worker that looked and found nothing may say there is no file. */
-  absent: ["No team file", "Point the plugin at a .team.json file"],
-  /** Only a file somebody read may be called clean. */
-  clean: ["No problems", "The structure rules found nothing in this file.", "Nothing private found"],
-  /** Only a slot somebody was able to look at may be called empty, and only in the validator's
-   * own words: an answer of "this host could not check" is not an answer about the value. */
-  slotEmpty: ["missing", "no such", "not installed", "absent"],
-};
 
 function forbid(view: TestPanel, words: readonly string[], because: string): void {
   const onScreen = drawn(view).join(" | ");
@@ -971,220 +1028,218 @@ async function openRealPanel(name: (tree: TempTree) => string | undefined): Prom
   };
 }
 
-test("state: nothing resolved, so only this state may say there is no team file", async () => {
-  const run = await openRealPanel(() => undefined);
-  try {
-    assert.ok(drawn(run.view).includes("No team file"), "the worker looked and found none, which is the one state allowed to say so");
-    assert.deepEqual(cardTitles(run.view), ["Team files"], "no team card, no roster, no problems list and no privacy card, because nothing was read");
-    assert.deepEqual(callouts(run.view), [], "and no callout at all: nothing is clean and nothing failed");
-    assert.deepEqual(run.view.findAll({ type: "Switch" }), [], "no member is offered");
-    assert.ok(drawn(run.view).some((text) => text === "Profiles: OK"), "the status line reports a check with nothing in it");
-    assert.ok(drawn(run.view).some((text) => text.endsWith("Team file: no team file was found")), "and the tooltip claims no file");
-    forbid(run.view, CLAIMS.clean, "the worker found no file to read");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a named file that is not on disk is refused, and is never called absent", async () => {
-  const run = await openRealPanel((tree) => join(tree.dir, "gone.team.json"));
-  try {
-    assert.deepEqual(callouts(run.view), [{ title: "The team file could not be read", tone: "danger" }], "the refusal is the only callout on the screen");
-    assert.ok(drawn(run.view).some((text) => text.includes("gone.team.json")), "and it names the file it could not read");
-    assert.ok(drawn(run.view).some((text) => text === "Profiles: 1"), "the status line counts the refusal as the problem it is");
-    assert.ok(drawn(run.view).some((text) => text.endsWith("which this version could not read as a team")), "and the tooltip admits the file exists");
-    forbid(run.view, CLAIMS.absent, "the worker found a file and could not read it");
-    forbid(run.view, CLAIMS.clean, "nobody read the file");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a file that is not JSON is refused by the line that says so", async () => {
-  const run = await openRealPanel((tree) => tree.write("broken.team.json", "{ this is not json "));
-  try {
-    assert.deepEqual(callouts(run.view), [{ title: "The team file could not be read", tone: "danger" }], "the refusal is the only callout");
-    assert.ok(drawn(run.view).some((text) => /is not valid JSON/.test(text)), "and its own words say the file is not JSON");
-    forbid(run.view, CLAIMS.absent, "the file is there");
-    forbid(run.view, CLAIMS.clean, "nobody read it");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a file the shape rules refused names the key and says nothing healthy", async () => {
-  const run = await openRealPanel((tree) => {
-    const team = validTeam();
-    (team["members"] as Record<string, unknown>[])[0]!["futureField"] = "a key this version has never heard of";
-    return tree.write("refused.team.json", `${JSON.stringify(team, null, 2)}\n`);
-  });
-  try {
-    assert.deepEqual(callouts(run.view), [{ title: "The team file could not be read", tone: "danger" }], "the refusal is the only callout, and it is the danger one");
-    assert.ok(drawn(run.view).some((text) => text.includes("futureField") && /unrecognized key/i.test(text)), "the line naming the key is on the screen");
-    forbid(run.view, CLAIMS.absent, "the file exists and was refused, not missing");
-    forbid(run.view, CLAIMS.clean, "the file was never validated");
-    assert.deepEqual(run.view.findAll({ type: "Switch" }), [], "and no member is offered for a team nobody read");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a valid file with a blocking issue is drawn, and is never called problem-free", async () => {
-  const run = await openRealPanel((tree) => {
-    const team = validTeam();
-    (team["members"] as Record<string, unknown>[])[0]!["whenToUse"] = "";
-    return tree.write("blocking.team.json", `${JSON.stringify(team, null, 2)}\n`);
-  });
-  try {
-    assert.ok(cardTitles(run.view).includes("Problems"), "the problems card is drawn for a file with an entry against it");
-    assert.ok(
-      drawn(run.view).some((text) => /reported.*blocking a save/.test(text)),
-      `and counts what refuses a save; it drew ${drawn(run.view).join(" | ")}`,
-    );
-    forbid(run.view, ["No problems", "The structure rules found nothing in this file."], "the validator reported something that blocks a save");
-    assert.ok(run.view.findAll({ type: "Switch" }).length > 0, "the roster is real, because the file was read");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a valid file whose only entries this host could not check never calls a slot missing", async () => {
-  const run = await openRealPanel((tree) => tree.write("heldonly.team.json", validTeamText()));
-  try {
-    assert.ok(
-      drawn(run.view).some((text) => /nothing blocking a save|reported.*blocking a save/.test(text)),
-      `the problems card counts what a save really refuses, not what the host could not answer; it drew ${drawn(run.view).join(" | ")}`,
-    );
-    assert.ok(
-      drawn(run.view).some((text) => text.includes("could not answer")),
-      "and the held card says these are facts this host could not answer",
-    );
-    const badges = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
-    assert.ok(badges.some((text) => text.includes("not checked here")), `an unchecked slot says so plainly; the badges were ${badges.join(", ")}`);
-    forbidWords(uncheckedClaims(run.view), CLAIMS.slotEmpty, "the worker only said it could not check");
-    forbid(run.view, ["No problems", "The structure rules found nothing in this file."], "the validator did report entries, as unverified");
-  } finally {
-    await run.close();
-  }
-});
-
-test("state: a team with nothing to report draws in full, and this branch's worker cannot produce it", async () => {
-  // `loadTeamFile` calls `validateTeam(parsed)` with no host facts at all
-  // (`src/worker/teams.ts:86`), so every filled slot comes back unverified and no real file is
-  // ever fully clean on this branch - by design, per the ruling that the team loader takes no
-  // host facts. This row therefore draws the answer's shape from the panel's side; `plugin
-  // check`'s `ready` scenario is the other place it appears. It is pinned so the clean case
-  // cannot drift either.
-  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: CLEAN_TEAM }));
-  try {
-    assert.ok(drawn(view).includes("Delivery"), "the team is drawn from the worker's answer");
-    for (const card of ["Lead", "Members", "Problems", "Privacy before export"]) {
-      assert.ok(headings(view).includes(card), `and the ${card} section is part of a complete view`);
+/**
+ * One row's fixture on disk, with the worker and the panel mounted on it.
+ *
+ * Rows the worker can produce are driven through the real worker reading a real file, because the
+ * finding this table exists to stop is a screen asserting what a stand-in said. Rows carrying an
+ * answer no file on this branch yields - a team with nothing at all on it, a check that threw, the
+ * panel before an answer arrives - declare that answer instead, and say so in the test name.
+ */
+async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: TempTree; asked: () => number; close: () => Promise<void> }> {
+  const tree = tempTree(`agent-profiles-state-${row.id}-`);
+  const before = { team: process.env["AGENT_PROFILES_TEAM"], check: process.env["ORCA_PLUGIN_CHECK"] };
+  // The worker resolves the team file from the process's own working directory, so a row that
+  // describes a walk describes it from this tree. Tests here run one at a time, and the directory
+  // goes back the moment the row closes.
+  let walkedFrom: string | undefined;
+  const chmodUnlistable = (mode: number): void => {
+    if (row.unlistable === undefined) return;
+    try {
+      chmodSync(join(tree.dir, row.unlistable), mode);
+    } catch {
+      // The directory is the row's own; if it is not there, there is nothing to restore.
     }
-    assert.ok(
-      drawn(view).includes("Nothing is waiting on a fact this host cannot supply."),
-      "and the held section says it holds nothing, rather than being left out and read as an omission",
-    );
-    const shown = callouts(view);
-    assert.deepEqual(shown.map((each) => each.title).sort(), ["No problems", "Nothing private found"], "two green callouts, and this is the state that has earned them");
-    assert.ok(shown.every((each) => each.tone === "success"), "both read as good news because the worker said so");
-    assert.ok(drawn(view).includes("OK"), "every member's badge is the validator's silence");
-    forbid(view, CLAIMS.slotEmpty, "nothing is wrong with any slot");
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("state: entries this host could not check leave the problems card saying nothing blocks a save", async () => {
-  const unverified = {
-    path: "members.0.agent",
-    message: "could not check on this host: no host facts were supplied",
-    layer: "unverified",
-  } as const;
-  const view = await openPanel(
-    answers({
-      [TEAM_STATUS_REQUEST]: {
-        ...CLEAN_TEAM,
-        issues: [unverified],
-        held: [{ path: unverified.path, message: unverified.message }],
+  };
+  const restore = (): void => {
+    if (before.team === undefined) delete process.env["AGENT_PROFILES_TEAM"];
+    else process.env["AGENT_PROFILES_TEAM"] = before.team;
+    if (before.check === undefined) delete process.env["ORCA_PLUGIN_CHECK"];
+    else process.env["ORCA_PLUGIN_CHECK"] = before.check;
+  };
+  let view: TestPanel | undefined;
+  let mounted: Awaited<ReturnType<typeof mountWorker>> | undefined;
+  try {
+    for (const [relative, contents] of Object.entries(row.files ?? {})) tree.write(relative, contents);
+    const kept = row.cwd === "empty" ? tree.write("empty/keep", "") : row.cwd === "unlistable" ? tree.write(`${row.unlistable ?? "unlistable"}/keep`, "") : tree.write("keep", "");
+    const dir = dirname(kept);
+    // Enterable but not listable: a mode of 0o000 would stop the walk entering at all, and the
+    // worker would be reporting a different state than the one this row is about.
+    if (row.unlistable !== undefined) chmodSync(join(tree.dir, row.unlistable), 0o100);
+    // A row that toggles has its write performed by the worker's own save path, unguarded, with its
+    // file and its roots inside this tree: `saved` then means bytes moved on disk, which is the
+    // only thing a panel may build a claim about a write on. Whether the row then shows the worker
+    // or a declared answer, the refusal and the saved bytes are the worker's own.
+    const toggle = row.write;
+    const rowDeps: worker.WorkerDeps = {
+      env: {},
+      cwd: dir,
+      roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
+      readFs: nodeReadFs,
+      writeFs: nodeWriteFs,
+      serverBytes: () => new Uint8Array(),
+      probe: async () => ({ ok: true, protocolVersion: "2025-06-18", serverName: "agent-profiles" }),
+      hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+    };
+    // What the file said before the write, read by the same worker. A toggle row's screen starts
+    // here and lands on `written.team`, which is what makes the switch's move a fact about the disk
+    // rather than about the click. Both are recorded outputs; this table types no facts of its own.
+    const pre = toggle === undefined ? undefined : worker.teamAnswer(rowDeps);
+    const written = toggle === undefined ? undefined : worker.setMemberEnabled(rowDeps, { name: toggle.name, enabled: toggle.enabled });
+    if (written !== undefined && toggle !== undefined) {
+      assert.equal(written.status, toggle.expect, `${row.id}: the worker's own answer to the toggle`);
+    }
+    let requests: MockRequests;
+    // Counted so a toggle row can insist the panel really asked the worker about the press. A row
+    // whose switch was never pressed proves nothing about a refusal, and used to pass anyway.
+    let togglesAsked = 0;
+    if (row.drive === "mock") {
+      const silent = row.state === "unanswered";
+      // A toggle row's roster and line come off the disk through the worker: the screen starts at
+      // what the file said before the write and lands on what came back after it. `row.mock` owns
+      // them only where a state has no readable file to read one from - a refused file draws no
+      // roster, so the roster a person pressed a switch on is the declared one.
+      const detail = row.mock?.detail ?? pre;
+      const status = row.mock?.status ?? (pre === undefined ? undefined : worker.statusFrom(pre, [], []));
+      const refuses = (): never => {
+        throw new Error("the worker is not answering in this row");
+      };
+      requests = {
+        [STATUS_REQUEST]: silent ? refuses : status,
+        [TEAM_LIST_REQUEST]: silent ? refuses : row.mock?.listing,
+        [TEAM_STATUS_REQUEST]: silent ? refuses : detail,
+        [SET_MEMBER_REQUEST]: () => {
+          togglesAsked += 1;
+          return written ?? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } };
+        },
+        [RECHECK_REQUEST]: silent ? refuses : status,
+        [SCRUB_REQUEST]: silent ? refuses : row.mock?.scan,
+        [READINESS_REQUEST]: silent ? refuses : row.mock?.readiness,
+      };
+    } else {
+      // The guard keeps the real worker off the stable copy and off any child process; the team
+      // file is still read for real, which is the half under test here.
+      process.env["ORCA_PLUGIN_CHECK"] = "1";
+      for (const [name, value] of Object.entries(row.env ?? {})) {
+        process.env[name] = name === "AGENT_PROFILES_TEAM" ? join(dir, value) : value;
+      }
+      const host = mockHost();
+      walkedFrom = process.cwd();
+      process.chdir(dir);
+      mounted = await mountWorker(worker, { host });
+      view = await mount(panel, { host });
+      await view.settled();
+      requests = written === undefined ? {} : { [SET_MEMBER_REQUEST]: written };
+    }
+    const shown = view ?? (await mount(panel, { host: mockHost({ requests }) }));
+    if (view === undefined) await shown.settled();
+    return {
+      view: shown,
+      tree,
+      asked: () => togglesAsked,
+      close: async () => {
+        await shown.unmount();
+        if (mounted !== undefined) await mounted.deactivate();
+        restore();
+        chmodUnlistable(0o755);
+        if (walkedFrom !== undefined) process.chdir(walkedFrom);
+        tree.remove();
       },
-    }),
-  );
-  try {
-    assert.ok(
-      drawn(view).some((text) => text === "nothing blocking a save"),
-      `entries nobody could check do not become a save the file cannot make; it drew ${drawn(view).join(" | ")}`,
-    );
-    assert.ok(
-      headings(view).includes("Held back from Import and Install"),
-      "and what could not be checked is shown rather than dropped",
-    );
-    // The green callout is scoped to the rules that genuinely found nothing ("The structure rules
-    // found nothing in this file"), and the held card beside it counts its entries "as no
-    // problem", so the two agree. What must never come back is the unqualified claim that the
-    // validator reported nothing at all.
-    forbid(view, ["nothing the validator reported"], "the validator did report entries, as unverified");
-    forbid(view, CLAIMS.slotEmpty, "the worker only said it could not check");
-  } finally {
-    await view.unmount();
+    };
+  } catch (error) {
+    if (view !== undefined) await view.unmount();
+    if (mounted !== undefined) await mounted.deactivate();
+    restore();
+    chmodUnlistable(0o755);
+    if (walkedFrom !== undefined) process.chdir(walkedFrom);
+    tree.remove();
+    throw error;
   }
+}
+
+/** The sentences every claim class in the row is made of, plus the ones the bar owns. */
+function forbiddenSentences(row: StateRow): string[] {
+  return [...BAR_ONLY, ...row.forbidden.flatMap((kind) => CLAIMS[kind].phrases)];
+}
+
+/** The bare words a claim turns on, matched where this panel chooses its own words. */
+function forbiddenWords(row: StateRow): string[] {
+  return row.forbidden.flatMap((kind) => CLAIMS[kind].words ?? []);
+}
+
+/**
+ * Every state the union declares has a row. A variant added to `TeamAnswer` without one would
+ * otherwise reach a screen nobody ever rendered, which is how a refused file came to be drawn as a
+ * healthy team in the first place.
+ */
+test("the state table speaks to every state the answer union declares", () => {
+  const covered = new Set(statesCovered());
+  for (const state of TEAM_ANSWER_STATES) {
+    assert.ok(covered.has(state), `the answer union declares "${state}" and the state table has no row for it`);
+  }
+  assert.equal(covered.size, TEAM_ANSWER_STATES.length, "and no row speaks to a state the union does not have");
 });
 
-test("state: an unanswered request is named, and the panel claims nothing about the file", async () => {
-  const view = await openPanel(answers(), { host: mockHost() });
-  try {
-    assert.ok(drawn(view).includes("No answer about the team file"), "the body says the panel heard nothing");
-    assert.deepEqual(callouts(view).map((each) => each.title), ["The worker could not answer"], "the failed requests are named under their own title");
-    forbid(view, CLAIMS.absent, "nobody answered whether a file exists");
-    forbid(view, CLAIMS.clean, "nothing was read");
-    forbid(view, CLAIMS.slotEmpty, "no slot was ever looked at");
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("state: while the team-file request is outstanding, the body waits instead of guessing", async () => {
-  // The harness settles outstanding requests inside `mount`, so a request held open deadlocks the
-  // mount instead of showing an in-flight panel. Mounting the component without `setup` reaches
-  // the same branch by the front door: nothing has been asked yet, which is what `asking` is.
-  const view = await mount(() => panel.default());
-  try {
-    // The body's own words, not "Asking the worker": the file list draws a line that begins with
-    // those same two words, so a probe that loose passes even when the body has stopped waiting.
-    assert.ok(
-      drawn(view).includes("The panel has asked which team file the plugin resolves. What the worker answers appears here."),
-      `the body says it is waiting for the team-file answer; it drew ${drawn(view).join(" | ")}`,
-    );
-    assert.ok(drawn(view).includes("Waiting for the worker."), "and the status line waits too, instead of reporting a check");
-    assert.ok(
-      drawn(view).includes("Asking the worker which team files it knows of."),
-      "the file list waits with it",
-    );
-    forbid(view, CLAIMS.absent, "the panel has not heard whether a file exists");
-    forbid(view, CLAIMS.clean, "nothing has been read yet");
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("state: a refused change is the worker answering, not the worker failing to answer", async () => {
-  const view = await openPanel(
-    answers({
-      [SET_MEMBER_REQUEST]: { status: "refused", reason: "a plugin check writes no files", team: CLEAN_TEAM } satisfies SetMemberResult,
-    }),
-  );
-  try {
-    await view.toggle({ type: "Switch", label: "Verifier" });
-    await view.settled();
-    assert.deepEqual(
-      callouts(view).filter((each) => each.tone === "danger").map((each) => each.title),
-      ["The worker refused the change"],
-      "the refusal is the one danger callout, under its own title",
-    );
-    assert.ok(drawn(view).includes("a plugin check writes no files"), "and the worker's own reason");
-    forbid(view, ["The worker could not answer"], "the worker answered, and what it said was no");
-    assert.ok(drawn(view).includes("Delivery"), "and the team it answered with stays on the screen");
-  } finally {
-    await view.unmount();
-  }
-});
+/**
+ * One test per row, generated. A state cannot be added without saying what draws, what the bar
+ * says, and which of the five claims it may not make - which is the point of generating it.
+ */
+for (const row of STATE_ROWS) {
+  test(`state ${row.id}: ${row.note}`, async () => {
+    const run = await openRowPanel(row);
+    try {
+      const toggle = row.write;
+      if (toggle !== undefined) {
+        const onScreen = run.view.findAll({ type: "Switch" }).find((element) => element.label === toggle.name);
+        if (onScreen === undefined) {
+          // A file nobody could read draws no roster, so there is no switch to press: the refusal
+          // arrives as the worker's answer to a toggle made while the roster was on screen. The
+          // screen still has to report it as a refusal, and must not invent a roster to do so.
+          assert.equal(toggle.expect, "refused", `${row.id}: only a refused row may have no roster to toggle`);
+        } else {
+          const wasOn = run.view.valueOf({ type: "Switch", label: toggle.name });
+          await run.view.toggle({ type: "Switch", label: toggle.name });
+          await run.view.settled();
+          assert.ok(run.asked() >= 1, `${row.id}: the press has to reach the worker, or every claim below this one is about a toggle nobody made`);
+          if (toggle.expect === "saved") {
+            // The switch shows what came back off the disk, not what the click asked for. A build
+            // that painted the click would keep the roster looking right and be lying about the file.
+            assert.notEqual(run.view.valueOf({ type: "Switch", label: toggle.name }), wasOn, `${row.id}: the switch carries the value the re-read reported`);
+          }
+        }
+        const after = drawn(run.view).join(" | ");
+        const disk = readdirSync(run.tree.dir)
+          .filter((name) => name.endsWith(".team.json"))
+          .map((name) => readFileSync(join(run.tree.dir, name), "utf8"));
+        if (toggle.fileMustContain !== undefined) {
+          assert.ok(disk.some((text) => text.includes(toggle.fileMustContain ?? "")), `${row.id}: a saved toggle has to move bytes on disk`);
+        }
+        if (toggle.fileUnchanged !== undefined) {
+          assert.ok(disk.every((text) => text.includes(toggle.fileUnchanged ?? "")), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
+        }
+        if (toggle.expect === "refused") {
+          assert.ok(after.includes(WORDING.refusedChange.title), `${row.id}: a refusal is the worker answering, under the one title the table gives it`);
+          assert.ok(!after.includes(WORDING.unanswered.title), `${row.id}: and it is not reported as silence`);
+          const refusal = run.view.findAll({ type: "Callout", label: WORDING.refusedChange.title });
+          assert.equal(refusal.length, 1, `${row.id}: the refusal is one callout of its own`);
+          assert.equal(refusal[0]?.props["tone"], WORDING.refusedChange.tone, `${row.id}: and it carries the table's tone, because a refusal is not a note`);
+        }
+      }
+      const onScreen = drawn(run.view);
+      const joined = onScreen.join(" | ");
+      for (const sentence of row.allowed) {
+        assert.ok(joined.includes(sentence), `${row.id}: the screen must say "${sentence}"; it drew ${joined}`);
+      }
+      for (const sentence of forbiddenSentences(row)) {
+        assert.ok(!joined.includes(sentence), `${row.id}: the screen may not say "${sentence}", which this answer does not establish; it drew ${joined}`);
+      }
+      // Bare words are checked where the panel chooses them itself: the badges. A held row's text is
+      // the validator's own sentence, and quoting it is not this panel making a claim.
+      forbidWords(uncheckedClaims(run.view), forbiddenWords(row), row.id);
+      assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
+      assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
+    } finally {
+      await run.close();
+    }
+  });
+}

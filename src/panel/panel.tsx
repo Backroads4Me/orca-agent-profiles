@@ -8,11 +8,20 @@
 // second copy of a file that is shared through git, and the two would disagree (brief 251-255,
 // design part 4).
 //
-// Two surfaces of one team therefore read one source: the status line counts the problems
-// (`agent-profiles.status`), and this panel lists them, its members' badges derived from the
-// validator's entries rather than from a second set of rules. The validator reports one entry
-// per slot, so a member whose agent is missing is named once here and not three times
-// (amendment 55).
+// One answer, two surfaces. The worker answers `agent-profiles.teamStatus` with a `TeamAnswer`
+// and this panel switches on `answer.state`, one renderer per variant, so the words on screen
+// follow from a tag the worker chose instead of from a shape the panel had to interpret. The
+// status bar renders the same answer through `statusFrom`; neither surface prints the other's
+// sentences. That separation is what five review rounds kept asking for: every rejection was a
+// surface stating something the answer had not established, and a switch over a union cannot
+// guess, because a variant that carries no path has no path to draw.
+//
+// Four claim classes are the ones that were got wrong, and each is now owned by exactly one
+// state: absence may be claimed only in `none`, cleanliness only in a `team` with nothing
+// counted, the problem count only from `WorkerStatus.problems` - the lines this panel lists and
+// the bar numbers - and installation by no state at all, because nothing here installs anything.
+// `tests/state-table.ts` is the table that holds every row of it, and the panel's own check
+// scenarios are generated from that table rather than hand-written beside it.
 //
 // What the owner decides about privacy - that a `possible` finding is not private after all -
 // lives in this panel's memory for as long as the panel is open, and nowhere else. It is never
@@ -21,11 +30,11 @@
 // (amendments 63, 70, 74). Whether an export may go ahead is the worker's answer, never this
 // panel's arithmetic.
 //
-// Display-only state - which team file is open, the member sort, which sections were last
-// open - is the panel's own and lives in plugin storage under its own keys (brief 304-306).
-// The panel's bundle stays a panel's bundle: it asks the worker to validate and to scrub,
-// which is what keeps `dist/panel.mjs` well inside the 1 MiB one file may take in the browser
-// sandbox (amendment 53).
+// Display-only state - the member sort and which sections were last open - is the panel's own
+// and lives in plugin storage under its own keys (brief 304-306). The panel's bundle stays a
+// panel's bundle: it asks the worker to validate and to scrub, which is what keeps
+// `dist/panel.mjs` well inside the 1 MiB one file may take in the browser sandbox
+// (amendment 53).
 import {
   atom,
   Badge,
@@ -59,11 +68,13 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  statusTone,
   type Readiness,
   type ScrubAnswer,
   type SetMemberInput,
+  type StatusTone,
+  type TeamAnswer,
   type TeamList,
-  type TeamStatus,
   type TeamStatusIssue,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -81,6 +92,10 @@ import {
   type ScrubFinding,
   type ScrubReport,
 } from "../shared/scrubber.ts";
+// The two defaults come from `defaults.ts`, not from the schema: importing the schema module here
+// would put zod in the bundle the renderer loads. The type is a type-only import, which leaves no
+// code behind.
+import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../shared/defaults.ts";
 import type { ValidationLayer } from "../shared/schema.ts";
 
 // ---------------------------------------------------------------------------
@@ -94,10 +109,9 @@ import type { ValidationLayer } from "../shared/schema.ts";
  */
 type Notice = { kind: "unanswered" | "refused"; line: string };
 
-
 const status = atom<WorkerStatus | null>(null);
 const listing = atom<TeamList | null>(null);
-const detail = atom<TeamStatus | null>(null);
+const detail = atom<TeamAnswer | null>(null);
 const scan = atom<ScrubAnswer | null>(null);
 const readiness = atom<Readiness | null>(null);
 const accepted = atom<readonly ScrubAcceptance[]>([]);
@@ -150,6 +164,12 @@ function positionKey(prefix: string, index: number): string {
   return `${prefix}.${String(index)}`;
 }
 
+/** The team variant of the answer, which is the only one that has a roster to draw. */
+type TeamView = Extract<TeamAnswer, { state: "team" }>;
+
+function teamOf(answer: TeamAnswer | null): TeamView | null {
+  return answer !== null && answer.state === "team" ? answer : null;
+}
 
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
@@ -197,7 +217,17 @@ async function load(): Promise<void> {
   }
 }
 
-/** The one mutation the panel offers. The worker answers with the team as it now stands. */
+/**
+ * The one mutation the panel offers, and the only thing that establishes the `write` claim class.
+ *
+ * `saved` and `unchanged` confirm that the worker put the member's `enabled` bit into the file
+ * through the one write path and read the file back from disk; the answer this stores is that
+ * re-read, so the Switch's checked state and the roster below it are what the worker found, not
+ * what the click implied. Nothing more is confirmed: whether the lead will now see the member is
+ * bot wiring this branch does not have, and the read validates without host facts, so no badge
+ * here may claim an agent exists. `refused` is the worker answering and declining, which is an
+ * answer and not a breakdown, and the file it reports is the one as it now stands.
+ */
 async function setMember(name: string, enabled: boolean): Promise<void> {
   const input: SetMemberInput = { name, enabled };
   set(busy, true);
@@ -266,7 +296,7 @@ const LAYER_TONE: Record<ValidationLayer | "unverified", Tone> = {
 type Badge_ = { tone: Tone; label: string };
 
 function memberBadge(path: string, enabled: boolean): Badge_ {
-  const entries = (read(detail)?.issues ?? []).filter((issue) => issue.path.startsWith(`${path}.`));
+  const entries = (teamOf(read(detail))?.issues ?? []).filter((issue) => issue.path.startsWith(`${path}.`));
   for (const slot of BADGE_SLOTS) {
     const entry = entries.find((issue) => issue.path === `${path}.${slot}`);
     if (entry !== undefined) return { tone: LAYER_TONE[entry.layer], label: BADGE_LABEL[slot][entry.layer] };
@@ -295,7 +325,7 @@ function sortColumn(reported: string): MemberSortColumn {
 
 /** Sorting is the panel's, so the order the owner chose survives the next request. */
 function sortedRows(): { key: string; cells: Record<string, string | boolean | null> }[] {
-  const members = read(detail)?.members ?? [];
+  const members = teamOf(read(detail))?.members ?? [];
   const { column, direction } = read(memberSort);
   const rows = members.map((member, index) => ({
     key: positionKey("members", index),
@@ -365,15 +395,58 @@ export default function Panel(): OrcaNode {
   );
 }
 
+/**
+ * The panel's own line about the check, built from the facts the worker shares: the answer, the
+ * counted lines and the classes it could not check here. The bar's tooltip is deliberately not
+ * read - it addresses someone looking at the status bar, and the sentence that tells them where
+ * to click would tell a person already inside this panel to open this panel. The tone comes from
+ * the one rule in the protocol, so the two surfaces cannot colour the same answer differently.
+ */
 function statusLine(): OrcaNode {
   const line = read(status);
   if (line === null) return <Text muted>Waiting for the worker.</Text>;
+  const facts = statusFacts(line);
   return (
     <Row gap="sm" align="center" wrap>
-      <Badge tone={line.tone}>{line.text}</Badge>
-      <Text muted>{line.checked ? clip(line.tooltip) : "the first check has not finished"}</Text>
+      <Badge tone={panelTone(line)}>{panelWords(line)}</Badge>
+      {facts === "" ? null : <Text muted>{clip(facts)}</Text>}
     </Row>
   );
+}
+
+function panelTone(line: WorkerStatus): StatusTone {
+  return statusTone(line.team, line.problems);
+}
+
+/** The state's own name, in this panel's words. A digit appears only where a line was counted. */
+function panelWords(line: WorkerStatus): string {
+  const count = line.problems.length;
+  const counted = `${String(count)} ${count === 1 ? "problem" : "problems"}`;
+  switch (line.team.state) {
+    case "unchecked":
+      return "checking";
+    case "none":
+      return "no team file";
+    case "unlistable":
+      return counted;
+    case "unreadable":
+    case "invalid":
+    case "refused":
+      return counted;
+    case "ambiguous":
+      return "choose a team file";
+    case "checkFailed":
+      return "the check failed";
+    case "team":
+      return count === 0 ? "no problems" : counted;
+  }
+}
+
+/** What the check can say about itself beyond its state: only the classes it could not test. */
+function statusFacts(line: WorkerStatus): string {
+  if (line.team.state === "checkFailed") return "the check did not finish, so what it found is unknown";
+  if (!line.checked) return "the first check has not finished";
+  return line.hostFactsUnavailable.length === 0 ? "" : `these could not be checked here: ${line.hostFactsUnavailable.join(", ")}`;
 }
 
 function notices(): OrcaNode {
@@ -415,6 +488,15 @@ function teamList(): OrcaNode {
   // resolution rule every surface uses (D15). It is not a switcher: choosing a different
   // file here would put the panel out of step with the status line and the MCP server,
   // which answer for the file the plugin resolves.
+  if (known.unreadableDir !== undefined) {
+    // A directory the search could not open has no listing, and "no team file was found" would
+    // be a claim about it that nobody is in a position to make.
+    return (
+      <Card title="Team files" description={clipProp(known.unreadableDir)}>
+        <Text muted>The worker could not read this directory, so it cannot say what team files it holds.</Text>
+      </Card>
+    );
+  }
   return (
     <Card title="Team files" description={clipProp(known.dir ?? "the plugin's own resolution")}>
       {known.files.length === 0 ? (
@@ -435,52 +517,71 @@ function teamList(): OrcaNode {
   );
 }
 
-
 /**
- * What the panel knows about the team file, and the one place the screen decides it. Each state
- * is a different fact and each gets its own words, because the failure mode of this panel is
- * saying something the worker never told it: `asking` and `unanswered` are the panel admitting it
- * has heard nothing, `absent` is the worker establishing that there is no file, `refused` is the
- * worker establishing that it will not read the file it found, and `team` is a file it read as a
- * team. Absence may be claimed only in `absent`, and a body drawn only in `team`: an answer
- * carrying a path *and* a failure is a file nobody validated, and hanging a green "No problems"
- * over it is the one thing this panel may not do (D53).
+ * The body: one renderer per state the answer can be in, and the answer's tag is the only thing
+ * that chooses between them.
+ *
+ * This replaced a function that inferred the state from which optional fields were present, and
+ * that inference is where every false claim in this panel's history came from - two team files in
+ * one directory and no team file at all both arrived as an empty object, and the screen drew the
+ * second over the first. Each variant below carries what that state established, so a renderer
+ * cannot reach for a path, a name or a count its answer never had.
  */
-type BodyState =
-  | { kind: "asking" }
-  | { kind: "unanswered" }
-  | { kind: "absent" }
-  | { kind: "refused"; failure: string }
-  | { kind: "team"; team: TeamStatus & { path: string } };
-
-function readAsTeam(answer: TeamStatus): answer is TeamStatus & { path: string } {
-  return answer.path !== undefined;
-}
-
-function bodyState(answer: TeamStatus | null, hasAsked: boolean): BodyState {
-  if (answer === null) return hasAsked ? { kind: "unanswered" } : { kind: "asking" };
-  if (answer.failure !== undefined) return { kind: "refused", failure: answer.failure };
-  if (readAsTeam(answer)) return { kind: "team", team: answer };
-  return { kind: "absent" };
-}
-
-/** The body slot: one of the five states above, and nothing else decides which. */
 function bodySlot(): OrcaNode {
-  const state = bodyState(read(detail), read(asked));
-  if (state.kind === "team") return <TeamBody team={state.team} />;
-  if (state.kind === "refused") {
-    return (
-      <Callout tone="danger" title="The team file could not be read" icon="error">
-        <Text>{clip(state.failure)}</Text>
-      </Callout>
-    );
+  const answer = read(detail);
+  if (answer === null) return read(asked) ? <NoAnswer /> : <Asking />;
+  switch (answer.state) {
+    case "unchecked":
+      return <NotCheckedYet />;
+    case "none":
+      return <NoTeamFile />;
+    case "unlistable":
+      return (
+        <Callout tone="danger" title="The search could not read a directory" icon="error">
+          <Text>{clip(`could not read ${answer.dir} while looking for the team file. The worker cannot say what that directory holds.`)}</Text>
+        </Callout>
+      );
+    case "unreadable":
+      return (
+        <Callout tone="danger" title="The team file could not be read" icon="error">
+          <Text>{clip(answer.failure)}</Text>
+        </Callout>
+      );
+    case "invalid":
+      return (
+        <Callout tone="danger" title="The team file is not valid JSON" icon="error">
+          <Text>{clip(answer.failure)}</Text>
+        </Callout>
+      );
+    case "refused":
+      return (
+        <Callout tone="danger" title="The team file was refused by the shape rules" icon="error">
+          <Stack gap="xs">
+            <Text>{clip(answer.failure)}</Text>
+            <Text muted>Nothing from this file is drawn, because nothing in it has been read as a team.</Text>
+          </Stack>
+        </Callout>
+      );
+    case "ambiguous":
+      return <MoreThanOneTeamFile dir={answer.dir} names={answer.names} />;
+    case "checkFailed":
+      return (
+        <Callout tone="warning" title="The check did not finish" icon="warning">
+          <Text>{clip(answer.failure)}</Text>
+        </Callout>
+      );
+    case "team":
+      return <TeamBody team={answer} />;
   }
-  if (state.kind === "absent") {
-    return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
-  }
-  if (state.kind === "asking") {
-    return <EmptyState title="Asking the worker" description="The panel has asked which team file the plugin resolves. What the worker answers appears here." icon="bot" />;
-  }
+}
+
+/** The panel has asked and heard nothing back yet. This is the panel's own state, not the file's. */
+function Asking(): OrcaNode {
+  return <EmptyState title="Asking the worker" description="The panel has asked which team file the plugin resolves. What the worker answers appears here." icon="bot" />;
+}
+
+/** The request went out and did not answer. Absence is still not claimable here. */
+function NoAnswer(): OrcaNode {
   return (
     <EmptyState
       title="No answer about the team file"
@@ -490,14 +591,54 @@ function bodySlot(): OrcaNode {
   );
 }
 
-function TeamBody({ team }: { team: TeamStatus & { path: string } }): OrcaNode {
+/** The worker has not finished its first check, so it has said nothing about any file. */
+function NotCheckedYet(): OrcaNode {
+  return <EmptyState title="The first check has not finished" description="The worker has not yet said which team file the plugin resolves, so this panel has nothing to draw about it." icon="bot" />;
+}
+
+/**
+ * The only screen allowed to say there is no team file. The worker reached it by walking from the
+ * working directory up to the root, listing every directory it could, and finding no
+ * `.team.json` in any of them. Any other state - a directory it could not open, a file it could
+ * not read, two files it would not choose between - says something else, and this EmptyState must
+ * not appear there.
+ */
+function NoTeamFile(): OrcaNode {
+  return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
+}
+
+/**
+ * Two or more `.team.json` files in the directory the search reached. This is not absence - the
+ * worker found candidates, which is the opposite - and it is not a team: the plugin will not pick
+ * one, because installing a team whose name happened to sort first is acting on a choice nobody
+ * made. So the names are shown, sorted, and nothing is counted about any of them.
+ */
+function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly string[] }): OrcaNode {
+  return (
+    <Card title="More than one team file" description={clipProp(dir)}>
+      <Stack gap="sm">
+        <List label="Candidates">
+          {[...names].sort((left, right) => left.localeCompare(right)).map((name, index) => (
+            <ListItem key={positionKey("candidate", index)} title={clipProp(name)} description={clipProp(`${dir}/${name}`)} />
+          ))}
+        </List>
+        <Text muted>
+          The plugin will not choose between these. Keep one `.team.json` file in this directory, or name the one you mean with
+          AGENT_PROFILES_TEAM.
+        </Text>
+      </Stack>
+    </Card>
+  );
+}
+
+function TeamBody({ team }: { team: TeamView }): OrcaNode {
   const blocking = team.issues.filter((issue) => issue.layer !== "unverified");
   const held = team.issues.filter((issue) => issue.layer === "unverified");
   const enabled = team.members.filter((member) => member.enabled).length;
   return (
     <Stack gap="md">
       <Stack gap="xs">
-        <Heading level={1}>{clip(team.team ?? team.path)}</Heading>
+        <Heading level={1}>{clip(team.team)}</Heading>
         <Text muted>{clip(team.path)}</Text>
         {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
       </Stack>
@@ -510,9 +651,20 @@ function TeamBody({ team }: { team: TeamStatus & { path: string } }): OrcaNode {
   );
 }
 
-function LeadCard({ team }: { team: TeamStatus }): OrcaNode {
+/**
+ * What the file declares about the lead. No installation vocabulary appears here, in any state:
+ * nothing in this branch installs, checks, or can check a dispatch skill, and the host's
+ * `agents.list` lists running agents, which is not a fact about what is installed.
+ *
+ * A field the file leaves out travels as absent and is rendered as absent beside the default it
+ * falls back to. The default is a schema fact and is read from the schema module, so this panel
+ * does not hold a second copy of it, and the read does not rewrite silence into a value the
+ * person never wrote.
+ */
+function LeadCard({ team }: { team: TeamView }): OrcaNode {
   const lead = team.leadProfile;
-  if (lead === undefined) return <Card title="Lead" description={clipProp(team.lead ?? "none")} />;
+  const skill = lead.dispatchSkill === undefined ? `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: the file does not say)` : lead.dispatchSkill ? "enabled" : "disabled";
+  const mode = lead.projectMode === undefined ? `${PROJECT_MODE_DEFAULT} (the default: the file does not say)` : lead.projectMode;
   return (
     <Card title="Lead" description={clipProp(lead.name)}>
       <KeyValue
@@ -520,17 +672,17 @@ function LeadCard({ team }: { team: TeamStatus }): OrcaNode {
         items={[
           { label: "Bot", value: clipProp(lead.bot), code: true },
           { label: "Agent", value: clipProp(lead.agent === "" ? "not chosen" : lead.agent) },
-          { label: "Model", value: clipProp(lead.model === undefined ? "not chosen" : lead.model) },
-          { label: "Dispatch skill", value: lead.dispatchSkill ? "installed" : "not installed" },
-          { label: "Project mode", value: clipProp(lead.projectMode) },
+          { label: "Model", value: clipProp(lead.model ?? "not chosen") },
+          { label: "Dispatch skill", value: clipProp(skill) },
+          { label: "Project mode", value: clipProp(mode) },
         ]}
       />
-      <Text muted>The lead's model is what the profile intends. Nothing a bot chat reports confirms it.</Text>
+      <Text muted>These are what the file declares. Nothing here installs a skill or confirms a model.</Text>
     </Card>
   );
 }
 
-function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): OrcaNode {
+function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): OrcaNode {
   return (
     <Card title="Members" description={`${String(enabled)} of ${String(team.members.length)} shown to the lead`}>
       {/* `Table` cells hold text only (`TableCell`), so the enabled toggle and the status badge
@@ -565,25 +717,59 @@ function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): 
   );
 }
 
+/**
+ * The problems the worker counted, listed in full.
+ *
+ * `WorkerStatus.problems` is the single list: the status line's digit is its length and this card
+ * draws every line of it, so one screen cannot show four problems while the bar shows three. The
+ * layer badges come from the validator's entries for the same paths, which is what keeps the card
+ * from grading a problem the validator did not grade.
+ */
 function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): OrcaNode {
-  const count = blocking.length;
+  const lines = read(status)?.problems ?? [];
+  const counted = new Set(lines);
+  const count = lines.length;
+  // The validator's entries that the bar does not number: a host rule this machine could not
+  // answer, or a value the team left blank, is reported and is not a reason to refuse a save. They
+  // keep a heading of their own because they are not counted, and they stay on the card because a
+  // screen that dropped them would be quieter about the file than the file is.
+  const reported = blocking.filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
+  const layerOf = new Map(lines.map((line) => [line, blocking.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
   return (
     <Card
       title="Problems"
       description={
         count === 0
           ? "nothing blocking a save"
-          : `${String(count)} reported, ${String(blocking.filter((issue) => issue.layer === "structure").length)} of them blocking a save`
+          : `${String(count)} counted, the same lines the status line numbers`
       }
     >
       {count === 0 ? (
         <Callout tone="success" title="No problems" icon="check">
-          <Text>The structure rules found nothing in this file.</Text>
+          <Text>
+            {reported.length === 0
+              ? "The structure rules found nothing in this file."
+              : "Nothing the rules reported stops a save; what they reported is listed below."}
+          </Text>
         </Callout>
       ) : (
         <Stack gap="xs">
-          {blocking.map((issue, index) => (
-            <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
+          {lines.map((line, index) => {
+            const layer = layerOf.get(line);
+            return (
+              <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
+                {layer === undefined ? null : <Badge tone={LAYER_TONE[layer]}>{layer}</Badge>}
+                <Text>{clip(line)}</Text>
+              </Row>
+            );
+          })}
+        </Stack>
+      )}
+      {reported.length === 0 ? null : (
+        <Stack gap="xs">
+          <Text muted>Reported by the rules, not counted against a save.</Text>
+          {reported.map((issue, index) => (
+            <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
               <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>

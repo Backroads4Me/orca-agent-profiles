@@ -53,6 +53,8 @@ function byName(a: string, b: string): number {
 }
 
 /** A team file that could be read and understood, or the reason it could not be used. */
+/** A team file that was read and understood: the ok branch, named so a caller can hold one. */
+export type ReadableTeamFile = Extract<LoadedTeamFile, { ok: true }>;
 export type LoadedTeamFile =
   | {
       ok: true;
@@ -64,7 +66,18 @@ export type LoadedTeamFile =
       /** The validator's whole answer, which is what a gate is asked of. */
       validation: ValidationResult;
     }
-  | { ok: false; path: string; failure: string };
+  | {
+      ok: false;
+      path: string;
+      /**
+       * Which of the three failures this is, because the three are different facts and a surface
+       * may say different things about each: nothing readable at the path, bytes that are not
+       * JSON, and bytes that parsed but the shape rules refused. Collapsing them into one string
+       * is what let a refused file be drawn beside a roster.
+       */
+      kind: "unreadable" | "invalid" | "refused";
+      failure: string;
+    };
 
 /**
  * Read and validate one team file.
@@ -75,13 +88,13 @@ export type LoadedTeamFile =
  */
 export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamFile {
   const text = fs.read(path);
-  if (text === undefined) return { ok: false, path, failure: `there is no readable file at ${path}` };
+  if (text === undefined) return { ok: false, path, kind: "unreadable", failure: `there is no readable file at ${path}` };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return { ok: false, path, failure: `${path} is not valid JSON: ${reason}` };
+    return { ok: false, path, kind: "invalid", failure: `${path} is not valid JSON: ${reason}` };
   }
   const validation = validateTeam(parsed);
   if (validation.data === undefined) {
@@ -89,7 +102,7 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
     // what is wrong; nothing here guesses a team from the text.
     const first = validation.issues.find((issue) => issue.layer === "structure");
     const failure = first === undefined ? "the team file's shape did not parse" : `${first.path}: ${first.message}`;
-    return { ok: false, path, failure };
+    return { ok: false, path, kind: "refused", failure };
   }
   return { ok: true, path, text, team: validation.data, validation };
 }
@@ -101,8 +114,11 @@ export function listTeamFiles(dir: string, fs: ReadFs = nodeReadFs): string[] {
   return entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
 }
 
-/** Where a nearest-team-file search ended. */
-export type NearestTeamFile = { path: string } | { dir: string; names: string[] };
+/**
+ * Where a nearest-team-file search ended. Three endings, and the third is a fact and not an
+ * empty result: a directory the search could not open says nothing about what it holds.
+ */
+export type NearestTeamFile = { path: string } | { dir: string; names: string[] } | { unlistableDir: string };
 
 /**
  * The nearest team file at or above `start`, or `undefined`.
@@ -111,18 +127,31 @@ export type NearestTeamFile = { path: string } | { dir: string; names: string[] 
  * `*.team.json` wins. When it holds more than one there is no ordering between them, so the
  * answer names the directory and its candidates rather than picking the first sorted name:
  * installing a team the owner never chose is the worse error.
+ *
+ * A directory that could not be listed is reported as such rather than passed over as empty.
+ * The walk keeps going, because a file above an unreadable directory is still the file, but if
+ * the walk finds nothing the answer says which directory it could not look inside: "no team
+ * file" over a directory the search never read is a claim about the owner's disk that nobody
+ * checked.
  */
 export function nearestTeamFile(start: string, fs: ReadFs = nodeReadFs, stopAt?: string): NearestTeamFile | undefined {
   let dir = start;
+  let unlistable: string | undefined;
   for (;;) {
-    const names = listTeamFiles(dir, fs);
-    if (names.length === 1) return { path: join(dir, names[0] ?? "") };
-    if (names.length > 1) return { dir, names: [...names].sort(byName) };
-    if (stopAt !== undefined && dir === stopAt) return undefined;
+    const entries = fs.list(dir);
+    if (entries === undefined) {
+      unlistable ??= dir;
+    } else {
+      const names = entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
+      if (names.length === 1) return { path: join(dir, names[0] ?? "") };
+      if (names.length > 1) return { dir, names };
+    }
+    if (stopAt !== undefined && dir === stopAt) break;
     const parent = dirname(dir);
-    if (parent === dir) return undefined;
+    if (parent === dir) break;
     dir = parent;
   }
+  return unlistable === undefined ? undefined : { unlistableDir: unlistable };
 }
 
 /** What saving a team file did. */

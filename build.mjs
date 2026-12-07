@@ -7,8 +7,9 @@
 // escaped into long \uXXXX runs, which read like an encoded payload to a scanner.
 
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
+import { checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
@@ -96,15 +97,21 @@ function writeEditorFrame(js) {
 
 await Promise.all(targets.map((options) => build(options)));
 
-// `orca-ide plugin check` looks for `<entry>.check.ts` beside the panel's entry, so the
-// scenarios travel with the bundle they describe. It is copied rather than bundled: the check
-// child loads it as TypeScript, and bundling it would hide the scenario names the check lists.
-const PANEL_CHECK_SOURCE = "src/panel/panel.check.ts";
-if (!existsSync(PANEL_CHECK_SOURCE)) {
-  throw new Error(`build: ${PANEL_CHECK_SOURCE} is missing; plugin check renders the panel through it`);
-}
+// `orca-ide plugin check` looks for `<entry>.check.ts` beside the panel's entry, so the scenarios
+// travel with the bundle they describe. They are generated from `tests/state-table.ts` rather than
+// written beside the panel: a hand-typed scenario is a screen whose payload somebody remembered,
+// and a payload that drifts from the worker certifies a state the plugin never answers. Every
+// scenario's `WorkerStatus` and `TeamAnswer` here is the real worker's own output for that row's
+// fixture, and `tests/panel.test.ts` regenerates this file and diffs what is on disk against it.
+// It is written out rather than bundled because the check child loads it as TypeScript, and a
+// bundle would hide the scenario names the check lists.
 mkdirSync("dist", { recursive: true });
-copyFileSync(PANEL_CHECK_SOURCE, checkFixtureFor(PANEL_ENTRY));
+try {
+  writeFileSync(checkFixtureFor(PANEL_ENTRY), await checkFileText(), "utf8");
+} finally {
+  // One row makes a directory unreadable on purpose; the tree comes back before the build ends.
+  cleanStateTableRoot();
+}
 // The frame's script comes from the build result rather than from disk, so no
 // intermediate bundle is ever left in dist/ beside the four entries. An unexpected
 // second output means the entry grew a split, which the frame cannot inline.

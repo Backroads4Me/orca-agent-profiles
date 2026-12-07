@@ -20,13 +20,16 @@
 // independently means the reported set never depends on that choice (amendment 9),
 // and `tests/schema.test.ts` pins what zod 4 does.
 //
-// This module imports nothing but zod, so a browser bundle can take it: the components
-// panel and the custom editor are bundled for `platform: browser`.
+// This module imports zod and the pure rule modules, so a browser bundle can take it: the
+// components panel and the custom editor are bundled for `platform: browser`. The defaults a file
+// may leave out are the exception - they live in `defaults.ts`, and a browser surface imports them
+// from there rather than from here, so taking one default does not pull the validator along.
 
 import { z } from "../../node_modules/zod/index.js";
 
 import { isRelativeFolderPath, slugSegment } from "./paths.ts";
 import { slotListed, slotValue } from "./slots.ts";
+import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, PROJECT_MODES, type ProjectMode } from "./defaults.ts";
 
 /** The only `schemaVersion` this build writes, and the newest one it reads. */
 export const CURRENT_SCHEMA_VERSION = 1;
@@ -43,10 +46,14 @@ export const PLACEHOLDER_PATTERNS: readonly RegExp[] = [/^<.*>$/, /^\{.*\}$/];
 /** Below this many characters a `whenToUse` cannot carry a choice (D11). */
 export const MIN_WHEN_TO_USE_LENGTH = 12;
 
+
 const relativePath = z.string();
 
 const selectionSchema = z.enum(["auto", "named-only"]);
 
+// The defaults a team file may leave out live in `defaults.ts`, which this module re-exports: the
+// panel may not import them from here, because importing anything from this module brings zod.
+export { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, PROJECT_MODES, type ProjectMode };
 /**
  * A name or a word that has to say something.
  *
@@ -98,8 +105,10 @@ export const leadSchema = z
     /** `""` is valid for the same reason a member may carry it: a starter ships no agent. */
     agent: z.string(),
     instructions: z.string().optional(),
+    /** Absent means `DISPATCH_SKILL_DEFAULT`, which a surface reads, never the read. */
     dispatchSkill: z.boolean().optional(),
-    defaults: z.object({ projectMode: z.enum(["pr-only", "local-merge", "read-only"]) }).strict().optional(),
+    /** Absent means `PROJECT_MODE_DEFAULT`, which a surface reads, never the read. */
+    defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
     /** Always shown as intended rather than confirmed: no supported source reports a bot chat's model. */
     model: z.string().optional(),
     icon: z.string().optional(),
