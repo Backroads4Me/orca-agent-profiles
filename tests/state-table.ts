@@ -73,8 +73,10 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // `tests/panel.test.ts`: for every row the panel's listed problem lines (`Row`s keyed
   // `blocking.N`) must be exactly the worker's `problems`, in order and in the worker's own words,
   // and every digit the screen prints about problems - the badge's "N problems" and the card's
-  // "N counted" - must equal that list's length. A digit with no lines behind it, lines with no
-  // digit behind them, or a digit that disagrees is the same failure on any state.
+  // "N counted" - must equal that list's length, and a row whose worker counted something has to
+  // print that number somewhere. All four ways a screen can lie about a count are therefore the same
+  // failure on every row that has a status: a digit with no lines behind it, lines with no digit
+  // behind them, a digit that disagrees, and a line the worker never wrote.
   count: { phrases: [] },
   // Only a `saved` or `unchanged` write establishes anything about a write, and then only that the
   // file holds the value. No surface may promise what the lead will see.

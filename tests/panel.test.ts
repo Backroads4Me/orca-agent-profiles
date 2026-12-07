@@ -1088,6 +1088,10 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
         [SCRUB_REQUEST]: silent ? refuses : row.mock?.scan,
         [READINESS_REQUEST]: silent ? refuses : row.mock?.readiness,
       };
+      // The status this row hands the panel's own status request, so a declared row is held to the
+      // same comparison as a worker row. A silent row has answered nothing, so it has no count to be
+      // held to and nothing is compared.
+      said = silent ? undefined : status;
     } else {
       // The guard keeps the real worker off the stable copy and off any child process; the team
       // file is still read for real, which is the half under test here.
@@ -1289,7 +1293,9 @@ for (const row of STATE_ROWS) {
       // One quantity, read twice (ruling §7.2). The digit beside the panel's words and the problem
       // lines it lists are the same `WorkerStatus.problems` the worker returned, so every row - not
       // only the one a test happened to pick - fails if the screen numbers what the worker did not
-      // count, lists what it did not count, or counts a line the worker worded differently.
+      // only the one a test happened to pick - fails if the screen numbers what the worker did not
+      // count, lists what it did not count, words a line differently from the worker, or stays
+      // silent about a count it did make.
       const counted = run.said();
       if (counted !== undefined) {
         const listed = run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith("blocking."));
@@ -1314,6 +1320,19 @@ for (const row of STATE_ROWS) {
           .map((match) => Number(match[1]));
         for (const digit of digits) {
           assert.equal(digit, counted.problems.length, `${row.id}: the panel prints "${String(digit)} problems" where the worker counted ${String(counted.problems.length)}`);
+        }
+        // The panel's own words about the count, not merely a number somewhere on the screen. The
+        // badge it wears has to carry the worker's digit: a team that says "several problems" over
+        // one counted problem is false about the count while printing no disagreeing number, and the
+        // card's correct "1 counted" would otherwise cover for it.
+        const worn = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
+        const expected = `${String(counted.problems.length)} ${counted.problems.length === 1 ? "problem" : "problems"}`;
+        if (counted.problems.length > 0) {
+          const said = counted.problems.length === 1 ? "one problem" : `${String(counted.problems.length)} problems`;
+          assert.ok(
+            worn.includes(expected),
+            `${row.id}: the worker counted ${said} and the panel's own words about them have to say that number; the badges it wore were ${JSON.stringify(worn)}`,
+          );
         }
       }
       assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
