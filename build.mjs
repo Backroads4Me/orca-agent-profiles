@@ -9,7 +9,7 @@
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
-import { assertViewerCoverage, checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
+import { assertPairCoverage, assertViewerCoverage, checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 // The team CLI and the shipped editing skill, built by `dev/team-cli-build.ts`. The pair is
 // deliberately one import and one call (at the foot of this file) so a branch that adds a build
 // step merges beside it rather than rewriting it.
@@ -23,6 +23,11 @@ const common = sharedCommon;
 // field with no row in `tests/state-table.ts` fails the build here rather than reaching a
 // person as a field the frame quietly never prints.
 assertViewerCoverage();
+// The state table's other contract, checked in the same place: every answer the union can take,
+// for every route the resolver can report, has the rows it owes. The two older gates hold from
+// each side and miss the product, which is where eight rows could share a pair and any of them
+// be deleted with the whole suite green.
+assertPairCoverage();
 
 // The manifest names the file Orca loads, so the manifest names the file this build writes.
 // The panel's check fixture has to land beside that entry, because `orca plugin check` looks

@@ -53,7 +53,7 @@ import {
   type WorkerStatus,
 } from "../src/worker/main.ts";
 import { BAR_ONLY, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
-import type { OrcaWorkerApi } from "orca/worker";
+import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 
@@ -65,74 +65,6 @@ const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "ut
   contributes?: { statusBarItems?: { id: string; text: string }[]; commands?: { id: string }[] };
 };
 
-// ---------------------------------------------------------------------------
-// A stand-in worker host.
-// ---------------------------------------------------------------------------
-
-type Recorded = { method: string; params: unknown };
-
-type MockOrca = {
-  api: OrcaWorkerApi;
-  calls: Recorded[];
-  logs: string[];
-  commands: Map<string, (args: unknown) => unknown>;
-  requests: Map<string, (input: unknown) => unknown>;
-  /** What the worker sent with `orca.panels.post`, in order: the only way a panel is told to re-read. */
-  posts: { event: string; payload?: unknown }[];
-  /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
-  workspaces: { id: string; kind: "worktree" | "folder"; path: string }[];
-  /** Set to make every host call throw, the way a refused or missing method does. */
-  failCalls: boolean;
-};
-
-function mockOrca(): MockOrca {
-  const mock: MockOrca = {
-    api: undefined as unknown as OrcaWorkerApi,
-    calls: [],
-    logs: [],
-    commands: new Map(),
-    requests: new Map(),
-    posts: [],
-    workspaces: [],
-    failCalls: false,
-  };
-  const api = {
-    api: "1.0",
-    commands: {
-      register: (commandId: string, handler: (args: unknown) => unknown) => {
-        mock.commands.set(commandId, handler);
-        return { dispose: () => mock.commands.delete(commandId) };
-      },
-    },
-    panels: {
-      handle: (name: string, handler: (input: unknown) => unknown) => {
-        mock.requests.set(name, handler);
-        return { dispose: () => mock.requests.delete(name) };
-      },
-      post: (event: string, payload?: unknown) => {
-        mock.posts.push({ event, payload });
-      },
-    },
-    host: {
-      has: () => true,
-      call: async (method: string, params: unknown) => {
-        mock.calls.push({ method, params });
-        if (mock.failCalls) throw new Error(`host refused ${method}`);
-        if (method === "workspace.list") {
-          return { workspaces: mock.workspaces.map((row) => ({ ...row, name: row.id, branch: null, hostId: "local", projectId: null, project: null })), truncated: false };
-        }
-        if (method === "editor.open") return { opened: true };
-        if (method === "statusBar.update") return { ok: true };
-        throw new Error(`the worker called a method this test does not answer: ${method}`);
-      },
-    },
-    storage: { get: () => null, set: () => undefined, delete: () => undefined, onDidChange: () => ({ dispose: () => undefined }) },
-    log: (message: string) => mock.logs.push(message),
-    grantedCapabilities: [],
-  };
-  mock.api = api as unknown as OrcaWorkerApi;
-  return mock;
-}
 
 function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDeps {
   return {
