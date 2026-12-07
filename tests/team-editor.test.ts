@@ -1808,24 +1808,172 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
   }
 });
 
+/** The values the schema decides, which only `src/shared/defaults.ts` may spell. */
+const SHARED_DEFAULT_VALUES: readonly string[] = [
+  SELECTION_DEFAULT,
+  "named-only",
+  PROJECT_MODE_DEFAULT,
+  "local-merge",
+  "read-only",
+];
+
+/** The constants `src/shared/defaults.ts` exports those values from. */
+const SHARED_DEFAULT_NAMES: readonly string[] = [
+  "SELECTION_DEFAULT",
+  "MEMBER_ENABLED_DEFAULT",
+  "DISPATCH_SKILL_DEFAULT",
+  "PROJECT_MODE_DEFAULT",
+];
+
+/**
+ * Every string literal in a source file, with the line it sits on, skipping comments.
+ *
+ * The ban below refuses a second owner of a default, and a value can be owned in more than one
+ * spelling: single, double and backtick quotes, and a word assembled from quoted fragments on the
+ * same line, which is what `["au","to"].join("")` and `"au" + "to"` both are. Comments are prose
+ * about a value rather than a use of it, so they are walked past; a template with an interpolation
+ * is not a spelling of anything and is skipped rather than guessed at.
+ */
+function stringLiterals(source: string): { value: string; line: number }[] {
+  const found: { value: string; line: number }[] = [];
+  let index = 0;
+  let line = 1;
+  const skipTo = (stop: (at: number) => boolean): void => {
+    while (index < source.length) {
+      if (stop(index)) return;
+      if (source[index] === "\n") line += 1;
+      index += 1;
+    }
+  };
+  while (index < source.length) {
+    const char = source[index];
+    if (char === "\n") {
+      line += 1;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "/") {
+      skipTo((at) => source[at] === "\n");
+      continue;
+    }
+    if (char === "/" && source[index + 1] === "*") {
+      index += 2;
+      skipTo((at) => source[at] === "*" && source[at + 1] === "/");
+      index += 2;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      let value = "";
+      let closed = false;
+      let interpolated = false;
+      let cursor = index + 1;
+      while (cursor < source.length) {
+        const next = source[cursor];
+        if (next === "\\") {
+          value += source[cursor + 1] ?? "";
+          cursor += 2;
+          continue;
+        }
+        if (next === quote) {
+          closed = true;
+          cursor += 1;
+          break;
+        }
+        if (next === "\n" && quote !== "`") break;
+        if (quote === "`" && next === "$" && source[cursor + 1] === "{") {
+          interpolated = true;
+          break;
+        }
+        value += next;
+        cursor += 1;
+      }
+      for (let at = index; at < cursor; at += 1) if (source[at] === "\n") line += 1;
+      if (closed && !interpolated && value !== "") found.push({ value, line });
+      index = cursor;
+      continue;
+    }
+    index += 1;
+  }
+  return found;
+}
+
+/**
+ * The line on which a source spells `value`: as one literal, or as quoted fragments standing next
+ * to each other, which is how a default assembled from pieces reaches the page.
+ */
+function spelledOnLine(source: string, value: string): number | undefined {
+  const byLine = new Map<number, string[]>();
+  for (const literal of stringLiterals(source)) {
+    byLine.set(literal.line, [...(byLine.get(literal.line) ?? []), literal.value]);
+  }
+  for (const [line, values] of byLine) {
+    for (let start = 0; start < values.length; start += 1) {
+      let joined = "";
+      for (let end = start; end < values.length && end < start + 6; end += 1) {
+        joined += values[end];
+        if (joined === value) return line;
+        if (joined.length >= value.length) break;
+      }
+    }
+  }
+  return undefined;
+}
+
 test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
   // The frame may render a default; it may not own one. Each of the four lives in
-  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file
-  // under `src/editor/`, `src/cli/` or `src/worker/` writes one of the values as a literal. The
-  // frame renders defaults, the CLI reads the flag that takes one, and the worker settles the
-  // answer's own `enabled` and `selection`; none of the three may own the spelling.
-  const editorSources = ["src/editor", "src/cli", "src/worker"].flatMap((dir) =>
+  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file under
+  // `src/editor/`, `src/cli/` or `src/worker/` spells one of the values as text of its own - in
+  // any of the three quote styles, or as fragments joined on a line. The frame renders defaults,
+  // the CLI reads the flag that takes one, and the worker settles the answer's own `enabled` and
+  // `selection`; none of the three may own the spelling, because a hand-written default is
+  // behaviourally invisible until the constant moves and one surface does not.
+  const scannedSources = ["src/editor", "src/cli", "src/worker"].flatMap((dir) =>
     readdirSync(`${repoRoot}/${dir}`)
       .filter((name) => name.endsWith(".ts"))
       .map((name) => [`${dir}/${name}`, readFileSync(`${repoRoot}/${dir}/${name}`, "utf8")] as const),
   );
-  for (const [name, source] of editorSources) {
-    for (const literal of ['"auto"', '"named-only"', '"pr-only"', '"local-merge"', '"read-only"']) {
-      assert.ok(!source.includes(literal), `${name} names the default ${literal} itself`);
+  for (const [name, source] of scannedSources) {
+    for (const value of SHARED_DEFAULT_VALUES) {
+      const line = spelledOnLine(source, value);
+      assert.equal(
+        line,
+        undefined,
+        `${name}${line === undefined ? "" : `:${line}`} spells the default ${JSON.stringify(value)} as text of its own; the value lives in src/shared/defaults.ts`,
+      );
     }
   }
+  // A default computed from parts is a second owner too, and no scan of text can rule that out in
+  // general. So the two places that settle a default are read structurally instead: every default
+  // sentence the frame prints has to be `defaulted(<constant>)` naming a constant defaults.ts
+  // exports, and the answer has to settle with `?? <constant>`. Anything else that reads correctly
+  // today still fails, which is the case that matters.
+  const declared = readFileSync(`${repoRoot}/src/editor/declared-fields.ts`, "utf8");
+  const printed = declared.match(/defaultText:/g) ?? [];
+  const named = [...declared.matchAll(/defaultText:\s*defaulted\(\s*([A-Z0-9_]+)\s*\)/g)].map(
+    (match) => match[1] ?? "",
+  );
+  assert.equal(
+    named.length,
+    printed.length,
+    `the frame prints ${String(printed.length)} defaults and ${String(named.length)} of them name a constant from defaults.ts; a default built any other way is a second owner of it`,
+  );
+  for (const name of named) {
+    assert.ok(
+      SHARED_DEFAULT_NAMES.includes(name),
+      `the frame builds a default sentence from ${name}, which src/shared/defaults.ts does not export`,
+    );
+  }
+  const worker = readFileSync(`${repoRoot}/src/worker/main.ts`, "utf8");
+  for (const name of ["SELECTION_DEFAULT", "MEMBER_ENABLED_DEFAULT"]) {
+    assert.match(
+      worker,
+      new RegExp(`\\?\\? ${name}\\b`),
+      `the answer settles that member field with ${name}, not with a value of its own`,
+    );
+  }
   const defaults = readFileSync(`${repoRoot}/src/shared/defaults.ts`, "utf8");
-  for (const name of ["SELECTION_DEFAULT", "MEMBER_ENABLED_DEFAULT", "DISPATCH_SKILL_DEFAULT", "PROJECT_MODE_DEFAULT"]) {
+  for (const name of SHARED_DEFAULT_NAMES) {
     assert.match(defaults, new RegExp(`export const ${name}\\b`), `${name} is declared in defaults.ts`);
   }
   const fields = readFileSync(`${repoRoot}/src/editor/declared-fields.ts`, "utf8");

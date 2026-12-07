@@ -763,8 +763,14 @@ worker that settled on a different one.
 The values have one home. `src/shared/defaults.ts` holds them, `src/shared/schema.ts` builds its
 enums from the same tuples and re-exports the constants, and every consumer reads them from there:
 the frame's renderer, the CLI's `--selection` flag, and the worker's own answer, which settles the
-`enabled` and `selection` of the members it reports. A test refuses any file under `src/editor/`,
-`src/cli/` or `src/worker/` that writes one of the five values as a literal of its own.
+`enabled` and `selection` of the members it reports. What that test enforces, precisely: no file in
+`src/editor/`, `src/cli/` or `src/worker/` holds a string literal - single, double or backtick quoted -
+equal to one of the five values, and none holds a run of adjacent literals on one line that joins to
+one; every `defaultText:` in `src/editor/declared-fields.ts` is `defaulted(CONSTANT)` naming a
+constant `defaults.ts` exports; and `src/worker/main.ts` settles those two fields with
+`?? SELECTION_DEFAULT` and `?? MEMBER_ENABLED_DEFAULT`. Prose about a value is walked past rather than
+counted, and a default produced by computation instead of by adjacent literals is refused by the two
+structural rules, which is what a second owner of a settled value looks like.
 
 A refused file gets a page of its own rather than an empty one. The frame names the key the strict
 rules refused, says who can fix it, and says that nothing is shown until the file can be read. Those
