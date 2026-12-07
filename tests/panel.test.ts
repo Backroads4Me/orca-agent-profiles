@@ -1052,6 +1052,8 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       serverBytes: () => new Uint8Array(),
       probe: async () => ({ ok: true, protocolVersion: "2025-06-18", serverName: "agent-profiles" }),
       hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+      skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\n\nthe skill text\n"),
+      teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
     };
     // What the file said before the write, read by the same worker. A toggle row's screen starts
     // here and lands on `written.team`, which is what makes the switch's move a fact about the disk

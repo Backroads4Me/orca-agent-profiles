@@ -10,6 +10,10 @@ import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 import { checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
+// The team CLI and the shipped editing skill, built by `dev/team-cli-build.ts`. The pair is
+// deliberately one import and one call (at the foot of this file) so a branch that adds a build
+// step merges beside it rather than rewriting it.
+import { buildTeamArtifacts } from "./dev/team-cli-build.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
@@ -116,3 +120,10 @@ if (editorResult.outputFiles?.length !== 1) {
   throw new Error(`build: expected one editor bundle, got ${editorResult.outputFiles?.length ?? 0}`);
 }
 writeEditorFrame(editorResult.outputFiles[0].text);
+
+// --- team artifacts: the owner-side CLI and the shipped editing skill --------
+// Neither is a manifest entry, so nothing else builds them: the worker installs the CLI into the
+// stable copy directory and the skill into the shared skills root, and the skill's own text names
+// the CLI's path. Both must therefore exist by the time the plugin is installed, which is what
+// `tests/team-cli-artifact.test.ts` pins against this file and `dist/`.
+await buildTeamArtifacts();

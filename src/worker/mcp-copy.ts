@@ -38,10 +38,11 @@ export type Ownership = {
   version: string;
 };
 
-const HEADER_START = ">>> agent-profiles-owned-file >>>";
-const HEADER_END = "<<< agent-profiles-owned-file <<<";
+/** The markers around an ownership header, exported so the skill's comment form matches. */
+export const HEADER_START = ">>> agent-profiles-owned-file >>>";
+export const HEADER_END = "<<< agent-profiles-owned-file <<<";
 /** Only this many leading bytes are searched for the header. */
-const HEADER_SCAN_BYTES = 4096;
+export const HEADER_SCAN_BYTES = 4096;
 
 /** The header the stable copy is written with. A comment block, so the file still runs. */
 export function ownershipHeader(ownership: Ownership): string {

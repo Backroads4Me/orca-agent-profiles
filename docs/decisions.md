@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 735,827 bytes in the panel's shape and 775,672 in the editor's;
+for `platform: browser` measures 740,330 bytes in the panel's shape and 779,970 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Those two measure the shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is

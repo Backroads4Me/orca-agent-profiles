@@ -13,71 +13,29 @@
 // Writes go to `fs-writer.ts`, the one module with the fs write APIs, so a byte-equal
 // re-save writes nothing and no write is ever visible half-finished.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-
-import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
-import { validateTeam, type TeamFile, type ValidationResult } from "../shared/schema.ts";
+import { validateTeam } from "../shared/schema.ts";
+import { nodeReadFs, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
 import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 
-/** A filesystem surface for reading, injectable so a test needs no disk. */
-export type ReadFs = {
-  exists(path: string): boolean;
-  read(path: string): string | undefined;
-  /** Directory entries, or `undefined` when `dir` is not a directory. */
-  list(dir: string): string[] | undefined;
-};
+// The read side of the filesystem, the team-file walk and the states a read ends on live in
+// `src/shared/team-target.ts` so the read-only MCP server can bundle them without reaching this
+// module's write APIs. They are re-exported below, which keeps `teams.ts` the one module a
+// caller imports for team files.
+export {
+  BESIDE_TEAM_FILE,
+  listTeamFiles,
+  nearestTeamFile,
+  nodeReadFs,
+  resolveTeamTarget,
+  TEAM_FILE_ENVIRONMENT_VARIABLE,
+  type LoadedTeamFile,
+  type NearestTeamFile,
+  type ReadFs,
+  type ReadableTeamFile,
+  type TeamTarget,
+  type TeamTargetOrigin,
+} from "../shared/team-target.ts";
 
-/** The real filesystem, read-only. */
-export const nodeReadFs: ReadFs = {
-  exists: (path) => existsSync(path),
-  read(path) {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return undefined;
-    }
-  },
-  list(dir) {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return undefined;
-    }
-  },
-};
-
-function byName(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
-/** A team file that could be read and understood, or the reason it could not be used. */
-/** A team file that was read and understood: the ok branch, named so a caller can hold one. */
-export type ReadableTeamFile = Extract<LoadedTeamFile, { ok: true }>;
-export type LoadedTeamFile =
-  | {
-      ok: true;
-      path: string;
-      /** The bytes as text, so a save can compare against what it is about to write. */
-      text: string;
-      /** The parsed team, read off `result.data` and never re-parsed (amendments 54, 58). */
-      team: TeamFile;
-      /** The validator's whole answer, which is what a gate is asked of. */
-      validation: ValidationResult;
-    }
-  | {
-      ok: false;
-      path: string;
-      /**
-       * Which of the three failures this is, because the three are different facts and a surface
-       * may say different things about each: nothing readable at the path, bytes that are not
-       * JSON, and bytes that parsed but the shape rules refused. Collapsing them into one string
-       * is what let a refused file be drawn beside a roster.
-       */
-      kind: "unreadable" | "invalid" | "refused";
-      failure: string;
-    };
 
 /**
  * Read and validate one team file.
@@ -107,52 +65,6 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
   return { ok: true, path, text, team: validation.data, validation };
 }
 
-/** The team files in one directory, by name, sorted, `.team.json` only. */
-export function listTeamFiles(dir: string, fs: ReadFs = nodeReadFs): string[] {
-  const entries = fs.list(dir);
-  if (entries === undefined) return [];
-  return entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
-}
-
-/**
- * Where a nearest-team-file search ended. Three endings, and the third is a fact and not an
- * empty result: a directory the search could not open says nothing about what it holds.
- */
-export type NearestTeamFile = { path: string } | { dir: string; names: string[] } | { unlistableDir: string };
-
-/**
- * The nearest team file at or above `start`, or `undefined`.
- *
- * "Nearest" is walked upward a directory at a time, and the first directory holding any
- * `*.team.json` wins. When it holds more than one there is no ordering between them, so the
- * answer names the directory and its candidates rather than picking the first sorted name:
- * installing a team the owner never chose is the worse error.
- *
- * A directory that could not be listed is reported as such rather than passed over as empty.
- * The walk keeps going, because a file above an unreadable directory is still the file, but if
- * the walk finds nothing the answer says which directory it could not look inside: "no team
- * file" over a directory the search never read is a claim about the owner's disk that nobody
- * checked.
- */
-export function nearestTeamFile(start: string, fs: ReadFs = nodeReadFs, stopAt?: string): NearestTeamFile | undefined {
-  let dir = start;
-  let unlistable: string | undefined;
-  for (;;) {
-    const entries = fs.list(dir);
-    if (entries === undefined) {
-      unlistable ??= dir;
-    } else {
-      const names = entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
-      if (names.length === 1) return { path: join(dir, names[0] ?? "") };
-      if (names.length > 1) return { dir, names };
-    }
-    if (stopAt !== undefined && dir === stopAt) break;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return unlistable === undefined ? undefined : { unlistableDir: unlistable };
-}
 
 /** What saving a team file did. */
 export type SaveOutcome = {

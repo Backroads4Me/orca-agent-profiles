@@ -109,6 +109,8 @@ function rowDeps(row: StateRow, dir: string, cwd: string, guarded: boolean): Wor
     serverBytes: () => new Uint8Array(),
     probe: async () => ({ ok: true, protocolVersion: "2025-06-18", serverName: "agent-profiles" }),
     hostFacts: () => ({ home: STATE_TABLE_ROOT, hostName: "testbox", userName: "tester", unavailable: [] }),
+    skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\n\nthe skill text\n"),
+    teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
   };
 }
 

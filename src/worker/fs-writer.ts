@@ -19,11 +19,14 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -42,12 +45,27 @@ export const GUARDED_WRITE_APIS = [
   "renameSync",
   "rmSync",
   "rmdirSync",
+  "symlinkSync",
   "unlinkSync",
   "writeFile",
   "writeFileSync",
 ] as const;
 
-/** The bytes a writer needs, injectable so a test can see every write. */
+/**
+ * What stands at a path, without following a link.
+ *
+ * The skills folders are populated by owners and installers other than this plugin, and the
+ * difference between "absent", "a link into the shared root" and "a directory holding its own
+ * copy" is the difference between creating, leaving alone, and refusing. Following a link would
+ * answer all three with "directory", so this states which one it is and where a link goes.
+ */
+export type FsEntry = {
+  kind: "absent" | "symlink" | "directory" | "file" | "other";
+  /** A link's own target text, unresolved; absent for every other kind. */
+  target?: string;
+};
+
+/** What the writer can do. Everything above is a method of this interface. */
 export type WriteFs = {
   /** Whether `path` exists. */
   exists(path: string): boolean;
@@ -65,6 +83,16 @@ export type WriteFs = {
   chmod(path: string, mode: number): void;
   /** Delete `path`, ignoring its absence. */
   remove(path: string): void;
+  /** What stands at `path`, without following a symlink. */
+  entry(path: string): FsEntry;
+  /**
+   * Create a symlink at `path` pointing at `target`, refusing an entry that is already there.
+   *
+   * The installer never replaces or removes an entry it did not create: a harness root that
+   * already holds something under this skill's name holds someone's copy, and deciding what
+   * happens to it is not this call's to make.
+   */
+  symlink(target: string, path: string): void;
 };
 
 /** The real filesystem. The only place `node:fs` write APIs are called. */
@@ -99,8 +127,37 @@ export const nodeWriteFs: WriteFs = {
     }
   },
   rename: (from, to) => renameSync(from, to),
-  chmod: (path, mode) => chmodSync(path, mode),
-  remove: (path) => rmSync(path, { force: true }),
+  chmod(path, mode) {
+    chmodSync(path, mode);
+  },
+  remove(path) {
+    rmSync(path, { force: true });
+  },
+  entry(path) {
+    try {
+      // lstat, not stat: following a link would report the shared folder as the directory a
+      // harness root already has, and the installer would leave the link unmade.
+      const stats = lstatSync(path);
+      if (stats.isSymbolicLink()) {
+        // A dangling link reads as absent to most callers, and treating it as ours to replace
+        // would let a stale entry of the same name stand forever.
+        let target: string | undefined;
+        try {
+          target = readlinkSync(path);
+        } catch {
+          target = undefined;
+        }
+        return { kind: "symlink", ...(target === undefined ? {} : { target }) };
+      }
+      return { kind: stats.isDirectory() ? "directory" : stats.isFile() ? "file" : "other" };
+    } catch {
+      return { kind: "absent" };
+    }
+  },
+  symlink(target, path) {
+    // No force and no pre-delete: the filesystem refusing an existing entry is the whole point.
+    symlinkSync(target, path);
+  },
 };
 
 /** What one write attempt did. */

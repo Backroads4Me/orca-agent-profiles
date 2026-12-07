@@ -71,6 +71,7 @@ import {
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
+import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import {
   loadTeamFile,
@@ -313,6 +314,10 @@ export type WorkerDeps = {
   writeFs: WriteFs;
   /** The bundled server bytes, read once and cached. */
   serverBytes(): Uint8Array;
+  /** The bundled editing skill's text, read once and cached. */
+  skillBytes(): Uint8Array;
+  /** The built team CLI's bytes, read once and cached. */
+  teamCliBytes(): Uint8Array;
   /** The `initialize` probe. */
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
@@ -410,6 +415,22 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
     if (install.status === "refused") {
       problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}`);
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
+    }
+
+    // The editing skill is the other half of this install and the reason the CLI is worth
+    // building: it is what an owner's agent session reads to learn the command exists. It goes to
+    // the shared skills root, where a `SKILL.md` this plugin did not write is refused rather than
+    // replaced. Its own failures are named as the skill's, so a missing artifact is never read as
+    // a failure of the stable copy above it.
+    try {
+      const skill = installSkillSet({ skill: deps.skillBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+      for (const problem of skill.problems) problems.push(problem);
+      // The command the guidance names is the other half of the same install: a skill that tells
+      // an agent to run a path nothing wrote is an instruction nobody can follow.
+      const cli = installTeamCli({ teamCli: deps.teamCliBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+      if (cli.status === "refused") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
+    } catch (error) {
+      problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
     const probe = await deps.probe(stablePath, deps.env);
     if (!probe.ok) problems.push(`${stablePath}: ${probe.reason}`);
@@ -799,6 +820,8 @@ async function openInWorkspace(orca: OrcaWorkerApi, path: string): Promise<boole
 /** The production deps: the real filesystem, the real environment, the real roots. */
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {
   let cached: Uint8Array | undefined;
+  let skillCached: Uint8Array | undefined;
+  let cliCached: Uint8Array | undefined;
   return {
     env: process.env,
     cwd: process.cwd(),
@@ -808,6 +831,14 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
     serverBytes() {
       if (cached === undefined) cached = bundledServerBytes(moduleUrl);
       return cached;
+    },
+    skillBytes() {
+      if (skillCached === undefined) skillCached = bundledSkillBytes(moduleUrl);
+      return skillCached;
+    },
+    teamCliBytes() {
+      if (cliCached === undefined) cliCached = bundledTeamCliBytes(moduleUrl);
+      return cliCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
     hostFacts: readHostFacts,

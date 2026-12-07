@@ -1,0 +1,916 @@
+#!/usr/bin/env node
+// The owner-side team CLI: the commands a person or their agent uses to make and edit a team.
+//
+// The panel is the editor for a person at a keyboard, and the worker owns the running team's
+// fields. Neither is usable from a shell, and an owner who wants a team written down before
+// Orca is open - or who wants twenty teams made by a script - has no surface at all. This is
+// that surface. It is a Node program, built to `team-cli.mjs` and installed in the stable copy
+// directory beside `mcp-server.mjs`, so the command a skill tells a person to run is one path.
+//
+// What it must never do is write a file the plugin's own validator would refuse. Everything
+// therefore runs through the shared layers rather than a second implementation of them:
+// `loadTeamFile` reads and validates, `validateTeam` with the save gate judges the proposal,
+// `gateIssues` decides what blocks a write, `scrubFields` looks for private locators, and
+// `saveTeamFile` performs the only write. This module imports no fs write API of its own; every
+// byte it puts on a disk goes through `WriteFs`.
+//
+// Three rules are the reason it exists in this shape:
+//
+//   - Nothing is written without `--yes`. Without it the run is a dry run: it prints the diff it
+//     would apply and writes nothing, so a person reads the change before it exists.
+//   - A file that changed since it was read is never overwritten. The bytes read at the start of
+//     the run are compared with the bytes on disk immediately before the write, so a save from
+//     the panel that landed in between stops this run rather than being lost under it.
+//   - A directory holding two team files is a refusal, not a pick. Resolution comes from
+//     `resolveTeamTarget`, which the MCP server resolves with the same four steps. The worker
+//     answers with fewer of them - the environment variable, then the walk - so the shared piece
+//     across all three surfaces is that walk (`nearestTeamFile`), not the whole resolver.
+//
+// Exit codes: 0 clean, 1 the file or the proposal fails the validator, 2 a refusal (a missing
+// target, an ambiguous one, a stale read, a private locator, a usage error). Report lines go to
+// stdout; the one-line reason for a refusal goes to stderr.
+//
+// Usage:
+//   team-cli validate [--file <path>] [--host] [--json]
+//   team-cli show [--file <path>] [--json]
+//   team-cli create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]
+//   team-cli member add <name> --agent <id> --whenToUse <text> --writes <true|false> [fields] [--file <path>] [--yes]
+//   team-cli member set <name> [fields] [--file <path>] [--yes]
+//   team-cli member remove <name> [--index <n>] [--file <path>] [--yes]
+//   team-cli member enable|disable <name> [--index <n>] [--file <path>] [--yes]
+//   team-cli lead set [--name <n>] [--bot <slug>] [--agent <id>] [--model <id>] [--instructions <t>] [--file <path>] [--yes]
+//
+// Fields a member verb accepts: --whenToUse, --notFor, --agent, --model, --effort,
+// --instructions, --writes, --folders, --selection, --enabled, --icon, --color. Naming an
+// optional one with an empty value clears it. `--folders` takes a comma-separated list.
+//
+// Editing keeps the file's own key order: the proposal is built from the file's own JSON with
+// only the named fields touched, then handed to the validator. Rewriting the whole object the
+// schema declares would make a one-field change show up as a change to every line of a file that
+// is reviewed and shared through git.
+
+import { hostname, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { runCli, type CliResult } from "../shared/cli.ts";
+import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
+import { gatherHostFacts } from "../shared/model-sources.ts";
+import { PRESETS, copyPreset, presetById } from "../shared/presets.ts";
+import { reportEntries, reportLayers } from "../shared/report.ts";
+import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
+import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
+import { nameKey } from "../shared/slots.ts";
+import { nodeReadFs, resolveTeamTarget, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
+import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
+import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
+
+/** The run was clean. */
+export const EXIT_OK = 0;
+/** The file, or the proposal, fails the validator. */
+export const EXIT_INVALID = 1;
+/** A refusal: a missing or ambiguous target, a stale read, a private locator, a usage error. */
+export const EXIT_REFUSED = 2;
+
+/** Every line that is not a report line or a diff carries this, so the output stays grep-able. */
+export const MESSAGE_PREFIX = "agent-profiles:";
+
+/** The values `--selection` accepts; the schema owns the meaning, this only reads the flag. */
+const SELECTION_CHOICES = ["auto", "named-only"] as const;
+
+/** How one flag's value is read. */
+type FlagKind = "text" | "list" | "choice" | "boolean-text" | "integer";
+
+type FlagSpec = { kind: FlagKind; choices?: readonly string[] };
+
+/** A value one of the CLI's flags carries. */
+export type FlagValue = string | boolean | string[] | number;
+
+/** What a member verb can do to the member list. */
+export const MEMBER_ACTIONS = ["add", "set", "remove", "enable", "disable"] as const;
+
+/** One member action, or nothing when the argument named something else. */
+export function memberAction(value: string | undefined): (typeof MEMBER_ACTIONS)[number] | undefined {
+  return MEMBER_ACTIONS.find((action) => action === value);
+}
+
+/** The member fields the CLI sets, with how each value is read. */
+const MEMBER_FLAGS: Record<string, FlagSpec> = {
+  name: { kind: "text" },
+  whenToUse: { kind: "text" },
+  notFor: { kind: "text" },
+  agent: { kind: "text" },
+  model: { kind: "text" },
+  effort: { kind: "text" },
+  instructions: { kind: "text" },
+  writes: { kind: "boolean-text" },
+  folders: { kind: "list" },
+  selection: { kind: "choice", choices: SELECTION_CHOICES },
+  enabled: { kind: "boolean-text" },
+  icon: { kind: "text" },
+  color: { kind: "text" },
+};
+
+/** The lead fields the CLI sets. The rest of a lead is the panel's or the worker's. */
+const LEAD_FLAGS: Record<string, FlagSpec> = {
+  name: { kind: "text" },
+  bot: { kind: "text" },
+  agent: { kind: "text" },
+  model: { kind: "text" },
+  instructions: { kind: "text" },
+};
+
+/** Flags every verb accepts, none of which is a team field. */
+const CONTROL_FLAGS: Record<string, FlagSpec> = {
+  file: { kind: "text" },
+  yes: { kind: "boolean-text" },
+  json: { kind: "boolean-text" },
+  host: { kind: "boolean-text" },
+  index: { kind: "integer" },
+  preset: { kind: "text" },
+  from: { kind: "text" },
+  teamName: { kind: "text" },
+};
+
+/** A command the argument list named. */
+export type Command =
+  | { verb: "validate"; file?: string; host: boolean; json: boolean }
+  | { verb: "show"; file?: string; json: boolean }
+  | { verb: "create"; preset?: string; from?: string; file?: string; teamName?: string; yes: boolean }
+  | {
+      verb: "member";
+      action: (typeof MEMBER_ACTIONS)[number];
+      name?: string;
+      index?: number;
+      fields: Record<string, FlagValue>;
+      file?: string;
+      yes: boolean;
+    }
+  | { verb: "lead"; action: "set"; fields: Record<string, FlagValue>; file?: string; yes: boolean };
+
+/** What the argument list said instead of a command. */
+export type UsageFailure = { usage: string };
+
+function fieldFlagsFor(verb: Command["verb"]): Record<string, FlagSpec> {
+  if (verb === "member") return MEMBER_FLAGS;
+  if (verb === "lead") return LEAD_FLAGS;
+  return {};
+}
+
+/**
+ * What a flag is called, ignoring the two ways a person may type it.
+ *
+ * Team fields are camelCase in the file (`whenToUse`) and command-line flags are usually
+ * kebab-case (`--when-to-use`), and an owner should not have to remember which of the two a
+ * given field is. Both spellings reach the same field name, which is what the team file is
+ * written with.
+ */
+function flagKeyOf(name: string): string {
+  return name.replace(/-/g, "").toLowerCase();
+}
+
+/** The field or control a typed flag names, in the spelling the tables and the file use. */
+function canonicalFlag(specs: Record<string, FlagSpec>, typed: string): string | undefined {
+  const key = flagKeyOf(typed);
+  return Object.keys(specs).find((name) => flagKeyOf(name) === key);
+}
+
+function invalidFlagValue(flag: string, value: string, spec: FlagSpec): string | undefined {
+  if (spec.kind === "choice") {
+    const choices = spec.choices ?? [];
+    if (!choices.includes(value)) return `--${flag} must be one of ${choices.join(", ")}`;
+  }
+  if (spec.kind === "integer" && !/^-?\d+$/.test(value)) return `--${flag} needs a whole number`;
+  return undefined;
+}
+
+function readFlagValue(raw: string, spec: FlagSpec): FlagValue {
+  if (spec.kind === "boolean-text") {
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    return raw;
+  }
+  if (spec.kind === "list") {
+    // A comma-separated list with blanks dropped, so `--folders ""` clears the field, which is
+    // what naming an optional field with nothing means here.
+    return raw
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part !== "");
+  }
+  if (spec.kind === "integer") return Number.parseInt(raw, 10);
+  return raw;
+}
+
+/**
+ * Read one verb's argument list.
+ *
+ * A `--flag` followed by another `--flag` is a boolean, and a value that starts with `--` is
+ * read as the next flag rather than swallowed as a value: `--agent --writes true` is a typo to
+ * refuse, not an agent named `--writes`.
+ */
+export function parseCommand(argv: readonly string[]): Command | UsageFailure {
+  const verb = argv[0];
+  if (verb === undefined) return { usage: "name a verb: validate, show, create, member or lead" };
+  if (verb !== "validate" && verb !== "show" && verb !== "create" && verb !== "member" && verb !== "lead") {
+    return { usage: `unknown verb "${verb}"; try validate, show, create, member or lead` };
+  }
+
+  const fieldFlags = fieldFlagsFor(verb);
+  const fields: Record<string, FlagValue> = {};
+  const control: Record<string, unknown> = {};
+  const positionals: string[] = [];
+  let rawAction: string | undefined;
+
+  // `argv[0]` is the verb, so the arguments start after it; for `member` and `lead` the first
+  // bare word after the verb is the action.
+  for (let at = 1; at < argv.length; at += 1) {
+    const token = argv[at] ?? "";
+    if (token === "--") {
+      positionals.push(...argv.slice(at + 1));
+      break;
+    }
+    if (!token.startsWith("--")) {
+      if (verb === "member" || verb === "lead") {
+        if (rawAction === undefined) rawAction = token;
+        else positionals.push(token);
+        continue;
+      }
+      return { usage: `${verb} takes no argument; did you mean --file ${token}?` };
+    }
+    const equals = token.indexOf("=");
+    const typed = equals === -1 ? token.slice(2) : token.slice(2, equals);
+    const field = canonicalFlag(fieldFlags, typed);
+    const controlName = field === undefined ? canonicalFlag(CONTROL_FLAGS, typed) : undefined;
+    const spec = field !== undefined ? fieldFlags[field] : controlName !== undefined ? CONTROL_FLAGS[controlName] : undefined;
+    if (spec === undefined || (field === undefined && controlName === undefined)) {
+      return { usage: `${verb} has no --${typed} flag` };
+    }
+    let raw: string;
+    if (equals !== -1) raw = token.slice(equals + 1);
+    else {
+      const next = argv[at + 1];
+      if (next === undefined || next.startsWith("--")) raw = "true";
+      else {
+        raw = next;
+        at += 1;
+      }
+    }
+    const invalid = invalidFlagValue(typed, raw, spec);
+    if (invalid !== undefined) return { usage: invalid };
+    if (field !== undefined) fields[field] = readFlagValue(raw, spec);
+    else if (controlName !== undefined) control[controlName] = readFlagValue(raw, spec);
+  }
+
+  const text = (key: string): string | undefined => {
+    const value = control[key];
+    return typeof value === "string" ? value : undefined;
+  };
+  const bool = (key: string): boolean => control[key] === true;
+  const file = text("file");
+  const yes = bool("yes");
+  const fileField = file === undefined ? {} : { file };
+
+  if (verb === "validate") return { verb, ...fileField, host: bool("host"), json: bool("json") };
+  if (verb === "show") return { verb, ...fileField, json: bool("json") };
+  if (verb === "create") {
+    if (positionals.length > 0) return { usage: "create takes no argument; its source is --preset or --from" };
+    const preset = text("preset");
+    const from = text("from");
+    if ((preset === undefined) === (from === undefined)) {
+      return { usage: "create names exactly one source: --preset <id> or --from <path>" };
+    }
+    const teamName = text("teamName");
+    return {
+      verb,
+      ...(preset === undefined ? {} : { preset }),
+      ...(from === undefined ? {} : { from }),
+      ...fileField,
+      ...(teamName === undefined ? {} : { teamName }),
+      yes,
+    };
+  }
+
+  if (verb === "member") {
+    const action = memberAction(rawAction);
+    if (action === undefined) {
+      return { usage: `member has no "${rawAction ?? ""}" action; try add, set, remove, enable or disable` };
+    }
+    const name = positionals[0];
+    if (action !== "set" && (name === undefined || name.trim() === "")) return { usage: `member ${action} names its member` };
+    if (positionals.length > 1) return { usage: `member ${action} takes one member name` };
+    const index = control["index"];
+    return {
+      verb,
+      action,
+      ...(name === undefined ? {} : { name }),
+      ...(typeof index === "number" ? { index } : {}),
+      fields,
+      ...fileField,
+      yes,
+    };
+  }
+
+  if (rawAction !== "set") return { usage: `lead has no "${rawAction ?? ""}" action; try set` };
+  if (positionals.length > 0) return { usage: "lead set takes no argument" };
+  return { verb, action: "set", fields, ...fileField, yes };
+}
+
+/** What a diff runner answered: a patch, or why there is none. */
+export type DiffResult = { kind: "diff"; text: string } | { kind: "unavailable"; reason: string };
+
+/** The outside world, all of it injectable, so a test drives the CLI with no disk and no git. */
+export type CliDeps = {
+  env: Record<string, string | undefined>;
+  cwd: string;
+  /** The CLI file's own directory: `team.json` beside it is one step of the resolution. */
+  selfDir: string;
+  readFs: ReadFs;
+  writeFs: WriteFs;
+  /** A line of report or diff output. */
+  out(line: string): void;
+  /** A status or refusal line. */
+  err(line: string): void;
+  /** The identity classes the private-locator rules are built from. */
+  identity(): IdentityHostFacts;
+  /** The host facts the validator's host rules need, or why nothing answered. */
+  hostFacts(): { host?: HostFacts; reason?: string };
+  /** A reviewable diff between the file's current bytes and a proposed sibling. */
+  diff(current: string, proposed: string): DiffResult;
+  /** The clock a backup's and a temp file's name is taken from. */
+  now(): Date;
+};
+
+function systemText(read: () => string): string | undefined {
+  try {
+    const value = read();
+    return value === "" ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The git diff of two files, through the shared command runner.
+ *
+ * `git diff --no-index` exits 1 when the files differ, which is the answer rather than a
+ * failure; anything above that, or a process that never started, means there is no diff to show
+ * and the caller prints the proposed file whole instead.
+ */
+export function gitDiffRunner(
+  run: (command: string, args: readonly string[]) => CliResult = (command, args) => runCli(command, args),
+): (current: string, proposed: string) => DiffResult {
+  return (current, proposed) => {
+    let result: CliResult;
+    try {
+      result = run("git", ["diff", "--no-index", "--", current, proposed]);
+    } catch (error) {
+      // A refused or missing program answers the same as one that never started: no diff.
+      return { kind: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+    }
+    if (result.exit === null) {
+      return { kind: "unavailable", reason: result.spawnError === undefined ? "git did not answer" : `git did not run (${result.spawnError})` };
+    }
+    if (result.exit > 1) return { kind: "unavailable", reason: result.stderr.trim() === "" ? `git exited ${result.exit}` : result.stderr.trim() };
+    return { kind: "diff", text: result.stdout };
+  };
+}
+
+/** The dependencies the installed CLI runs with. */
+export function productionDeps(overrides: Partial<CliDeps> = {}): CliDeps {
+  const env = process.env;
+  return {
+    env,
+    cwd: process.cwd(),
+    selfDir: dirname(fileURLToPath(import.meta.url)),
+    readFs: nodeReadFs,
+    writeFs: nodeWriteFs,
+    out: (line) => console.log(line),
+    err: (line) => console.error(line),
+    identity: () =>
+      identityHostFacts(env, {
+        hostname: () => systemText(() => hostname()),
+        userName: () => systemText(() => userInfo().username),
+      }),
+    hostFacts: () => {
+      const gathered = gatherHostFacts({}, { env });
+      return "reason" in gathered ? { reason: gathered.reason } : { host: gathered };
+    },
+    diff: gitDiffRunner(),
+    now: () => new Date(),
+    ...overrides,
+  };
+}
+
+/** A refusal, in the one voice: prefixed, on stderr, and explicit that nothing was written. */
+function refuse(deps: CliDeps, reason: string): number {
+  deps.err(`${MESSAGE_PREFIX} ${reason}`);
+  return EXIT_REFUSED;
+}
+
+function printReport(deps: CliDeps, answer: Pick<ValidationResult, "issues" | "unverified">): void {
+  for (const entry of reportEntries(reportLayers(answer))) {
+    deps.out(entry.marker === "" ? `${entry.path}: ${entry.message}` : `${entry.marker} ${entry.path}: ${entry.message}`);
+  }
+}
+
+/** The stamp a backup's or a temp file's name carries: sortable, and the same through one run. */
+function stamp(deps: CliDeps): string {
+  return deps.now().toISOString().replace(/[-:.]/g, "").replace(/Z$/, "Z");
+}
+
+function bytesOf(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+}
+
+/** The proposal a verb produced, or the reason the verb stopped before one existed. */
+type Edit = { ok: true; proposed: Record<string, unknown>; summary: string } | { ok: false; reason: string };
+
+/**
+ * The member the command means: by index when one was given, by name otherwise.
+ *
+ * Names are compared trimmed and case-folded (`nameKey`), because that is how the validator
+ * compares them and a difference in case is not a different member. Two members holding the name
+ * is refused rather than guessed at: the validator already treats a duplicate name as a broken
+ * file, and picking one of two indistinguishable members by position would be a coin toss on
+ * which one the lead loses.
+ */
+function locateMember(team: TeamFile, name: string | undefined, index: number | undefined): { at: number } | { refusal: string } {
+  const members = team.members;
+  if (index !== undefined) {
+    if (!Number.isInteger(index) || index < 0 || index >= members.length) {
+      return { refusal: `there is no member at index ${index}; the team holds ${members.length}. Nothing was written.` };
+    }
+    return { at: index };
+  }
+  const key = nameKey(name ?? "");
+  if (key === undefined) return { refusal: "no member name was given" };
+  const hits: number[] = [];
+  members.forEach((member, at) => {
+    if (nameKey(asRecord(member)["name"]) === key) hits.push(at);
+  });
+  if (hits.length === 1) return { at: hits[0] ?? -1 };
+  if (hits.length === 0) {
+    const names = members.map((member) => String(asRecord(member)["name"] ?? ""));
+    return { refusal: `no member is named ${name}; the team holds: ${names.length === 0 ? "(none)" : names.join(", ")}. Nothing was written.` };
+  }
+  return { refusal: `${name} is held by ${hits.length} members (indexes ${hits.join(", ")}). Name the member with --index; nothing was written.` };
+}
+
+/**
+ * Set one field of one object, in place.
+ *
+ * Naming an optional field with an empty value removes the key rather than writing `""`: an
+ * absent `model` means "the agent's own default", where an empty one is a model called nothing.
+ * `enabled` has one rule that both `--enabled` and `member enable|disable` go through, because
+ * two implementations of "enabled" could drift into disagreeing about it.
+ */
+function setField(target: Record<string, unknown>, name: string, value: FlagValue, required: readonly string[]): void {
+  if (name === "enabled") {
+    if (value === false) target["enabled"] = false;
+    else delete target["enabled"];
+    return;
+  }
+  if (value === "" && !required.includes(name)) {
+    delete target[name];
+    return;
+  }
+  target[name] = value;
+}
+
+/** The member keys a new member is written with, in the order the schema declares them. */
+const MEMBER_KEY_ORDER = [
+  "name",
+  "whenToUse",
+  "notFor",
+  "agent",
+  "model",
+  "effort",
+  "instructions",
+  "writes",
+  "folders",
+  "selection",
+  "enabled",
+  "icon",
+  "color",
+] as const;
+
+const REQUIRED_MEMBER_FIELDS = ["name", "whenToUse", "agent", "writes"];
+const REQUIRED_LEAD_FIELDS = ["name", "bot", "agent"];
+
+/** Apply one verb's edit to the file's own parsed object. */
+function applyEdit(command: Command, team: TeamFile, source: Record<string, unknown>): Edit {
+  if (command.verb === "member") {
+    const rawMembers = source["members"];
+    if (!Array.isArray(rawMembers)) return { ok: false, reason: "the team holds no members to edit; nothing was written" };
+
+    if (command.action === "add") {
+      for (const required of ["agent", "whenToUse", "writes"] as const) {
+        if (command.fields[required] === undefined) {
+          return { ok: false, reason: `member add needs --${required}; nothing was written` };
+        }
+      }
+      const name = command.name ?? "";
+      if (nameKey(name) === undefined) return { ok: false, reason: "member add names its member; nothing was written" };
+      const member: Record<string, unknown> = {};
+      for (const key of MEMBER_KEY_ORDER) {
+        if (key === "name") member["name"] = name;
+        else if (command.fields[key] !== undefined) member[key] = command.fields[key];
+      }
+      rawMembers.push(member);
+      return { ok: true, proposed: source, summary: `added member ${name} to a team of ${team.members.length}` };
+    }
+
+    const found = locateMember(team, command.name, command.index);
+    if ("refusal" in found) return { ok: false, reason: found.refusal };
+
+    if (command.action === "remove") {
+      const removed = rawMembers.splice(found.at, 1);
+      const label = String(asRecord(removed[0])["name"] ?? found.at);
+      return { ok: true, proposed: source, summary: `removed member ${label}` };
+    }
+    if (command.action === "enable" || command.action === "disable") {
+      setField(asRecord(rawMembers[found.at]), "enabled", command.action === "enable", REQUIRED_MEMBER_FIELDS);
+      return { ok: true, proposed: source, summary: `${command.action}d member ${command.name ?? found.at}` };
+    }
+
+    const member = asRecord(rawMembers[found.at]);
+    const touched: string[] = [];
+    for (const [name, value] of Object.entries(command.fields)) {
+      setField(member, name, value, REQUIRED_MEMBER_FIELDS);
+      touched.push(name);
+    }
+    if (touched.length === 0) return { ok: false, reason: "member set names no field to change; nothing was written" };
+    return { ok: true, proposed: source, summary: `set ${touched.join(", ")} on member ${command.name ?? found.at}` };
+  }
+
+  if (command.verb === "lead") {
+    const lead = asRecord(source["lead"]);
+    const touched: string[] = [];
+    for (const [name, value] of Object.entries(command.fields)) {
+      setField(lead, name, value, REQUIRED_LEAD_FIELDS);
+      touched.push(name);
+    }
+    if (touched.length === 0) return { ok: false, reason: "lead set names no field to change; nothing was written" };
+    source["lead"] = lead;
+    return { ok: true, proposed: source, summary: `set ${touched.join(", ")} on the lead` };
+  }
+
+  return { ok: false, reason: "this verb writes nothing" };
+}
+
+function resolveAgainst(cwd: string, path: string): string {
+  return path.startsWith("/") ? path : join(cwd, path);
+}
+
+function parseSource(text: string, path: string): { value: Record<string, unknown> } | { reason: string } {
+  try {
+    return { value: asRecord(JSON.parse(text) as unknown) };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { reason: `${path} is not valid JSON: ${reason}` };
+  }
+}
+
+/** The proposal `create` builds, from a preset or a copy of another team. */
+function buildCreation(command: Extract<Command, { verb: "create" }>, deps: CliDeps): Edit {
+  if (command.preset !== undefined) {
+    const preset = presetById(command.preset);
+    if (preset === undefined) {
+      const ids = PRESETS.map((each) => each.id).join(", ");
+      return { ok: false, reason: `there is no preset "${command.preset}"; the plugin ships ${ids}. Nothing was written` };
+    }
+    const team = asRecord(copyPreset(preset) as unknown);
+    if (command.teamName !== undefined) team["team"] = { ...asRecord(team["team"]), "name": command.teamName };
+    return { ok: true, proposed: team, summary: `the ${preset.id} preset (${preset.name})` };
+  }
+
+  const from = resolveAgainst(deps.cwd, command.from ?? "");
+  const loaded = loadTeamFile(from, deps.readFs);
+  if (!loaded.ok) return { ok: false, reason: readRefusal(loaded) };
+  const source = parseSource(loaded.text, loaded.path);
+  if (!("value" in source)) return { ok: false, reason: source.reason };
+  if (command.teamName !== undefined) source.value["team"] = { ...asRecord(source.value["team"]), "name": command.teamName };
+  return { ok: true, proposed: source.value, summary: `a copy of ${loaded.path}` };
+}
+
+/** The file a verb will edit, in the one resolution order, or the refusal that stopped it. */
+function targetOf(command: Command, deps: CliDeps): { path: string; origin: string } | { refusal: string } {
+  const file = "file" in command ? command.file : undefined;
+  const argv: string[] = file === undefined ? [] : ["--file", file];
+  const target = resolveTeamTarget({ argv, env: deps.env, besideDir: deps.selfDir, cwd: deps.cwd });
+  if ("path" in target) return { path: target.path, origin: target.origin };
+  if ("ambiguity" in target) {
+    return {
+      refusal: `${target.ambiguity.dir} holds more than one team file: ${target.ambiguity.names.join(", ")}. Name the file with --file; nothing was guessed and nothing was written.`,
+    };
+  }
+  // An unlistable directory is its own refusal: saying "no team file" here would claim the
+  // owner has none when the walk never got to read the folder.
+  if ("unlistable" in target) {
+    return {
+      refusal: `the search for a team file could not list ${target.unlistable.dir}, and none was found above it. Name the file with --file; nothing was guessed and nothing was written.`,
+    };
+  }
+  return { refusal: `${target.error}; nothing was written` };
+}
+
+/**
+ * The read refusal's exact words, chosen by the failure's `kind`.
+ *
+ * The branch is on the discriminator and never on the wording: `loadTeamFile` owns these
+ * sentences, and a CLI that recognised them by their prose would change behaviour silently
+ * whenever one was rephrased.
+ *
+ * `unreadable` and `invalid` already name the path, so they pass through. A `refused` file
+ * says `path.field: message`, which reads as a bare field path unless it is introduced as
+ * what it is.
+ */
+export function readRefusal(loaded: Extract<LoadedTeamFile, { ok: false }>): string {
+  switch (loaded.kind) {
+    case "unreadable":
+    case "invalid":
+      return loaded.failure;
+    case "refused":
+      return `${loaded.path} is not readable as a team: ${loaded.failure}`;
+  }
+}
+
+/** What the private-locator scan says about a proposal. */
+type Scan = { ok: true; warnings: string[] } | { ok: false; reasons: string[] };
+
+function scanProposal(proposed: unknown, deps: CliDeps): Scan {
+  const facts = deps.identity();
+  const findings = unresolved(scrubFields(scrubFieldsOf(proposed), facts));
+  const definite = findings.filter((finding) => finding.tier === "definite");
+  if (definite.length > 0) {
+    return { ok: false, reasons: definite.map((finding) => `${finding.path} matches ${finding.rule}; rewrite the field and run again.`) };
+  }
+  // A possible match is not a refusal: the scrubber's own rule is that a person decides, and a
+  // CLI that refused on a guess would have an owner edit their team to satisfy a maybe.
+  return {
+    ok: true,
+    warnings: findings
+      .filter((finding) => finding.tier === "possible")
+      .map((finding) => `${finding.path} may match ${finding.rule}; read the field before this team is shared`),
+  };
+}
+
+/** Put `text` beside `path` under a name nobody else can be holding, or say that nothing took. */
+function tempBeside(deps: CliDeps, path: string, text: string): string | undefined {
+  const base = `${basename(path)}.proposed-${stamp(deps)}`;
+  const bytes = bytesOf(text);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const candidate = join(dirname(path), attempt === 0 ? base : `${base}-${attempt}`);
+    try {
+      deps.writeFs.createExclusive(candidate, bytes);
+      return candidate;
+    } catch {
+      // A name another process took is worth retrying; four in one second is enough for that,
+      // and past it the caller prints the proposal rather than failing the run.
+    }
+  }
+  return undefined;
+}
+
+/** The proposal's diff against the file it would replace, printed for whoever is watching. */
+function printDiff(deps: CliDeps, path: string, text: string, isNew: boolean): void {
+  if (isNew) {
+    deps.out("--- /dev/null");
+    deps.out(`+++ b/${path}`);
+    for (const line of text.split("\n")) {
+      if (line !== "") deps.out(`+${line}`);
+    }
+    return;
+  }
+  const tempPath = tempBeside(deps, path, text);
+  if (tempPath === undefined) {
+    deps.err(`${MESSAGE_PREFIX} no copy of the proposal could be written beside ${path}; the whole proposal follows instead`);
+    deps.out(text);
+    return;
+  }
+  try {
+    const result = deps.diff(path, tempPath);
+    if (result.kind === "diff") {
+      deps.out(result.text);
+      return;
+    }
+    deps.err(`${MESSAGE_PREFIX} no diff available (${result.reason}); the whole proposal follows instead`);
+    deps.out(text);
+  } finally {
+    deps.writeFs.remove(tempPath);
+  }
+}
+
+function dryRunStop(deps: CliDeps, path: string): number {
+  deps.out(`${MESSAGE_PREFIX} nothing was written; re-run with --yes to apply the change to ${path}`);
+  return EXIT_OK;
+}
+
+/** Read the file back through the one reader and report what the validator now says. */
+function confirmWrite(deps: CliDeps, path: string): number {
+  const after = loadTeamFile(path, deps.readFs);
+  if (!after.ok) {
+    deps.err(`${MESSAGE_PREFIX} ${path} was written but does not read back as a team: ${after.failure}`);
+    return EXIT_INVALID;
+  }
+  printReport(deps, after.validation);
+  const facts = deps.identity();
+  if (facts.unavailable.length > 0) {
+    deps.err(`${MESSAGE_PREFIX} note: ${facts.unavailable.join(", ")} could not be read, so no private locator of those classes was checked`);
+  }
+  return gateIssues(after.validation, "save").length > 0 ? EXIT_INVALID : EXIT_OK;
+}
+
+function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliDeps): number {
+  const target = targetOf(command, deps);
+  if ("refusal" in target) return refuse(deps, target.refusal);
+  const loaded = loadTeamFile(target.path, deps.readFs);
+  if (!loaded.ok) return refuse(deps, readRefusal(loaded));
+
+  // Which findings block is the validator's answer, not this command's opinion: the save gate
+  // decides structure, and a host layer only counts when the run was told to ask the host. A
+  // host rule that could not be answered stays unverified, which is amendment 2's rule for a
+  // read-only consumer. Asking the host re-runs the same validator on the team the validator
+  // itself produced, the way the worker's own checks do; nothing is re-parsed here.
+  let answer = loaded.validation;
+  let hostReason: string | undefined;
+  if (command.host) {
+    const gathered = deps.hostFacts();
+    if ("host" in gathered) answer = validateTeam(loaded.team, gathered.host);
+    else hostReason = gathered.reason;
+  }
+  const blocking = [...gateIssues(answer, "save"), ...(command.host ? answer.issues.filter((issue) => issue.layer === "host") : [])];
+  if (command.json) {
+    deps.out(
+      JSON.stringify(
+        {
+          path: target.path,
+          origin: target.origin,
+          gate: "save",
+          host: command.host,
+          clean: blocking.length === 0,
+          issues: answer.issues,
+          unverified: answer.unverified,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    deps.out(`${MESSAGE_PREFIX} ${target.path} (${target.origin})`);
+    printReport(deps, answer);
+    if (blocking.length === 0) deps.out(`${MESSAGE_PREFIX} ${target.path} is clean`);
+  }
+  if (hostReason !== undefined) {
+    deps.err(`${MESSAGE_PREFIX} host facts could not be read (${hostReason}); every host rule is unverified`);
+  }
+  return blocking.length > 0 ? EXIT_INVALID : EXIT_OK;
+}
+
+function runShow(command: Extract<Command, { verb: "show" }>, deps: CliDeps): number {
+  const target = targetOf(command, deps);
+  if ("refusal" in target) return refuse(deps, target.refusal);
+  const loaded = loadTeamFile(target.path, deps.readFs);
+  if (!loaded.ok) return refuse(deps, readRefusal(loaded));
+  // Which file was read is a status line, so it goes to stderr and stdout stays a clean file a
+  // person can redirect.
+  deps.err(`${MESSAGE_PREFIX} ${target.path} (${target.origin})`);
+  deps.out(command.json ? `${JSON.stringify(loaded.team, null, 2)}\n` : loaded.text);
+  return EXIT_OK;
+}
+
+function runCreate(command: Extract<Command, { verb: "create" }>, deps: CliDeps): number {
+  if (command.file === undefined || command.file.trim() === "") {
+    return refuse(deps, "create names its target with --file; nothing was written");
+  }
+  const path = resolveAgainst(deps.cwd, command.file);
+  if (deps.writeFs.exists(path)) {
+    return refuse(deps, `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`);
+  }
+
+  const built = buildCreation(command, deps);
+  if (!built.ok) return refuse(deps, built.reason);
+
+  const answer = validateTeam(built.proposed);
+  if (gateIssues(answer, "save").length > 0) {
+    deps.out(`${MESSAGE_PREFIX} ${path} would not be a valid team:`);
+    printReport(deps, answer);
+    deps.out(`${MESSAGE_PREFIX} nothing was written`);
+    return EXIT_INVALID;
+  }
+  const scan = scanProposal(built.proposed, deps);
+  if (!scan.ok) {
+    for (const reason of scan.reasons) deps.err(`${MESSAGE_PREFIX} refusing to write ${path}: ${reason}`);
+    return EXIT_REFUSED;
+  }
+  for (const warning of scan.warnings) deps.err(`${MESSAGE_PREFIX} warning: ${warning}`);
+
+  const text = teamFileText(built.proposed);
+  deps.out(`${MESSAGE_PREFIX} would create ${path} from ${built.summary}`);
+  printDiff(deps, path, text, true);
+  if (!command.yes) return dryRunStop(deps, path);
+
+  deps.writeFs.mkdir(dirname(path));
+  const outcome = saveTeamFile(path, text, deps.writeFs);
+  if (outcome.status !== "saved") {
+    return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
+  }
+  deps.out(`${MESSAGE_PREFIX} created ${path}`);
+  return confirmWrite(deps, path);
+}
+
+function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: CliDeps): number {
+  const target = targetOf(command, deps);
+  if ("refusal" in target) return refuse(deps, target.refusal);
+  const path = target.path;
+
+  const loaded = loadTeamFile(path, deps.readFs);
+  if (!loaded.ok) return refuse(deps, readRefusal(loaded));
+
+  const source = parseSource(loaded.text, path);
+  if (!("value" in source)) return refuse(deps, source.reason);
+
+  const edit = applyEdit(command, loaded.team, source.value);
+  if (!edit.ok) return refuse(deps, edit.reason);
+
+  const answer = validateTeam(edit.proposed);
+  if (gateIssues(answer, "save").length > 0) {
+    // Refused with or without `--yes`: the save gate is not a confirmation prompt, and an
+    // invalid file is never produced by this CLI.
+    deps.out(`${MESSAGE_PREFIX} ${path} would not be a valid team:`);
+    printReport(deps, answer);
+    deps.out(`${MESSAGE_PREFIX} nothing was written`);
+    return EXIT_INVALID;
+  }
+
+  const scan = scanProposal(edit.proposed, deps);
+  if (!scan.ok) {
+    for (const reason of scan.reasons) deps.err(`${MESSAGE_PREFIX} refusing to write ${path}: ${reason}`);
+    return EXIT_REFUSED;
+  }
+  for (const warning of scan.warnings) deps.err(`${MESSAGE_PREFIX} warning: ${warning}`);
+
+  const text = teamFileText(edit.proposed);
+  if (text === loaded.text) {
+    deps.out(`${MESSAGE_PREFIX} ${path} already holds exactly these bytes; nothing was written`);
+    return EXIT_OK;
+  }
+
+  deps.out(`${MESSAGE_PREFIX} would write ${path} (${target.origin}): ${edit.summary}`);
+  printDiff(deps, path, text, false);
+  if (!command.yes) return dryRunStop(deps, path);
+
+  // The re-read is what lets a dry run's promise be trusted: the bytes read at the start of this
+  // run are compared with the bytes on disk now, so a save that landed from the panel while this
+  // command was deciding is a refusal rather than a lost edit.
+  const current = deps.writeFs.read(path);
+  if (current === undefined) {
+    return refuse(deps, `${path} is gone. Nothing was overwritten; run again to edit the current file.`);
+  }
+  if (!equalBytes(current, bytesOf(loaded.text))) {
+    return refuse(deps, `${path} changed since it was read. Nothing was overwritten; run again to edit the current file.`);
+  }
+
+  const backup = `${path}.bak-${stamp(deps)}`;
+  try {
+    deps.writeFs.createExclusive(backup, current);
+  } catch {
+    return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
+  }
+
+  const outcome = saveTeamFile(path, text, deps.writeFs);
+  if (outcome.status !== "saved") {
+    return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
+  }
+  deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}`);
+  return confirmWrite(deps, path);
+}
+
+/** One verb's whole run. */
+export function run(command: Command, deps: CliDeps): number {
+  if (command.verb === "validate") return runValidate(command, deps);
+  if (command.verb === "show") return runShow(command, deps);
+  if (command.verb === "create") return runCreate(command, deps);
+  return runEdit(command, deps);
+}
+
+/** Parse and run one command, answering with the process exit code. */
+export function main(argv: readonly string[], deps: CliDeps = productionDeps()): number {
+  const command = parseCommand(argv);
+  if ("usage" in command) {
+    deps.err(`${MESSAGE_PREFIX} ${command.usage}`);
+    return EXIT_REFUSED;
+  }
+  return run(command, deps);
+}
+
+// Only run when this file is the program: importing it must stay free of side effects, which is
+// how a test drives it the way `tools/check-teams.ts` is driven.
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exit(main(process.argv.slice(2)));
+}

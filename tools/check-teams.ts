@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gateIssues, validateTeam, type UnverifiedEntry, type ValidationIssue } from "../src/shared/schema.ts";
 import { PRESETS, type Preset } from "../src/shared/presets.ts";
 import { TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
+import { reportEntries, reportLayers, reportParts } from "../src/shared/report.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 /** One team the checker reports on, or the one true thing to say about a file it could not read. */
@@ -62,21 +63,14 @@ function localSubjects(dir: string): { subjects: Subject[]; present: boolean } {
 }
 
 function report(label: string, issues: ValidationIssue[], unverified: UnverifiedEntry[]): void {
-  const structure = issues.filter((issue) => issue.layer === "structure");
-  const host = issues.filter((issue) => issue.layer === "host");
-  // A value the team leaves unchosen is neither a structure failure nor a host failure: the
-  // starter teams ship blank agents on purpose (amendment 5), so it is reported and not failed.
-  const unchosen = issues.filter((issue) => issue.layer === "incomplete");
-  const parts: string[] = [];
-  parts.push(structure.length === 0 ? "structure clean" : `${structure.length} structure issue(s)`);
-  parts.push(host.length === 0 ? "no host rule failed" : `${host.length} host rule(s) failed`);
-  parts.push(unchosen.length === 0 ? "nothing unchosen" : `${unchosen.length} value(s) left unchosen`);
-  parts.push(unverified.length === 0 ? "nothing unverified" : `${unverified.length} host rule(s) unverified`);
-  console.log(`${structure.length === 0 ? "ok  " : "FAIL"} ${label}: ${parts.join(", ")}`);
-  for (const issue of structure) console.log(`     ${issue.path}: ${issue.message}`);
-  for (const issue of host) console.log(`     ${issue.path}: ${issue.message}`);
-  for (const issue of unchosen) console.log(`  !  ${issue.path}: ${issue.message}`);
-  for (const entry of unverified) console.log(`  ?  ${entry.path}: ${entry.message}`);
+  const layers = reportLayers({ issues, unverified });
+  console.log(`${layers.structure.length === 0 ? "ok  " : "FAIL"} ${label}: ${reportParts(layers).join(", ")}`);
+  // Which layer fails a run is the shared rule, not this command's: the team CLI reports the
+  // same layers from the same entries, so one file cannot read as clean to one command and
+  // broken to the other. Only the indentation is this report's own.
+  for (const entry of reportEntries(layers)) {
+    console.log(entry.marker === "" ? `     ${entry.path}: ${entry.message}` : `  ${entry.marker}  ${entry.path}: ${entry.message}`);
+  }
 }
 
 /** A file that is not JSON is reported once, as the syntax problem it is. */

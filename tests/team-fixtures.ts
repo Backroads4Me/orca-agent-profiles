@@ -44,7 +44,9 @@ export function recordingWriteFs(): RecordingWriteFs {
   return {
     records,
     writes() {
-      return records.filter((record) => record.op === "createExclusive" || record.op === "rename");
+      // A symlink counts: a run that created an entry in someone's skills folder did not
+      // "write nothing", whatever the absence of bytes might suggest.
+      return records.filter((record) => record.op === "createExclusive" || record.op === "rename" || record.op === "symlink");
     },
     exists: (path) => nodeWriteFs.exists(path),
     read: (path) => nodeWriteFs.read(path),
@@ -69,16 +71,22 @@ export function recordingWriteFs(): RecordingWriteFs {
       records.push({ op: "remove", path });
       nodeWriteFs.remove(path);
     },
+    entry: (path) => nodeWriteFs.entry(path),
+    symlink(target, path) {
+      records.push({ op: "symlink", path });
+      nodeWriteFs.symlink(target, path);
+    },
   };
 }
 
 /** A writer that records what was asked and touches no disk at all. */
 export function silentWriteFs(): RecordingWriteFs {
   const records: WriteRecord[] = [];
+  const links = new Map<string, string>();
   return {
     records,
     writes() {
-      return records.filter((record) => record.op === "createExclusive" || record.op === "rename");
+      return records.filter((record) => record.op === "createExclusive" || record.op === "rename" || record.op === "symlink");
     },
     exists: (path) => records.some((record) => record.op === "rename" && record.path === path),
     read: () => undefined,
@@ -88,6 +96,22 @@ export function silentWriteFs(): RecordingWriteFs {
     rename: (from, to) => void records.push({ op: "rename", path: to }),
     chmod: (path, mode) => void records.push({ op: "chmod", path, mode }),
     remove: (path) => void records.push({ op: "remove", path }),
+    entry(path) {
+      const target = links.get(path);
+      if (target !== undefined) return { kind: "symlink", target };
+      return records.some((record) => record.op === "rename" && record.path === path)
+        ? { kind: "file" }
+        : { kind: "absent" };
+    },
+    symlink(target, path) {
+      // The real writer refuses an existing entry, and the fake refuses the same way so a test
+      // cannot pass by installing over something it did not create.
+      if (links.has(path) || records.some((record) => record.op === "rename" && record.path === path)) {
+        throw new Error(`silentWriteFs: ${path} already exists`);
+      }
+      records.push({ op: "symlink", path });
+      links.set(path, target);
+    },
   };
 }
 

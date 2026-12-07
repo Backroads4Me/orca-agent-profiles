@@ -21,14 +21,15 @@
 // Everything on stdout is JSON-RPC and nothing else; diagnostics go to stderr, where a stray
 // `console.log` would otherwise be read as a malformed frame by the connecting agent.
 
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { z } from "../../node_modules/zod/index.js";
 
-import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT, TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT } from "../shared/paths.ts";
+import { nodeReadFs, resolveTeamTarget, type ReadFs } from "../shared/team-target.ts";
 import { gateBlocked, validateTeam, type TeamFile } from "../shared/schema.ts";
 import { nameKey, nameListed, slotValue } from "../shared/slots.ts";
 
@@ -183,8 +184,13 @@ function parseMessage(line: string): RpcMessage | undefined {
 /**
  * Where the team file comes from.
  *
- * The order is fixed and each step is reported by name, because "which team am I reading?"
- * is the first question an owner asks when the answer is not the one they expected.
+ * The order is not decided here: it comes from `resolveTeamTarget` in
+ * `src/shared/team-target.ts`, which the team CLI resolves through the same four steps, so a
+ * folder cannot answer differently to those two surfaces. The worker resolves fewer of them -
+ * the environment variable, then the walk above the working directory - so the walk is what all
+ * three share and this full order is what the file-naming surfaces share. Each step is reported
+ * by name, because "which team am I reading?" is the first question an owner asks when the answer
+ * is not the one they expected.
  */
 export function resolveTeamSource(options: {
   argv: readonly string[];
@@ -192,65 +198,34 @@ export function resolveTeamSource(options: {
   /** The server file's own directory, for the `team.json` beside it. */
   serverDir: string;
   cwd: string;
-  exists(path: string): boolean;
+  readFs?: ReadFs;
 }): TeamSource {
-  const named = teamArgument(options.argv);
-  if (named !== undefined) {
-    if (named.value === "") return { error: "--team was given no path" };
-    return { path: resolve(options.cwd, named.value), origin: "argument" };
+  const target = resolveTeamTarget({
+    argv: options.argv,
+    env: options.env,
+    besideDir: options.serverDir,
+    cwd: options.cwd,
+    ...(options.readFs === undefined ? {} : { readFs: options.readFs }),
+    fileFlag: "--team",
+  });
+  if ("path" in target) {
+    return { path: target.path, origin: target.origin === "beside" ? "beside server" : target.origin };
   }
-
-  const fromEnv = (options.env["AGENT_PROFILES_TEAM"] ?? "").trim();
-  if (fromEnv !== "") return { path: resolve(options.cwd, fromEnv), origin: "environment" };
-
-  const beside = join(options.serverDir, "team.json");
-  if (options.exists(beside)) return { path: beside, origin: "beside server" };
-
-  const upward = nearestTeamFile(options.cwd);
-  if (upward !== undefined) return { path: upward, origin: "working directory" };
-
-  return {
-    error: `no team file: pass --team <path>, set AGENT_PROFILES_TEAM, or put a ${TEAM_FILE_SUFFIX} file at or above ${options.cwd}`,
-  };
-}
-
-/** The `--team` argument, as `--team <path>` or `--team=<path>`. */
-function teamArgument(argv: readonly string[]): { value: string } | undefined {
-  for (let at = 0; at < argv.length; at += 1) {
-    const token = argv[at] ?? "";
-    if (token === "--team") return { value: (argv[at + 1] ?? "").trim() };
-    if (token.startsWith("--team=")) return { value: token.slice("--team=".length).trim() };
+  // Two candidates is a refusal here too, in the server's own words: it reads one file and
+  // cannot ask a person to choose, so it says which folder holds the choice and names nothing.
+  if ("ambiguity" in target) {
+    return {
+      error: `${target.ambiguity.dir} holds more than one team file: ${target.ambiguity.names.join(", ")}. Name one with --team.`,
+    };
   }
-  return undefined;
-}
-
-function nearestTeamFile(from: string): string | undefined {
-  let dir = resolve(from);
-  for (;;) {
-    const names = listTeamFilesHere(dir);
-    // A directory holding several team files is left alone: there is no ordering between
-    // them, and taking the first sorted name would read a team nobody chose.
-    if (names.length === 1) return join(dir, names[0] ?? "");
-    if (names.length > 1) return undefined;
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
+  // The unlistable ending is refused in the server's own words too: it read nothing in that
+  // folder, so it reports the folder rather than claiming the owner has no team file.
+  if ("unlistable" in target) {
+    return {
+      error: `the search for a team file could not list ${target.unlistable.dir}, and none was found above it. Name one with --team.`,
+    };
   }
-}
-
-function listTeamFilesHere(dir: string): string[] {
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  return entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(compareNames);
-}
-
-function compareNames(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
+  return { error: target.error };
 }
 
 /** What reading a team file produced: the validator's own answer, never a second parse. */
@@ -496,13 +471,7 @@ function runServer(): void {
     env: process.env,
     serverDir: dirname(entryPath()),
     cwd: process.cwd(),
-    exists: (path) => {
-      try {
-        return existsSync(path);
-      } catch {
-        return false;
-      }
-    },
+    readFs: nodeReadFs,
   });
   const described = "path" in source ? `${source.origin}: ${source.path}` : source.error;
   log(`reading the team from ${described}; cwd ${process.cwd()}`);
