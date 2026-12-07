@@ -1,0 +1,178 @@
+// The editing skill the plugin installs into the shared skills root.
+//
+// A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
+// told to "edit the team" in a panel they have not opened has nothing to do. The shipped
+// `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and this module
+// installs it where an agent session actually looks: `~/.agents/skills/agent-profiles-team/`,
+// the root Orca's own skill installer writes to and every detected agent reads.
+//
+// It is not installed into a bot's folder. The reader is the owner's agent session, not the
+// lead bot, and a bot-local skill would be invisible to the very session that opens the team
+// file to fix it. The folder name carries the plugin's name for the opposite reason: the skills
+// root is shared with every other skill on the host, so `team` would collide.
+//
+// The file carries an ownership header, in the comment form Markdown allows, and it decides
+// the same three refusals the stable copy's header decides (`mcp-copy.ts`): a `SKILL.md` with
+// no header is someone else's file, one belonging to another plugin id is not ours to replace,
+// and one written by a newer version of this plugin is left alone so the later install cannot
+// be downgraded by the earlier one. The header sits after the YAML frontmatter block because a
+// skill's frontmatter must stay the file's first lines for the host to read it.
+//
+// Every write goes through `fs-writer.ts`, the single writer under `src/**`, so a byte-equal
+// re-install really writes nothing.
+import { readFileSync } from "node:fs";
+
+import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE } from "../shared/paths.ts";
+import { resolveSkillPath } from "../shared/paths-node.ts";
+import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
+
+/** The line that opens and closes a skill's YAML frontmatter block. */
+const FRONTMATTER_DELIMITER = "---";
+
+/** One header line, in the comment form Markdown renders as nothing. */
+function commentLine(text: string): string {
+  return `<!-- ${text} -->`;
+}
+
+/**
+ * The ownership header in Markdown's comment form.
+ *
+ * A `//` header would be readable text in a skill, and a skill's body is fed to an agent as
+ * instructions, so the header has to be a form the host ignores.
+ */
+export function skillOwnershipHeader(ownership: Ownership): string {
+  return [
+    commentLine(HEADER_START),
+    commentLine(`plugin: ${ownership.plugin}`),
+    commentLine(`plugin-name: ${ownership.pluginName}`),
+    commentLine(`plugin-version: ${ownership.version}`),
+    commentLine("Do not edit: the Agent Profiles plugin installs and replaces this file."),
+    commentLine(HEADER_END),
+    "",
+  ].join("\n");
+}
+
+/** The header's `key: value` lines, as far as the end marker, in either comment form. */
+function headerLines(text: string): string[] | undefined {
+  const start = text.indexOf(HEADER_START);
+  const end = text.indexOf(HEADER_END);
+  if (start < 0 || end < 0 || end < start) return undefined;
+  return text.slice(start + HEADER_START.length, end).split("\n");
+}
+
+/**
+ * The header this skill file was written with, or `undefined` when it carries none.
+ *
+ * A header that is present but unreadable counts as no header: the safe answer to "whose file
+ * is this?" when the answer cannot be read is that it is not ours.
+ */
+export function readMarkdownOwnership(bytes: Uint8Array | string): Ownership | undefined {
+  const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
+  const lines = headerLines(text.slice(0, HEADER_SCAN_BYTES));
+  if (lines === undefined) return undefined;
+  const fields = new Map<string, string>();
+  for (const line of lines) {
+    const match = /(?:\/\/|<!--)\s*([a-z-]+):\s*(.*?)\s*(?:-->)?\s*$/.exec(line);
+    if (match?.[1] !== undefined && match[2] !== undefined) fields.set(match[1], match[2]);
+  }
+  const plugin = fields.get("plugin");
+  const version = fields.get("plugin-version");
+  if (plugin === undefined || plugin === "" || version === undefined || version === "") return undefined;
+  return { plugin, pluginName: fields.get("plugin-name") ?? plugin, version };
+}
+
+/** The file with any ownership header it carries removed, so installing twice is one header. */
+function stripOwnershipHeader(text: string): string {
+  const start = text.indexOf(`<!-- ${HEADER_START} -->`);
+  if (start < 0) return text;
+  const end = text.indexOf(`<!-- ${HEADER_END} -->`, start);
+  if (end < 0) return text;
+  const afterEnd = end + `<!-- ${HEADER_END} -->`.length;
+  const before = text.slice(0, start);
+  const after = text.slice(afterEnd).replace(/^\s*\n/, "");
+  return `${before}${after}`;
+}
+
+/** Where a header belongs: after the frontmatter block, or at the top when there is none. */
+function headerOffset(text: string): number {
+  if (!text.startsWith(`${FRONTMATTER_DELIMITER}\n`)) return 0;
+  const closing = text.indexOf(`\n${FRONTMATTER_DELIMITER}\n`, FRONTMATTER_DELIMITER.length);
+  if (closing < 0) return 0;
+  return closing + `\n${FRONTMATTER_DELIMITER}\n`.length;
+}
+
+/** The exact bytes an install of `skill` produces: the shipped text plus this header. */
+export function skillBytesWithHeader(skill: Uint8Array | string, ownership: Ownership): Uint8Array {
+  const text = typeof skill === "string" ? skill : new TextDecoder().decode(skill);
+  const body = stripOwnershipHeader(text);
+  const at = headerOffset(body);
+  const head = body.slice(0, at);
+  const rest = body.slice(at).replace(/^\n+/, "");
+  const joined = rest === "" ? `${head}${skillOwnershipHeader(ownership)}` : `${head}\n${skillOwnershipHeader(ownership)}\n${rest}`;
+  return new TextEncoder().encode(joined);
+}
+
+/**
+ * Install the shipped skill at the shared skills root, or explain why it will not.
+ *
+ * The bytes written are the shipped file plus the ownership header, so the same input always
+ * produces the same output and a re-install that changes nothing really writes nothing.
+ */
+export function installSkill(options: {
+  /** The shipped skill's text, as `dist/skills/agent-profiles-team/SKILL.md` holds it. */
+  skill: Uint8Array | string;
+  /** Who is writing. */
+  ownership: Ownership;
+  /** Where it goes. Defaults to the real roots, guarded by the test tripwire. */
+  path?: string;
+  /** The filesystem to write through. */
+  fs?: WriteFs;
+}): InstallOutcome {
+  const fs = options.fs ?? nodeWriteFs;
+  const path = options.path ?? resolveSkillPath();
+  const wanted = skillBytesWithHeader(options.skill, options.ownership);
+
+  const current = fs.read(path);
+  if (current !== undefined) {
+    const owner = readMarkdownOwnership(current);
+    if (owner === undefined) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace`,
+      };
+    }
+    if (owner.plugin !== options.ownership.plugin) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} belongs to plugin "${owner.plugin}", not "${options.ownership.plugin}"`,
+        ownership: owner,
+      };
+    }
+    if (compareVersions(owner.version, options.ownership.version) > 0) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} was installed by a newer version (${owner.version}) than this one (${options.ownership.version})`,
+        ownership: owner,
+      };
+    }
+  }
+
+  const outcome = writeFileIfChanged(path, wanted, fs);
+  return outcome.wrote
+    ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
+    : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
+}
+
+/** Where the shipped skill is read from, beside the worker bundle this module is bundled into. */
+export function bundledSkillBytes(moduleUrl: string): Uint8Array {
+  return readFileSync(new URL(`./skills/${SKILL_NAME}/${SKILL_FILE}`, moduleUrl));
+}
+
+/** Where the built team CLI is read from, beside the worker bundle. */
+export function bundledTeamCliBytes(moduleUrl: string): Uint8Array {
+  return readFileSync(new URL(`./${TEAM_CLI_FILE}`, moduleUrl));
+}
