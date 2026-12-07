@@ -723,9 +723,10 @@ and no `applyEdit` anywhere in the code the host loads. The one thing it persist
 `editor.display`, holding which members the person folded as a list of names. No other key, and no other
 durable surface - `storage`, `settings` or `secrets` - takes a write, and no team bytes reach any of
 them; the frame's test checks every durable write against the list the code itself declares. Team edits
-come from the owner's agent
-through a CLI that does not exist yet; until it does, the file changes only where the agent changes
-it. The person who wants a member renamed asks their agent; they do not type it into the page.
+come from the owner's agent through the team CLI - `src/cli/team-cli.ts`, shipped as
+`dist/team-cli.mjs` and read by an agent through `skills/agent-profiles-team/SKILL.md`, whose own
+writer's rules are D55. The person who wants a member renamed asks their agent; they do not type it
+into the page.
 
 Because the agent is the only writer, an outside change is the only change the viewer can meet, which
 makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and both
@@ -754,6 +755,51 @@ rule arrives unanswered, and calling that `missing` would state a fact about the
 nothing established (amendments 2 and 55).
 Status: accepted, S9 round-5 review.
 
+
+**D55 - the owner's agent edits a team file through the team CLI: a dry run unless `--yes`, a refusal
+over a stale read, host facts only when asked, and the shared resolver for the target.**
+
+`src/cli/team-cli.ts` is the writer for a team file: `create`, `member add|set|remove|enable|disable`
+and `lead set`, run from a shell by the owner or the owner's agent, built by `dev/team-cli-build.ts` to
+`dist/team-cli.mjs`, installed in the stable copy directory beside `mcp-server.mjs`, and guided by
+`skills/agent-profiles-team/SKILL.md`, the text an agent reads before it runs one. The panel serves a
+person at a keyboard and the worker owns the running team's fields; neither is reachable from a script
+or before Orca is open. Because this surface writes, four rules decide whether a writer can damage a
+file it was asked to touch, and each is held where it runs:
+
+- Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
+  stops at `dryRunStop` (`src/cli/team-cli.ts:709-712`, reached at `:816` and `:866`) saying so, so a
+  person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
+  validator's save layer refuses is refused with or without `--yes` (`:842-848`).
+- A file that changed since it was read is never overwritten. Immediately before the write the command
+  reads the file again and compares those bytes with the bytes it read at the start of the run
+  (`src/cli/team-cli.ts:871-877`), so a save that landed from the panel while the command was deciding
+  is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
+  file that went away in the meantime is refused the same way. The write itself is `saveTeamFile`
+  (`src/worker/teams.ts:84`): atomic, and a byte-equal no-op when the bytes already match. The module
+  imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
+- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:742`), and only then
+  does a host-layer issue join `blocking` (`:747`); a write is gated by the structure layer alone
+  (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:517-519`), so a host nobody asked about cannot
+  refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
+  proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:646-647`,
+  called at `:806` and `:851`) and a definite match refuses it, while a class that could not be read
+  prints a note and invents no match.
+- Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
+  (`src/cli/team-cli.ts:602-605`, `src/shared/team-target.ts:179-215`): the file flag, then
+  `AGENT_PROFILES_TEAM`, then the file beside the running program, then the walk upward from the
+  working directory. It is the order the read-only MCP server resolves with as well, and the walk
+  itself (`nearestTeamFile`) is what the worker answers from, so one folder cannot be answered
+  differently by two surfaces. A directory holding two candidates and a directory the walk could not
+  list are both refusals, each naming the folder, and neither says the folder holds nothing.
+
+Rejected: `--force` past the stale read, which would make the lost edit a feature; host facts read by
+default, which would let a host the person never named decide an exit code; and a second walk beside
+the shared one, which is how two file-naming surfaces come to disagree about one folder.
+`tests/team-cli.test.ts` holds the four rules on the CLI, `tests/team-target.test.ts` holds the shared
+resolution across the worker, the MCP server and the CLI, and `tests/team-cli-artifact.test.ts` holds
+the built `dist/team-cli.mjs` and its installed name.
+Status: accepted, owner-side team CLI.
 ## Lead, models and the converter
 
 **D21 - the lead's `model` is optional and always labelled intended; no mismatch warning.**
