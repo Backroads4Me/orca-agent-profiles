@@ -33,10 +33,10 @@ import { hostname, userInfo } from "node:os";
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
-import { defaultRoots, resolveSkillPath, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
+import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
-import { bundledSkillBytes, installSkill } from "./skill-copy.ts";
+import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { loadTeamFile, nearestTeamFile, nodeReadFs, type LoadedTeamFile, type ReadFs } from "./teams.ts";
 
@@ -188,6 +188,8 @@ export type WorkerDeps = {
   serverBytes(): Uint8Array;
   /** The bundled editing skill's text, read once and cached. */
   skillBytes(): Uint8Array;
+  /** The built team CLI's bytes, read once and cached. */
+  teamCliBytes(): Uint8Array;
   /** The `initialize` probe. */
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
@@ -278,9 +280,12 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
     // replaced. Its own failures are named as the skill's, so a missing artifact is never read as
     // a failure of the stable copy above it.
     try {
-      const skillPath = resolveSkillPath(deps.roots);
-      const skill = installSkill({ skill: deps.skillBytes(), ownership: PLUGIN_OWNERSHIP, path: skillPath, fs: deps.writeFs });
-      if (skill.status === "refused") problems.push(`${skillPath}: ${skill.reason ?? "the editing skill could not be installed"}`);
+      const skill = installSkillSet({ skill: deps.skillBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+      for (const problem of skill.problems) problems.push(problem);
+      // The command the guidance names is the other half of the same install: a skill that tells
+      // an agent to run a path nothing wrote is an instruction nobody can follow.
+      const cli = installTeamCli({ teamCli: deps.teamCliBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+      if (cli.status === "refused") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
     } catch (error) {
       problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -442,6 +447,7 @@ async function openInWorkspace(orca: OrcaWorkerApi, path: string): Promise<boole
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {
   let cached: Uint8Array | undefined;
   let skillCached: Uint8Array | undefined;
+  let cliCached: Uint8Array | undefined;
   return {
     env: process.env,
     cwd: process.cwd(),
@@ -455,6 +461,10 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
     skillBytes() {
       if (skillCached === undefined) skillCached = bundledSkillBytes(moduleUrl);
       return skillCached;
+    },
+    teamCliBytes() {
+      if (cliCached === undefined) cliCached = bundledTeamCliBytes(moduleUrl);
+      return cliCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
     hostFacts: readHostFacts,

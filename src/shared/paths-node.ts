@@ -16,11 +16,18 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
+  HARNESS_SKILL_ROOT_SEGMENTS,
   MCP_SERVER_FILE,
   ORCA_ROOT_DIR_NAME,
   SKILL_SEGMENTS,
   STABLE_COPY_SEGMENTS,
   TEAM_CLI_FILE,
+  harnessSkillDir,
+  harnessSkillsDir,
+  piSkillDir,
+  piSkillsDir,
+  sharedSkillDir,
+  sharedSkillsDir,
   skillPath,
   stableCopyDir,
   stableServerPath,
@@ -92,21 +99,64 @@ export function resolveTeamCliPath(roots?: Partial<PathRoots>): string {
   return assertTestSafePath(teamCliPath({ ...defaultRoots(), ...roots }));
 }
 
+/** Every skills folder the plugin installs into or reads, under the two roots. */
+function liveSkillsRoots(roots: PathRoots): string[] {
+  return [
+    sharedSkillsDir(roots),
+    ...HARNESS_SKILL_ROOT_SEGMENTS.map((harness) => harnessSkillsDir(roots, harness)),
+    piSkillsDir(roots),
+  ];
+}
+
 /**
- * The skill's installed file, guarded the same way.
+ * Refuse to name a live skills folder while the test switch is on.
  *
- * It sits under the home directory but outside `.orca`, so the tripwire's protected
- * roots do not cover it on their own: a test that forgot to redirect the roots would
- * write into the owner's live skills folder. The same guard therefore names this one
- * path outright.
+ * The skills folders are read by every agent session on this machine, and a symlink is not a
+ * disposable artifact, so a test that resolved these paths from the real home would install the
+ * plugin's guidance into the owner's harnesses. A test injects its own roots.
  */
-export function resolveSkillPath(roots?: Partial<PathRoots>): string {
-  const target = assertTestSafePath(skillPath({ ...defaultRoots(), ...roots }));
-  if (isTestMode() && target === skillPath(defaultRoots())) {
-    throw new Error(
-      `agent-profiles: ${TESTING_ENVIRONMENT_VARIABLE} is set and ${target} is the live host skill folder; a test must inject its own roots`,
-    );
+function assertNotLiveSkillsPath(target: string): void {
+  if (process.env[TESTING_ENVIRONMENT_VARIABLE] === undefined) return;
+  const live = defaultRoots();
+  for (const root of liveSkillsRoots(live)) {
+    if (target === root || target.startsWith(`${root}${sep}`)) {
+      throw new Error(`agent-profiles: ${TESTING_ENVIRONMENT_VARIABLE} is set and ${target} is under the live host skills folder ${root}; a test must inject its own roots`);
+    }
   }
+}
+
+/** The skill's folder in the shared root, where the text lives and the harness links point. */
+export function resolveSharedSkillDir(roots: Partial<PathRoots> = {}): string {
+  const target = sharedSkillDir({ ...defaultRoots(), ...roots });
+  assertNotLiveSkillsPath(target);
+  return target;
+}
+
+/** The skill's installed file, under the shared root. */
+export function resolveSkillPath(roots: Partial<PathRoots> = {}): string {
+  const target = skillPath({ ...defaultRoots(), ...roots });
+  assertNotLiveSkillsPath(target);
+  return target;
+}
+
+/** One harness's skills root, so a caller can ask whether the harness is installed at all. */
+export function resolveHarnessSkillsDir(harness: readonly string[], roots: Partial<PathRoots> = {}): string {
+  const target = harnessSkillsDir({ ...defaultRoots(), ...roots }, harness);
+  assertNotLiveSkillsPath(target);
+  return target;
+}
+
+/** Where a harness looks for this skill, and where the plugin links it from. */
+export function resolveHarnessSkillDir(harness: readonly string[], roots: Partial<PathRoots> = {}): string {
+  const target = harnessSkillDir({ ...defaultRoots(), ...roots }, harness);
+  assertNotLiveSkillsPath(target);
+  return target;
+}
+
+/** The path whose occupant would shadow the installed skill in pi. */
+export function resolvePiSkillDir(roots: Partial<PathRoots> = {}): string {
+  const target = piSkillDir({ ...defaultRoots(), ...roots });
+  assertNotLiveSkillsPath(target);
   return target;
 }
 
