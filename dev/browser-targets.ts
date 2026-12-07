@@ -10,15 +10,32 @@
 // module, so Node strips the types rather than compiling them.
 import { readFileSync } from "node:fs";
 import type { BuildOptions } from "esbuild";
+import { fileURLToPath } from "node:url";
 import { MCP_SERVER_FILE, TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
 
+/** The repository root, which is the directory every bundle in this plugin is measured from. */
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
 /** What every bundle in this plugin shares, from `build.mjs`. */
-export const sharedCommon: Pick<BuildOptions, "bundle" | "logLevel" | "sourcemap" | "legalComments" | "charset"> = {
+export const sharedCommon: Pick<
+  BuildOptions,
+  "bundle" | "logLevel" | "sourcemap" | "legalComments" | "charset" | "absWorkingDir" | "preserveSymlinks"
+> = {
   bundle: true,
   logLevel: "info",
   sourcemap: false,
   legalComments: "none",
   charset: "utf8",
+  // esbuild writes one `// src/shared/paths.ts` comment above each input file it inlines, and
+  // measures each of those paths from `absWorkingDir`, which defaults to the process's own
+  // working directory. Left to the default, the same commit bundles to different byte counts in
+  // two checkouts, so a figure pinned to a build (D37's) fails in a clone nobody changed. Naming
+  // the directory here makes the bytes a function of the sources alone, for the shipped files and
+  // for the in-memory shapes `tests/paths.test.ts` measures. `preserveSymlinks` finishes the job:
+  // a `node_modules` that links out of the tree otherwise puts the linked folder's real path, and
+  // its `../../..`, into those same comments.
+  absWorkingDir: repoRoot,
+  preserveSymlinks: true,
 };
 
 /**

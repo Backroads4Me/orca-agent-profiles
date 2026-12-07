@@ -105,7 +105,14 @@ Vendoring zod's published tree stays rejected for D6's reasons; adding a test fr
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
 for `platform: browser` measures 740,330 bytes in the panel's shape and 779,970 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
-build instead of being carried along by hand. Those two measure the shared modules in each build shape,
+build instead of being carried along by hand. Both figures belong to the sources rather than to the
+checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
+`preserveSymlinks`, because esbuild measures the `// src/shared/paths.ts` comment it writes above each
+inlined file from that directory, and a `node_modules` that links out of the tree otherwise puts the
+linked folder's real path into every one of them. `tests/paths.test.ts` bundles each shape again from
+another working directory and requires the same bytes, with no path comment reaching outside the tree,
+so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
+shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
 deleted. What the host loads for the editor is measured separately, at 763,578 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own

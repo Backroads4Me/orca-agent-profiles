@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -113,6 +113,18 @@ function browserBundleOptions(shape: BrowserShape, contents: string): Parameters
   };
 }
 
+/** The entry every shape is measured over: each browser-reachable shared module, exported. */
+function sharedProbeEntry(): string {
+  return browserReachableSharedModules().map((module) => `export * from "./src/shared/${module}";`).join("\n");
+}
+
+/** One shape's bundle of the probe entry, built in memory by the same call `build.mjs` makes. */
+function shapeBundleText(shape: BrowserShape): string {
+  const outputs = buildSync(browserBundleOptions(shape, sharedProbeEntry())).outputFiles ?? [];
+  assert.equal(outputs.length, 1, `${shape.label}: the shared modules must bundle to one file`);
+  return outputs[0]?.text ?? "";
+}
+
 test("the size figures D37 quotes are the ones this build produces", () => {
   // D37 promises its figures come off the build rather than being carried along by hand, and a number
   // copied into prose is exactly the kind that goes stale while the gate stays green. Each figure is
@@ -120,14 +132,7 @@ test("the size figures D37 quotes are the ones this build produces", () => {
   // matching a run fails the suite instead of misleading whoever trusts it. The frame's freshness is
   // the frame test's job, and this suite runs both.
   const record = readFileSync(join(repoRoot, "docs/decisions.md"), "utf8");
-  const shared = browserReachableSharedModules();
-  const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");
-
-  const measure = (shape: BrowserShape): number => {
-    const outputs = buildSync(browserBundleOptions(shape, entry)).outputFiles ?? [];
-    assert.equal(outputs.length, 1, `${shape.label}: the shared modules must bundle to one file`);
-    return Buffer.byteLength(outputs[0]?.text ?? "", "utf8");
-  };
+  const measure = (shape: BrowserShape): number => Buffer.byteLength(shapeBundleText(shape), "utf8");
   const framePath = join(repoRoot, EDITOR_OUT);
   assert.ok(existsSync(framePath), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);
 
@@ -167,6 +172,49 @@ test("the size figures D37 quotes are the ones this build produces", () => {
     /size the frame Orca loads[^\n]*\$\{EDITOR_OUT\}/,
     "the frame's own size line must name the file it measured, so it cannot be confused with a shape",
   );
+});
+
+/**
+ * esbuild writes one path comment above each file it inlines - `// src/shared/paths.ts`,
+ * `// node_modules/zod/v4/core/index.js` - and measures every one of those paths from
+ * `absWorkingDir`, which is the process's own working directory unless the build names one. The
+ * two figures D37 pins are exact, so a bundle whose paths are measured from the caller belongs to
+ * the directory the suite was started in rather than to the sources, and a second checkout of the
+ * same commit fails a test it did not change. `dev/browser-targets.ts` names the directory; this
+ * is the property that makes the figures the build's own.
+ */
+test("the shape figures do not follow the directory the suite was started from", () => {
+  const bytes = (): { panel: number; editor: number } => ({
+    panel: Buffer.byteLength(shapeBundleText(PANEL_SHAPE), "utf8"),
+    editor: Buffer.byteLength(shapeBundleText(EDITOR_SHAPE), "utf8"),
+  });
+
+  const atHome = bytes();
+  const walkedFrom = process.cwd();
+  let elsewhere: { panel: number; editor: number };
+  try {
+    process.chdir(tmpdir());
+    elsewhere = bytes();
+  } finally {
+    process.chdir(walkedFrom);
+  }
+
+  assert.deepEqual(
+    elsewhere,
+    atHome,
+    `starting the suite elsewhere moved a shape's byte count (${atHome.panel}/${atHome.editor} from the repo root, ${elsewhere.panel}/${elsewhere.editor} from ${tmpdir()}), so the figures D37 pins belong to a checkout rather than to the sources`,
+  );
+
+  // The reason a figure can move is a path comment measured from outside the tree: each `../` is
+  // bytes of directory name repeated over every file a bundle inlines, which is the whole of the
+  // drift this test exists to stop. Named here because the two figures above stay put for the same
+  // reason, and a reader of a failure needs the comment, not just the number.
+  for (const shape of BROWSER_SHAPES) {
+    const bubbles = shapeBundleText(shape).split("\n").filter((line) => /^\s*\/\/\s\S+$/.test(line));
+    assert.ok(bubbles.length > 0, `${shape.label}: the bundle carries no per-file path comments, so this check would pass on nothing`);
+    const outside = bubbles.filter((line) => line.includes("../"));
+    assert.deepEqual(outside, [], `${shape.label}: a path comment measured from outside the tree makes the bundle's size depend on where the checkout sits: ${outside.slice(0, 3).join(" | ")}`);
+  }
 });
 
 test("the modules the panel and the editor reach build for the browser", () => {
