@@ -1,4 +1,4 @@
-// The two browser bundles, defined once.
+// The option sets the build and the guards that measure what it emits are both written against.
 //
 // `build.mjs` produces them and `tests/paths.test.ts` rebuilds them in memory to prove a
 // shared module stays bundleable, so the option sets live here rather than in either
@@ -68,6 +68,21 @@ export const editorBrowserOptions: Pick<BuildOptions, "platform" | "format" | "t
 };
 
 /**
+ * The MCP server: a Node program Orca starts as `node <file>`, and the file the worker copies to
+ * the stable path under the home directory. `tests/mcp-copy.test.ts` builds the server with these
+ * same options and installs the result, so the bytes that gate parses are the bytes this build
+ * emits rather than a hand-written stand-in for them.
+ */
+export const mcpServerOptions: Pick<BuildOptions, "platform" | "format" | "target" | "external"> = {
+  platform: "node",
+  format: "esm",
+  target: "node20",
+  // Nothing is external: the stable copy runs from a folder with no `node_modules` beside it, so
+  // zod comes into the bundle the same way the team CLI's does.
+  external: [],
+};
+
+/**
  * The editor frame's own budget, deliberately tighter than what Orca allows. Orca 1.4.286's
  * artifact validation measures a panel entry and a custom editor entry against `z = 10485760`,
  * 10 MiB, in `out/main/chunks/plugin-artifact-validation-CYBqOn6y.js`; the plugin holds this frame
@@ -109,3 +124,6 @@ export const EDITOR_OUT = manifestEntry("the team editor's entry", editor.entry)
 /** The editor frame's entry and its stylesheet, which are source paths, not manifest entries. */
 export const EDITOR_ENTRY = "src/editor/team-editor.ts";
 export const EDITOR_STYLES = "src/editor/team-editor.css";
+
+/** The MCP server's entry: a source path, and the one the stable-copy gate builds and installs. */
+export const MCP_SERVER_ENTRY = "src/mcp-server/server.ts";

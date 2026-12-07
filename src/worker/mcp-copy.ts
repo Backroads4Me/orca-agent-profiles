@@ -56,6 +56,30 @@ export function ownershipHeader(ownership: Ownership): string {
     "",
   ].join("\n");
 }
+/**
+ * The bytes a header-installed file carries: its shebang, then the ownership header,
+ * then the body unchanged.
+ *
+ * A `#!` line is a shebang only at byte 0. Anywhere else it is bare text and Node
+ * refuses to parse the file, so the header goes after it rather than in front: what
+ * `node <path>` and `node --check <path>` see is a runnable file that still carries the
+ * markers ownership is read from. Every header-installed artifact is a bundle whose
+ * first line is the shebang its entry carries, so that line is lifted verbatim and put
+ * back first, and a body with no shebang keeps the header at the top of the file.
+ */
+export function ownedBytesWithHeader(body: Uint8Array | string, ownership: Ownership): Uint8Array {
+  const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+  const shebang = leadingShebangLine(text);
+  const head = shebang === undefined ? "" : `${shebang}\n`;
+  return new TextEncoder().encode(`${head}${ownershipHeader(ownership)}${text.slice(head.length)}`);
+}
+
+/** The `#!` line a bundle starts with, without its line break, or nothing when it has none. */
+function leadingShebangLine(text: string): string | undefined {
+  if (!text.startsWith("#!")) return undefined;
+  const end = text.indexOf("\n");
+  return end < 0 ? text : text.slice(0, end);
+}
 
 /** The header's `key: value` lines, as far as the end marker. */
 function headerLines(text: string): string[] | undefined {
@@ -120,8 +144,8 @@ export type InstallOutcome = {
 /**
  * Install `server` at the stable copy path, or explain why it will not.
  *
- * The bytes written are the header plus the server bytes, so a byte-equal re-run really
- * is a no-op: the same input always produces the same output.
+ * The bytes written are the bundle's shebang, the header, and the server bytes, so a
+ * byte-equal re-run really is a no-op: the same input always produces the same output.
  */
 export function installStableCopy(options: {
   /** The bundled server bytes, as `dist/mcp-server.mjs` holds them. */
@@ -136,8 +160,7 @@ export function installStableCopy(options: {
   const fs = options.fs ?? nodeWriteFs;
   const path = options.path ?? resolveStableServerPath();
   const bytes = typeof options.server === "string" ? new TextEncoder().encode(options.server) : options.server;
-  const wanted = new TextEncoder().encode(ownershipHeader(options.ownership) + new TextDecoder().decode(bytes));
-
+  const wanted = ownedBytesWithHeader(bytes, options.ownership);
   const current = fs.read(path);
   if (current !== undefined) {
     const owner = readOwnership(current);

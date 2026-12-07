@@ -8,7 +8,7 @@
 
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
+import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_ENTRY, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, mcpServerOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 import { assertViewerCoverage, checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 // The team CLI and the shipped editing skill, built by `dev/team-cli-build.ts`. The pair is
 // deliberately one import and one call (at the foot of this file) so a branch that adds a build
@@ -55,12 +55,9 @@ const targets = [
   },
   {
     ...common,
-    entryPoints: ["src/mcp-server/server.ts"],
+    entryPoints: [MCP_SERVER_ENTRY],
     outfile: MCP_SERVER_OUT,
-    platform: "node",
-    format: "esm",
-    target: "node20",
-    external: [],
+    ...mcpServerOptions,
   },
   {
     ...common,
