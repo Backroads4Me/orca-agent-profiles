@@ -16,13 +16,12 @@
 //   - an unverified profile is shown and stays non-blocking inside the editor (amendment 2).
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { buildSync } from "esbuild";
 import { mockEditorHost } from "orca/testing";
 
-import { BROWSER_FILE_LIMIT_BYTES, editorBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { createTeamController } from "../src/editor/team-controller.ts";
 import { decodeTeam, encodeTeam, teamText } from "../src/editor/team-document.ts";
 import { mergeTeam } from "../src/editor/merge-team.ts";
@@ -72,10 +71,10 @@ async function settle(): Promise<void> {
   await Promise.resolve();
 }
 
-/** A controller over an in-memory file, with the debounce held so only `flush` posts. */
-async function openTeam(text: string, host?: HostFacts) {
+/** A controller over an in-memory file; the debounce is held so only an explicit `flush` posts. */
+async function openTeam(text: string, host?: HostFacts, debounceMs = 60_000) {
   const editorHost = mockEditorHost({ text });
-  const controller = createTeamController({ frame: editorHost.orca, debounceMs: 60_000, ...(host ? { host } : {}) });
+  const controller = createTeamController({ frame: editorHost.orca, debounceMs, ...(host ? { host } : {}) });
   await controller.ready();
   return { editorHost, controller };
 }
@@ -577,6 +576,9 @@ function storageFrame(stored: Map<string, unknown>): { storage: FrameStorage } {
 // The view: what the frame draws, and what it must never draw into the file.
 // ---------------------------------------------------------------------------
 
+/** The element holding the keyboard, which the frame's view reads through `document.activeElement`. */
+let activeElement: FakeElement | null = null;
+
 /** The element surface the view uses, stood in for so the view can be inspected in Node. */
 class FakeElement {
   readonly children: FakeElement[] = [];
@@ -587,6 +589,7 @@ class FakeElement {
   checked = false;
   type = "";
   private own = "";
+  parentNode: FakeElement | null = null;
 
   readonly tag: string;
 
@@ -600,15 +603,55 @@ class FakeElement {
 
   set textContent(next: string) {
     this.own = next;
+    for (const child of this.children) child.parentNode = null;
     this.children.length = 0;
+  }
+
+  get parentElement(): FakeElement | null {
+    return this.parentNode;
   }
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
   }
 
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
   append(...nodes: FakeElement[]): void {
+    for (const node of nodes) {
+      node.parentNode?.removeChild(node);
+      node.parentNode = this;
+    }
     this.children.push(...nodes);
+  }
+
+  insertBefore(node: FakeElement, reference: FakeElement | null): FakeElement {
+    node.parentNode?.removeChild(node);
+    const at = reference === null ? this.children.length : this.children.indexOf(reference);
+    this.children.splice(at < 0 ? this.children.length : at, 0, node);
+    node.parentNode = this;
+    return node;
+  }
+
+  removeChild(node: FakeElement): FakeElement {
+    const at = this.children.indexOf(node);
+    if (at >= 0) this.children.splice(at, 1);
+    if (node.parentNode === this) node.parentNode = null;
+    if (activeElement !== null && node.contains(activeElement)) activeElement = null;
+    return node;
+  }
+
+  contains(node: FakeElement | null): boolean {
+    if (node === null) return false;
+    if (node === this) return true;
+    return this.children.some((child) => child.contains(node));
+  }
+
+  /** The keyboard entering a node, which is what makes its uncommitted value the person's. */
+  focus(): void {
+    activeElement = this;
   }
 
   addEventListener(type: string, handler: () => void): void {
@@ -632,9 +675,13 @@ class FakeElement {
 /** Install a stand-in `document`, run `run`, and take it back down again. */
 async function withDom<Out>(run: (root: FakeElement) => Promise<Out> | Out): Promise<Out> {
   const root = new FakeElement("div");
+  activeElement = null;
   const fake = {
     createElement: (tag: string) => new FakeElement(tag),
     getElementById: (id: string) => (id === "root" ? root : null),
+    get activeElement(): FakeElement | null {
+      return activeElement;
+    },
   };
   Object.defineProperty(globalThis, "document", { value: fake, configurable: true });
   try {
@@ -730,7 +777,7 @@ test("the enabled toggle is the only checkbox in the row head and writes the mem
       await settle();
 
       const rows = root.every("section").filter((node) => node.className.startsWith("member "));
-      const head = rows[0]?.every("header")[0];
+      const head = rows[1]?.every("header")[0];
       const enabled = head?.every("input").find((input) => input.type === "checkbox");
       assert.ok(enabled !== undefined, "the row head carries the enabled switch");
       assert.equal(enabled?.checked, true, "a member with no `enabled` key reads as enabled");
@@ -739,8 +786,204 @@ test("the enabled toggle is the only checkbox in the row head and writes the mem
       enabled.dispatch("change");
       await editor.controller.flush();
 
-      assert.equal(find(parse(editorHost.text ?? ""), "Engineer").enabled, false);
+      // The Reviewer, not the Engineer: the Engineer is the only member that writes, and
+      // disabling it would leave the team with no writer, which Save rightly refuses.
+      assert.equal(find(parse(editorHost.text ?? ""), "Reviewer").enabled, false);
       assert.equal(stored.size, 0, "an edit to the team is not display state");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A patch reaches only the fields it names, and a team the schema refuses never
+// reaches the file.
+// ---------------------------------------------------------------------------
+
+test("editing the team name leaves the description; emptying the box is the only way to clear it", async () => {
+  const team = teamOf(["Engineer", "Reviewer"], { team: { name: "Test team", description: "Why this team exists." } });
+  const { editorHost, controller } = await openTeam(textOf(team));
+  try {
+    controller.editTeam({ name: "Renamed later" });
+    await controller.flush();
+    const renamed = parse(editorHost.text ?? "");
+    assert.equal(renamed.team.name, "Renamed later", "the name the person typed is on disk");
+    assert.equal(
+      renamed.team.description,
+      "Why this team exists.",
+      "a patch that never mentions the description must leave it in the file",
+    );
+
+    controller.editTeam({ description: "   " });
+    await controller.flush();
+    assert.equal("description" in parse(editorHost.text ?? "").team, false, "an emptied box is what drops the key");
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a structure problem is refused at the file, held in the tab, and released by fixing it", async () => {
+  // A real debounce, so a value that reached the session would really reach the file: an edit
+  // merely parked in the tab proves nothing about Save being refused.
+  const { editorHost, controller } = await openTeam(textOf(teamOf(["Engineer", "Reviewer"])), undefined, 10);
+  try {
+    const before = editorHost.text;
+    assert.ok(controller.editMember("Engineer", { whenToUse: "" }), "the tab takes the edit");
+    await new Promise((resolve) => setTimeout(resolve, 60)); // long past the debounce, if a post were pending
+
+    assert.equal(controller.status().saveBlocked, true, "the team is now unsavable");
+    assert.match(controller.status().headline, /Save is refused/, "and the headline says so");
+    assert.equal(editorHost.text, before, "the file did not move");
+    assert.deepEqual(editorHost.edits, [], "and no edit was ever posted to the document");
+    await assert.rejects(() => controller.flush(), /block Save.*nothing was written/, "an explicit Save is refused too");
+    assert.equal(find(controller.value(), "Engineer").whenToUse, "", "the work is held in the tab, not thrown away");
+
+    controller.editMember("Engineer", { whenToUse: WHEN });
+    await controller.flush();
+    assert.equal(find(parse(editorHost.text ?? ""), "Engineer").whenToUse, WHEN, "fixing the field releases it");
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a rename that duplicates another member is refused rather than written as two members", async () => {
+  const { editorHost, controller } = await openTeam(textOf(teamOf(["Engineer", "Reviewer"])), undefined, 10);
+  try {
+    const before = editorHost.text;
+    assert.ok(controller.renameMember("Reviewer", "engineer"), "the tab takes the rename");
+    await new Promise((resolve) => setTimeout(resolve, 60)); // long past the debounce, if a post were pending
+    assert.equal(controller.status().saveBlocked, true, "names are unique ignoring case, so the team is unsavable");
+    await assert.rejects(() => controller.flush(), /block Save/);
+    assert.equal(editorHost.text, before, "the file still holds two distinct members, not `Engineer` twice");
+
+    // The gate releases as soon as the team is saveable again. Names are the only identity a
+    // member has, and this draft holds two that fold together, so the whole-team edit is the
+    // one that can say which member to keep.
+    controller.applyValue(teamOf(["Engineer", "Reviewer"]));
+    await controller.flush();
+    assert.deepEqual(
+      parse(editorHost.text ?? "").members.map((each) => each.name),
+      ["Engineer", "Reviewer"],
+      "a saveable team is written again",
+    );
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// An outside write landing while the tab is mid-edit.
+// ---------------------------------------------------------------------------
+
+test("a member the editor renamed keeps the disk's edit to a field the editor never touched", () => {
+  const base = teamOf(["Engineer", "Reviewer"]);
+  const onDisk = structuredClone(base);
+  find(onDisk, "Reviewer").whenToUse = "Rewritten on disk while its name was being changed.";
+  const inTab = structuredClone(base);
+  find(inTab, "Reviewer").name = "Audit";
+
+  const merged = mergeTeam(base, onDisk, inTab);
+  assert.deepEqual(merged.team.members.map((each) => each.name), ["Engineer", "Audit"]);
+  assert.equal(
+    find(merged.team, "Audit").whenToUse,
+    "Rewritten on disk while its name was being changed.",
+    "the rename is the tab's edit and the note is the disk's; both survive",
+  );
+  assert.deepEqual(merged.dropped, [], "nothing had to be given up");
+});
+
+test("a member renamed to a blank name keeps its place and its work through a merge", () => {
+  const base = teamOf(["Engineer", "Reviewer"]);
+  const onDisk = structuredClone(base);
+  find(onDisk, "Reviewer").whenToUse = "Rewritten on disk while the name box was emptied.";
+  const inTab = structuredClone(base);
+  const renamed = find(inTab, "Reviewer");
+  renamed.name = "   ";
+  renamed.whenToUse = "Typed while the name was being emptied.";
+
+  const merged = mergeTeam(base, onDisk, inTab);
+  // A blank name yields no key, so this is the case where the member used to be filed under
+  // `deleted` and then never found again by the pass that reports what was given up.
+  assert.deepEqual(
+    merged.team.members.map((each) => each.name),
+    ["Engineer", "   "],
+    "the member is not lost for want of a name to file it under",
+  );
+  assert.equal(find(merged.team, "   ").whenToUse, "Typed while the name was being emptied.", "what the tab typed survives");
+  assert.equal(find(merged.team, "Engineer").whenToUse, base.members[0]?.whenToUse, "the tab never touched this member");
+  assert.deepEqual(merged.dropped, [], "nothing was silently given up");
+});
+
+test("a member renamed to a blank name mid-write survives with everything typed into it", async () => {
+  const typed = "Typed into the member while its name box was being emptied.";
+  const { editorHost, controller } = await openTeam(textOf(teamOf(["Engineer", "Reviewer"])));
+  try {
+    controller.editMember("Reviewer", { whenToUse: typed });
+    controller.renameMember("Reviewer", "   ");
+
+    const onDisk = teamOf(["Engineer", "Reviewer"]);
+    find(onDisk, "Engineer").whenToUse = "Changed on disk at the same moment.";
+    editorHost.replace(textOf(onDisk));
+    await settle();
+
+    const held = controller.value();
+    assert.equal(held.members.length, 2, "neither member vanished for want of a name to file it under");
+    const blank = held.members.find((each) => each.name.trim() === "");
+    assert.ok(blank !== undefined, "the member is still held under the blank name the tab gave it");
+    assert.equal(blank?.whenToUse, typed, "the work typed into it is still there");
+    // The tab's view of the member it is holding stays its own; the disk's edit to the other
+    // member is what the save-time merge has to reconcile, asserted on the file below.
+    assert.equal(controller.status().saveBlocked, true, "a blank name is a structure problem, so nothing is written");
+    await assert.rejects(() => controller.flush(), /block Save/);
+
+    assert.ok(controller.renameMember("   ", "Auditor"), "the blank name can be fixed in the row that holds it");
+    await controller.flush();
+    const onFile = parse(editorHost.text ?? "");
+    assert.deepEqual(onFile.members.map((each) => each.name), ["Engineer", "Auditor"]);
+    assert.equal(find(onFile, "Auditor").whenToUse, typed, "fixing the name keeps the member's own work");
+    assert.equal(
+      find(onFile, "Engineer").whenToUse,
+      "Changed on disk at the same moment.",
+      "the write that landed while the tab was blocked is merged in, not overwritten",
+    );
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a write that lands mid-keystroke keeps the characters being typed", async () => {
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamEditor(editorFrame(editorHost, stored), { mount: root as never, debounceMs: 60_000 });
+      await editor.controller.ready();
+      await settle();
+
+      const memberRows = () => root.every("section").filter((node) => node.className.startsWith("member "));
+      const box = memberRows()[0]?.every("textarea")[0];
+      assert.ok(box !== undefined, "the member row offers its When to use box");
+      if (box === undefined) return;
+      box.focus();
+      const typed = "Half-written while the file is rewritten under the frame";
+      box.value = typed; // no change event: these characters exist only on screen
+
+      const onDisk = teamOf(["Engineer", "Reviewer"]);
+      find(onDisk, "Reviewer").whenToUse = "Rewritten by another writer at the same moment.";
+      editorHost.replace(textOf(onDisk));
+      await settle();
+
+      const row = memberRows().find((node) => node.getAttribute("data-member") === "Engineer");
+      assert.equal(row?.every("textarea")[0], box, "the row still holds the very element being typed into");
+      assert.equal(box.value, typed, "the uncommitted characters survive the redraw");
+
+      box.dispatch("change");
+      await editor.controller.flush();
+      const onFile = parse(editorHost.text ?? "");
+      assert.equal(find(onFile, "Engineer").whenToUse, typed, "and committing them lands them beside the disk's change");
+      assert.equal(find(onFile, "Reviewer").whenToUse, "Rewritten by another writer at the same moment.");
       editor.dispose();
     });
   } finally {
@@ -752,36 +995,41 @@ test("the enabled toggle is the only checkbox in the row head and writes the mem
 // The bundle the frame loads.
 // ---------------------------------------------------------------------------
 
-test("the editor frame bundles for the browser and stays inside the per-file limit (amendment 53)", () => {
-  const source = readFileSync(`${repoRoot}/src/editor/team-editor.ts`, "utf8");
-  let bundle: string;
-  try {
-    const result = buildSync({
-      ...sharedCommon,
-      ...editorBrowserOptions,
-      logLevel: "silent",
-      write: false,
-      stdin: { contents: source, resolveDir: `${repoRoot}/src/editor`, sourcefile: "src/editor/team-editor.ts", loader: "ts" },
-    });
-    bundle = result.outputFiles?.[0]?.text ?? "";
-  } catch (error) {
-    const detail =
-      error !== null && typeof error === "object" && "errors" in error
-        ? JSON.stringify((error as { errors: { text: string }[] }).errors)
-        : String(error);
-    assert.fail(`the custom editor cannot bundle for the browser: ${detail}`);
+test("the editor frame the host loads stays inside the plugin's own size budget", () => {
+  // What Orca loads is `dist/team-editor.html`: the bundled script and the stylesheet both
+  // inlined into one file. Rebuilding the script in memory and adding a hand-written wrapper
+  // measured a number the shipped file never had, and left the stylesheet out of it, so the
+  // stylesheet could grow past the budget without the gate moving. This measures the file.
+  const frame = `${repoRoot}/${EDITOR_OUT}`;
+  assert.ok(existsSync(frame), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);
+  for (const source of frameSources()) {
+    assert.ok(
+      statSync(frame).mtimeMs >= statSync(source).mtimeMs,
+      `${EDITOR_OUT} is older than ${source.slice(repoRoot.length)}: run \`npm run build\` before \`npm run test\``,
+    );
   }
-  const bytes = Buffer.byteLength(bundle, "utf8");
-  assert.ok(bytes > 100_000, `the bundle carries the schema and zod, not a stub (${bytes} bytes)`);
-  // The script is inlined into an HTML frame, so the wrapper's bytes count against the ceiling too.
-  const frameOverhead = Buffer.byteLength(
-    `<!doctype html><html><head><meta charset="utf-8"><title>Team</title><style></style></head><body><div id="root"></div><script></script></body></html>`,
-    "utf8",
-  );
+
+  const html = readFileSync(frame, "utf8");
+  const bytes = Buffer.byteLength(html, "utf8");
+  assert.ok(bytes > 100_000, `the frame carries the schema and zod, not a stub (${bytes} bytes)`);
+  // Orca's artifact validation gives a panel or custom editor entry 10 MiB. The plugin holds
+  // this frame to 1 MiB of its own so the zod payload is noticed the day it grows.
   assert.ok(
-    bytes + frameOverhead <= BROWSER_FILE_LIMIT_BYTES,
-    `the editor frame is ${bytes + frameOverhead} bytes, over the ${BROWSER_FILE_LIMIT_BYTES}-byte ceiling (amendment 53)`,
+    bytes <= BROWSER_FILE_LIMIT_BYTES,
+    `the frame Orca loads is ${bytes} bytes, over the ${BROWSER_FILE_LIMIT_BYTES}-byte budget the plugin sets itself`,
   );
-  assert.doesNotMatch(bundle, /\beval\s*\(/, "the frame must not compile a string (the static editor pass refuses it)");
-  assert.doesNotMatch(bundle, /\bnew\s+Function\b/, "the frame must not compile a string (the static editor pass refuses it)");
+  // A frame that lost its stylesheet would still load, look unstyled in Orca and measure
+  // smaller, which is exactly what a size gate must refuse.
+  assert.match(html, /\.member\s*\{/, "the frame inlines its stylesheet");
+  assert.doesNotMatch(html, /\beval\s*\(/, "the frame must not compile a string (the static editor pass refuses it)");
+  assert.doesNotMatch(html, /\bnew\s+Function\b/, "the frame must not compile a string (the static editor pass refuses it)");
 });
+
+/** Everything the frame's bytes depend on: its entry, its stylesheet, and what sits between. */
+function frameSources(): string[] {
+  const under = (dir: string): string[] =>
+    readdirSync(`${repoRoot}/${dir}`, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? under(`${dir}/${entry.name}`) : [`${repoRoot}/${dir}/${entry.name}`],
+    );
+  return [`${repoRoot}/${EDITOR_ENTRY}`, `${repoRoot}/${EDITOR_STYLES}`, ...under("src/editor"), ...under("src/shared")];
+}

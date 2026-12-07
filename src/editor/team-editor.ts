@@ -27,7 +27,6 @@ export type DisplayState = { collapsedMembers: string[] };
 
 export const DEFAULT_DISPLAY_STATE: DisplayState = { collapsedMembers: [] };
 
-/** The part of the frame's storage the editor uses, so a test can hand it a plain object. */
 /** What the editor asks of the frame's storage: one key, read tolerantly and written best-effort. */
 export type FrameStorage = {
   get(key: string): Promise<unknown>;
@@ -169,6 +168,8 @@ function memberRow(
   const tone = status?.tone ?? "ok";
   const rowElement = document.createElement("section");
   rowElement.className = `member tone-${tone}`;
+  // The row's identity is its member's name, which is what a redraw matches a kept row on.
+  rowElement.setAttribute("data-member", member.name);
 
   const head = document.createElement("header");
   head.className = "member-head";
@@ -227,6 +228,12 @@ export type EditorParts = {
   members: HTMLElement;
 };
 
+/** Whether the keyboard is inside this node, which makes its content the person's, not the team's. */
+function holdsFocus(node: Node): boolean {
+  const active = document.activeElement as Node | null;
+  return active !== null && (active === node || node.contains(active));
+}
+
 /** Draw what the controller holds. The view reads the team and never edits it. */
 export function renderTeamEditor(
   parts: EditorParts,
@@ -239,9 +246,10 @@ export function renderTeamEditor(
   parts.headline.setAttribute("data-tone", headlineTone(status));
 
   const team = controller.value();
-  if (parts.teamName.value !== team.team.name) parts.teamName.value = team.team.name;
+  // A box commits when the person leaves it, so redrawing must not overwrite what is on screen.
+  if (!holdsFocus(parts.teamName)) parts.teamName.value = team.team.name;
   const description = team.team.description ?? "";
-  if (parts.teamDescription.value !== description) parts.teamDescription.value = description;
+  if (!holdsFocus(parts.teamDescription)) parts.teamDescription.value = description;
 
   parts.dropped.textContent = "";
   for (const name of controller.droppedEdits()) {
@@ -251,16 +259,52 @@ export function renderTeamEditor(
     parts.dropped.append(note);
   }
 
-  parts.members.textContent = "";
-  team.members.forEach((member, index) => {
-    parts.members.append(memberRow(member, status.members[index], state.collapsedMembers.includes(member.name), controller, onToggle));
-  });
-  if (team.members.length === 0) {
+  renderMembers(parts.members, team.members, status.members, state, controller, onToggle);
+}
+
+/**
+ * Draw the member list.
+ *
+ * A field commits when the person leaves it, so between two keystrokes the characters that
+ * make an edit exist only in the element on screen. Rebuilding the list on every document
+ * event would destroy that element, and a write landing mid-keystroke would eat what was
+ * typed. So the row holding the keyboard is kept in the document untouched and every other
+ * row is rebuilt: removing a focused element also blurs it, which is why rows are removed
+ * only when the keyboard is not inside them.
+ */
+function renderMembers(
+  container: HTMLElement,
+  members: readonly Member[],
+  status: readonly MemberStatus[],
+  state: DisplayState,
+  controller: TeamController,
+  onToggle: (name: string) => void,
+): void {
+  const active = document.activeElement as Element | null;
+  let held: Element | null = null;
+  if (active !== null) {
+    let node: Element | null = active;
+    while (node !== null && node.parentNode !== container) node = node.parentElement;
+    held = node;
+  }
+
+  const rows: Node[] = members.map((member, index) =>
+    held !== null && member.name === held.getAttribute("data-member")
+      ? held
+      : memberRow(member, status[index], state.collapsedMembers.includes(member.name), controller, onToggle),
+  );
+  if (rows.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty";
     empty.textContent = "This team has no members yet.";
-    parts.members.append(empty);
+    rows.push(empty);
   }
+
+  for (const child of Array.from(container.children)) if (!rows.includes(child)) container.removeChild(child);
+  rows.forEach((node, index) => {
+    if (container.children[index] === node) return;
+    container.insertBefore(node, container.children[index] ?? null);
+  });
 }
 
 export type TeamEditorOptions = {

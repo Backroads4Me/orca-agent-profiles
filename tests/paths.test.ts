@@ -132,8 +132,9 @@ test("the modules the panel and the editor reach build for the browser", () => {
     const bytes = Buffer.byteLength(bundle, "utf8");
     // The build did the work rather than returning an empty stub: the schema's zod is in there.
     assert.ok(bytes > 100_000, `${shape.label}: the bundle carries the schema and zod, not a stub (${bytes} bytes)`);
-    // D37's ceiling asserted rather than cited, in both shapes: the browser sandbox refuses a
-    // file over 1 MiB, and this schema with zod is the bulk of what a frame inlines.
+    // The budget asserted rather than cited, in both shapes. Orca's artifact validation
+    // gives a panel or custom editor entry 10 MiB; this is the plugin's own tighter ceiling,
+    // and this schema with zod is the bulk of what a frame inlines.
     assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte browser file limit (D37)`);
     assert.match(bundle, /unrecognized_keys/, `${shape.label}: the bundle really contains the shared schema`);
   }

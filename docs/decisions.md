@@ -103,8 +103,9 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 733,885 bytes in the panel's shape and 773,937 in the editor's, against
-the 1 MiB per-file limit the authoring guide gives the browser sandbox. The two shapes differ because the
+for `platform: browser` measures 733,885 bytes in the panel's shape and 773,937 in the editor's. Orca's own
+artifact validation gives a panel or custom editor entry 10 MiB; the plugin holds both shapes to a 1 MiB
+budget of its own, so the payload is noticed the day it grows. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
 S8 keeps each shipped file under the limit by minifying, by building against `zod/v4-mini`, or by keeping

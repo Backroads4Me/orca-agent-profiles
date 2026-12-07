@@ -55,6 +55,14 @@ function indexByName(members: readonly Member[]): Map<string, Member> {
   return index;
 }
 
+/**
+ * Members held under a name that yields no key. Nothing can be aligned on a blank name, so
+ * they are handled apart from the keyed members rather than dropped for want of a key.
+ */
+function unnamedMembers(members: readonly Member[]): Member[] {
+  return members.filter((member) => nameKey(member.name) === undefined);
+}
+
 function fieldsOf(...members: readonly (Member | undefined)[]): string[] {
   const fields = new Set<string>();
   for (const member of members) if (member) for (const field of Object.keys(member)) fields.add(field);
@@ -77,12 +85,22 @@ function sameExceptName(before: Member | undefined, after: Member): boolean {
  * when exactly one removed member still matches on every other field, so an addition is never
  * mistaken for a rename and a rename is never guessed at between two candidates.
  */
-function findRenames(base: Map<string, Member>, mine: Map<string, Member>): Map<string, Member> {
+function findRenames(base: Map<string, Member>, mine: Map<string, Member>, mineUnnamed: readonly Member[]): Map<string, Member> {
   const renames = new Map<string, Member>();
   const removed = [...base.keys()].filter((key) => !mine.has(key));
   const claimed = new Set<string>();
   for (const [key, member] of mine) {
     if (base.has(key)) continue;
+    const candidates = removed.filter((old) => !claimed.has(old) && sameExceptName(base.get(old), member));
+    const from = candidates.length === 1 ? candidates[0] : undefined;
+    if (from === undefined) continue;
+    claimed.add(from);
+    renames.set(from, member);
+  }
+  // A rename to a blank name leaves no key behind, so the member the tab holds is matched to
+  // the one it left the same way any other rename is: one removed member, identical but for
+  // the name. Two alike candidates leave it an addition rather than a guess.
+  for (const member of mineUnnamed) {
     const candidates = removed.filter((old) => !claimed.has(old) && sameExceptName(base.get(old), member));
     const from = candidates.length === 1 ? candidates[0] : undefined;
     if (from === undefined) continue;
@@ -126,7 +144,8 @@ export function mergeTeam(base: TeamFile, outside: TeamFile, mine: TeamFile): Te
   const baseIndex = indexByName(base.members);
   const outsideIndex = indexByName(outside.members);
   const mineIndex = indexByName(mine.members);
-  const renames = findRenames(baseIndex, mineIndex);
+  const unnamed = unnamedMembers(mine.members);
+  const renames = findRenames(baseIndex, mineIndex, unnamed);
   const deleted = new Set([...baseIndex.keys()].filter((key) => !mineIndex.has(key) && !renames.has(key)));
 
   // A member the editor renamed into, emitted at its base member's position rather than as an
@@ -160,7 +179,7 @@ export function mergeTeam(base: TeamFile, outside: TeamFile, mine: TeamFile): Te
     const renamed = renames.get(key);
     if (renamed) {
       resolved.add(key);
-      members.push(renamed);
+      members.push(mergeMember(baseIndex.get(key), disk, renamed));
       continue;
     }
     members.push(disk);
@@ -168,6 +187,14 @@ export function mergeTeam(base: TeamFile, outside: TeamFile, mine: TeamFile): Te
 
   for (const [key, member] of mineIndex) {
     if (baseIndex.has(key) || outsideIndex.has(key) || renamedTo.has(key)) continue;
+    members.push(member);
+  }
+  // A member whose name has no key aligns with nothing, so it is carried as the tab wrote it
+  // rather than dropped for want of a key to file it under. A blank name is a structure
+  // problem the person can see and fix, not a reason to lose the member and its work.
+  const claimedAsRename = new Set(renames.values());
+  for (const member of unnamed) {
+    if (claimedAsRename.has(member)) continue;
     members.push(member);
   }
 

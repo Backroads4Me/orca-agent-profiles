@@ -75,7 +75,12 @@ function applyMemberPatch(member: Member, patch: MemberPatch): Member {
 /** The member at `name`, matched the one way a member is ever matched. */
 function indexOfMember(members: readonly Member[], name: string): number | undefined {
   const key = nameKey(name);
-  if (key === undefined) return undefined;
+  if (key === undefined) {
+    // A name with no key is matched on the text the tab holds, so the row whose name box is
+    // blank is the one being fixed. Without this a blank name would be unfixable in place.
+    const at = members.findIndex((member) => typeof member.name === "string" && member.name.trim() === "");
+    return at < 0 ? undefined : at;
+  }
   for (const [index, member] of members.entries()) {
     if (nameKey(member.name) === key) return index;
   }
@@ -110,6 +115,10 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
   let refusal: string | undefined;
   /** The last document that decoded, which is what a refused file never replaces. */
   let decoded: TeamFile | undefined;
+  /** What the tab holds that the file cannot take yet, kept while a structure problem is open. */
+  let draft: TeamFile | undefined;
+  /** The last value the session accepted, which is what an outside write is merged against. */
+  let accepted: TeamFile | undefined;
   let open: EditorSession<TeamFile> | undefined;
   let onReplace: { dispose(): void } | undefined;
   let settled: Promise<void> | undefined;
@@ -147,21 +156,43 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
   const opening: Promise<EditorSession<TeamFile> | undefined> = session.then(
     (opened) => {
       open = opened;
-      onReplace = opened.onReplace(() => announce());
+      accepted ??= opened.value;
+      // A document from outside the tab is the content both sides start from next time. A
+      // draft the file cannot take yet is merged with it rather than thrown away with it.
+      onReplace = opened.onReplace((value) => {
+        if (draft !== undefined) {
+          const merged = mergeTeam(accepted ?? value, value, draft);
+          draft = merged.team;
+          dropped = merged.dropped;
+        }
+        accepted = value;
+        announce();
+      });
       return opened;
     },
     () => undefined,
   );
 
-  /** Post a value the person chose; the session coalesces it and the merge protects it. */
+  /**
+   * Post a value the person chose. A team the schema refuses on the structure layer is never
+   * written: Save is what the headline promises is refused, and the tab keeps the work so the
+   * field can be fixed rather than retyped.
+   */
   function post(next: TeamFile): void {
     if (open === undefined) return;
+    if (teamStatus(next, options.host).saveIssues.length > 0) {
+      draft = next;
+      announce();
+      return;
+    }
+    draft = undefined;
+    accepted = next;
     open.change(next);
   }
 
   /** The team the tab holds, or `undefined` while a refused document has nothing to hold. */
   function held(): TeamFile | undefined {
-    return open?.value ?? decoded;
+    return draft ?? open?.value ?? decoded;
   }
   /** Edit the member at `name`, matched by name because the array's order belongs to the disk. */
   function editMemberAt(name: string, patch: MemberPatch): boolean {
@@ -215,7 +246,12 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
       if (team === undefined) return;
       const next = structuredClone(team);
       if (patch.name !== undefined) next.team.name = patch.name;
-      next.team.description = patch.description;
+      // A patch says which fields the person touched. One that never mentions the description
+      // must not clear it: the key is dropped only when the box was emptied.
+      if (patch.description !== undefined) {
+        if (patch.description.trim() === "") delete next.team.description;
+        else next.team.description = patch.description;
+      }
       post(next);
     },
     editMember: editMemberAt,
@@ -237,6 +273,17 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
     async flush(): Promise<void> {
       const opened = await opening;
       if (opened === undefined) return;
+      const team = held();
+      if (team !== undefined) {
+        const blocking = teamStatus(team, options.host).saveIssues;
+        if (blocking.length > 0) {
+          throw new Error(
+            `${blocking.length} ${blocking.length === 1 ? "problem" : "problems"} block Save: ${blocking
+              .map((issue) => issue.path)
+              .join(", ")}; nothing was written`,
+          );
+        }
+      }
       await opened.flush();
     },
     onDidChange(handler): () => void {

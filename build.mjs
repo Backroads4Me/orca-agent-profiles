@@ -8,7 +8,7 @@
 
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
+import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
 // with the same options: what the build does and what the guard checks cannot then differ.
@@ -42,10 +42,6 @@ const targets = [
 
 // The editor is a frame: one HTML file with its script and stylesheet inlined, so
 // Orca loads a single file and a browser client's sandboxed frame needs no network.
-const EDITOR_ENTRY = "src/editor/team-editor.ts";
-const EDITOR_STYLES = "src/editor/team-editor.css";
-const EDITOR_OUT = "dist/team-editor.html";
-
 const editorTarget = {
   ...common,
   entryPoints: [EDITOR_ENTRY],

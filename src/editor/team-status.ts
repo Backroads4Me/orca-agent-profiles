@@ -82,7 +82,7 @@ export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
   const unverifiedCount = result.unverified.length;
   const headline =
     problemCount > 0
-      ? `${problemCount} ${problemCount === 1 ? "problem" : "problems"}: Save is refused until they are fixed`
+      ? `${problemCount} ${problemCount === 1 ? "problem" : "problems"}: Save is refused until they are fixed, so the tab keeps the edit and nothing is written`
       : unverifiedCount > 0
         ? `Team OK. ${unverifiedCount} ${unverifiedCount === 1 ? "value is" : "values are"} unverified on this host: editing stays open, Import and Install wait`
         : "Team OK";

@@ -48,5 +48,14 @@ export const editorBrowserOptions: Pick<BuildOptions, "platform" | "format" | "t
   define: { "process.env.NODE_ENV": '"production"' },
 };
 
-/** The per-file ceiling the authoring guide gives a file the browser sandbox loads (D37). */
+/**
+ * The editor frame's own budget, deliberately tighter than what Orca allows. Orca 1.4.286's
+ * artifact validation gives a panel or custom editor entry 10 MiB; the plugin holds this frame
+ * to 1 MiB so the schema-and-zod payload is noticed the day it grows, not when it is huge.
+ */
 export const BROWSER_FILE_LIMIT_BYTES = 1024 * 1024;
+
+/** The editor frame's entry, its stylesheet, and the one HTML file the manifest names. */
+export const EDITOR_ENTRY = "src/editor/team-editor.ts";
+export const EDITOR_STYLES = "src/editor/team-editor.css";
+export const EDITOR_OUT = "dist/team-editor.html";
