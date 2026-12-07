@@ -39,7 +39,7 @@ import {
   stableCopyPath,
   type Ownership,
 } from "../src/worker/mcp-copy.ts";
-import { assertInstalledBundle } from "./install-invariants.ts";
+import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
 import { recordingWriteFs } from "./team-fixtures.ts";
 
 const OWNER: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
@@ -241,17 +241,20 @@ test("the header's comment form is the one its readers parse, inside the window 
   // regex that asks the line to open with `//`, so a header written as `/* */`, or one grown
   // past the window, is a file this plugin no longer recognises as its own: every copy it has
   // installed would meet a "not this plugin's file to replace" refusal, and every test that
-  // reads the constants would stay green. Changing either is a migration rather than an edit
-  // - the readers take the old form and the new while installs write only the new, so the
-  // next install puts a copy already on disk into the current layout.
+  // reads the constants would stay green. Each assertion here fails with the way out of that,
+  // which is the same for all of them and lives in `HEADER_MIGRATION`.
   const header = ownershipHeader(OWNER);
   for (const line of header.split("\n")) {
     assert.ok(
       line === "" || line.startsWith("//"),
-      `every header line is a line comment, so the bundle still parses and the fields stay readable: ${JSON.stringify(line)}`,
+      `every header line is a line comment, so the bundle still parses and the fields stay readable: ${JSON.stringify(line)}. ${HEADER_MIGRATION}`,
     );
   }
-  assert.deepEqual(readOwnership(header), OWNER, "the reader reads back the header the installer writes, form and all");
+  assert.deepEqual(
+    readOwnership(header),
+    OWNER,
+    `the reader reads back the header the installer writes, form and all, and a header it cannot read makes the file one it will refuse to replace. ${HEADER_MIGRATION}`,
+  );
 
   // The shebang owns the first line of an installed copy, so the header has to fit the window
   // with that line in front of it, or the installed copy stops being ours.
@@ -261,7 +264,7 @@ test("the header's comment form is the one its readers parse, inside the window 
   const throughEndBytes = new TextEncoder().encode(throughEnd).byteLength;
   assert.ok(
     throughEndBytes <= HEADER_SCAN_BYTES,
-    `an installed copy carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}`,
+    `an installed copy carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}. ${HEADER_MIGRATION}`,
   );
 
   // What the window is, pinned off the constant so the assertion holds at any size of it: the
@@ -294,8 +297,16 @@ test("the installed stable copy parses as the file the manifest launches, header
     // ever written carries these exact bytes and `readOwnership` searches for them, so renaming a
     // marker strands every installed copy behind a "not this plugin's file to replace" refusal
     // while every test that reads the constants stays green.
-    assert.equal(HEADER_START, ">>> agent-profiles-owned-file >>>", "the start marker is the one installed copies carry");
-    assert.equal(HEADER_END, "<<< agent-profiles-owned-file <<<", "the end marker is the one installed copies carry");
+    assert.equal(
+      HEADER_START,
+      ">>> agent-profiles-owned-file >>>",
+      `the start marker is the one installed copies carry, and a copy this plugin no longer recognises is a file it refuses to replace. ${HEADER_MIGRATION}`,
+    );
+    assert.equal(
+      HEADER_END,
+      "<<< agent-profiles-owned-file <<<",
+      `the end marker is the one installed copies carry, and a copy this plugin no longer recognises is a file it refuses to replace. ${HEADER_MIGRATION}`,
+    );
     // The shebang at byte 0, the ownership header below it, the built bundle unchanged under
     // that, and `node` accepting the whole file: stated once, in
     // `tests/install-invariants.ts`, for every bundle this plugin installs with a header.

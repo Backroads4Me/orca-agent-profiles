@@ -21,6 +21,19 @@ import { ownedBytesWithHeader, ownershipHeader, readOwnership, type Ownership } 
 const SHEBANG = "#!/usr/bin/env node";
 
 /**
+ * The way out, in the words every pin about the ownership header fails with.
+ *
+ * A pin that names only the hazard leaves the next person to invent the migration, and the
+ * migration is what makes a pin survivable: these headers are read by rule rather than by a
+ * parser, so a change made to the writer alone orphans every copy already installed.
+ * Recognising both sides at once is how this plugin has changed the header before, when the
+ * header moved below the shebang and the copies that carry it above went on being read as
+ * this plugin's own, and were then rewritten in the current layout.
+ */
+export const HEADER_MIGRATION =
+  "a deliberate change is a migration, not an edit: the readers take the old form and the new while installs write only the new, so a copy already on disk is still recognised as this plugin's and the next install puts it in the current layout";
+
+/**
  * The file at `path` is `bundle` with this plugin's ownership header added after its
  * shebang and nothing else changed, and `node` accepts it.
  *
