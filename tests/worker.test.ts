@@ -53,7 +53,7 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { assertNoForbiddenClaims, refusedTeamText, workerRows } from "./state-table.ts";
+import { BAR_ONLY, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
 import type { OrcaWorkerApi } from "orca/worker";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -962,18 +962,47 @@ for (const row of workerRows()) {
         assert.equal(status.problems.length, 1, `${row.id}: a search that could not look is a problem, not an empty result`);
       }
 
+      // The tooltip opens with the row's own sentence about the check, which is where a state's
+      // verdict on itself is written down: `no problems` belongs to a team the worker read with
+      // nothing left to count against it, so a row that forbids `cleanliness` cannot borrow it and a
+      // row that does not forbid it cannot borrow another state's sentence either. The digits and the
+      // host classes are the worker's facts; the sentence around them is the row's.
+      const named = status.hostFactsUnavailable.length === 0 ? "" : ` (host facts unavailable: ${status.hostFactsUnavailable.join(", ")})`;
+      const opens = `Agent Profiles: ${row.bar?.says ?? ""}${named}.${status.problems.length === 0 ? "" : ` ${BAR_ONLY[0]!}.`}`;
+      assert.ok(
+        status.bar.tooltip.startsWith(opens),
+        `${row.id}: the tooltip's clause about the check is the row's own, with nothing added to it (${status.bar.tooltip})`,
+      );
+      assert.ok(
+        status.bar.tooltip.slice(opens.length).startsWith(" Team file: "),
+        `${row.id}: and that clause is the whole of the tooltip before the team file is named (${status.bar.tooltip})`,
+      );
+      if (row.answer === "none" || row.answer === "ambiguous" || row.answer === "unlistable" || row.answer === "checkFailed") {
+        // Where there is no file to open, the command falls back to a sentence of its own, and it is
+        // the row's clause over again rather than a second verdict chosen by the problem count.
+        const said = await handle.openTeam();
+        assert.equal(
+          said,
+          `Agent Profiles: open the Agent Profiles panel in the right sidebar (${row.bar?.says})`,
+          `${row.id}: with nowhere to open, the command repeats the row's clause and not the clean team's`,
+        );
+      }
+
       // The bar's line, the clause it says about the team file, and the problem lines are the
       // worker's own sentences: nothing above it rewrites them, so this is where a claim about the
       // owner's disk would be made rather than repeated. They are held to the same vocabulary the
-      // panel is held to, from the same rows. The tooltip's count clause stays out: `CLAIMS.count`
-      // carries no phrases by design, and a count is held by its digits matching its lines.
-      const atFileClause = status.bar.tooltip.indexOf(" Team file: ");
-      assert.ok(atFileClause >= 0, `${row.id}: the tooltip names the team file it resolved (${status.bar.tooltip})`);
+      // panel is held to, from the same rows. The whole tooltip goes in, count clause and all: a
+      // clause the worker chooses from `count === 0` alone is a sentence every state with an empty
+      // problem list can borrow, and the rows are what say which ones may say it. The words a claim
+      // turns on are matched on top of the sentences, because `CLAIMS.installation` has no phrases
+      // and a tooltip is free to use the word; the problem lines are the validator's sentences,
+      // quoted rather than written here, so they carry phrases and not words.
+      const own = [status.bar.text, status.bar.tooltip];
       assertNoForbiddenClaims(row, `the worker's line, tooltip and problem list for ${row.id}`, [
-        status.bar.text,
-        status.bar.tooltip.slice(atFileClause),
+        ...own,
         ...status.problems,
       ]);
+      assertNoForbiddenWords(row, `the worker's own wording for ${row.id}`, own);
     } finally {
       process.chdir(walkedFrom);
       if (row.unlistable !== undefined) {

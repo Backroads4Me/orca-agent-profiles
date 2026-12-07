@@ -865,6 +865,25 @@ problem count, with the item's tooltip saying where the panel is. `commands.run`
 toggle is never used: it toggles state the plugin cannot read and can close the sidebar.
 Status: accepted, amendments 17 and 18.
 
+**D56 - the state table gives the bar its sentence about the check, so no state borrows another's.**
+
+The item carries three claims about the owner's disk and all three belong to the row:
+`bar: { text, tone, says }` in `tests/state-table.ts`. `text` is the line, `tone` the light, and
+`says` the clause the tooltip opens with - the sentence about the check itself, and the one the
+`openTeam` command repeats in brackets when there is no file to open (D27). The worker chooses each
+from `answer.state` alone: `barText`, `statusTone` and `barSays` in `src/worker/main.ts` switch on
+the state, and `barSays` reaches `no problems` only under `team`, where a file the worker read with
+nothing left to count against it is the only way in. `tests/worker.test.ts` requires all three to be
+what the row pins, for every row the worker can be driven into, and holds the whole tooltip to the
+row's claim vocabulary, so a state that forbids a class cannot produce a sentence that makes it and
+no state can drift into another state's sentence. `none` says the check ran, the search listed every
+directory it could, and it found no team file, which is the one state that may say so
+(`CLAIMS.absence`); `ambiguous` says the check ran and the search found more than one team file in
+one directory. Both had been reaching `no problems` through an empty problem list, which hung a
+verdict about the owner's profiles on two states that forbid it and, for `ambiguous`, contradicted
+the next clause of its own tooltip.
+Status: accepted, the bar's tooltip sentence.
+
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
