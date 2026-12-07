@@ -18,15 +18,20 @@
 // because a contributed server that fails to start produces no Orca log line at all.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
+import { buildSync } from "esbuild";
+import { MCP_SERVER_ENTRY, MCP_SERVER_OUT, mcpServerOptions, sharedCommon } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { MCP_SERVER_FILE, type PathRoots } from "../src/shared/paths.ts";
 import {
   botToolCommand,
   compareVersions,
+  HEADER_END,
+  HEADER_START,
   installStableCopy,
   ownershipHeader,
   probeStableServer,
@@ -226,6 +231,56 @@ test("the install refuses to touch the real ~/.orca from a test process", () => 
     (error: unknown) => /orca|test/i.test(error instanceof Error ? error.message : String(error)),
     "the tripwire fires instead of writing into the real Orca state",
   );
+});
+
+test("the installed stable copy parses as the file the manifest launches, header and all", () => {
+  // The gate this repository was missing. Every install above this line feeds the installer
+  // hand-written bytes, and hand-written bytes have no shebang to displace, which is exactly how
+  // a stable copy `node` refuses to parse survived the whole suite. This builds the server with
+  // the options `build.mjs` builds it with, installs the result through the install code path,
+  // and then asks `node` the one question that decides whether an owner has a server at all.
+  const tree = tempTree("agent-profiles-copy-");
+  try {
+    const built = join(tree.dir, MCP_SERVER_OUT);
+    buildSync({ ...sharedCommon, entryPoints: [MCP_SERVER_ENTRY], outfile: built, ...mcpServerOptions, logLevel: "silent" });
+    const bundle = readFileSync(built, "utf8");
+    assert.ok(bundle.startsWith("#!/usr/bin/env node\n"), `the built bundle starts with its shebang, not a comment: ${JSON.stringify(bundle.slice(0, 24))}`);
+
+    const path = target(tree);
+    const outcome = installStableCopy({ server: bundle, ownership: OWNER, path });
+    assert.equal(outcome.status, "installed", JSON.stringify(outcome));
+
+    const installed = readFileSync(path, "utf8");
+    // The marker text belongs to the file on disk, not to this build: every copy this plugin has
+    // ever written carries these exact bytes and `readOwnership` searches for them, so renaming a
+    // marker strands every installed copy behind a "not this plugin's file to replace" refusal
+    // while every test that reads the constants stays green.
+    assert.equal(HEADER_START, ">>> agent-profiles-owned-file >>>", "the start marker is the one installed copies carry");
+    assert.equal(HEADER_END, "<<< agent-profiles-owned-file <<<", "the end marker is the one installed copies carry");
+    // Both halves matter together: the shebang at byte 0 is what makes the file runnable, and the
+    // header below it is what makes the file ours. Neither alone is the fix.
+    assert.equal(installed.split("\n")[0], "#!/usr/bin/env node", "the shebang is the installed file's first line");
+    assert.ok(
+      installed.includes(HEADER_START) && installed.includes(HEADER_END),
+      "the installed file still carries the ownership header, so the parse is not bought by deleting it",
+    );
+    assert.deepEqual(readOwnership(installed), OWNER, "ownership is still readable from the header below the shebang");
+
+    // `node <this file>` is how the manifest launches the server and how the probe asks whether it
+    // is alive, so a file node will not parse is a dead server whose death the owner has to be told.
+    const check = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
+    assert.equal(check.status, 0, `node refuses to parse the installed copy:\n${check.stderr}`);
+
+    // Nothing else about the bundle changed: the emitted bytes are all still there, in order.
+    const afterShebang = bundle.indexOf("\n") + 1;
+    assert.equal(
+      installed,
+      `${bundle.slice(0, afterShebang)}${ownershipHeader(OWNER)}${bundle.slice(afterShebang)}`,
+      "the installed bytes are the built bundle with only the ownership header added after its shebang",
+    );
+  } finally {
+    tree.remove();
+  }
 });
 
 // ---------------------------------------------------------------------------

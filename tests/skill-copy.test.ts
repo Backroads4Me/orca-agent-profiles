@@ -110,7 +110,7 @@ test("the built skill and CLI install byte for byte", async () => {
   // nothing else changed, so that is the equality worth pinning.
   assert.deepEqual(
     new Uint8Array(readFileSync(join(stable, TEAM_CLI_FILE))),
-    new TextEncoder().encode(ownershipHeader(OWNERSHIP) + new TextDecoder().decode(cliBytes)),
+    new TextEncoder().encode(installedBytes(new TextDecoder().decode(cliBytes), OWNERSHIP)),
     "the installed CLI is the built CLI with only the ownership header added",
   );
   tree.remove();
@@ -260,6 +260,16 @@ const CLAUDE_ROOT = [".claude", "skills"];
 const GEMINI_ROOT = [".gemini", "config", "skills"];
 const BUILT_CLI = "#!/usr/bin/env node\n// the built bundle, as esbuild left it\n";
 
+/**
+ * The bytes the installer puts on disk for a bundle: its shebang line, then the ownership
+ * header, then the bundle's own bytes. A `#!` line is a shebang only at byte 0, so the header
+ * follows it rather than pushing it down into the program.
+ */
+function installedBytes(bundle: string, ownership: Ownership): string {
+  const afterShebang = bundle.indexOf("\n") + 1;
+  return `${bundle.slice(0, afterShebang)}${ownershipHeader(ownership)}${bundle.slice(afterShebang)}`;
+}
+
 function rootsFor(tree: ReturnType<typeof tempTree>): PathRoots {
   return { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
 }
@@ -271,12 +281,43 @@ test("the installed CLI is the bundle with the header, and it is executable", ()
   try {
     const outcome = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
     assert.equal(outcome.status, "installed", JSON.stringify(outcome));
-    assert.equal(readFileSync(path, "utf8"), `${ownershipHeader(OWNERSHIP)}${BUILT_CLI}`, "the header is prepended to the bytes the build produced");
+    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, OWNERSHIP), "the shebang stays first and the ownership header follows it");
     assert.equal(statSync(path).mode & 0o111, 0o111, "an owner's agent runs this file, so it carries the executable bit");
 
     const again = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
     assert.equal(again.status, "unchanged", JSON.stringify(again));
-    assert.equal(readFileSync(path, "utf8"), `${ownershipHeader(OWNERSHIP)}${BUILT_CLI}`, "a repeat install leaves the bytes alone");
+    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, OWNERSHIP), "a repeat install leaves the bytes alone");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the installed CLI parses as the command the skill tells an agent to run", () => {
+  // The stable server copy's gate, run over the other bundle this plugin installs. The bytes come
+  // from `dev/team-cli-build.ts`, because a stand-in bundle with no shebang cannot fail this
+  // check no matter how the installer orders the header, and this file's `BUILT_CLI` is such a
+  // stand-in. What the owner's agent runs is `node ~/.orca/scripts/agent-profiles/team-cli.mjs`,
+  // so that is the question asked here.
+  const tree = tempTree("agent-profiles-cli-install-");
+  const dist = join(tree.dir, "dist");
+  buildTeamArtifactsTo(dist);
+  const path = teamCliPath(rootsFor(tree));
+  try {
+    const bundle = new TextDecoder().decode(distBytes(join(dist, TEAM_CLI_FILE)));
+    assert.ok(bundle.startsWith("#!/usr/bin/env node\n"), `the built CLI starts with its shebang: ${JSON.stringify(bundle.slice(0, 24))}`);
+
+    const outcome = installTeamCli({ teamCli: bundle, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
+    assert.equal(outcome.status, "installed", JSON.stringify(outcome));
+
+    const installed = readFileSync(path, "utf8");
+    assert.equal(installed.split("\n")[0], "#!/usr/bin/env node", "the shebang is the installed file's first line");
+    assert.ok(
+      installed.includes(HEADER_START) && installed.includes(HEADER_END),
+      "the installed file still carries the ownership header, so the parse is not bought by deleting it",
+    );
+    const check = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
+    assert.equal(check.status, 0, `node refuses to parse the installed CLI:\n${check.stderr}`);
+    assert.equal(installed, installedBytes(bundle, OWNERSHIP), "the installed bytes are the built bundle with only the header added after its shebang");
   } finally {
     tree.remove();
   }
@@ -307,16 +348,16 @@ test("another plugin's CLI copy is refused, and a newer one is left alone", () =
   try {
     mkdirSync(join(path, ".."), { recursive: true });
 
-    writeFileSync(path, `${ownershipHeader({ ...OWNERSHIP, plugin: "other-profiles" })}${BUILT_CLI}`);
+    writeFileSync(path, installedBytes(BUILT_CLI, { ...OWNERSHIP, plugin: "other-profiles" }));
     const foreign = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
     assert.equal(foreign.status, "refused", JSON.stringify(foreign));
     assert.match(foreign.reason ?? "", /belongs to plugin "other-profiles"/, "a shared directory is no licence to overwrite a competitor's file");
 
-    writeFileSync(path, `${ownershipHeader({ ...OWNERSHIP, version: "9.9.9" })}${BUILT_CLI}`);
+    writeFileSync(path, installedBytes(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }));
     const newer = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
     assert.equal(newer.status, "refused", JSON.stringify(newer));
     assert.match(newer.reason ?? "", /newer version \(9\.9\.9\)/, "whichever install runs last must not downgrade the other");
-    assert.equal(readFileSync(path, "utf8"), `${ownershipHeader({ ...OWNERSHIP, version: "9.9.9" })}${BUILT_CLI}`);
+    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }));
   } finally {
     tree.remove();
   }
