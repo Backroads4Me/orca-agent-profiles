@@ -18,11 +18,11 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import type { Readiness, ScrubAnswer, SetMemberResult, TeamAnswer, TeamList, WorkerStatus } from "../src/shared/protocol.ts";
+import type { Readiness, SetMemberResult, TeamAnswer, TeamList, WorkerStatus } from "../src/shared/protocol.ts";
 import { PANEL_REQUESTS, TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
-import { runCheck, scrubTeam, setMemberEnabled, statusFrom, teamAnswer, teamList, type WorkerDeps } from "../src/worker/main.ts";
+import { runCheck, scrubTeam, setMemberEnabled, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
 import { listingFor, STATE_ROWS, type StateRow } from "../tests/state-table.ts";
 
 /** The root every generation uses, so the paths inside the emitted payloads are the same twice. */
@@ -177,7 +177,10 @@ async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
     "agent-profiles.setMember": written.answer,
     "agent-profiles.recheck": after,
     "agent-profiles.scrub": scrubTeam(deps),
-    "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 0 },
+    // The worker's own verdict, asked the way a fresh panel asks it: with no grants carried over,
+    // because panel acceptances are memory only. A literal here would let the fixture certify
+    // "ready to export, nothing found, zero fields" for a file whose scan found something.
+    "agent-profiles.readiness": teamReadiness(deps, []),
   };
 }
 

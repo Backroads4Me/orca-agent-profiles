@@ -621,6 +621,36 @@ test("the check fixture on disk is what the generator produces", async () => {
   assert.equal(onDisk, await checkFileText(), `${fixture}: the shipped scenarios are the current generator's output, so rebuild before trusting a green check`);
 });
 /**
+ * The fixture's readiness verdict, held to the worker.
+ *
+ * The generator used to answer `agent-profiles.readiness` with `{ allowed: true, unresolved: [],
+ * fields: 0 }` for every worker-driven scenario: a verdict no check computed, sitting in a file the
+ * suite certifies byte for byte, and false on its face for a team whose scan read 23 fields. The
+ * byte comparison to the generator cannot catch that - a literal regenerates to itself - so these
+ * two assertions look where it cannot: at how the generator answers, and at whether any verdict on
+ * disk shows a scan actually happened.
+ */
+test("the fixture's readiness verdict is the worker's, not a sentence the generator typed", async () => {
+  const generator = readFileSync(join(repoRoot, "dev/check-scenarios.ts"), "utf8");
+  assert.match(
+    generator,
+    /"agent-profiles\.readiness": teamReadiness\(deps, \[\]\)/,
+    "a worker-driven scenario is answered by the worker's own readiness, with the panel's empty grants; a literal here would certify a verdict nobody computed",
+  );
+  assert.doesNotMatch(
+    generator,
+    /"agent-profiles\.readiness": \{[^}]*"allowed"/,
+    "the generator writes no readiness verdict out as an object of its own",
+  );
+  const fixture = readFileSync(join(repoRoot, `${manifestPanelEntry().replace(/\.[^./]+$/, "")}.check.ts`), "utf8");
+  const fields = [...fixture.matchAll(/"agent-profiles\.readiness": \{[^}]*"fields": (\d+)/g)].map((match) => Number(match[1]));
+  assert.ok(fields.length > 0, "the emitted scenarios carry a readiness payload to read");
+  assert.ok(
+    fields.some((each) => each > 0),
+    `at least one scenario has to carry the fields the worker really scanned; every verdict on disk read ${JSON.stringify(fields)}, which is what a typed zero looks like`,
+  );
+});
+/**
  * The panel entry the manifest names. Orca loads that file, the build writes it, and the check
  * fixture belongs beside it, so anything measuring the shipped panel measures this path rather
  * than a second copy of the name: a build and a manifest that disagree would otherwise have the
@@ -945,33 +975,16 @@ test("a panel whose worker answered again stops saying it could not answer", asy
 // ---------------------------------------------------------------------------
 
 
-function forbid(view: TestPanel, words: readonly string[], because: string): void {
-  const onScreen = drawn(view).join(" | ");
-  for (const word of words) {
-    assert.ok(!onScreen.includes(word), `the screen may not say "${word}" when ${because}; it drew: ${onScreen}`);
-  }
-}
 
-function callouts(view: TestPanel): { title: string | undefined; tone: unknown }[] {
-  return view.findAll({ type: "Callout" }).map((element) => ({ title: element.label, tone: element.props["tone"] }));
-}
 
-function cardTitles(view: TestPanel): (string | undefined)[] {
-  return view.findAll({ type: "Card" }).map((element) => element.label);
-}
 
-/** The panel's sections, whether drawn as a Card or as a Collapsible: the roster and the problems
- * list are cards, the held list and the privacy report are collapsibles, and a row of the table
- * asks about either. */
-function headings(view: TestPanel): (string | undefined)[] {
-  return [...view.findAll({ type: "Card" }), ...view.findAll({ type: "Collapsible" })].map((element) => element.label);
-}
+
 
 /**
  * What the panel says about slots it was not able to check: the member badges. The held rows carry
  * the validator's own line, so their words are the worker's claim rather than this panel's, and
- * the Lead card's `Dispatch skill | not installed` is the preset fact the worker reported - the
- * words forbidden to a slot nobody looked at are forbidden here, where the panel chooses them.
+ * the Lead card's dispatch-skill line is the preset fact the worker reported - the words forbidden
+ * to a slot nobody looked at are forbidden here, where the panel chooses them.
  */
 function uncheckedClaims(view: TestPanel): string[] {
   return view.findAll({ type: "Badge" }).map((element) => element.text ?? "").filter((text) => MEMBER_BADGES.includes(text));
@@ -982,51 +995,6 @@ function forbidWords(lines: readonly string[], words: readonly string[], because
     const hit = lines.find((line) => line.includes(word));
     assert.ok(hit === undefined, `an unchecked slot may not say "${word}" when ${because}; it said: ${hit ?? "nothing"}`);
   }
-}
-
-/**
- * The real worker and the real panel over one file on disk. `ORCA_PLUGIN_CHECK` is what makes it
- * safe to run the real worker here: the guard keeps it off the stable copy and off any child
- * process, and the team file is still read for real, which is the half under test.
- */
-async function openRealPanel(name: (tree: TempTree) => string | undefined): Promise<{ view: TestPanel; close: () => Promise<void> }> {
-  const tree = tempTree("agent-profiles-panel-");
-  const before = { team: process.env["AGENT_PROFILES_TEAM"], check: process.env["ORCA_PLUGIN_CHECK"] };
-  const restore = (): void => {
-    if (before.team === undefined) delete process.env["AGENT_PROFILES_TEAM"];
-    else process.env["AGENT_PROFILES_TEAM"] = before.team;
-    if (before.check === undefined) delete process.env["ORCA_PLUGIN_CHECK"];
-    else process.env["ORCA_PLUGIN_CHECK"] = before.check;
-  };
-  process.env["ORCA_PLUGIN_CHECK"] = "1";
-  let view: TestPanel | undefined;
-  let mounted: Awaited<ReturnType<typeof mountWorker>> | undefined;
-  try {
-    const path = name(tree);
-    if (path === undefined) delete process.env["AGENT_PROFILES_TEAM"];
-    else process.env["AGENT_PROFILES_TEAM"] = path;
-    const host = mockHost();
-    mounted = await mountWorker(worker, { host });
-    view = await mount(panel, { host });
-    await view.settled();
-  } catch (error) {
-    if (view !== undefined) await view.unmount();
-    if (mounted !== undefined) await mounted.deactivate();
-    restore();
-    tree.remove();
-    throw error;
-  }
-  const shown = view;
-  const workerHandle = mounted;
-  return {
-    view: shown,
-    close: async () => {
-      await shown.unmount();
-      await workerHandle.deactivate();
-      restore();
-      tree.remove();
-    },
-  };
 }
 
 /**
