@@ -21,6 +21,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
+import ts from "typescript";
 
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { tempTree } from "../dev/fixtures.ts";
@@ -1826,116 +1827,146 @@ const SHARED_DEFAULT_NAMES: readonly string[] = [
 ];
 
 /**
- * Every string literal in a source file, with the line it sits on, skipping comments.
+ * The string literals a source file contains, with the line each sits on, as the TypeScript parser
+ * reads them - including a value assembled out of literals, which is how `"au" + "to"` and
+ * `["au","to"].join("")` reach a page.
  *
- * The ban below refuses a second owner of a default, and a value can be owned in more than one
- * spelling: single, double and backtick quotes, and a word assembled from quoted fragments on the
- * same line, which is what `["au","to"].join("")` and `"au" + "to"` both are. Comments are prose
- * about a value rather than a use of it, so they are walked past; a template with an interpolation
- * is not a spelling of anything and is skipped rather than guessed at.
+ * The ban below refuses a second owner of a default, so it has to see every way a value can be
+ * spelled: single, double and backtick quotes, a sum of literals, and an array joined with `join`.
+ * Deciding that from text means writing a parser, and a hand-written one drifts quietly: an earlier
+ * version lost sync on an interpolated template and stopped reading the rest of the file, so a
+ * default planted at its foot went unnoticed. The tokens come from the TypeScript parser instead,
+ * which also keeps comments and regular expressions out of the answer.
  */
-function stringLiterals(source: string): { value: string; line: number }[] {
-  const found: { value: string; line: number }[] = [];
-  let index = 0;
-  let line = 1;
-  const skipTo = (stop: (at: number) => boolean): void => {
-    while (index < source.length) {
-      if (stop(index)) return;
-      if (source[index] === "\n") line += 1;
-      index += 1;
+function stringConstants(path: string, source: string): { value: string; line: number }[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  const list = (node: ts.Node): string[] | undefined =>
+    ts.isArrayLiteralExpression(node)
+      ? node.elements.every((element) => ts.isStringLiteral(element))
+        ? node.elements.map((element) => (element as ts.StringLiteral).text)
+        : undefined
+      : undefined;
+  /** The value an expression holds when it is built from literals alone. */
+  const constant = (node: ts.Node): string | undefined => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+    if (ts.isParenthesizedExpression(node)) return constant(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = constant(node.left);
+      const right = constant(node.right);
+      return left === undefined || right === undefined ? undefined : left + right;
     }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "join"
+    ) {
+      const parts = list(node.expression.expression);
+      const separator = node.arguments[0] === undefined ? undefined : constant(node.arguments[0] as ts.Node);
+      return parts === undefined || separator === undefined ? undefined : parts.join(separator);
+    }
+    return undefined;
   };
-  while (index < source.length) {
-    const char = source[index];
-    if (char === "\n") {
-      line += 1;
-      index += 1;
-      continue;
-    }
-    if (char === "/" && source[index + 1] === "/") {
-      skipTo((at) => source[at] === "\n");
-      continue;
-    }
-    if (char === "/" && source[index + 1] === "*") {
-      index += 2;
-      skipTo((at) => source[at] === "*" && source[at + 1] === "/");
-      index += 2;
-      continue;
-    }
-    if (char === '"' || char === "'" || char === "`") {
-      const quote = char;
-      let value = "";
-      let closed = false;
-      let interpolated = false;
-      let cursor = index + 1;
-      while (cursor < source.length) {
-        const next = source[cursor];
-        if (next === "\\") {
-          value += source[cursor + 1] ?? "";
-          cursor += 2;
-          continue;
-        }
-        if (next === quote) {
-          closed = true;
-          cursor += 1;
-          break;
-        }
-        if (next === "\n" && quote !== "`") break;
-        if (quote === "`" && next === "$" && source[cursor + 1] === "{") {
-          interpolated = true;
-          break;
-        }
-        value += next;
-        cursor += 1;
+  const found: { value: string; line: number }[] = [];
+  const walk = (node: ts.Node): void => {
+    const value = constant(node);
+    if (value !== undefined) found.push({ value, line: lineOf(node) });
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(file, walk);
+  return found;
+}
+
+/** The line on which a source spells `value` as text of its own. */
+function spelledOnLine(path: string, source: string, value: string): number | undefined {
+  return stringConstants(path, source).find((literal) => literal.value === value)?.line;
+}
+
+/**
+ * The fields a source settles with `??`, and what it settles each one with. A default can be owned
+ * by the expression that settles a field as much as by a literal, so this is read off the tree: the
+ * value has to be an identifier naming a constant, not text or a computation.
+ */
+function settledFields(path: string, source: string): { field: string; with: string; constant: string | undefined; line: number }[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  const found: { field: string; with: string; constant: string | undefined; line: number }[] = [];
+  const walk = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+      const settled = ts.isPropertyAccessExpression(node.left) ? node.left.name.text : undefined;
+      if (settled !== undefined) {
+        found.push({
+          field: settled,
+          with: node.right.getText(file),
+          constant: ts.isIdentifier(node.right) ? node.right.text : undefined,
+          line: lineOf(node),
+        });
       }
-      for (let at = index; at < cursor; at += 1) if (source[at] === "\n") line += 1;
-      if (closed && !interpolated && value !== "") found.push({ value, line });
-      index = cursor;
-      continue;
     }
-    index += 1;
-  }
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(file, walk);
   return found;
 }
 
 /**
- * The line on which a source spells `value`: as one literal, or as quoted fragments standing next
- * to each other, which is how a default assembled from pieces reaches the page.
+ * The default sentences the frame's specs build, each with what it is built from: `defaulted(
+ * SELECTION_DEFAULT)` names a constant, and anything else owns the value itself.
  */
-function spelledOnLine(source: string, value: string): number | undefined {
-  const byLine = new Map<number, string[]>();
-  for (const literal of stringLiterals(source)) {
-    byLine.set(literal.line, [...(byLine.get(literal.line) ?? []), literal.value]);
-  }
-  for (const [line, values] of byLine) {
-    for (let start = 0; start < values.length; start += 1) {
-      let joined = "";
-      for (let end = start; end < values.length && end < start + 6; end += 1) {
-        joined += values[end];
-        if (joined === value) return line;
-        if (joined.length >= value.length) break;
-      }
+function printedDefaults(path: string, source: string): { built: string; from: string | undefined; line: number }[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const lineOf = (node: ts.Node): number => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  const found: { built: string; from: string | undefined; line: number }[] = [];
+  const walk = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(file) === "defaultText") {
+      const value = node.initializer;
+      const call = ts.isCallExpression(value) && ts.isIdentifier(value.expression) ? value.expression.text : undefined;
+      const argument =
+        ts.isCallExpression(value) && value.arguments[0] !== undefined && ts.isIdentifier(value.arguments[0])
+          ? value.arguments[0].text
+          : undefined;
+      found.push({ built: value.getText(file), from: call === "defaulted" ? argument : undefined, line: lineOf(node) });
     }
-  }
-  return undefined;
+    ts.forEachChild(node, walk);
+  };
+  ts.forEachChild(file, walk);
+  return found;
 }
+
+/** The trees that print or settle a default, and so may not own one. */
+const DEFAULT_SCANNED_DIRS: readonly string[] = [
+  "src/editor",
+  "src/cli",
+  "src/worker",
+];
+
+/**
+ * Where a default is settled rather than printed: the field the surface answers for, and the
+ * constant that alone may decide it. A field listed here has to be settled somewhere in the file,
+ * so deleting the settle is not an escape either.
+ */
+const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: readonly string[] }[] = [
+  { file: "src/worker/main.ts", fields: ["selection", "enabled"] },
+];
 
 test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
   // The frame may render a default; it may not own one. Each of the four lives in
-  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and no file under
-  // `src/editor/`, `src/cli/` or `src/worker/` spells one of the values as text of its own - in
-  // any of the three quote styles, or as fragments joined on a line. The frame renders defaults,
-  // the CLI reads the flag that takes one, and the worker settles the answer's own `enabled` and
-  // `selection`; none of the three may own the spelling, because a hand-written default is
-  // behaviourally invisible until the constant moves and one surface does not.
-  const scannedSources = ["src/editor", "src/cli", "src/worker"].flatMap((dir) =>
+  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and the three trees
+  // that print or settle a default - the frame, the CLI and the worker's answer - read them from
+  // there. A hand-written default is behaviourally invisible until the constant moves and one
+  // surface does not.
+  const scannedSources = DEFAULT_SCANNED_DIRS.flatMap((dir) =>
     readdirSync(`${repoRoot}/${dir}`)
       .filter((name) => name.endsWith(".ts"))
       .map((name) => [`${dir}/${name}`, readFileSync(`${repoRoot}/${dir}/${name}`, "utf8")] as const),
   );
+  assert.ok(
+    scannedSources.length >= 8,
+    `the ban reads ${String(scannedSources.length)} sources across ${DEFAULT_SCANNED_DIRS.join(", ")}; it has stopped finding the surfaces it is meant to cover`,
+  );
   for (const [name, source] of scannedSources) {
     for (const value of SHARED_DEFAULT_VALUES) {
-      const line = spelledOnLine(source, value);
+      const line = spelledOnLine(name, source, value);
       assert.equal(
         line,
         undefined,
@@ -1943,33 +1974,34 @@ test("every default the plugin prints comes from one module, and no surface name
       );
     }
   }
-  // A default computed from parts is a second owner too, and no scan of text can rule that out in
-  // general. So the two places that settle a default are read structurally instead: every default
-  // sentence the frame prints has to be `defaulted(<constant>)` naming a constant defaults.ts
-  // exports, and the answer has to settle with `?? <constant>`. Anything else that reads correctly
-  // today still fails, which is the case that matters.
-  const declared = readFileSync(`${repoRoot}/src/editor/declared-fields.ts`, "utf8");
-  const printed = declared.match(/defaultText:/g) ?? [];
-  const named = [...declared.matchAll(/defaultText:\s*defaulted\(\s*([A-Z0-9_]+)\s*\)/g)].map(
-    (match) => match[1] ?? "",
-  );
-  assert.equal(
-    named.length,
-    printed.length,
-    `the frame prints ${String(printed.length)} defaults and ${String(named.length)} of them name a constant from defaults.ts; a default built any other way is a second owner of it`,
-  );
-  for (const name of named) {
-    assert.ok(
-      SHARED_DEFAULT_NAMES.includes(name),
-      `the frame builds a default sentence from ${name}, which src/shared/defaults.ts does not export`,
-    );
+  // Where a default is settled the tree is read directly, because a value assembled from parts or
+  // imported from anywhere else reads correctly today and drifts the day the constant moves.
+  for (const site of DEFAULT_SETTLE_SITES) {
+    const source = readFileSync(`${repoRoot}/${site.file}`, "utf8");
+    const settled = settledFields(site.file, source);
+    for (const field of site.fields) {
+      const withField = settled.filter((each) => each.field === field);
+      assert.ok(
+        withField.length > 0,
+        `${site.file} no longer settles ${field} at all, so this ban no longer covers the value it answers with`,
+      );
+      for (const each of withField) {
+        assert.ok(
+          each.constant !== undefined && SHARED_DEFAULT_NAMES.includes(each.constant),
+          `${site.file}:${String(each.line)} settles ${field} with ${each.with}; it must settle with a constant src/shared/defaults.ts exports`,
+        );
+      }
+    }
   }
-  const worker = readFileSync(`${repoRoot}/src/worker/main.ts`, "utf8");
-  for (const name of ["SELECTION_DEFAULT", "MEMBER_ENABLED_DEFAULT"]) {
-    assert.match(
-      worker,
-      new RegExp(`\\?\\? ${name}\\b`),
-      `the answer settles that member field with ${name}, not with a value of its own`,
+  // The frame's default sentences are read the same way: built by `defaulted(<constant>)`, never by
+  // a value the spec holds itself.
+  const declaredPath = "src/editor/declared-fields.ts";
+  const printed = printedDefaults(declaredPath, readFileSync(`${repoRoot}/${declaredPath}`, "utf8"));
+  assert.ok(printed.length > 0, `${declaredPath} prints no defaults, so this ban no longer covers the frame`);
+  for (const each of printed) {
+    assert.ok(
+      each.from !== undefined && SHARED_DEFAULT_NAMES.includes(each.from),
+      `${declaredPath}:${String(each.line)} builds its default sentence from ${each.built}; it must be \`defaulted(CONSTANT)\` naming a constant src/shared/defaults.ts exports`,
     );
   }
   const defaults = readFileSync(`${repoRoot}/src/shared/defaults.ts`, "utf8");
