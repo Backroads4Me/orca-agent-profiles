@@ -613,7 +613,7 @@ export const VIEWER_REFUSAL = {
   /** Why, in the frame's own words: the decoder's sentence, which names that key. */
   reason: "this is not a team file: team is missing or is not an object",
   headline:
-    "This file is not shown as a team: this is not a team file: team is missing or is not an object. Ask your agent to fix that key; the file is left exactly as it is.",
+    "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.",
   problem: "file: this is not a team file: team is missing or is not an object",
   empty: "Nothing is shown until the file can be read as a team.",
 } as const;

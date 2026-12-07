@@ -158,7 +158,17 @@ export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
   return { problems, held: result.unverified, entries: slotEntries(result), members, headline };
 }
 
-/** The status a document the viewer cannot read shows: its reason, and no team to draw. */
+/**
+ * The status a document the viewer cannot read shows: its reason, and no team to draw.
+ *
+ * The headline is the plugin's own sentence and does not repeat the decoder's words. The decoder's
+ * exact text belongs on the card beneath it, at the path that names it, which is where an agent reads
+ * the key to fix; a headline that interpolates it says the same thing twice, and promises a key when
+ * the file may not even parse. `reason` reaches the page once, as the card's line.
+ */
+const REFUSED_HEADLINE =
+  "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.";
+
 export function refusedStatus(reason: string): TeamStatus {
   const issue: ValidationIssue = { path: "file", message: reason, layer: "structure" };
   return {
@@ -166,7 +176,7 @@ export function refusedStatus(reason: string): TeamStatus {
     held: [],
     entries: [{ path: issue.path, layer: issue.layer }],
     members: [],
-    headline: `This file is not shown as a team: ${reason}. Ask your agent to fix that key; the file is left exactly as it is.`,
+    headline: REFUSED_HEADLINE,
   };
 }
 

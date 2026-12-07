@@ -465,7 +465,11 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       await editor.viewer.ready();
       await settle();
 
-      assert.match(headlineText(root), /not valid JSON/);
+      assert.match(headlineText(root), /This file is not shown as a team\./, "the headline says the state in the plugin's own voice");
+      assert.ok(
+        cardLines(root, "problems").some((line) => /^file: this is not a team file: it is not valid JSON/.test(line)),
+        `the decoder's reason is on the card that names what is wrong: ${cardLines(root, "problems").join(" | ")}`,
+      );
       assert.deepEqual(memberRows(root), [], "and no member is shown for a file it never read");
 
       editorHost.replace(textOf(teamOf(["Engineer", "Reviewer"])));
@@ -516,7 +520,7 @@ test("a file that stops being readable says so instead of showing the old team",
       process.off("unhandledRejection", watch);
       assert.deepEqual(rejections, [], "and nothing the viewer does with it fails behind the host's back");
 
-      assert.match(headlineText(root), /not valid JSON/);
+      assert.match(headlineText(root), /Ask your agent to fix the file;/, "and the headline sends the person to the one party that can act");
       assert.deepEqual(memberRows(root), [], "the team it read a moment ago is not left on screen as if it were current");
       assert.ok(
         cardLines(root, "problems").some((line) => /^file: /.test(line)),
@@ -789,7 +793,7 @@ test("a refused file is described as a file that cannot be read, not as a team w
       await editor.viewer.ready();
       await settle();
 
-      assert.match(headlineText(root), /ask your agent to fix that key/i);
+      assert.match(headlineText(root), /ask your agent to fix the file/i, "the headline says who can act");
       assert.match(headlineText(root), /left exactly as it is/i, "and says the viewer changed nothing");
       assert.ok(
         cardLines(root, "problems").some((line) => /^file: this is not a team file: it is not valid JSON/.test(line)),
@@ -1676,13 +1680,19 @@ test("the refused fixture is the file the refused rows describe", () => {
       text.includes(VIEWER_VALUES[surface].agent) && text.includes(VIEWER_VALUES[surface].model),
       `${surface}: the refused fixture carries the file's own values, so a leak is something the rows can see`,
     );
-    assert.ok(
-      VIEWER_REFUSAL.headline.includes(VIEWER_REFUSAL.key),
-      "the headline quotes the key the rules refused",
+    assert.match(
+      VIEWER_REFUSAL.headline,
+      /^This file is not shown as a team\. Ask your agent to fix the file; it is left exactly as it is\.$/,
+      "one sentence about what happened to the file, one about who can act on it",
     );
     assert.ok(
-      VIEWER_REFUSAL.problem.endsWith(VIEWER_REFUSAL.reason),
-      "and the card line is that key, at the path that names it",
+      !VIEWER_REFUSAL.headline.includes(VIEWER_REFUSAL.reason),
+      "and the headline does not restate the decoder, whose exact words belong on the card",
+    );
+    assert.ok(
+      VIEWER_REFUSAL.problem.endsWith(VIEWER_REFUSAL.reason) &&
+        VIEWER_REFUSAL.problem.includes(VIEWER_REFUSAL.key),
+      "while the card line carries the decoder's words, at the path that names the key an agent has to fix",
     );
   }
 });
