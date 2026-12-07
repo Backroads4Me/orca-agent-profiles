@@ -680,69 +680,29 @@ rules text and quotes those words in order to forbid them; the test pins the exe
 entry, and no file is exempt from the secret shapes.
 Status: accepted, amendment 41.
 
-**D54 - the team editor merges an outside write by member identity, and refuses when identity is
-not decidable.**
-A team file is written by agents as well as by the person editing it, so the editor must take a
-write from outside mid-edit without corrupting either side. It aligns members by `nameKey` of the
-member's `name` - members have no `id` (amendment 44) - and merges field by field, keeping whichever
-side moved a field from what the two versions share. The model is the Consultant's ruling,
-`dispatch:ctx_c679e10abf11`, and it is total: every member of every input takes exactly one role, so
-a member cannot go missing quietly.
+**D54 - the custom editor displays a team file and never writes one.**
+A team file belongs to the agent that owns the team: that agent generates it, reviews it and repairs
+it, and the person reads it in Orca. So the custom editor for `*.team.json` renders the file - the
+lead, the members, the four slots the lead chooses on, the validator's problems, and what this host
+could not check - and has no write path at all: no box to type into, no save, no draft, no autosave,
+and no `applyEdit` anywhere in the code the host loads. Team edits come from the owner's agent
+through a CLI that does not exist yet; until it does, the file changes only where the agent changes
+it. The person who wants a member renamed asks their agent; they do not type it into the page.
 
-Five stages, each partitioning by index so no member is claimed twice. Line the base up with the
-file, exact copies first, then a bucket's lone remainder, then a bucket the tab emptied, which is a
-deletion the file may or may not agree with. Line the base up with the tab the same way, with the
-rename pass before the lone remainder, so two members who swapped names are read as a swap. Refuse
-where the two sides cannot be told apart. Refuse where the tab is removing a member the file has
-changed. Then emit in the file's order, then the members only the tab added.
+Because the agent is the only writer, an outside change is the only change the viewer can meet, which
+makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and the
+session's `onReplace` and the document's `onDidChange` both redraw from them. `decode` never throws
+at the host, because it runs inside Orca's own document dispatch and an exception there is thrown
+into the loop that hands the document to every handler in the frame; a file that does not decode
+answers `null`, and the reason is held beside it.
 
-Where identity is genuinely undecidable - several members sharing a name that both sides rewrote, or
-a deletion against a file change - the merge **refuses**. It does not pick. The tab keeps exactly what
-it holds, the conflict is named in the status, `Save` is blocked, and the file is left as the other
-writer wrote it. Posting re-runs the merge, so giving the members names of their own is what gets the
-tab writing again; there are no "keep mine / load theirs" buttons, because the tab never loses the
-edit and the file never loses the write.
-
-The invariant that keeps the report honest: **a draft is held exactly while saving is blocked**. A
-draft the file can take - including one the outside writer just unblocked by fixing the field that
-blocked it - is written, not parked under a headline that says the team is fine.
-
-Four supporting rules. A member row addresses its member by **place plus identity**: the place
-tells two same-named rows apart, and the identity - the fold of the member's name and the row's
-occurrence among the members that share it - is what the controller re-finds the member by when an
-outside write moves the list under a row that holds uncommitted text. A row whose member has left
-the team is refused outright, so keystrokes typed into one member are never committed into another
-and a stale row cannot land anywhere. `nameKey` from `src/shared/slots.ts` is the one
-implementation of member-name identity, used by the schema's duplicate, lead and fallback checks as
-well as the merge (amendment 75). Renaming a member retargets the `fallbacks[].for[]` entries that
-named it, in the author's own spelling, because a dangling reference is a structure problem with no
-field on the form to fix; a rename that collides with another member's name duplicates its
-references onto both, which is harmless because the duplicate name blocks Save until it is undone.
-And a refused document stops blocking Save the moment it decodes again - the session ignores the
-document while the tab holds unaccepted work, so the controller watches the frame's own document
-event for that - and every blocking issue carries a path, so no Save error names nothing.
-
-A refusal leaves the person holding a tab that cannot save, and the merge cannot tell them which
-side to keep, so the frame offers **one** action rather than a choice: discard the tab's changes
-and load what the file holds. It is deliberately not a "keep mine / take theirs" pair - a refusal
-means the merge cannot say whose value is right, and a button that claimed either would be a guess
-with a label on it. The control names what it throws away (how many of the tab's members, and how
-many of the file's take their place), says that the text being typed is lost, and takes a second
-press before it acts. What it loads is the file's own team, so nothing of the person's or the other
-writer's work can reach the file through it. The refusal line itself names the name in dispute,
-shows what the file's copy of that member holds so "restore what it said" is readable in the frame,
-and states the two things the person can do: give each member a name of its own, or discard.
-
-The merge is total, so it is testable as a property: each base member takes exactly one of merged,
-tab-deleted, mutually-deleted, file-deleted, or dropped; `dropped` names exactly the members the file
-removed from under an in-progress edit; and each member of the result is a merge, a file addition, a
-tab addition, or a copy from a bucket one side owns outright. Every one of the 24 named cases and the
-500 generated ones in `tests/team-editor.test.ts` carries those three equations. Because the count
-of a clean file deletion and the naming of a lost edit come out of one branch, the merge also
-publishes how it paired the base against the file and the tab, and the tests recompute from that
-pairing and the values which losses had to be named: a loss quietly refiled as a clean deletion
-leaves the equations balanced and fails the recomputation.
-Status: proposed.
+Two promises the viewer carries on its own, because nothing else vouches for them. A file the strict
+schema refuses still opens, and says which key it refused and why, in words that send the person to
+their agent rather than implying the file is fine; the bytes are untouched throughout, which is the
+same guarantee the destructive paths make in D53. And a value this host could not check is labelled
+as unverified - `agent not checked here` - never as a defect: the frame has no filesystem and no
+CLI, so every host rule arrives unanswered, and calling that `missing` would state a fact about the
+owner's machine that nothing established (amendments 2 and 55).
 Status: proposed.
 
 ## Lead, models and the converter

@@ -5,29 +5,34 @@
 // before any plugin script runs, which is why nothing here imports it: an import would be a
 // build failure rather than a resolution the renderer happens to satisfy.
 //
-// The frame receives the document and posts edits. It never learns a path and never touches a
-// filesystem, so every byte that reaches the file goes through the session in
-// `team-controller.ts`, whose merge by member name is what keeps an outside write from
-// clobbering a field being typed.
+// This frame displays a team file and never writes one (D54). There is no text box in it, so
+// there is nothing to commit, no focus to preserve across a redraw, and no second writer for an
+// outside change to be reconciled against; a redraw rebuilds the whole list from the document.
+// Team edits come from the owner's agent, which writes the file through its own CLI.
 //
-// What the frame writes is the team. Collapsed sections are display state and live in the
-// plugin's own storage, so opening a team and folding a section leaves the file alone
-// (brief 304-306).
+// What it does have to get right is what it says. A slot this host could not check is labelled
+// `not checked here` and never `missing`; a file the validator refuses is named by key and sent
+// to the person's agent, not described as fine; and the two lists - what is wrong and what could
+// not be checked - are drawn apart, because they mean different things.
+//
+// Collapsed sections are display state and live in the plugin's own storage, so opening a team and
+// folding a section leaves the file alone (brief 304-306). Storage is the plugin's own key-value
+// space, not the team file, and it is the only thing this frame ever writes.
 
 import type { OrcaFrameApi } from "orca/frame";
-import { createTeamController, memberIdentityOf, type MemberIdentity, type MemberPatch, type TeamController } from "./team-controller.ts";
-import type { MemberStatus, TeamStatus } from "./team-status.ts";
-import type { Member } from "../shared/schema.ts";
+import type { Lead, Member } from "../shared/schema.ts";
+import { badgeFor, type Badge, type MemberStatus, type TeamStatus } from "./team-status.ts";
+import { createTeamViewer, type TeamViewer } from "./team-viewer.ts";
 
-/** Where the editor's display state lives. It is storage, never a key in the team file. */
+/** Where the viewer's display state lives. It is storage, never a key in the team file. */
 export const DISPLAY_STATE_KEY = "editor.display";
 
-/** What the editor remembers about how it was last left open. */
+/** What the viewer remembers about how it was last left open. */
 export type DisplayState = { collapsedMembers: string[] };
 
 export const DEFAULT_DISPLAY_STATE: DisplayState = { collapsedMembers: [] };
 
-/** What the editor asks of the frame's storage: one key, read tolerantly and written best-effort. */
+/** What the viewer asks of the frame's storage: one key, read tolerantly and written best-effort. */
 export type FrameStorage = {
   get(key: string): Promise<unknown>;
   set(key: string, value: DisplayState): Promise<unknown>;
@@ -46,14 +51,14 @@ function collapsedMembersFrom(stored: unknown): string[] | undefined {
   return collapsed.filter((entry): entry is string => typeof entry === "string");
 }
 
-/** The plugin's own storage, read tolerantly: state is the one thing the editor may lose. */
+/** The plugin's own storage, read tolerantly: state is the one thing the viewer may lose. */
 export function createDisplayStateStore(frame: { storage: FrameStorage }): DisplayStateStore {
   return {
     async load(): Promise<DisplayState> {
       try {
         return { collapsedMembers: collapsedMembersFrom(await frame.storage.get(DISPLAY_STATE_KEY)) ?? [] };
       } catch {
-        // A frame whose storage the host refuses still edits the team.
+        // A frame whose storage the host refuses still shows the team.
         return DEFAULT_DISPLAY_STATE;
       }
     },
@@ -67,111 +72,119 @@ export function createDisplayStateStore(frame: { storage: FrameStorage }): Displ
   };
 }
 
-/** The member fields the editor offers, with the label a person reads beside each. */
-export const MEMBER_FIELDS: readonly { field: keyof MemberPatch; label: string; kind: "text" | "longtext" | "check" }[] = [
-  { field: "whenToUse", label: "When to use", kind: "longtext" },
-  { field: "notFor", label: "Not for", kind: "longtext" },
-  { field: "agent", label: "Agent", kind: "text" },
-  { field: "model", label: "Model", kind: "text" },
-  { field: "effort", label: "Effort", kind: "text" },
-  { field: "instructions", label: "Instructions", kind: "longtext" },
-  { field: "selection", label: "Selectable", kind: "text" },
-  { field: "writes", label: "Writes", kind: "check" },
+/** The member fields the viewer prints, with the label a person reads beside each. */
+export type MemberTextField = "whenToUse" | "notFor" | "agent" | "model" | "effort" | "instructions";
+
+export const MEMBER_FIELDS: readonly { field: MemberTextField; label: string }[] = [
+  { field: "whenToUse", label: "When to use" },
+  { field: "notFor", label: "Not for" },
+  { field: "agent", label: "Agent" },
+  { field: "model", label: "Model" },
+  { field: "effort", label: "Effort" },
+  { field: "instructions", label: "Instructions" },
 ];
 
 /**
- * One control's value as the patch for its field. An empty box clears an optional field and
- * leaves a required one empty, which is what a starter team ships and the schema accepts.
+ * What the file says about one field. A key the author left out reads `not set`, which is a fact
+ * about the file; what that absence means for the run is the validator's line under the member,
+ * not this line's claim.
  */
-export function patchFor(field: keyof MemberPatch, raw: string): MemberPatch {
-  const patch: MemberPatch = {};
-  if (field === "writes") patch.writes = raw === "true";
-  else if (field === "enabled") patch.enabled = raw === "true";
-  else if (field === "selection") patch.selection = raw === "named-only" ? "named-only" : "auto";
-  else patch[field] = raw;
-  return patch;
-}
-
-/** The value a member carries, read as the text a control shows. */
-export function memberText(member: Member, field: keyof MemberPatch): string {
-  const value = member[field as keyof Member];
-  if (typeof value === "string") return value;
-  if (typeof value === "boolean") return value ? "true" : "";
-  return "";
+export function memberText(member: Member, field: MemberTextField): string {
+  const value: unknown = member[field];
+  return typeof value === "string" && value !== "" ? value : "not set";
 }
 
 /** The heading's tone, so the stylesheet can colour it without reading the text. */
 export function headlineTone(status: TeamStatus): "problem" | "unverified" | "ok" {
-  if (status.saveBlocked) return "problem";
-  if (status.unverified.length > 0) return "unverified";
+  if (status.problems.length > 0) return "problem";
+  if (status.held.length > 0) return "unverified";
   return "ok";
 }
 
-/** The words beside a control. */
-function caption(text: string): HTMLElement {
+/** A labelled value that is read, not typed: `dt`/`dd`, never an input. */
+function field(label: string, value: string): HTMLElement {
+  const term = document.createElement("dt");
+  term.className = "field-label";
+  term.textContent = label;
+  const detail = document.createElement("dd");
+  detail.className = "field-value";
+  detail.textContent = value;
+  const line = document.createElement("div");
+  line.className = "field";
+  line.append(term, detail);
+  return line;
+}
+
+/** A list of the validator's lines, in the order it raised them. */
+function linesList(lines: readonly string[], className: string): HTMLElement | undefined {
+  if (lines.length === 0) return undefined;
+  const list = document.createElement("ul");
+  list.className = className;
+  for (const line of lines) {
+    const item = document.createElement("li");
+    item.className = "status-line";
+    item.textContent = line;
+    list.append(item);
+  }
+  return list;
+}
+
+/** The badge for one member or the lead, drawn as a span so the tone is styleable. */
+function badgeSpan(badge: Badge | undefined): HTMLElement | undefined {
+  if (badge === undefined) return undefined;
   const node = document.createElement("span");
-  node.className = "field-label";
-  node.textContent = text;
+  node.className = `badge badge-${badge.tone}`;
+  node.textContent = badge.label;
   return node;
 }
 
 /**
- * A labelled control, whose value goes to `write` when the person leaves the field. The tag is
- * written out per kind so each branch gets the element type it needs, with no `instanceof`
- * between them: the frame runs in a browser, the tests run in plain Node.
+ * The lead as the file names it. A lead is never chosen by itself, so it has no `whenToUse`; its
+ * model is always shown as intended, because no supported source reports which model a bot's own
+ * chat is running on.
  */
-function row(
-  text: string,
-  kind: "text" | "longtext" | "check",
-  value: string,
-  write: (raw: string) => void,
-): HTMLElement {
-  const line = document.createElement("label");
-  line.className = "field";
-  const caption = document.createElement("span");
-  caption.className = "field-label";
-  caption.textContent = text;
-  if (kind === "check") {
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = value === "true";
-    box.addEventListener("change", () => write(box.checked ? "true" : "false"));
-    line.append(caption, box);
-    return line;
-  }
-  if (kind === "longtext") {
-    const box = document.createElement("textarea");
-    box.value = value;
-    box.addEventListener("change", () => write(box.value));
-    line.append(caption, box);
-    return line;
-  }
-  const box = document.createElement("input");
-  box.type = "text";
-  box.value = value;
-  box.addEventListener("change", () => write(box.value));
-  line.append(caption, box);
-  return line;
+function leadCard(lead: Lead, badge: Badge | undefined): HTMLElement {
+  const card = document.createElement("section");
+  card.className = "lead";
+  card.setAttribute("data-lead", typeof lead.name === "string" ? lead.name : "");
+  const head = document.createElement("header");
+  const name = document.createElement("h2");
+  name.className = "member-name";
+  name.textContent = typeof lead.name === "string" ? lead.name : "(no name)";
+  head.append(name);
+  const mark = badgeSpan(badge);
+  if (mark !== undefined) head.append(mark);
+  card.append(head);
+  const body = document.createElement("dl");
+  body.className = "member-body";
+  body.append(field("Bot", typeof lead.bot === "string" ? lead.bot : "not set"));
+  body.append(field("Agent", typeof lead.agent === "string" && lead.agent !== "" ? lead.agent : "not set"));
+  body.append(field("Model (intended)", typeof lead.model === "string" ? lead.model : "not set"));
+  card.append(body);
+  const lines = linesList(
+    typeof lead.instructions === "string" && lead.instructions !== "" ? [`instructions: ${lead.instructions}`] : [],
+    "status",
+  );
+  if (lines !== undefined) card.append(lines);
+  return card;
 }
 
 /**
- * Draw one member: its name, its status, and the fields the editor writes. The name is the
- * row's identity, which is what the merge aligns two versions of the array on.
+ * Draw one member: its name, what the validator said about it, and what the file says about it.
+ * The name is the label a person reads; nothing here is keyed on it, because two members can
+ * share one and both have to be readable.
  */
 function memberRow(
   member: Member,
-  index: number,
-  identity: MemberIdentity,
   status: MemberStatus | undefined,
+  badge: Badge | undefined,
   collapsed: boolean,
-  controller: TeamController,
   onToggle: (name: string) => void,
 ): HTMLElement {
   const tone = status?.tone ?? "ok";
   const rowElement = document.createElement("section");
   rowElement.className = `member tone-${tone}`;
-  // The row's identity is its member's name, which is what a redraw matches a kept row on.
-  rowElement.setAttribute("data-member", member.name);
+  rowElement.setAttribute("data-member", typeof member.name === "string" ? member.name : "");
 
   const head = document.createElement("header");
   head.className = "member-head";
@@ -180,217 +193,158 @@ function memberRow(
   toggle.className = "member-toggle";
   toggle.textContent = collapsed ? "Show" : "Hide";
   toggle.addEventListener("click", () => onToggle(member.name));
-  const enabled = document.createElement("input");
-  enabled.type = "checkbox";
-  enabled.checked = member.enabled !== false;
-  enabled.addEventListener("change", () => controller.setMemberEnabledAt(index, enabled.checked, identity));
-  const name = document.createElement("input");
-  name.type = "text";
+  const name = document.createElement("h2");
   name.className = "member-name";
-  name.value = member.name;
-  name.addEventListener("change", () => {
-    if (name.value !== member.name) controller.renameMemberAt(index, name.value, identity);
-  });
-  const enabledLabel = document.createElement("label");
-  enabledLabel.className = "enabled";
-  enabledLabel.append(caption("Enabled"), enabled);
-  head.append(toggle, enabledLabel, name);
+  name.textContent = typeof member.name === "string" && member.name !== "" ? member.name : "(no name)";
+  head.append(toggle, name);
+  const mark = badgeSpan(badge);
+  if (mark !== undefined) head.append(mark);
+  if (member.enabled === false) {
+    const hidden = document.createElement("span");
+    hidden.className = "badge badge-neutral";
+    hidden.textContent = "hidden from the lead";
+    head.append(hidden);
+  }
+  if (member.writes === true) {
+    const writes = document.createElement("span");
+    writes.className = "badge badge-neutral";
+    writes.textContent = "may write";
+    head.append(writes);
+  }
   rowElement.append(head);
 
-  if (status !== undefined && status.lines.length > 0) {
-    const list = document.createElement("ul");
-    list.className = "status";
-    for (const line of status.lines) {
-      const item = document.createElement("li");
-      item.className = "status-line";
-      item.textContent = line;
-      list.append(item);
-    }
-    rowElement.append(list);
-  }
+  const lines = linesList(status?.lines ?? [], "status");
+  if (lines !== undefined) rowElement.append(lines);
   if (collapsed) return rowElement;
 
-  const body = document.createElement("div");
+  const body = document.createElement("dl");
   body.className = "member-body";
-  for (const { field, label: text, kind } of MEMBER_FIELDS) {
-    // The row writes by the member it was drawn for: two members can share a name, the row the
-    // person is typing into must be the row that changes, and the list can move under the row
-    // while the box holds text that has not committed yet.
-    body.append(row(text, kind, memberText(member, field), (raw) => controller.editMemberAt(index, patchFor(field, raw), identity)));
+  for (const { field: key, label } of MEMBER_FIELDS) {
+    body.append(field(label, memberText(member, key)));
   }
+  body.append(field("Selectable", member.selection === "named-only" ? "named-only" : "auto"));
   rowElement.append(body);
   return rowElement;
 }
 
-/** The parts of the page the view writes to, built once by `startTeamEditor`. */
-export type EditorParts = {
-  root: HTMLElement;
-  headline: HTMLElement;
-  dropped: HTMLElement;
-  teamName: HTMLInputElement;
-  teamDescription: HTMLTextAreaElement;
-  members: HTMLElement;
-};
-
-/** Whether this element can hold characters typed and not yet committed: a box, not a button. */
-function isEditableField(node: Element | null): boolean {
-  const tag = node?.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea";
+/** The two cards that answer two different questions: what is wrong, and what could not be asked. */
+function card(title: string, kind: "problems" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
+  const section = document.createElement("section");
+  section.className = `card card-${kind}`;
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+  section.append(heading);
+  if (lines.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "card-empty";
+    empty.textContent = nothingToSay;
+    section.append(empty);
+    return section;
+  }
+  const list = linesList(lines, "card-lines");
+  if (list !== undefined) section.append(list);
+  return section;
 }
 
-/** Whether the keyboard is inside this node, which makes its content the person's, not the team's. */
-function holdsFocus(node: Node): boolean {
-  const active = document.activeElement as Node | null;
-  return active !== null && (active === node || node.contains(active));
-}
-
-/** Draw what the controller holds. The view reads the team and never edits it. */
-export function renderTeamEditor(
-  parts: EditorParts,
-  controller: TeamController,
-  state: DisplayState,
-  onToggle: (name: string) => void,
-): void {
-  const status = controller.status();
+/** Draw what the viewer holds. The view reads the team and can write nothing. */
+export function renderTeamViewer(parts: EditorParts, viewer: TeamViewer, state: DisplayState, onToggle: (name: string) => void): void {
+  const status = viewer.status();
   parts.headline.textContent = status.headline;
   parts.headline.setAttribute("data-tone", headlineTone(status));
 
-  const team = controller.value();
-  // A box commits when the person leaves it, so redrawing must not overwrite what is on screen.
-  if (!holdsFocus(parts.teamName)) parts.teamName.value = team.team.name;
-  const description = team.team.description ?? "";
-  if (!holdsFocus(parts.teamDescription)) parts.teamDescription.value = description;
-
-  parts.dropped.textContent = "";
-  for (const name of controller.droppedEdits()) {
-    const note = document.createElement("p");
-    note.className = "dropped";
-    note.textContent = `${name} changed on disk while it was being edited; the unfinished edit was not applied to another member.`;
-    parts.dropped.append(note);
+  const refused = viewer.refusal();
+  if (refused !== undefined) {
+    // The file is not a team the viewer can draw, so it says which key stopped it and who can fix
+    // it, and shows no members: an empty member list over a file it never read would be the frame
+    // implying it looked and found nobody.
+    parts.cards.textContent = "";
+    const problems = card("What is wrong with this file", "problems", [`file: ${refused}`], "");
+    parts.cards.append(problems);
+    parts.team.textContent = "";
+    parts.members.textContent = "";
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Nothing is shown until the file can be read as a team.";
+    parts.members.append(empty);
+    return;
   }
 
-  // A refused merge is said where the person is already looking for what the merge did, and
-  // stays said until the names make it stop refusing.
-  for (const conflict of controller.conflicts()) {
-    const note = document.createElement("p");
-    note.className = "conflict";
-    note.textContent = conflict.message;
-    parts.dropped.append(note);
-  }
-  // The one way out of a merge that cannot decide whose member is whose. It is deliberately not
-  // a choice between the two sides - a refusal means the merge cannot say whose value is right,
-  // and a button that claimed either would be a guess with a label on it. What it offers is to
-  // give up the tab and hold what the file holds, which never writes, and it says how many
-  // members that costs before it is pressed and again, in plainer terms, when it is armed.
-  const summary = controller.discardSummary();
-  if (summary !== undefined) {
-    const plural = (count: number): string => (count === 1 ? "1 member" : `${count} members`);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "discard-changes";
-    button.textContent = controller.discardArmed()
-      ? `Press again to discard the tab's changes to ${plural(summary.discarded)} and load the file's ${plural(summary.loaded)}. Your typed text is lost.`
-      : `Discard the tab's changes to ${plural(summary.discarded)} and load the file's ${plural(summary.loaded)} in their place`;
-    button.addEventListener("click", () => {
-      if (controller.discardArmed()) controller.discardToDisk();
-      else controller.armDiscard();
-    });
-    parts.dropped.append(button);
-  }
+  const team = viewer.value();
+  parts.cards.textContent = "";
+  parts.cards.append(
+    card(
+      "What is wrong with this file",
+      "problems",
+      status.problems.map((issue) => `${issue.path}: ${issue.message}`),
+      "Nothing the validator reported. It loads as a team.",
+    ),
+  );
+  parts.cards.append(
+    card(
+      "Not checked on this host",
+      "held",
+      status.held.map((entry) => `${entry.path}: ${entry.message}`),
+      "Nothing was left unchecked.",
+    ),
+  );
 
-  const notice = controller.notice();
-  if (notice !== undefined) {
-    const note = document.createElement("p");
-    note.className = "notice";
-    note.textContent = notice;
-    parts.dropped.append(note);
-  }
+  parts.team.textContent = "";
+  parts.team.append(field("Name", team.team.name));
+  parts.team.append(field("Description", team.team.description ?? "not set"));
+  parts.team.append(leadCard(team.lead, badgeFor("lead", status.entries)));
 
-  renderMembers(parts.members, team.members, status.members, state, controller, onToggle);
-}
-
-/**
- * Draw the member list.
- *
- * A field commits when the person leaves it, so between two keystrokes the characters that
- * make an edit exist only in the element on screen. Rebuilding the list on every document
- * event would destroy that element, and a write landing mid-keystroke would eat what was
- * typed. So the row holding the keyboard is kept in the document untouched and every other
- * row is rebuilt: removing a focused element also blurs it, which is why rows are removed
- * only when the keyboard is not inside them.
- *
- * Only a field the person types into can hold work, so only that case keeps its row. A control
- * that commits the moment it is clicked, like the row's own Show/Hide button, has nothing
- * pending: keeping it would freeze the row and the fold would never appear.
- */
-function renderMembers(
-  container: HTMLElement,
-  members: readonly Member[],
-  status: readonly MemberStatus[],
-  state: DisplayState,
-  controller: TeamController,
-  onToggle: (name: string) => void,
-): void {
-  const active = document.activeElement as Element | null;
-  let held: Element | null = null;
-  if (isEditableField(active)) {
-    let node: Element | null = active;
-    while (node !== null && node.parentNode !== container) node = node.parentElement;
-    held = node;
-  }
-
-  // Names identify rows, and a team can hold two members with the same one, so the kept row is
-  // handed to the first of them only: a node placed twice would be moved, not duplicated.
-  let keepRow = true;
-  const rows: Node[] = members.map((member, index) => {
-    if (held !== null && keepRow && member.name === held.getAttribute("data-member")) {
-      keepRow = false;
-      return held;
-    }
-    return memberRow(member, index, memberIdentityOf(members, index), status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
-  });
-
-  if (rows.length === 0) {
+  parts.members.textContent = "";
+  if (team.members.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty";
     empty.textContent = "This team has no members yet.";
-    rows.push(empty);
+    parts.members.append(empty);
+    return;
   }
-
-  for (const child of Array.from(container.children)) if (!rows.includes(child)) container.removeChild(child);
-  rows.forEach((node, index) => {
-    if (container.children[index] === node) return;
-    container.insertBefore(node, container.children[index] ?? null);
+  team.members.forEach((member, index) => {
+    parts.members.append(
+      memberRow(
+        member,
+        status.members[index],
+        badgeFor(`members.${index}`, status.entries),
+        state.collapsedMembers.includes(typeof member.name === "string" ? member.name : ""),
+        onToggle,
+      ),
+    );
   });
 }
+
+/** The parts of the page the view writes to, built once by `startTeamViewer`. */
+export type EditorParts = {
+  root: HTMLElement;
+  headline: HTMLElement;
+  cards: HTMLElement;
+  team: HTMLElement;
+  members: HTMLElement;
+};
 
 export type TeamEditorOptions = {
   /** Where to mount. The frame mounts into `#root`, which Orca's shell provides. */
   mount?: HTMLElement;
-  /** Held open in a test so that only an explicit flush posts an edit. */
-  debounceMs?: number;
 };
 
-/** What `startTeamEditor` hands back: the controller to drive, and the teardown. */
+/** What `startTeamViewer` hands back: the viewer to drive, and the teardown. */
 export type TeamEditorHandle = {
-  controller: TeamController;
+  viewer: TeamViewer;
   dispose(): void;
 };
 
-/** Wire the frame, the controller and the view together. */
-export function startTeamEditor(frame: OrcaFrameApi = globalThis.orca, options: TeamEditorOptions = {}): TeamEditorHandle {
+/** Wire the frame, the viewer and the view together. */
+export function startTeamViewer(frame: OrcaFrameApi = globalThis.orca, options: TeamEditorOptions = {}): TeamEditorHandle {
   const root = options.mount ?? document.getElementById("root") ?? document.body;
-  const controller = createTeamController({ frame, ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }) });
+  const viewer = createTeamViewer({ frame });
 
   const headline = document.createElement("p");
   headline.className = "headline";
-  const dropped = document.createElement("div");
-  dropped.className = "dropped-edits";
-  const teamName = document.createElement("input");
-  teamName.type = "text";
-  teamName.addEventListener("change", () => controller.editTeam({ name: teamName.value }));
-  const teamDescription = document.createElement("textarea");
-  teamDescription.addEventListener("change", () => controller.editTeam({ description: teamDescription.value }));
+  const cards = document.createElement("div");
+  cards.className = "cards";
+  const team = document.createElement("dl");
+  team.className = "team-fields";
   const members = document.createElement("div");
   members.className = "members";
 
@@ -399,27 +353,22 @@ export function startTeamEditor(frame: OrcaFrameApi = globalThis.orca, options: 
   title.textContent = "Team";
   const header = document.createElement("header");
   header.className = "team-head";
-  const nameLine = document.createElement("label");
-  nameLine.className = "field";
-  nameLine.append(caption("Name"), teamName);
-  const descriptionLine = document.createElement("label");
-  descriptionLine.className = "field";
-  descriptionLine.append(caption("Description"), teamDescription);
-  header.append(title, headline, dropped, nameLine, descriptionLine);
+  header.append(title, headline, cards, team);
   root.textContent = "";
   root.append(header, members);
 
-  const parts: EditorParts = { root, headline, dropped, teamName, teamDescription, members };
+  const parts: EditorParts = { root, headline, cards, team, members };
   const store = createDisplayStateStore(frame);
   let state = DEFAULT_DISPLAY_STATE;
 
   const draw = (): void => {
     try {
-      renderTeamEditor(parts, controller, state, toggle);
+      renderTeamViewer(parts, viewer, state, toggle);
     } catch (error) {
-      // A document the editor cannot represent shows its reason instead of a blank frame.
+      // A document the viewer cannot represent shows its reason instead of a blank frame.
       parts.headline.textContent = error instanceof Error ? error.message : String(error);
       parts.headline.setAttribute("data-tone", "problem");
+      parts.team.textContent = "";
       parts.members.textContent = "";
     }
   };
@@ -433,17 +382,18 @@ export function startTeamEditor(frame: OrcaFrameApi = globalThis.orca, options: 
     draw();
   }
 
-  const unsubscribe = controller.onDidChange(draw);
+  const unsubscribe = viewer.onDidChange(draw);
   void store.load().then((loaded) => {
     state = loaded;
     draw();
   });
-  void controller.ready().then(draw);
+  void viewer.ready().then(draw);
 
-  return { controller,
+  return {
+    viewer,
     dispose(): void {
       unsubscribe();
-      controller.dispose();
+      viewer.dispose();
       root.textContent = "";
     },
   };
@@ -451,4 +401,4 @@ export function startTeamEditor(frame: OrcaFrameApi = globalThis.orca, options: 
 
 // Orca installs `orca` on the frame's window before it runs this bundle, so the same file is
 // the module a test imports and the script the frame executes.
-if (globalThis.orca !== undefined && globalThis.document !== undefined) startTeamEditor();
+if (globalThis.orca !== undefined && globalThis.document !== undefined) startTeamViewer();
