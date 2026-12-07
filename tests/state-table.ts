@@ -17,6 +17,11 @@
 //
 // `dev/check-scenarios.ts` renders these rows into `dist/panel.check.ts`, so a `plugin check`
 // scenario cannot drift from what the worker actually answers either.
+//
+// The wording a row may not use is the table's to own as well: `assertNoForbiddenClaims` holds the
+// panel, the worker's own sentences, the MCP server's refusal and the CLI's refusal to the one
+// `CLAIMS` list, so a claim is banned once rather than once per surface.
+import assert from "node:assert/strict";
 import type {
   Readiness,
   ScrubAnswer,
@@ -50,14 +55,16 @@ export type ClaimSet = { phrases: readonly string[]; words?: readonly string[] }
 /**
  * What each claim class sounds like, so "forbidding a class" is a string test and not a judgement.
  *
- * `phrases` are matched as written; `words` are matched on word boundaries, which is what keeps an
- * installation probe from tripping on a section title that merely contains the word "Install".
+ * `phrases` are matched without regard to case - `No team file` and `no team file` are the same
+ * claim about the owner's disk, and a list that caught only one of them would be a check on
+ * punctuation. `words` are matched on word boundaries, which is what keeps an installation probe
+ * from tripping on a section title that merely contains the word "Install".
  */
 export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Absence is established by exactly one state: the walk listed every directory it could and
   // found nothing. Anywhere else it is a claim about the owner's disk that nobody made.
   absence: {
-    phrases: ["No team file", "no team file was found", "No team file was found", "no team file could be resolved"],
+    phrases: ["No team file", "no team file was found", "No team file was found", "no team file could be resolved", "no *.team.json"],
   },
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
@@ -83,6 +90,63 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   write: { phrases: ["the lead will now see", "the lead now sees", "will now receive", "installed for the lead"] },
 };
 
+
+/**
+ * One row by id, so a suite outside the panel can ask the table what a state may not say instead
+ * of hand-copying the wording. A row that has gone is a failure of the asking, not of the surface,
+ * and it says so rather than silently checking nothing.
+ */
+export function stateRow(id: string): StateRow {
+  const row = STATE_ROWS.find((each) => each.id === id);
+  if (row === undefined) throw new Error(`the state table has no row "${id}" to take forbidden wording from`);
+  return row;
+}
+
+/**
+ * The claim vocabulary a row forbids: every sentence and bare word of the classes it names.
+ *
+ * This is the one list. The panel takes it through `tests/panel.test.ts`, and the worker's own
+ * sentences, the MCP server's refusal and the CLI's refusal are held to it by
+ * `assertNoForbiddenClaims`, because the claim a person reads is the same claim whichever surface
+ * prints it. Three hand-written `does not include "no team file"` checks drift apart the first
+ * time one sentence is rephrased, which is how the MCP server and the CLI came to be able to
+ * report an unlistable directory as a directory with nothing in it while every test stayed green.
+ */
+export function forbiddenVocabulary(row: StateRow): { phrases: string[]; words: string[] } {
+  return {
+    phrases: [...new Set(row.forbidden.flatMap((kind) => [...CLAIMS[kind].phrases]))],
+    words: [...new Set(row.forbidden.flatMap((kind) => CLAIMS[kind].words ?? []))],
+  };
+}
+
+/**
+ * Which of the forbidden sentences a piece of text says.
+ *
+ * Matched without regard to case: `No team file` and `no team file` are the same claim about the
+ * owner's disk, so a check that caught only the capitalised form would be a check on punctuation.
+ */
+export function forbiddenPhraseHits(text: string, phrases: readonly string[]): string[] {
+  const spoken = text.toLowerCase();
+  return phrases.filter((phrase) => spoken.includes(phrase.toLowerCase()));
+}
+
+/**
+ * Hold the sentences one surface chose for a state to the table's vocabulary for that state.
+ *
+ * `surface` names who is speaking, so a failure points at the file whose sentence it is rather
+ * than at a number. The classes are the row's own: the count class is deliberately phraseless in
+ * `CLAIMS` and is enforced structurally in `tests/panel.test.ts`, so a surface is never failed for
+ * a digit and never forgiven for a claim.
+ */
+export function assertNoForbiddenClaims(row: StateRow, surface: string, said: readonly string[]): void {
+  const text = said.join(" | ");
+  const hits = forbiddenPhraseHits(text, forbiddenVocabulary(row).phrases);
+  assert.deepEqual(
+    hits,
+    [],
+    `${surface} says ${hits.map((hit) => JSON.stringify(hit)).join(", ")} over a "${row.state}" answer. ${row.note} That is a claim this answer does not establish; it said: ${text}`,
+  );
+}
 /**
  * The sentences the panel is allowed to use for the three claims that arrived as three separate
  * patches once: the change the worker refused, the slot this host could not check, and the toggle

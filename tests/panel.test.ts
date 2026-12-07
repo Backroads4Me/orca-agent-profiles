@@ -45,7 +45,7 @@ import {
 } from "../src/shared/protocol.ts";
 import { statusTone } from "../src/shared/protocol.ts";
 import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../src/shared/defaults.ts";
-import { BAR_ONLY, barTextFor, STATE_ROWS } from "./state-table.ts";
+import { BAR_ONLY, barTextFor, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -57,7 +57,7 @@ import * as worker from "../src/worker/main.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
-import { CLAIMS, statesCovered, type StateRow, WORDING } from "./state-table.ts";
+import { statesCovered, type StateRow, WORDING } from "./state-table.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
@@ -1144,12 +1144,12 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
 
 /** The sentences every claim class in the row is made of, plus the ones the bar owns. */
 function forbiddenSentences(row: StateRow): string[] {
-  return [...BAR_ONLY, ...row.forbidden.flatMap((kind) => CLAIMS[kind].phrases)];
+  return [...BAR_ONLY, ...forbiddenVocabulary(row).phrases];
 }
 
 /** The bare words a claim turns on, matched where this panel chooses its own words. */
 function forbiddenWords(row: StateRow): string[] {
-  return row.forbidden.flatMap((kind) => CLAIMS[kind].words ?? []);
+  return forbiddenVocabulary(row).words;
 }
 
 /**
@@ -1286,9 +1286,12 @@ for (const row of STATE_ROWS) {
       for (const sentence of row.allowed) {
         assert.ok(joined.includes(sentence), `${row.id}: the screen must say "${sentence}"; it drew ${joined}`);
       }
-      for (const sentence of forbiddenSentences(row)) {
-        assert.ok(!joined.includes(sentence), `${row.id}: the screen may not say "${sentence}", which this answer does not establish; it drew ${joined}`);
-      }
+      const claimed = forbiddenPhraseHits(joined, forbiddenSentences(row));
+      assert.deepEqual(
+        claimed,
+        [],
+        `${row.id}: the screen may not say ${claimed.map((sentence) => JSON.stringify(sentence)).join(", ")}, which this answer does not establish; it drew ${joined}`,
+      );
       // Bare words are checked where the panel chooses them itself: the badges. A held row's text is
       // the validator's own sentence, and quoting it is not this panel making a claim.
       forbidWords(uncheckedClaims(run.view), forbiddenWords(row), row.id);

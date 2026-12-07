@@ -53,7 +53,7 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { refusedTeamText, workerRows } from "./state-table.ts";
+import { assertNoForbiddenClaims, refusedTeamText, workerRows } from "./state-table.ts";
 import type { OrcaWorkerApi } from "orca/worker";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -961,6 +961,19 @@ for (const row of workerRows()) {
       if (row.answer === "unlistable") {
         assert.equal(status.problems.length, 1, `${row.id}: a search that could not look is a problem, not an empty result`);
       }
+
+      // The bar's line, the clause it says about the team file, and the problem lines are the
+      // worker's own sentences: nothing above it rewrites them, so this is where a claim about the
+      // owner's disk would be made rather than repeated. They are held to the same vocabulary the
+      // panel is held to, from the same rows. The tooltip's count clause stays out: `CLAIMS.count`
+      // carries no phrases by design, and a count is held by its digits matching its lines.
+      const atFileClause = status.bar.tooltip.indexOf(" Team file: ");
+      assert.ok(atFileClause >= 0, `${row.id}: the tooltip names the team file it resolved (${status.bar.tooltip})`);
+      assertNoForbiddenClaims(row, `the worker's line, tooltip and problem list for ${row.id}`, [
+        status.bar.text,
+        status.bar.tooltip.slice(atFileClause),
+        ...status.problems,
+      ]);
     } finally {
       process.chdir(walkedFrom);
       if (row.unlistable !== undefined) {

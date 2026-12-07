@@ -21,6 +21,7 @@ import { teamAnswer } from "../src/worker/main.ts";
 import { nearestTeamFile } from "../src/shared/team-target.ts";
 import { relativeImports } from "./import-graph.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
+import { assertNoForbiddenClaims, stateRow } from "./state-table.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -107,6 +108,66 @@ test("an unlistable directory is the same answer to the worker, the MCP server a
     });
     assert.equal(code, 2, "the CLI refuses");
     assert.ok(err.join("\n").includes(lockedDir), `the CLI names the same folder: ${err.join("\n")}`);
+  } finally {
+    chmodSync(lockedDir, 0o755);
+    tree.remove();
+  }
+});
+
+/**
+ * The unlistable refusal, held to the state table's vocabulary rather than to a string written
+ * beside each surface.
+ *
+ * `CLAIMS` in `tests/state-table.ts` is what the panel is held to for this state, and it is the
+ * one list of what an absence claim sounds like; the MCP server and the CLI are held to it here,
+ * and the worker's own sentences in `tests/worker.test.ts`, because the claim a person reads does
+ * not depend on which surface printed it. This is the state where it matters most: a directory the
+ * search could not list is the one answer that cannot say anything about what the folder holds,
+ * and it is the only refusal either file-naming surface writes by hand.
+ */
+test("the unlistable refusal makes no claim about what the folder holds, on either file-naming surface", () => {
+  const tree = tempTree("agent-profiles-unlistable-claims-");
+  tree.write("project/locked/keep", "");
+  const lockedDir = join(tree.dir, "project", "locked");
+  const elsewhere = tree.write("stable/keep", "");
+  // Enterable but not listable, so the refusal is a fact about a real directory rather than an
+  // argument the test handed the surface.
+  chmodSync(lockedDir, 0o100);
+  try {
+    const row = stateRow("S2-unlistable");
+
+    const server = resolveTeamSource({ argv: [], env: {}, serverDir: join(elsewhere, ".."), cwd: lockedDir, readFs: realReadFs });
+    const err: string[] = [];
+    const code = runCli(["validate"], {
+      env: {},
+      cwd: lockedDir,
+      selfDir: join(elsewhere, ".."),
+      readFs: realReadFs,
+      writeFs: recordingWriteFs(),
+      out: () => undefined,
+      err: (line) => void err.push(line),
+      identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
+      hostFacts: () => ({ reason: "this test asked no host" }),
+      diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
+      now: () => new Date("2026-12-07T05:00:00.000Z"),
+    });
+
+    // A refusal is the only answer either surface may give over a folder it could not list, and
+    // naming that folder is the least it can do. Both are settled before the claim below, so a
+    // surface that answered a file fails as itself rather than as a wording problem.
+    assert.ok(!("path" in server), "the server refuses instead of answering a file");
+    assert.equal(code, 2, "the CLI refuses");
+
+    // Both surfaces are asked before either is judged, so one run says what each of them claims.
+    const surfaces: readonly { readonly surface: string; readonly said: readonly string[] }[] = [
+      { surface: "the MCP server's refusal for an unlistable directory", said: [server.error] },
+      { surface: "the CLI's refusal for an unlistable directory", said: err },
+    ];
+    for (const each of surfaces) {
+      const text = each.said.join("\n");
+      assert.ok(text.includes(lockedDir), `${each.surface} names the folder it could not list: ${text}`);
+      assertNoForbiddenClaims(row, each.surface, each.said);
+    }
   } finally {
     chmodSync(lockedDir, 0o755);
     tree.remove();
