@@ -52,11 +52,9 @@ import {
   type SetMemberResult,
   type TeamList,
   type TeamStatus,
-  type TeamStatusIssue,
-  type TeamStatusMember,
   type WorkerStatus,
 } from "../shared/protocol.ts";
-import { exportAllowed, scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
+import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import {

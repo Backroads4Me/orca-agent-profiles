@@ -543,7 +543,7 @@ function PrivacyCard(): OrcaNode {
         <Callout tone="success" title="Nothing private found" icon="check">
           <Text>
             {String(answer.fields)} field{answer.fields === 1 ? "" : "s"} scanned
-            {answer.unavailable.length === 0 ? "." : `, and these could not be checked here: ${answer.unavailable.join(", ")}.`}
+            {answer.unavailable.length === 0 ? "." : `, and these could not be checked here: ${clip(answer.unavailable.join(", "))}.`}
           </Text>
         </Callout>
       ) : (
@@ -551,8 +551,8 @@ function PrivacyCard(): OrcaNode {
           <List label="Privacy findings">
             {answer.findings.map((finding, index) => (
               <ListItem
-                key={`${finding.path}:${finding.rule}`}
-                title={clip(answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`)}
+                key={`finding.${String(index)}`}
+                title={clipProp(answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`)}
                 description={
                   finding.tier === "possible"
                     ? "possible: a shape that is sometimes innocent. Accept it when this file may carry it."
@@ -581,7 +581,7 @@ function PrivacyCard(): OrcaNode {
                 ? "The worker says every finding is accepted or removed: an export would be allowed."
                 : `${String(decided.unresolved.length)} finding${decided.unresolved.length === 1 ? "" : "s"} still to decide.`}
           </Text>
-          {answer.unavailable.length === 0 ? null : <Text muted>These could not be checked here: {answer.unavailable.join(", ")}.</Text>}
+          {answer.unavailable.length === 0 ? null : <Text muted>These could not be checked here: {clip(answer.unavailable.join(", "))}.</Text>}
         </Stack>
       )}
     </Collapsible>

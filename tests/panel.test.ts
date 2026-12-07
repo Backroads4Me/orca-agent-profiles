@@ -393,9 +393,26 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
       { ...CLEAN_TEAM.members[0]!, name: longProp, whenToUse: longProp },
       { ...CLEAN_TEAM.members[1]!, notFor: longProp },
     ],
+    // A validator line whose path carries a key nobody typed, which reaches a row key and a
+    // text child, and a privacy finding whose path and rule are the same length, which reach a
+    // ListItem key, a title and a description.
+    issues: [
+      ...CLEAN_TEAM.issues,
+      { path: `${"i".repeat(1_025)}.agent`, message: "an entry about a field this long named", layer: "structure" },
+    ],
+    held: [],
+  };
+  const longFinding: ScrubAnswer = {
+    ...DIRTY_SCAN,
+    lines: [],
+    findings: [{ path: `${"f".repeat(1_025)}.whenToUse`, rule: "r".repeat(1_025), tier: "definite", count: 1, digest: "a".repeat(64) }],
   };
   const view = await openPanel(
-    answers({ [TEAM_STATUS_REQUEST]: over, [TEAM_LIST_REQUEST]: { current: longPath, dir: `/${"d".repeat(2_000)}`, files: [longPath] } }),
+    answers({
+      [TEAM_STATUS_REQUEST]: over,
+      [TEAM_LIST_REQUEST]: { current: longPath, dir: `/${"d".repeat(2_000)}`, files: [longPath] },
+      [SCRUB_REQUEST]: longFinding,
+    }),
   );
   try {
     await view.settled();
