@@ -103,13 +103,29 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 733,885 bytes in the panel's shape and 773,937 in the editor's, against
-the 1 MiB per-file limit the authoring guide gives the browser sandbox. The two shapes differ because the
+for `platform: browser` measures 735,827 bytes in the panel's shape and 775,672 in the editor's;
+`APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
+build instead of being carried along by hand. Those two measure the shared modules in each build shape,
+not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
+deleted. What the host loads for the editor is measured separately, at 763,578 bytes, read off
+`dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
+test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
+the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
+changes size whenever the frame's own code does while the shared modules do not. A figure that drifts
+further than that fails the suite. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
-imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
-S8 keeps each shipped file under the limit by minifying, by building against `zod/v4-mini`, or by keeping
-the schema out of the panel's bundle; `tests/paths.test.ts` asserts that ceiling in both shapes with the
-options the build really uses, so the size is measured by a gate and not by guesswork.
+imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
+1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
+`out/main/chunks/plugin-artifact-validation-CYBqOn6y.js`, `var z=10485760` is declared and both entries are
+measured against it, at `J(\`panel "${e.id}" entry\`, e.entry, z)` and at
+`J(\`custom editor "${e.id}" entry\`, e.entry, z)`. That chunk carries `1048576` twice as well, which is how
+the two figures get confused, but neither use is an entry limit: `f=1048576` guards
+`J(\`syntax "${e.id}" grammar\`, e.path, f)`, and `B=1048576` is passed to no asset check at all. The plugin
+holds both browser shapes to 1 MiB of its own, so the payload is noticed the day it grows rather than when
+it is huge. Roughly 75% of that budget goes on one import, so S8 keeps each shipped file under it by
+minifying, by building against `zod/v4-mini`, or by keeping the schema out of the panel's bundle;
+`tests/paths.test.ts` asserts that ceiling in both shapes with the options the build really uses, so the
+size is measured by a gate and not by guesswork.
 The relative path holds only under amendment 52's duty, and `tests/schema.test.ts` fails if any
 part of it changes: zod pinned exactly with no range, the committed lockfile pinning the same
 version, the installed package at that version, zod's own exports map resolving a bare import to
@@ -690,6 +706,46 @@ The bounded form still catches the owner's name inside starter guidance, which i
 rules text and quotes those words in order to forbid them; the test pins the exemption to that one
 entry, and no file is exempt from the secret shapes.
 Status: accepted, amendment 41.
+
+**D54 - the custom editor displays a team file and never writes one.**
+A team file belongs to the agent that owns the team: that agent generates it, reviews it and repairs
+it, and the person reads it in Orca. So the custom editor for `*.team.json` renders the file - the
+lead, the members, the four slots the lead chooses on, the validator's problems, and what this host
+could not check - and cannot write the team file: no box to type into, no save, no draft, no autosave,
+and no `applyEdit` anywhere in the code the host loads. The one thing it persists is a key of its own,
+`editor.display`, holding which members the person folded as a list of names. No other key, and no other
+durable surface - `storage`, `settings` or `secrets` - takes a write, and no team bytes reach any of
+them; the frame's test checks every durable write against the list the code itself declares. Team edits
+come from the owner's agent
+through a CLI that does not exist yet; until it does, the file changes only where the agent changes
+it. The person who wants a member renamed asks their agent; they do not type it into the page.
+
+Because the agent is the only writer, an outside change is the only change the viewer can meet, which
+makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and both
+document paths redraw from them: the session's `onReplace` carries a value the session has accepted,
+and the document's `onDidChange` carries the bytes themselves, which is the only way a file no session
+accepted can arrive, so that is the path the viewer cannot lose. Each is proved with the other deaf. The
+typing does not say a replace arrives only after `decode` ran for the same document, so the handler takes
+the value it is handed instead of trusting that it did. In Orca's own shell `rebase` decodes first and the
+replace carries that same value, so on the real refresh path the two assignments cannot be told apart: the
+handler's own assignment is pinned by a synthetic session that replaces with a value its decode never saw,
+not by an observation of the host.
+`decode` never throws
+at the host, because it runs inside Orca's own document dispatch and an exception there is thrown
+into the loop that hands the document to every handler in the frame; a file that does not decode
+answers `null`, and the reason is held beside it.
+
+Two promises the viewer carries on its own, because nothing else vouches for them. A file the strict
+schema refuses still opens, and says which key it refused and why, in words that send the person to
+their agent rather than implying the file is fine; the bytes are untouched throughout, which is the
+same ground the destructive paths stand on, where a host rule that cannot be answered blocks Import
+and Install instead of writing on a guess (D9). The matching promise for a refused file, that Orca
+opens it without rewriting a byte of it, is the strict-file rule D53 makes. And a value this host
+could not check is labelled as unverified -
+`agent not checked here` - never as a defect: the frame has no filesystem and no CLI, so every host
+rule arrives unanswered, and calling that `missing` would state a fact about the owner's machine that
+nothing established (amendments 2 and 55).
+Status: accepted, S9 round-5 review.
 
 ## Lead, models and the converter
 

@@ -1,8 +1,9 @@
-/* The custom editor frame's stylesheet, inlined into dist/team-editor.html by the build.
+/* The team viewer.
    A frame receives Orca's active theme as CSS custom properties and a `light` or `dark`
-   class on <html>, so it is styled from those and from no fixed colour. */
+   class on <html>, so it is styled from those and from no fixed colour. Nothing here colours a
+   value the validator did not call into question: the tone a badge carries is the tone of the
+   layer that earned it. */
 
-html,
 body {
   margin: 0;
   padding: 0;
@@ -22,7 +23,187 @@ body {
   font-weight: 600;
 }
 
+#root h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 #root p {
   margin: 0;
   color: var(--orca-muted-foreground);
+}
+
+.team-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.headline[data-tone="problem"] {
+  color: var(--orca-danger-foreground);
+}
+
+.headline[data-tone="unverified"] {
+  color: var(--orca-warning-foreground);
+}
+
+.headline[data-tone="ok"] {
+  color: var(--orca-muted-foreground);
+}
+
+/* The two cards: what is wrong, and what could not be checked. They are drawn apart and coloured
+   apart because they mean different things, and only the first one is red. */
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.card {
+  flex: 1 1 260px;
+  border: 1px solid var(--orca-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.card h2 {
+  margin-bottom: 4px;
+  color: var(--orca-muted-foreground);
+  font-weight: 600;
+}
+
+.card-problems {
+  border-color: var(--orca-danger-foreground);
+}
+
+.card-held {
+  border-color: var(--orca-border);
+}
+
+.card-lines,
+.status {
+  margin: 0;
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.card-lines li,
+.status-line {
+  color: var(--orca-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.card-problems .card-lines li {
+  color: var(--orca-danger-foreground);
+}
+
+.card-empty {
+  color: var(--orca-muted-foreground);
+  font-style: italic;
+}
+
+/* A labelled value, read rather than typed: `dt` is what the file calls it, `dd` is what the file
+   says. There is no box here, so there is no box to style. */
+.field {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  align-items: start;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.field-label {
+  color: var(--orca-muted-foreground);
+}
+
+.field-value {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.team-fields,
+.member-body {
+  margin: 4px 0;
+}
+
+.lead {
+  border-left: 2px solid var(--orca-border);
+  padding-left: 8px;
+  margin: 6px 0;
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.member {
+  border: 1px solid var(--orca-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.member.tone-problem {
+  border-color: var(--orca-danger-foreground);
+}
+
+.member.tone-unverified {
+  border-color: var(--orca-warning-foreground);
+}
+
+.member-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.member-name {
+  color: var(--orca-foreground);
+}
+
+/* The only control the viewer has: a fold, which changes the page and nothing else. */
+.member-toggle {
+  padding: 1px 8px;
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--orca-muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* A badge says what one layer established about one slot, and the colour is that layer's: red for
+   a value too malformed to use, amber for one a host turned down or nobody filled, grey for one
+   nobody was able to ask about. */
+.badge {
+  padding: 1px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--orca-border);
+  font-size: 11px;
+}
+
+.badge-problem {
+  border-color: var(--orca-danger-foreground);
+  color: var(--orca-danger-foreground);
+}
+
+.badge-warning {
+  border-color: var(--orca-warning-foreground);
+  color: var(--orca-warning-foreground);
+}
+
+.badge-neutral {
+  color: var(--orca-muted-foreground);
+}
+
+.empty {
+  color: var(--orca-muted-foreground);
+  font-style: italic;
+  padding: 8px 0;
 }

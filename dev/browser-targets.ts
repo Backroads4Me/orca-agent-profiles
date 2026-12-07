@@ -8,7 +8,9 @@
 //
 // Only erasable TypeScript appears here: `build.mjs` is plain JavaScript and imports this
 // module, so Node strips the types rather than compiling them.
+import { readFileSync } from "node:fs";
 import type { BuildOptions } from "esbuild";
+import { MCP_SERVER_FILE, TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
 
 /** What every bundle in this plugin shares, from `build.mjs`. */
 export const sharedCommon: Pick<BuildOptions, "bundle" | "logLevel" | "sourcemap" | "legalComments" | "charset"> = {
@@ -48,5 +50,45 @@ export const editorBrowserOptions: Pick<BuildOptions, "platform" | "format" | "t
   define: { "process.env.NODE_ENV": '"production"' },
 };
 
-/** The per-file ceiling the authoring guide gives a file the browser sandbox loads (D37). */
+/**
+ * The editor frame's own budget, deliberately tighter than what Orca allows. Orca 1.4.286's
+ * artifact validation measures a panel entry and a custom editor entry against `z = 10485760`,
+ * 10 MiB, in `out/main/chunks/plugin-artifact-validation-CYBqOn6y.js`; the plugin holds this frame
+ * to 1 MiB so the schema-and-zod payload is noticed the day it grows, not when it is huge. D37 in
+ * `docs/decisions.md` carries that citation with its call sites.
+ */
 export const BROWSER_FILE_LIMIT_BYTES = 1024 * 1024;
+
+/**
+ * The names the build writes, read out of `orca-plugin.json` rather than spelled beside it. The
+ * manifest is what Orca loads and what `plugin check` and `plugin validate` measure, so a name
+ * written twice is one name that can be renamed on its own and still pass the build and every
+ * test. The editor is found by the suffix it is contributed for, not by an id repeated here.
+ */
+const manifest = JSON.parse(readFileSync(new URL("../orca-plugin.json", import.meta.url), "utf8")) as {
+  main?: unknown;
+  contributes?: { customEditors?: { entry?: unknown; extensions?: unknown }[] };
+};
+
+function manifestEntry(what: string, value: unknown): string {
+  if (typeof value !== "string" || !value.startsWith("dist/")) {
+    throw new Error(`dev/browser-targets.ts: orca-plugin.json does not name ${what} as a file under dist/`);
+  }
+  return value;
+}
+
+const editor = manifest.contributes?.customEditors?.find(
+  (entry) => Array.isArray(entry.extensions) && entry.extensions.includes(TEAM_FILE_SUFFIX),
+);
+if (editor === undefined) {
+  throw new Error(`dev/browser-targets.ts: orca-plugin.json contributes no custom editor for ${TEAM_FILE_SUFFIX}`);
+}
+
+/** The worker, the MCP server, and the one HTML file the manifest names as the editor's entry. */
+export const WORKER_OUT = manifestEntry("the worker", manifest.main);
+export const MCP_SERVER_OUT = `dist/${MCP_SERVER_FILE}`;
+export const EDITOR_OUT = manifestEntry("the team editor's entry", editor.entry);
+
+/** The editor frame's entry and its stylesheet, which are source paths, not manifest entries. */
+export const EDITOR_ENTRY = "src/editor/team-editor.ts";
+export const EDITOR_STYLES = "src/editor/team-editor.css";

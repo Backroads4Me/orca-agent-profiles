@@ -8,7 +8,7 @@
 
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
+import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
 import { checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 
 // The option sets come from `dev/browser-targets.ts`, which the browser-safety test builds
@@ -39,7 +39,7 @@ const targets = [
   {
     ...common,
     entryPoints: ["src/worker/main.ts"],
-    outfile: "dist/worker.mjs",
+    outfile: WORKER_OUT,
     platform: "node",
     format: "esm",
     target: "node20",
@@ -47,7 +47,7 @@ const targets = [
   {
     ...common,
     entryPoints: ["src/mcp-server/server.ts"],
-    outfile: "dist/mcp-server.mjs",
+    outfile: MCP_SERVER_OUT,
     platform: "node",
     format: "esm",
     target: "node20",
@@ -63,10 +63,6 @@ const targets = [
 
 // The editor is a frame: one HTML file with its script and stylesheet inlined, so
 // Orca loads a single file and a browser client's sandboxed frame needs no network.
-const EDITOR_ENTRY = "src/editor/team-editor.ts";
-const EDITOR_STYLES = "src/editor/team-editor.css";
-const EDITOR_OUT = "dist/team-editor.html";
-
 const editorTarget = {
   ...common,
   entryPoints: [EDITOR_ENTRY],

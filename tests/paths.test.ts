@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
-import { BROWSER_FILE_LIMIT_BYTES, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { BROWSER_FILE_LIMIT_BYTES, EDITOR_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
 
 import { tempTree } from "../dev/fixtures.ts";
 import {
@@ -86,8 +86,19 @@ type BrowserShape = { label: string; options: Parameters<typeof buildSync>[0] };
 // The options come from the same module `build.mjs` builds with, so the guard cannot drift
 // from the build it guards. The panel is an ES module with `orca` external; the editor is an
 // IIFE with nothing external, because a frame has no module loader to resolve anything.
-const PANEL_SHAPE: BrowserShape = { label: "panel (esm, orca external)", options: { ...sharedCommon, ...panelBrowserOptions, logLevel: "silent" } };
-const EDITOR_SHAPE: BrowserShape = { label: "editor frame (iife, nothing external)", options: { ...sharedCommon, ...editorBrowserOptions, logLevel: "silent" } };
+//
+// Each shape is measured over the whole of `src/shared`, never over a shipped artifact: the probe
+// entry below exports every shared module and imports nothing from `src/editor`. So a label here
+// names whose *build shape* is being tried, not how big a shipped file is - the bytes of
+// `dist/team-editor.html` are printed by the frame's own test, which reads the emitted file.
+const PANEL_SHAPE: BrowserShape = {
+  label: "the whole of src/shared in the panel's build shape (esm, orca external)",
+  options: { ...sharedCommon, ...panelBrowserOptions, logLevel: "silent" },
+};
+const EDITOR_SHAPE: BrowserShape = {
+  label: "the whole of src/shared in the editor's build shape (iife, nothing external)",
+  options: { ...sharedCommon, ...editorBrowserOptions, logLevel: "silent" },
+};
 const BROWSER_SHAPES: readonly BrowserShape[] = [PANEL_SHAPE, EDITOR_SHAPE];
 
 /** The esbuild call `build.mjs` makes for one shape, run in memory over `contents`. */
@@ -98,6 +109,62 @@ function browserBundleOptions(shape: BrowserShape, contents: string): Parameters
     write: false,
   };
 }
+
+test("the size figures D37 quotes are the ones this build produces", () => {
+  // D37 promises its figures come off the build rather than being carried along by hand, and a number
+  // copied into prose is exactly the kind that goes stale while the gate stays green. Each figure is
+  // read back out of the record here and compared with a fresh measurement, so a figure that stops
+  // matching a run fails the suite instead of misleading whoever trusts it. The frame's freshness is
+  // the frame test's job, and this suite runs both.
+  const record = readFileSync(join(repoRoot, "docs/decisions.md"), "utf8");
+  const shared = browserReachableSharedModules();
+  const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");
+
+  const measure = (shape: BrowserShape): number => {
+    const outputs = buildSync(browserBundleOptions(shape, entry)).outputFiles ?? [];
+    assert.equal(outputs.length, 1, `${shape.label}: the shared modules must bundle to one file`);
+    return Buffer.byteLength(outputs[0]?.text ?? "", "utf8");
+  };
+  const framePath = join(repoRoot, EDITOR_OUT);
+  assert.ok(existsSync(framePath), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);
+
+  // The two shape figures are pinned exactly: they measure `src/shared`, which is what D37 is about,
+  // and they only move when that does. The frame figure carries a tolerance, because the artifact
+  // changes size whenever the frame's own code does and a record that goes stale on every editor
+  // commit is a record nobody updates. The tolerance is far tighter than the confusion it exists to
+  // catch, which was the frame's figure being the other measurement's.
+  const TOLERANCE = 2048;
+  const claims: readonly { readonly what: string; readonly pattern: RegExp; readonly bytes: number; readonly slack: number }[] = [
+    { what: "the shared modules in the panel's shape", pattern: /measures ([\d,]+) bytes in the panel's shape/, bytes: measure(PANEL_SHAPE), slack: 0 },
+    { what: "the shared modules in the editor's shape", pattern: /and ([\d,]+) in the editor's/, bytes: measure(EDITOR_SHAPE), slack: 0 },
+    { what: "the frame Orca loads", pattern: /measured separately, at ([\d,]+) bytes/, bytes: Buffer.byteLength(readFileSync(framePath, "utf8"), "utf8"), slack: TOLERANCE },
+  ];
+  for (const claim of claims) {
+    const quoted = claim.pattern.exec(record)?.[1];
+    assert.notEqual(quoted, undefined, `D37 no longer states a figure for ${claim.what}: the sentence a reader checks the run against is gone`);
+    const stated = Number(quoted?.replace(/,/g, ""));
+    assert.ok(
+      Math.abs(stated - claim.bytes) <= claim.slack,
+      `D37 says ${claim.what} measures ${stated} bytes, and the build says ${claim.bytes} (a figure has to stay within ${claim.slack} of it): fix the record or fix the build`,
+    );
+  }
+
+  // The two shapes are measured over `src/shared`, so a label that drops those words invites exactly
+  // the misreading this record had: a reader taking the editor shape's figure for the artifact's. The
+  // frame's own line names the file, which is the only number that is the artifact.
+  const shapeLines = readFileSync(join(repoRoot, "tests/paths.test.ts"), "utf8");
+  const labels = [...shapeLines.matchAll(/^\s+label: "([^"]+)"/gm)].map((match) => match[1] ?? "");
+  assert.equal(labels.length, 2, "the two browser shapes each print a label a reader relies on");
+  for (const text of labels) {
+    assert.match(text, /src\/shared/, `a shape's label must say it measures the shared modules, got: ${text}`);
+    assert.doesNotMatch(text, /^\s*(the )?(editor|custom )?frame\b/i, `a shape's label must not read as the shipped frame, got: ${text}`);
+  }
+  assert.match(
+    readFileSync(join(repoRoot, "tests/team-editor.test.ts"), "utf8"),
+    /size the frame Orca loads[^\n]*\$\{EDITOR_OUT\}/,
+    "the frame's own size line must name the file it measured, so it cannot be confused with a shape",
+  );
+});
 
 test("the modules the panel and the editor reach build for the browser", () => {
   // `build.mjs` bundles the components panel and the custom editor for
@@ -132,10 +199,16 @@ test("the modules the panel and the editor reach build for the browser", () => {
     const bytes = Buffer.byteLength(bundle, "utf8");
     // The build did the work rather than returning an empty stub: the schema's zod is in there.
     assert.ok(bytes > 100_000, `${shape.label}: the bundle carries the schema and zod, not a stub (${bytes} bytes)`);
-    // D37's ceiling asserted rather than cited, in both shapes: the browser sandbox refuses a
-    // file over 1 MiB, and this schema with zod is the bulk of what a frame inlines.
-    assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte browser file limit (D37)`);
+    // The budget asserted rather than cited, in both shapes. Orca's artifact validation gives a
+    // panel entry and a custom editor entry 10 MiB; this 1 MiB is the plugin's own tighter
+    // ceiling, and this schema with zod is the bulk of what a frame inlines.
+    assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte budget the plugin sets for a browser bundle (D37)`);
     assert.match(bundle, /unrecognized_keys/, `${shape.label}: the bundle really contains the shared schema`);
+    // D37 quotes these two figures. Printed rather than hand-copied, so the record can be
+    // checked against a run instead of trusted: `APS_SIZE_REPORT=1 npm test`.
+    if (process.env.APS_SIZE_REPORT !== undefined) {
+      console.log(`size ${shape.label}: ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+    }
   }
 
   // The Node half is excluded from the entry above, so the only thing stopping the

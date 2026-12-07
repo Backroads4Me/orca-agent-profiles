@@ -1,0 +1,180 @@
+// What the team viewer says about the file it is showing.
+//
+// Two lists, kept apart because they answer different questions. `problems` is the structure
+// layer: the file is written in a way that will not load, and it is the reason the viewer says
+// plainly that the team is not OK. `held` is every host rule this machine could not answer,
+// which stays non-blocking and is never allowed to read as a defect (amendment 2): the frame has
+// no filesystem and no CLI, so in the shipped editor every host rule arrives there.
+//
+// A badge reports one slot at one layer, and the layer is half of the fact. Saying which slot is
+// wrong without saying what was established about it let an agent nobody could check read as an
+// agent that is missing, which is a claim about the owner's machine that nothing ever made. So a
+// slot nobody could ask about reads `not checked here`, and `missing` belongs only to a slot the
+// validator found empty. This is the same table the panel draws, for the same reason.
+//
+// Every slot comparison goes through the shared helper: `slotValue` for agent, model and effort
+// (amendment 75). A hand-written trim or fold here is how a viewer and a validator start
+// disagreeing about the same team.
+//
+// Browser-safe: it imports no runtime code.
+
+import { validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue, type TeamFile } from "../shared/schema.ts";
+import { slotValue } from "../shared/slots.ts";
+
+/** How one member reads in the member list. */
+export type MemberStatus = {
+  /** The member as the file spells it, which is the label a person reads. */
+  name: string;
+  /** `problem` is a line the validator reported, `unverified` only colours the row, `ok` is nothing to report. */
+  tone: "ok" | "unverified" | "problem";
+  /** The lines under the member, in the order the validator raised them. */
+  lines: string[];
+};
+
+/** What a badge is drawn as, so the stylesheet can colour it without reading the label. */
+export type BadgeTone = "problem" | "warning" | "neutral";
+
+/** One member's badge: what the validator established about the slot it got to. */
+export type Badge = { tone: BadgeTone; label: string };
+
+/** The team as the viewer draws it. */
+export type TeamStatus = {
+  /** The structure layer: what keeps this file from loading as a team. */
+  problems: ValidationIssue[];
+  /** Host rules this machine could not answer. Shown, never blocking (amendment 2). */
+  held: UnverifiedEntry[];
+  /** Every validator entry at the path that names its field, with the layer it was raised at, which is what a badge reads. */
+  entries: SlotEntry[];
+  members: MemberStatus[];
+  /** The one line the viewer's header shows. */
+  headline: string;
+};
+
+/**
+ * The slots a badge reports, most consequential first: no agent means nothing runs, and a member
+ * with no `whenToUse` can never be chosen by the lead.
+ */
+export const BADGE_SLOTS = ["agent", "whenToUse", "model", "effort"] as const;
+export type BadgeSlot = (typeof BADGE_SLOTS)[number];
+
+/** The layer a badge was earned at, including the one that is not a layer at all. */
+export type BadgeLayer = ValidationIssue["layer"] | "unverified";
+
+/**
+ * What each slot at each layer establishes, in the words the badge shows.
+ *
+ * `incomplete` is a slot nobody filled, `host` is a value this machine turned down, `unverified`
+ * is nobody having been able to ask, and `structure` is a value too malformed to use.
+ */
+export const BADGE_LABEL: Record<BadgeSlot, Record<BadgeLayer, string>> = {
+  agent: { structure: "agent unusable", host: "agent not offered", incomplete: "agent missing", unverified: "agent not checked here" },
+  whenToUse: { structure: "whenToUse empty", host: "whenToUse refused", incomplete: "whenToUse empty", unverified: "whenToUse not checked here" },
+  model: { structure: "model unusable", host: "model not offered", incomplete: "model missing", unverified: "model not checked here" },
+  effort: { structure: "effort unusable", host: "effort refused", incomplete: "effort missing", unverified: "effort not checked here" },
+};
+
+export const BADGE_TONE: Record<BadgeLayer, BadgeTone> = {
+  structure: "problem",
+  host: "warning",
+  incomplete: "warning",
+  unverified: "neutral",
+};
+
+/** The entries a badge can be earned from, one per slot, at the path that names the field. */
+export type SlotEntry = { path: string; layer: BadgeLayer };
+
+/**
+ * The badge for one member or the lead: the first slot with something to report decides both the
+ * label and the colour, and the layer is what the label claims. A member with entries the badge
+ * has no slot for still says so rather than going quiet.
+ */
+export function badgeFor(path: string, entries: readonly SlotEntry[]): Badge | undefined {
+  for (const slot of BADGE_SLOTS) {
+    const entry = entries.find((each) => each.path === `${path}.${slot}`);
+    if (entry !== undefined) return { tone: BADGE_TONE[entry.layer], label: BADGE_LABEL[slot][entry.layer] };
+  }
+  // An entry the badge has no slot for - `members.3` itself, or a field the validator invented -
+  // still sends the person to the list rather than leaving the row looking clean.
+  const first = entries.find((each) => each.path === path || each.path.startsWith(`${path}.`));
+  return first === undefined ? undefined : { tone: BADGE_TONE[first.layer], label: "read the list" };
+}
+
+/** Every validator entry for the team, with the layer each one was raised at. */
+function slotEntries(result: { issues: ValidationIssue[]; unverified: UnverifiedEntry[] }): SlotEntry[] {
+  return [
+    ...result.issues.map((issue) => ({ path: issue.path, layer: issue.layer })),
+    ...result.unverified.map((entry) => ({ path: entry.path, layer: "unverified" as const })),
+  ];
+}
+
+/** `members.3.whenToUse` and `members.3` belong to slot 3; nothing else does. */
+function belongsTo(path: string, index: number): boolean {
+  return path === `members.${index}` || path.startsWith(`members.${index}.`);
+}
+
+/**
+ * The report for the team as the file holds it. `host` is absent in the frame, which is what turns
+ * the host rules into held entries rather than problems (D9).
+ */
+export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
+  const result = validateTeam(team, host);
+  // "What is wrong with this file" is the layers that make it wrong: the structure rules, and the
+  // host rules that came back answered. The unanswered ones belong to the held card, and a row
+  // wearing an amber badge must never sit under a card that says the file is fine.
+  const problems = result.issues.filter((issue) => issue.layer === "structure" || issue.layer === "host");
+
+  const members = team.members.map((member, index): MemberStatus => {
+    const lines: string[] = [];
+    for (const issue of result.issues) {
+      if (belongsTo(issue.path, index)) lines.push(`${issue.path}: ${issue.message}`);
+    }
+    for (const entry of result.unverified) {
+      if (belongsTo(entry.path, index)) lines.push(`${entry.path}: ${entry.message}`);
+    }
+    // A slot the author left blank is a choice still to be made, not a wrong value, so it is
+    // read the way the validator reads it: through `slotValue`, which says a run of spaces is
+    // no choice at all.
+    if (slotValue("agent", member.agent) === undefined) lines.push(`members.${index}.agent: no agent chosen yet`);
+    if (slotValue("model", member.model) === undefined) lines.push(`members.${index}.model: no model set; the agent's own default runs`);
+    const hasProblem = result.issues.some((issue) => belongsTo(issue.path, index));
+    const hasUnverified = result.unverified.some((entry) => belongsTo(entry.path, index));
+    const name = typeof member.name === "string" ? member.name : "";
+    return {
+      name,
+      tone: hasProblem ? "problem" : hasUnverified ? "unverified" : "ok",
+      lines,
+    };
+  });
+
+  const problemCount = problems.length;
+  const heldCount = result.unverified.length;
+  const headline =
+    problemCount > 0
+      ? `${problemCount} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.`
+      : heldCount > 0
+        ? `Team OK. ${heldCount} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`
+        : "Team OK";
+
+  return { problems, held: result.unverified, entries: slotEntries(result), members, headline };
+}
+
+/** The status a document the viewer cannot read shows: its reason, and no team to draw. */
+export function refusedStatus(reason: string): TeamStatus {
+  const issue: ValidationIssue = { path: "file", message: reason, layer: "structure" };
+  return {
+    problems: [issue],
+    held: [],
+    entries: [{ path: issue.path, layer: issue.layer }],
+    members: [],
+    headline: `This file is not shown as a team: ${reason}. Ask your agent to fix that key; the file is left exactly as it is.`,
+  };
+}
+
+/**
+ * The viewer is mounted and Orca has not sent a document yet. Nothing has been read, so nothing can be
+ * reported wrong: the refusal wording names a key and sends the person to their agent, which would
+ * describe a defect nobody found.
+ */
+export function waitingStatus(): TeamStatus {
+  return { problems: [], held: [], entries: [], members: [], headline: "Waiting for Orca to send this file. Nothing has been read yet." };
+}
