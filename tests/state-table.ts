@@ -27,13 +27,20 @@ import type {
   TeamStatusIssue,
   WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { statusTone } from "../src/shared/protocol.ts";
 import { barDir, statusFrom } from "../src/worker/main.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 /** How a row is produced: the real worker over a real tree, or an answer no real file yields. */
 export type Drive = "worker" | "mock";
 
+/**
+ * The two states that belong to the panel rather than to the answer: the screen while a request is
+ * outstanding, and the screen after a request that did not answer. Neither is a member of the answer
+ * union, so no rule about the union can hold them, and their rows are the only place they are
+ * written down. The ruling's §7.4 names both among the scenarios the suite must cover, which is why
+ * the build insists a row exists for each.
+ */
+export const PANEL_PRE_STATES = ["asking", "unanswered"] as const;
 /** The five things a surface can wrongly claim. Every row forbids the ones its answer lacks. */
 export type ClaimClass = "absence" | "cleanliness" | "installation" | "count" | "write";
 
@@ -162,7 +169,7 @@ export type StateRow = {
   /** Stable name, used as the test name and the `plugin check` scenario name. */
   id: string;
   /** The state this row is the truth about. */
-  state: TeamAnswerState | "asking" | "unanswered";
+  state: TeamAnswerState | (typeof PANEL_PRE_STATES)[number];
   /** How the panel suite drives this row: the real worker over a real tree, or a declared answer. */
   drive: Drive;
   /**
@@ -540,7 +547,7 @@ export const STATE_ROWS: readonly StateRow[] = [
 
 /** Every union state the rows speak to, so the suite can insist they are all covered. */
 export function statesCovered(): TeamAnswerState[] {
-  return STATE_ROWS.map((row) => row.state).filter((state): state is TeamAnswerState => state !== "asking" && state !== "unanswered");
+  return STATE_ROWS.map((row) => row.state).filter((state): state is TeamAnswerState => !(PANEL_PRE_STATES as readonly string[]).includes(state));
 }
 
 /**

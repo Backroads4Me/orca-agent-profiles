@@ -23,7 +23,7 @@ import { PANEL_REQUESTS, TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
 import { runCheck, scrubTeam, setMemberEnabled, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
-import { listingFor, STATE_ROWS, type StateRow } from "../tests/state-table.ts";
+import { listingFor, PANEL_PRE_STATES, STATE_ROWS, type StateRow } from "../tests/state-table.ts";
 
 /** The root every generation uses, so the paths inside the emitted payloads are the same twice. */
 export const STATE_TABLE_ROOT = join(tmpdir(), "agent-profiles-state-table");
@@ -207,12 +207,22 @@ export function scenarioNames(rows: readonly StateRow[] = STATE_ROWS): string[] 
 export async function checkFileText(rows: readonly StateRow[] = STATE_ROWS): Promise<string> {
   const scenarios = await scenariosFor(rows);
   const names = Object.keys(scenarios);
-  // Two checks, and they must not read the same list twice. Which rows are meant to render comes
-  // from the table; which states must be rendered comes from the answer union the worker and the
-  // panel share, so deleting a row cannot take its state's coverage with it - the old guard
-  // compared the emitted scenarios against the same filtered rows that produced them, and could
-  // not fire for anything a table edit can do. The second and third checks catch a row that
-  // declares it renders and emits nothing, and a duplicated id that collapses in the object's keys.
+  // Three checks, and none of them reads the filtered rows to decide what the table should hold.
+  //
+  // Presence: every state the contract names - the answer union's nine and the panel's own two -
+  // must have a row. The union on its own cannot say this: a pre-state row can be deleted with no
+  // union member left unrendered, and `PANEL_PRE_STATES` is where those two are written down. It
+  // asks for a row rather than for a scenario, because `P1-asking` cannot render: a check scenario
+  // must answer every request before it draws.
+  // Rendering: every union state needs a row that renders, which is what refuses a row that opts out
+  // of rendering; a deleted row is caught one check earlier.
+  // Emission: a row declaring it renders and producing no scenario, and a duplicated id collapsing
+  // in the emitted object's keys. Those two hold the generator itself, because a table edit that
+  // removes a row removes its own declaration with it.
+  const unrepresented = [...TEAM_ANSWER_STATES, ...PANEL_PRE_STATES].filter((state) => !rows.some((row) => row.state === state));
+  if (unrepresented.length > 0) {
+    throw new Error(`the state table has no row for the ${unrepresented.join(", ")} state, which the contract names`);
+  }
   const shouldRender = rows.filter((row) => row.checkScenario !== false);
   const unrendered = TEAM_ANSWER_STATES.filter((state) => !shouldRender.some((row) => row.state === state));
   if (unrendered.length > 0) {
