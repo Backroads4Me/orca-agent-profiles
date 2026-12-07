@@ -925,9 +925,23 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   orca.panels.handle(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
-      return { status: "refused", reason: "the request names no member to change", team: teamAnswer(deps) } satisfies SetMemberResult;
+      // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
+      // is about the file that screen is showing and not about whatever the search reaches.
+      return {
+        status: "refused",
+        reason: "the request names no member to change",
+        team: teamAnswer(deps, requestedTarget(input)),
+      } satisfies SetMemberResult;
     }
-    const result = setMemberEnabled(deps, { name, enabled: input.enabled });
+    // The aim has to be handed over, not rediscovered. `setMemberEnabled` answers a request that
+    // names a path against that path, and every other surface on this screen does the same; a
+    // handler that rebuilt the input without the target would send the one write the panel can
+    // make to whatever the worker's own search reached, and then draw that other file's roster.
+    const result = setMemberEnabled(deps, {
+      name,
+      enabled: input.enabled,
+      ...(input.target === undefined ? {} : { target: input.target }),
+    });
     // Only a write that landed on a readable file is a change to announce: the answer carries the
     // path precisely in that state, so the event can never name a file the worker did not read.
     if (result.status !== "refused" && result.team.state === "team") {

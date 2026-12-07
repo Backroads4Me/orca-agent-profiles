@@ -25,7 +25,7 @@ import { test } from "node:test";
 import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { GUARDED_WRITE_APIS, type WriteFs } from "../src/worker/fs-writer.ts";
+import { GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
 import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_COMMAND,
@@ -44,8 +44,6 @@ import {
   productionDeps,
   readHostFacts,
   resolveTeamFile,
-  setMemberEnabled,
-  runCheck,
   statusFrom,
   teamAnswer,
   underPluginCheck,
@@ -1172,20 +1170,62 @@ for (const row of workerRows()) {
 }
 // The write is the one thing on this boundary that cannot be taken back, and an aim makes two
 // readable team files exist at once. A toggle that landed on whatever the plugin's own search
-// happened to reach would edit a file the person on screen is not looking at, so the aimed write
-// is pinned in both directions: the named file's bytes move and the searched file's do not.
-test("an aimed change is written to the file that was aimed at, and only to it", async () => {
+// happened to reach would edit a file the person on screen is not looking at, and the panel would
+// then draw that other file's answer as if it were the one it was showing. So the aimed write is
+// pinned through the request the panel actually sends - `orca.panels.handle(SET_MEMBER_REQUEST,
+// ...)` reached by the panel's own press - and never by calling `setMemberEnabled` directly: the
+// handler is allowed to rebuild the input, and a test that skips it certifies a function nobody
+// on the screen calls.
+test("an aimed change goes through the request the panel sends and lands on the aimed file", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const searched = tree.write("searched.team.json", validTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", validTeamText({ team: { name: "Aimed team" } }));
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
+
+    // Built the way `src/panel/panel.tsx` builds it: the member, the value, and the path that is
+    // on screen, as one request.
+    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({
+      name: "Reviewer",
+      enabled: false,
+      target: { path: aimed },
+    }) as SetMemberResult;
+
+    assert.equal(result.status, "saved", "the file on screen is the file the switch edits");
+    assert.ok(readFileSync(aimed, "utf8").includes('"enabled": false'), "its bytes moved");
+    assert.ok(
+      !readFileSync(searched, "utf8").includes('"enabled": false'),
+      "and the file the plugin's own search would have reached is left exactly as it was",
+    );
+    // The panel draws what comes back, so the answer has to be about the aimed file too: a saved
+    // write returning the search's roster puts two files on one screen.
+    assert.equal("path" in result.team ? result.team.path : undefined, aimed, "the roster handed back is the aimed file's");
+    assert.equal("team" in result.team ? result.team.team : undefined, "Aimed team", "and it is that team, not the searched one");
+    assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
+  } finally {
+    tree.remove();
+  }
+});
+
+// And the same request with no aim is the search's own: the file the walk reaches is the one that
+// moves, so the two requests are genuinely different questions rather than one question that
+// ignores its argument.
+test("the same request with no aim writes the file the search reaches", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     const searched = tree.write("searched.team.json", validTeamText());
     const aimed = tree.write("elsewhere/other.team.json", validTeamText());
-    const deps = depsFor(tree, { writeFs: nodeWriteFs });
-    const result = setMemberEnabled(deps, { name: "Reviewer", enabled: false, target: { path: aimed } });
-    assert.equal(result.status, "saved", "the file on screen is the file the switch edits");
-    assert.ok(readFileSync(aimed, "utf8").includes('"enabled": false'), "and its bytes moved");
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
+
+    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({ name: "Reviewer", enabled: false }) as SetMemberResult;
+
+    assert.equal(result.status, "saved", "unaided, the switch edits what the search found");
+    assert.ok(readFileSync(searched, "utf8").includes('"enabled": false'), "and that file's bytes moved");
     assert.ok(
-      !readFileSync(searched, "utf8").includes('"enabled": false'),
-      "and the file the plugin's own search would have reached is left exactly as it was",
+      !readFileSync(aimed, "utf8").includes('"enabled": false'),
+      "while the file nobody aimed at is untouched, so the aim is what selects the file",
     );
   } finally {
     tree.remove();
