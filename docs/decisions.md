@@ -107,7 +107,7 @@ for `platform: browser` measures 734,236 bytes in the panel's shape and 774,285 
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Those two measure the shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 762,672 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 762,817 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
