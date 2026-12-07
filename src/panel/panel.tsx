@@ -128,6 +128,17 @@ function clipProp(text: string): string {
   return cut(text, MAX_PROP);
 }
 
+/**
+ * Keys for rows the panel draws out of a team file. Positional on purpose: none of these rows
+ * carries state or takes focus, so a key reused at the same position simply re-renders from the
+ * props it was given. A key built from file content would be a second host-validated prop, and a
+ * long team value then takes the whole render off the screen, roster and toggles included, which
+ * is what `tests/panel.test.ts`'s long-text test exists to catch.
+ */
+function positionKey(prefix: string, index: number): string {
+  return `${prefix}.${String(index)}`;
+}
+
 
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
@@ -148,6 +159,10 @@ const options = () => (signal === undefined ? undefined : { signal });
 
 async function load(): Promise<void> {
   const grants = [...read(accepted)];
+  // Every request below asks again, so a line naming one that failed is now about a request
+  // that has been retried. Leaving them would let a panel that recovered keep saying it is
+  // degraded; whatever still fails re-adds its own line as it fails.
+  set(notice, []);
   set(busy, true);
   try {
     await Promise.all([
@@ -338,7 +353,7 @@ function notices(): OrcaNode {
     <Callout tone="danger" title="The worker could not answer" icon="warning">
       <Stack gap="xs">
         {lines.map((line, index) => (
-          <Text key={`notice.${String(index)}`}>{line}</Text>
+          <Text key={positionKey("notice", index)}>{line}</Text>
         ))}
       </Stack>
     </Callout>
@@ -360,7 +375,7 @@ function teamList(): OrcaNode {
         <List label="Team files">
           {known.files.map((path, index) => (
             <ListItem
-              key={`team-file.${String(index)}`}
+              key={positionKey("team-file", index)}
               title={clipProp(path.slice(path.lastIndexOf("/") + 1))}
               description={clipProp(path)}
               current={path === known.current}
@@ -385,12 +400,14 @@ function MissingTeam(): OrcaNode {
 }
 
 /**
- * A team is drawable once the worker resolved a file for it. Without a path there is nothing to
- * name on the screen, and `MissingTeam` says so instead; naming the predicate is what lets the
- * body print the path it is showing without re-checking it at every string.
+ * A team is drawable once the worker has resolved a file *and* read it as a team. A path alone
+ * is not enough: `teamStatus` reports the path of a file the schema refused beside its
+ * `failure`, and drawing that as a body would hang a green "No problems" over a file nobody
+ * validated, which is the one thing this panel may not say (D53). Where there is no team to
+ * draw, `MissingTeam` names the file and the key that caused the refusal instead.
  */
 function drawable(answer: TeamStatus | null): answer is TeamStatus & { path: string } {
-  return answer !== null && answer.path !== undefined;
+  return answer !== null && answer.path !== undefined && answer.failure === undefined;
 }
 
 function TeamBody({ team }: { team: TeamStatus & { path: string } }): OrcaNode {
@@ -449,7 +466,7 @@ function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): 
         {team.members.map((member, index) => {
           const badge = memberBadge(`members.${String(index)}`, member.enabled);
           return (
-            <Row key={`control.members.${String(index)}`} gap="sm" align="center" wrap>
+            <Row key={positionKey("control.members", index)} gap="sm" align="center" wrap>
               <Switch
                 label={clipProp(member.name)}
                 checked={member.enabled}
@@ -486,7 +503,7 @@ function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): Or
       ) : (
         <Stack gap="xs">
           {blocking.map((issue, index) => (
-            <Row key={`blocking.${String(index)}`} gap="sm" align="start" wrap>
+            <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
               <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
@@ -510,7 +527,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
       ) : (
         <Stack gap="xs">
           {held.map((issue, index) => (
-            <Row key={`held.${String(index)}`} gap="sm" align="start" wrap>
+            <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
               <Badge tone="neutral">unverified</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
@@ -551,7 +568,7 @@ function PrivacyCard(): OrcaNode {
           <List label="Privacy findings">
             {answer.findings.map((finding, index) => (
               <ListItem
-                key={`finding.${String(index)}`}
+                key={positionKey("finding", index)}
                 title={clipProp(answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`)}
                 description={
                   finding.tier === "possible"

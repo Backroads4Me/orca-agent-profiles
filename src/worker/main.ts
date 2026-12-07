@@ -184,10 +184,21 @@ function plural(count: number, word: string): string {
   return `${String(count)} ${word}${count === 1 ? "" : "s"}`;
 }
 
+/**
+ * What the status line says about the team file. Three states, and a count alone cannot tell
+ * them apart: a file that read as a team, a file that exists and this version refused, and no
+ * file at all. The second one is the state a person needs the tooltip to admit.
+ */
+export type TeamFileState = { path: string; refused: boolean };
+
 /** The status a finished check produces. The count *is* the number of problems. */
-export function statusFrom(problems: readonly string[], teamFile: string | undefined, hostFactsUnavailable: readonly string[]): WorkerStatus {
+export function statusFrom(problems: readonly string[], teamFile: TeamFileState | undefined, hostFactsUnavailable: readonly string[]): WorkerStatus {
   const named = hostFactsUnavailable.length === 0 ? "" : ` (host facts unavailable: ${hostFactsUnavailable.join(", ")})`;
-  const where = teamFile ?? "no team file";
+  const where = teamFile === undefined
+    ? "no team file was found"
+    : teamFile.refused
+      ? `${teamFile.path}, which this version could not read as a team`
+      : teamFile.path;
   const said = problems.length === 0 ? `no problems${named}` : `${plural(problems.length, "problem")}${named}`;
   const open = problems.length === 0 ? "" : " Open the Agent Profiles panel in the right sidebar.";
   return {
@@ -196,7 +207,7 @@ export function statusFrom(problems: readonly string[], teamFile: string | undef
     tooltip: `Agent Profiles: ${said}.${open} Team file: ${where}`,
     problems: [...problems],
     checked: true,
-    ...(teamFile === undefined ? {} : { teamFile }),
+    ...(teamFile === undefined ? {} : { teamFile: teamFile.path }),
     hostFactsUnavailable: [...hostFactsUnavailable],
   };
 }
@@ -274,8 +285,12 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
   // is run, including a machine with no Orca data, and a worker that resolved - let alone
   // wrote - a path under the real `~/.orca` during a check would make `plugin check` a
   // state-changing command.
+  // The status line has to say which of three things is true of the team file, and `team` is
+  // only set when the file read as a team, so the resolved path carries the other two states.
+  const file: TeamFileState | undefined =
+    located === undefined ? undefined : { path: located.path, refused: team === undefined };
   if (underPluginCheck(deps.env)) {
-    return { status: statusFrom(problems, team?.path, host.unavailable), team, install: { status: "skipped: plugin check" } };
+    return { status: statusFrom(problems, file, host.unavailable), team, install: { status: "skipped: plugin check" } };
   }
 
   let stablePath: string;
@@ -284,22 +299,22 @@ export async function runCheck(deps: WorkerDeps): Promise<CheckResult> {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     problems.push(`the stable copy could not be located: ${reason}`);
-    return { status: statusFrom(problems, team?.path, host.unavailable), team, install: { status: "failed", reason } };
+    return { status: statusFrom(problems, file, host.unavailable), team, install: { status: "failed", reason } };
   }
 
   try {
     const install = installStableCopy({ server: deps.serverBytes(), ownership: PLUGIN_OWNERSHIP, path: stablePath, fs: deps.writeFs });
     if (install.status === "refused") {
       problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}`);
-      return { status: statusFrom(problems, team?.path, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
+      return { status: statusFrom(problems, file, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
     const probe = await deps.probe(stablePath, deps.env);
     if (!probe.ok) problems.push(`${stablePath}: ${probe.reason}`);
-    return { status: statusFrom(problems, team?.path, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
+    return { status: statusFrom(problems, file, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     problems.push(`${stablePath}: the stable copy could not be installed: ${reason}`);
-    return { status: statusFrom(problems, team?.path, host.unavailable), team, stablePath, install: { status: "failed", reason } };
+    return { status: statusFrom(problems, file, host.unavailable), team, stablePath, install: { status: "failed", reason } };
   }
 }
 
@@ -393,8 +408,8 @@ export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): Team
  * refuses an unknown manifest key, so a mistyped field is an error with a path rather than a
  * field nobody notices missing. A file carrying a key this version does not know is therefore
  * refused here, where `loadTeamFile` returns not-ok and the panel shows the line naming the key,
- * and read-only in the editor, which opens it, keeps its bytes and blocks Save on that structure
- * issue; neither surface ever rewrites such a file (D53). The answer is the status of the file as
+ * and this function never rewrites such a file: the refusal is the whole of what it does with it
+ * (D53). The answer is the status of the file as
  * it now stands on disk, re-read and re-validated, so the panel draws what the worker found
  * rather than what the click implied. And under the plugin-check guard nothing is written at all,
  * which is what keeps `plugin check` free of side effects.

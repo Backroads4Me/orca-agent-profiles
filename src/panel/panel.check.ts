@@ -122,6 +122,29 @@ const BROKEN_STATUS: WorkerStatus = {
   checked: true,
   hostFactsUnavailable: ["user name"],
 };
+// The file D53 is about: it carries a key this version cannot name, so `loadTeamFile` returns
+// not-ok and the worker hands the panel a path, a failure line and nothing else. The panel's job
+// on this answer is to show the refusal and name the key, and to say nothing healthy anywhere.
+const REFUSAL = `${CHECKED_TEAM}: members.0.futureField: unrecognized key "futureField"`;
+
+const REFUSED_DETAIL: TeamStatus = {
+  path: CHECKED_TEAM,
+  failure: REFUSAL,
+  members: [],
+  problems: [REFUSAL],
+  held: [],
+  issues: [],
+};
+
+const REFUSED_STATUS: WorkerStatus = {
+  text: "Profiles: 1",
+  tone: "warning",
+  tooltip: `1 problem. Open the Agent Profiles panel in the right sidebar. Team file: ${CHECKED_TEAM}, which this version could not read as a team`,
+  problems: [REFUSAL],
+  checked: true,
+  hostFactsUnavailable: [],
+};
+
 
 const UNRESOLVED: Readiness = { allowed: false, unresolved: DIRTY_SCAN.findings, fields: DIRTY_SCAN.fields };
 
@@ -162,6 +185,19 @@ export const panelCheckScenarios = defineCheck({
       "agent-profiles.recheck": CLEAN_STATUS,
       "agent-profiles.scrub": DIRTY_SCAN,
       "agent-profiles.readiness": UNRESOLVED,
+    },
+  },
+  /** A file carrying a key this version cannot name: refused, not tidied (D53). Nothing here may
+   * read as a healthy team, which is what the panel's own test over the real worker also pins. */
+  refused: {
+    requests: {
+      "agent-profiles.status": REFUSED_STATUS,
+      "agent-profiles.teamList": NO_FILES,
+      "agent-profiles.teamStatus": REFUSED_DETAIL,
+      "agent-profiles.setMember": { status: "refused", reason: REFUSAL, team: REFUSED_DETAIL } satisfies SetMemberResult,
+      "agent-profiles.recheck": REFUSED_STATUS,
+      "agent-profiles.scrub": CLEAN_SCAN,
+      "agent-profiles.readiness": CLEAN_READINESS,
     },
   },
 });

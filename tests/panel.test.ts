@@ -551,6 +551,21 @@ test("the check fixture sits beside the panel entry the manifest names", () => {
   );
 });
 
+// The manifest is the only place the panel's address is written. `build.mjs` used to spell the
+// bundle's output path a second time, so a manifest rename built a bundle the host never loads and
+// left the fixture beside nothing; taking the address from the manifest is what makes the two
+// unable to disagree. That also means renaming the manifest is now just a rename, so this is what
+// keeps the derivation from quietly becoming a second spelling again.
+test("the build takes the panel bundle's address from the manifest", () => {
+  const build = readFileSync(join(repoRoot, "build.mjs"), "utf8");
+  assert.match(build, /outfile:\s*PANEL_ENTRY\b/, "the panel bundle is written where the manifest says the panel lives");
+  assert.doesNotMatch(
+    build,
+    /["']dist\/panel[^"']*["']/,
+    "and build.mjs names no panel bundle path of its own, so it has no way to name the wrong one",
+  );
+});
+
 // The size that ships is the size in `dist/`, not the size of a rebuild this file performs:
 // a banner added to the panel target by the build would otherwise grow the shipped file with
 // every test still green. `npm run test` does not build, so the bytes are only worth measuring
@@ -678,5 +693,111 @@ test("a panel that stayed open across a save shows the file as it is now", async
     if (before === undefined) delete process.env["AGENT_PROFILES_TEAM"];
     else process.env["AGENT_PROFILES_TEAM"] = before;
     tree.remove();
+  }
+});
+
+// A file the shape rules refused is the state D53 exists for, and the one thing this panel may
+// never do is present it as a healthy team. `teamStatus` carries the refused file's `path` beside
+// its `failure`, so a predicate that trusts `path` alone draws the entire body, green "No
+// problems" included, and the line naming the key never reaches the screen. This drives the real
+// worker and the real panel over a file carrying one unknown key.
+test("a file the shape rules refused is shown as refused, and nothing on it says healthy", async () => {
+  const tree = tempTree("agent-profiles-panel-");
+  const before = process.env["AGENT_PROFILES_TEAM"];
+  try {
+    const team = validTeam();
+    const members = team["members"] as Record<string, unknown>[];
+    members[0]!["futureField"] = "a key this version has never heard of";
+    const file = tree.write("refused.team.json", `${JSON.stringify(team, null, 2)}\n`);
+    process.env["AGENT_PROFILES_TEAM"] = file;
+    const host = mockHost();
+    const mounted = await mountWorker(worker, { host });
+    const view = await mount(panel, { host });
+    try {
+      await view.settled();
+      const onScreen = drawn(view);
+
+      // The refusal in the worker's own words, naming the key. This is the assertion that dies
+      // if the failure line stops being drawn, which is how the state went unnoticed at all.
+      assert.ok(
+        onScreen.some((text) => text.includes("futureField") && /unrecognized key/i.test(text)),
+        `the panel shows the line naming the key the file could not be read with; it drew ${JSON.stringify(onScreen)}`,
+      );
+      assert.ok(
+        onScreen.some((text) => text.includes("refused.team.json")),
+        "and it says which file it refused, so the person knows which one to open",
+      );
+
+      const callouts = view.findAll({ type: "Callout" });
+      assert.ok(callouts.length > 0, "the refusal is drawn as a callout of its own");
+      assert.deepEqual(
+        callouts.map((element) => [element["role"], element.props["tone"]]),
+        [["note", "danger"]],
+        "and it is the only callout on the screen: no success callout may stand over a refused file",
+      );
+      assert.deepEqual(
+        callouts.map((element) => element.label),
+        ["The team file could not be read"],
+        "and the one callout drawn is the refusal itself",
+      );
+      for (const healthy of [
+        "No problems",
+        "The structure rules found nothing in this file.",
+        "Nothing private found",
+        "0 of 0 shown to the lead",
+      ]) {
+        assert.ok(!onScreen.includes(healthy), `a refused file never draws the healthy line "${healthy}"`);
+      }
+      assert.deepEqual(
+        view.findAll({ type: "Switch" }),
+        [],
+        "and no member is offered for a team nobody validated",
+      );
+    } finally {
+      await view.unmount();
+      await mounted.deactivate();
+    }
+  } finally {
+    if (before === undefined) delete process.env["AGENT_PROFILES_TEAM"];
+    else process.env["AGENT_PROFILES_TEAM"] = before;
+    tree.remove();
+  }
+});
+
+// A panel that recovered must not go on saying it is degraded. Every line `ask()` records names a
+// request `load()` is about to ask again, so a retry settles the question the line was asking.
+test("a panel whose worker answered again stops saying it could not answer", async () => {
+  let asked = 0;
+  const view = await openPanel(
+    answers({
+      [TEAM_STATUS_REQUEST]: () => {
+        asked += 1;
+        if (asked === 1) throw new Error("the worker has not started yet");
+        return CLEAN_TEAM;
+      },
+    }),
+  );
+  try {
+    assert.equal(
+      view.findAll({ type: "Callout", label: "The worker could not answer" }).length,
+      1,
+      "a request that failed is named on the screen while nothing has answered it since",
+    );
+    assert.ok(
+      drawn(view).some((text) => text.includes("agent-profiles.teamStatus: the worker has not started yet")),
+      "named by request and by the reason the host gave",
+    );
+
+    await view.press({ type: "Button", text: "Refresh" });
+    await view.settled();
+
+    assert.deepEqual(
+      view.findAll({ type: "Callout", label: "The worker could not answer" }),
+      [],
+      "once that same request answers, the panel stops claiming it is degraded",
+    );
+    assert.ok(asked >= 2, "the refresh really did ask the worker again");
+    assert.ok(view.findAll({ type: "Table" }).length > 0, "and the team it can now see is drawn");
+  } finally {
   }
 });

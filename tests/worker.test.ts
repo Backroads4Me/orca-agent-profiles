@@ -774,3 +774,44 @@ test("every host method the worker reaches is one amendment 17 allows", async ()
     tree.remove();
   }
 });
+
+// Three different things can be true of the team file, and the person reading the status line
+// cannot tell them apart from a count: a file that read as a team, a file that is there and this
+// version refused, and no file at all. A refused file used to be announced as "no team file" in
+// the same tooltip whose problem line named that very file.
+test("the status line says which of the three team-file states the plugin is in", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
+
+    const absent = await handle.refresh();
+    assert.ok(
+      absent.tooltip.endsWith("Team file: no team file was found"),
+      `with nothing resolved the line says so, and it said: ${absent.tooltip}`,
+    );
+
+    const okPath = teamFile(tree, VALID_TEAM);
+    const read = await handle.refresh();
+    assert.ok(
+      read.tooltip.endsWith(`Team file: ${okPath}`),
+      `a file that read as a team is named and nothing more, and it said: ${read.tooltip}`,
+    );
+
+    const withUnknown = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
+    withUnknown.members[0]!["futureField"] = "a key this version has never heard of";
+    const refusedPath = teamFile(tree, `${JSON.stringify(withUnknown, null, 2)}\n`);
+    const refused = await handle.refresh();
+    assert.ok(
+      refused.tooltip.endsWith(`Team file: ${refusedPath}, which this version could not read as a team`),
+      `a file that exists and was refused says both halves, and it said: ${refused.tooltip}`,
+    );
+    assert.ok(
+      !refused.tooltip.includes("no team file was found"),
+      "and a file sitting on the disk is never again called a missing one",
+    );
+    assert.notEqual(absent.tooltip, refused.tooltip, "the two states do not share a sentence");
+  } finally {
+    tree.remove();
+  }
+});

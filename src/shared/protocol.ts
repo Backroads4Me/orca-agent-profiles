@@ -118,9 +118,16 @@ export type TeamStatus = {
   lead?: string;
   leadProfile?: TeamStatusLead;
   members: TeamStatusMember[];
-  /** The structure issues, in the words the status line counts them in. */
+  /**
+   * The structure issues in the words the status line counts them in. Nothing draws these today:
+   * the panel derives both its cards from `issues` below, so this is the same list in the shape
+   * the status bar's count was written for. S10 is to keep one of the two views (review of S8).
+   */
   problems: string[];
-  /** The unverified entries, named here and counted nowhere. */
+  /**
+   * The unverified entries, named here and counted nowhere. Also undrawn: the panel filters
+   * `issues` for the same layer, so the held card does not read this field either.
+   */
   held: { path: string; message: string }[];
   /** Every entry, with the layer that decides how a surface treats it. */
   issues: TeamStatusIssue[];

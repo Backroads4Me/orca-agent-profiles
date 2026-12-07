@@ -55,7 +55,7 @@ const targets = [
   {
     ...common,
     entryPoints: ["src/panel/panel.tsx"],
-    outfile: "dist/panel.mjs",
+    outfile: PANEL_ENTRY,
     ...panelBrowserOptions,
   },
 ];
