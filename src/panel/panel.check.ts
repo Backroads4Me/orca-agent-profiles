@@ -16,7 +16,7 @@
 import { defineCheck } from "orca/testing";
 import type { Readiness, ScrubAnswer, SetMemberResult, TeamList, TeamStatus, WorkerStatus } from "../shared/protocol.ts";
 
-const CHECKED_TEAM = "/home/example/work/team.team.json";
+const CHECKED_TEAM = "/project/work/team.team.json";
 
 const CLEAN_STATUS: WorkerStatus = {
   text: "Profiles: OK",
@@ -50,8 +50,6 @@ const READY_DETAIL: TeamStatus = {
       whenToUse: "Writes the change, runs the tests and pushes the branch.",
       notFor: "Reviewing its own work.",
       writes: true,
-      agent: "claude",
-      model: "opus",
     },
     {
       name: "Verifier",
@@ -60,8 +58,6 @@ const READY_DETAIL: TeamStatus = {
       whenToUse: "Reads the diff and reports what it would break.",
       notFor: "",
       writes: false,
-      agent: "codex",
-      model: "",
     },
   ],
   problems: [],
@@ -76,7 +72,7 @@ const BROKEN_DETAIL: TeamStatus = {
   lead: "Coordinator",
   leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "", model: "opus", dispatchSkill: false, projectMode: "local-merge" },
   members: [
-    { name: "Engineer", enabled: true, selection: "auto", whenToUse: "", notFor: "", writes: true, agent: "", model: "" },
+    { name: "Engineer", enabled: true, selection: "auto", whenToUse: "", notFor: "", writes: true },
     {
       name: "Verifier",
       enabled: true,
@@ -84,8 +80,6 @@ const BROKEN_DETAIL: TeamStatus = {
       whenToUse: "Reads the diff and reports what it would break.",
       notFor: "",
       writes: false,
-      agent: "ghost",
-      model: "gpt-9",
     },
     {
       name: "Recorder",
@@ -94,8 +88,6 @@ const BROKEN_DETAIL: TeamStatus = {
       whenToUse: "Writes the summary the release notes are cut from.",
       notFor: "",
       writes: false,
-      agent: "claude",
-      model: "haiku",
     },
   ],
   problems: ["members.0.whenToUse: whenToUse is what the lead chooses the member by, and it is empty"],
@@ -133,7 +125,7 @@ const BROKEN_STATUS: WorkerStatus = {
 
 const UNRESOLVED: Readiness = { allowed: false, unresolved: DIRTY_SCAN.findings, fields: DIRTY_SCAN.fields };
 
-const NO_FILES: TeamList = { current: CHECKED_TEAM, dir: "/home/example/work", files: [CHECKED_TEAM] };
+const NO_FILES: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM] };
 
 export const panelCheckScenarios = defineCheck({
   /** The state a fresh install is in: the worker answers, and there is nothing to show yet. */

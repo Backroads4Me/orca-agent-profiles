@@ -212,16 +212,17 @@ function memberBadge(path: string, enabled: boolean): Badge_ {
   return { tone: "success", label: "OK" };
 }
 
+// The roster's own columns. The agent and the model a member is meant to run on are not
+// columns: a missing or refused one is a status, and the badge on the member's control row
+// says which slot it is, in the validator's own terms (amendment 55).
 const MEMBER_COLUMNS: readonly TableColumn[] = [
-  { key: "member", label: "Member", minWidth: "sm" },
-  { key: "whenToUse", label: "Chooses it when", hideBelow: "sm" },
-  { key: "agent", label: "Agent", width: "sm" },
-  { key: "model", label: "Model", width: "sm", hideBelow: "sm" },
-  { key: "writes", label: "Writes", width: "xs", align: "center" },
-  { key: "selection", label: "Selection", width: "xs", align: "center", hideBelow: "sm" },
+  { key: "member", label: "Member", minWidth: "sm", sortable: true },
+  { key: "whenToUse", label: "Chooses it when", hideBelow: "sm", sortable: true },
+  { key: "writes", label: "Writes", width: "xs", align: "center", sortable: true },
+  { key: "selection", label: "Selection", width: "xs", align: "center", hideBelow: "sm", sortable: true },
 ];
 
-const SORT_COLUMNS: readonly MemberSortColumn[] = ["member", "whenToUse", "agent", "model", "writes", "selection"];
+const SORT_COLUMNS: readonly MemberSortColumn[] = ["member", "whenToUse", "writes", "selection"];
 
 /** Orca reports a header click as a column key; one the panel does not sort by reads as the file's order. */
 function sortColumn(reported: string): MemberSortColumn {
@@ -237,16 +238,12 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
     order: index,
     name: member.name,
     whenToUse: member.whenToUse,
-    agent: member.agent,
-    model: member.model,
     writes: member.writes ? "yes" : "no",
     selection: member.selection,
   }));
   const by: Record<MemberSortColumn, (row: (typeof rows)[number]) => string | number> = {
     member: (row) => row.name,
     whenToUse: (row) => row.whenToUse,
-    agent: (row) => row.agent,
-    model: (row) => row.model,
     writes: (row) => row.writes,
     selection: (row) => row.selection,
   };
@@ -262,8 +259,6 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
     cells: {
       member: row.name,
       whenToUse: row.whenToUse,
-      agent: row.agent === "" ? "not chosen" : row.agent,
-      model: row.model === "" ? "not chosen" : row.model,
       writes: row.writes,
       selection: row.selection,
     },
@@ -445,7 +440,14 @@ function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): 
 function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): OrcaNode {
   const count = blocking.length;
   return (
-    <Card title="Problems" description={count === 0 ? "nothing the file cannot be saved with" : `${String(count)} the file cannot be saved with`}>
+    <Card
+      title="Problems"
+      description={
+        count === 0
+          ? "nothing the validator reported"
+          : `${String(count)} reported, ${String(blocking.filter((issue) => issue.layer === "structure").length)} of them blocking a save`
+      }
+    >
       {count === 0 ? (
         <Callout tone="success" title="No problems" icon="check">
           <Text>The structure rules found nothing in this file.</Text>

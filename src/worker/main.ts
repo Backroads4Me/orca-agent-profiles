@@ -343,8 +343,6 @@ export function teamStatus(deps: WorkerDeps): TeamStatus {
       whenToUse: member.whenToUse ?? "",
       notFor: member.notFor ?? "",
       writes: member.writes === true,
-      agent: member.agent,
-      model: member.model ?? "",
     })),
     problems: gateIssues(validation, "save").map((issue) => `${issue.path}: ${issue.message}`),
     held: validation.unverified.map((entry) => ({ path: entry.path, message: entry.message })),

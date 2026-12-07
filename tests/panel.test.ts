@@ -1,0 +1,420 @@
+// The panel: what it draws, what it asks for, and the one thing it may change.
+//
+// The panel holds no team, so the tests below are about the boundary rather than about
+// rendering. Four things are worth proving, and none of them is visible in a screenshot:
+//
+//   - every problem the worker reported reaches the screen, in the worker's own words, and a
+//     member whose agent is missing is named once rather than once per slot (amendment 55);
+//   - the enabled toggle travels as one request and the panel draws the worker's answer, so
+//     what is on screen is the file, not the click (design part 4);
+//   - the owner's decision that a finding is not private is memory alone: never persisted, and
+//     never the authority for whether an export may go ahead. The worker recomputes the report
+//     from the file and answers that, and an acceptance carried across the boundary as plain
+//     data still resolves there (amendments 63, 70, 74);
+//   - the panel's own display state is the only thing it stores, and its bundle stays a panel's
+//     bundle - the schema and its zod stay on the worker's side (amendment 53).
+//
+// `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
+// call or a thrown render fails here the way it would fail in the sidebar.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { buildSync } from "esbuild";
+import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
+import { BROWSER_FILE_LIMIT_BYTES, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { tempTree } from "../dev/fixtures.ts";
+import { panelCheckScenarios } from "../src/panel/panel.check.ts";
+import * as panel from "../src/panel/panel.tsx";
+import {
+  MEMBER_SORT_KEY,
+  type MemberSort,
+  PANEL_REQUESTS,
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SCRUB_REQUEST,
+  SECTIONS_KEY,
+  SET_MEMBER_REQUEST,
+  STATUS_REQUEST,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  type ReadinessInput,
+  type ScrubAnswer,
+  type SetMemberResult,
+  type TeamList,
+  type TeamStatus,
+  type WorkerStatus,
+} from "../src/shared/protocol.ts";
+import { unresolved } from "../src/shared/scrubber.ts";
+import * as worker from "../src/worker/main.ts";
+import { validTeamText } from "./team-fixtures.ts";
+
+const CHECKED_TEAM = "/project/work/team.team.json";
+
+const CLEAN_STATUS: WorkerStatus = {
+  text: "Profiles: OK",
+  tone: "success",
+  tooltip: "the team file and the MCP server copy are in order",
+  problems: [],
+  checked: true,
+  hostFactsUnavailable: [],
+};
+
+const CLEAN_TEAM: TeamStatus = {
+  path: CHECKED_TEAM,
+  team: "Delivery",
+  lead: "Coordinator",
+  leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: true, projectMode: "pr-only" },
+  members: [
+    { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change and pushes the branch.", notFor: "", writes: true },
+    { name: "Verifier", enabled: false, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
+  ],
+  problems: [],
+  held: [],
+  issues: [],
+};
+
+/** One entry per layer, on three different members, so each badge and each list has one job. */
+const BROKEN_TEAM: TeamStatus = {
+  path: CHECKED_TEAM,
+  team: "Delivery",
+  lead: "Coordinator",
+  members: [
+    { name: "Engineer", enabled: true, selection: "auto", whenToUse: "", notFor: "", writes: true },
+    { name: "Verifier", enabled: true, selection: "auto", whenToUse: "Reads the diff.", notFor: "", writes: false },
+    { name: "Recorder", enabled: false, selection: "named-only", whenToUse: "Writes the summary.", notFor: "", writes: false },
+  ],
+  problems: ["members.0.whenToUse: whenToUse is what the lead chooses the member by, and it is empty"],
+  held: [{ path: "members.1.agent", message: "could not check on this host: no host facts were supplied" }],
+  issues: [
+    { path: "members.0.whenToUse", message: "whenToUse is what the lead chooses the member by, and it is empty", layer: "structure" },
+    { path: "members.1.agent", message: "the agent ghost is not one this host offers", layer: "host" },
+    { path: "members.2.name", message: "Recorder repeats a name the file already uses", layer: "incomplete" },
+    { path: "members.1.agent", message: "could not check on this host: no host facts were supplied", layer: "unverified" },
+  ],
+};
+
+const CLEAN_SCAN: ScrubAnswer = { path: CHECKED_TEAM, fields: 42, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
+
+const DIRTY_SCAN: ScrubAnswer = {
+  path: CHECKED_TEAM,
+  fields: 42,
+  clean: false,
+  counts: { "host name": 1, "ipv4 address": 2 },
+  findings: [
+    { path: "team.description", rule: "host name", tier: "definite", count: 1, digest: "a".repeat(64) },
+    { path: "members.0.whenToUse", rule: "ipv4 address", tier: "possible", count: 2, digest: "b".repeat(64) },
+  ],
+  lines: ["team.description: 1 host name", "members.0.whenToUse: 2 possible ipv4 addresses"],
+  unavailable: [],
+};
+
+const LIST: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM] };
+
+/** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
+function answers(overrides: Partial<MockRequests> = {}): MockRequests {
+  return {
+    [STATUS_REQUEST]: CLEAN_STATUS,
+    [TEAM_LIST_REQUEST]: LIST,
+    [TEAM_STATUS_REQUEST]: CLEAN_TEAM,
+    [SET_MEMBER_REQUEST]: { status: "unchanged", team: CLEAN_TEAM } satisfies SetMemberResult,
+    [RECHECK_REQUEST]: CLEAN_STATUS,
+    [SCRUB_REQUEST]: CLEAN_SCAN,
+    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: CLEAN_SCAN.fields },
+    ...overrides,
+  };
+}
+
+async function openPanel(requests: MockRequests, panelOptions: Parameters<typeof mount>[1] = {}): Promise<TestPanel> {
+  const view = await mount(panel, { host: mockHost({ requests }), ...panelOptions });
+  await view.settled();
+  return view;
+}
+
+/** Every string the panel drew, so a claim about what is on screen is a claim about the tree. */
+function drawn(view: TestPanel): string[] {
+  const strings: string[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === "string") strings.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+  };
+  walk(view.tree());
+  return strings;
+}
+
+const MEMBER_BADGES = ["OK", "agent missing", "whenToUse empty", "model missing", "effort refused", "hidden from the lead", "read the list"];
+
+test("the panel draws the team the worker answers with", async () => {
+  const view = await openPanel(answers());
+  try {
+    assert.ok(drawn(view).includes("Delivery"), "the team's name is drawn from the worker's answer");
+    assert.deepEqual(
+      view.findAll({ type: "Switch" }).map((element) => element.label),
+      ["Engineer", "Verifier"],
+      "one toggle per member, named as the file names them",
+    );
+    assert.deepEqual(view.rowsOf({ type: "Table" }), ["members.0", "members.1"], "the roster keeps the file's own order");
+    assert.ok(drawn(view).some((text) => text.includes("1 of 2 shown to the lead")), "how many members the lead may pick is said");
+    assert.ok(drawn(view).includes(CHECKED_TEAM), "the file on screen is named, not implied");
+    assert.deepEqual(view.errors, [], "and nothing threw on the way there");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("every problem the worker reported is on the screen, and one badge per member", async () => {
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
+  try {
+    for (const issue of BROKEN_TEAM.issues.filter((entry) => entry.layer !== "unverified")) {
+      const line = `${issue.path}: ${issue.message}`;
+      assert.ok(drawn(view).includes(line), `the problem list carries the worker's own line: ${line}`);
+    }
+    const badges = view.findAll({ type: "Badge" }).filter((element) => element.text !== undefined && MEMBER_BADGES.includes(element.text));
+    assert.equal(badges.length, BROKEN_TEAM.members.length, "a member gets exactly one badge, whatever the validator said about it");
+    assert.deepEqual(
+      badges.map((element) => element.text),
+      ["whenToUse empty", "agent missing", "read the list"],
+      "the badge is the slot that matters most: no whenToUse, an agent this host does not offer, and an entry about no single slot",
+    );
+    assert.ok(
+      drawn(view).some((text) => text === "3 reported, 1 of them blocking a save"),
+      "the count is what blocks a save, not everything the validator had to say",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("what this host could not answer is listed, and counted as no problem", async () => {
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
+  try {
+    const held = BROKEN_TEAM.issues.filter((entry) => entry.layer === "unverified");
+    for (const entry of held) {
+      assert.ok(drawn(view).includes(`${entry.path}: ${entry.message}`), `the unanswered fact is named: ${entry.path}`);
+    }
+    assert.ok(
+      drawn(view).some((text) => text.includes("counted as no problem")),
+      "and it says so, rather than leaving a person to work out which lines matter",
+    );
+    assert.ok(!drawn(view).some((text) => text.startsWith("Profiles: 2")), "the status line keeps its own count");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the enabled toggle is one request, and the panel draws the answer it gets back", async () => {
+  const asked: unknown[] = [];
+  const shown: TeamStatus = { ...CLEAN_TEAM, members: CLEAN_TEAM.members.map((member) => (member.name === "Verifier" ? { ...member, enabled: true } : member)) };
+  const view = await openPanel(
+    answers({
+      [SET_MEMBER_REQUEST]: (input) => {
+        asked.push(structuredClone(input));
+        return { status: "saved", team: shown } satisfies SetMemberResult;
+      },
+    }),
+  );
+  try {
+    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), false, "the member starts hidden");
+    await view.toggle({ type: "Switch", label: "Verifier" });
+    assert.deepEqual(asked, [{ name: "Verifier", enabled: true }], "one request, naming the member and what it should become");
+    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), true, "and the screen shows what the worker answered, not what was clicked");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a change the worker refuses is named on the screen", async () => {
+  const view = await openPanel(
+    answers({
+      [SET_MEMBER_REQUEST]: { status: "refused", reason: "a plugin check writes no files", team: CLEAN_TEAM } satisfies SetMemberResult,
+    }),
+  );
+  try {
+    await view.toggle({ type: "Switch", label: "Verifier" });
+    assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
+    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), false, "and the toggle stays where the file has it");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a request that fails is reported instead of leaving a blank panel", async () => {
+  const view = await openPanel(
+    answers(),
+    // No host answers at all: every request rejects, and the panel has to say so.
+    { host: mockHost() },
+  );
+  try {
+    assert.ok(view.errors.length === 0, "a refused request is not a crash");
+    const lines = drawn(view).filter((text) => text.startsWith(TEAM_STATUS_REQUEST));
+    assert.ok(lines.length > 0, `the failed request names itself: ${drawn(view).join(" | ")}`);
+    assert.ok(drawn(view).includes("No team file"), "and the empty state still says what is missing");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the member sort is display state, and it comes back next time", async () => {
+  const host = mockHost({ requests: answers() });
+  const view = await mount(panel, { host });
+  try {
+    await view.settled();
+    assert.deepEqual(view.rowsOf({ type: "Table" }), ["members.0", "members.1"], "the file's order first");
+    await view.sort({ type: "Table" }, "writes");
+    const sorted = view.rowsOf({ type: "Table" });
+    assert.deepEqual(sorted, ["members.1", "members.0"], "the member that writes nothing sorts first by writes");
+    assert.deepEqual(host.data().storage[MEMBER_SORT_KEY], { column: "writes", direction: "asc" }, "the choice is the panel's own, in its own key");
+    await view.unmount();
+
+    const kept = host.data().storage[MEMBER_SORT_KEY] as MemberSort;
+    const again = await mount(panel, { host: mockHost({ requests: answers(), storage: { [MEMBER_SORT_KEY]: kept } }) });
+    try {
+      await again.settled();
+      assert.deepEqual(again.rowsOf({ type: "Table" }), sorted, "and the next opening sorts the same way");
+    } finally {
+      await again.unmount();
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("acceptances are memory only, and the worker answers whether an export may go ahead", async () => {
+  const sent: ReadinessInput[] = [];
+  const view = await openPanel(
+    answers({
+      [SCRUB_REQUEST]: DIRTY_SCAN,
+      // The worker keeps saying two findings are unresolved no matter what is accepted: the
+      // panel's own view of what it accepted may never decide this (amendment 74).
+      [READINESS_REQUEST]: (input) => {
+        sent.push(structuredClone(input));
+        return { allowed: false, unresolved: DIRTY_SCAN.findings, fields: DIRTY_SCAN.fields };
+      },
+    }),
+  );
+  try {
+    assert.ok(drawn(view).includes("team.description: 1 host name"), "the definite finding is named by class");
+    assert.ok(drawn(view).includes("members.0.whenToUse: 2 possible ipv4 addresses"), "the possible one says possible on the row");
+    assert.ok(drawn(view).some((text) => text.includes("2 findings still to decide")), "the worker's answer is what the panel reports");
+
+    await view.press({ type: "Button", text: "Accept" });
+    await view.press({ type: "Button", text: "Accept all possible findings" });
+
+    assert.ok(sent.length >= 2, "each gesture asks the worker again");
+    const last = sent[sent.length - 1] as ReadinessInput;
+    assert.deepEqual(
+      last.accepted.map((acceptance) => [acceptance.path, acceptance.rule, acceptance.digest]),
+      [
+        ["team.description", "host name", "a".repeat(64)],
+        ["members.0.whenToUse", "ipv4 address", "b".repeat(64)],
+      ],
+      "both gestures sent their acceptances to the worker as plain data",
+    );
+    assert.ok(drawn(view).some((text) => text.includes("2 findings still to decide")), "and the panel still reports the worker's answer");
+    assert.ok(drawn(view).includes("accepted"), "its own rows say which ones it has accepted");
+
+    assert.ok(!JSON.stringify(view.host.data()).includes("a".repeat(64)), "no acceptance is persisted, in storage, settings or secrets (amendment 70)");
+    const persisted = Object.keys(view.persisted.storage).filter((key) => key !== MEMBER_SORT_KEY && key !== SECTIONS_KEY);
+    assert.deepEqual(persisted, [], "whatever the panel persists, it is not an acceptance or a team (amendment 70)");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an acceptance made in the panel still resolves in the worker's context", async () => {
+  // Amendment 74's claim, measured: the gesture happens here, the answer happens there, and
+  // what crosses is JSON. A second JavaScript context that holds the same report resolves it.
+  const report = { findings: DIRTY_SCAN.findings, counts: DIRTY_SCAN.counts, clean: DIRTY_SCAN.clean, summary: () => DIRTY_SCAN.lines };
+  assert.equal(unresolved(report, []).length, 2, "nothing accepted: both findings block");
+  const asPanelsSawThem = JSON.parse(JSON.stringify(DIRTY_SCAN.findings.map((f) => ({ path: f.path, rule: f.rule, digest: f.digest }))));
+  assert.deepEqual(unresolved(report, asPanelsSawThem), [], "accepted there, resolved here");
+});
+
+test("the panel draws team text without outgrowing a components node", async () => {
+  const long = "u".repeat(40_000);
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: { ...CLEAN_TEAM, description: long, members: [{ ...CLEAN_TEAM.members[0]!, whenToUse: long }] } }));
+  try {
+    for (const text of drawn(view)) {
+      assert.ok(Buffer.byteLength(text, "utf8") <= 16_384, `Orca drops a text node over 16 KiB; this one is ${Buffer.byteLength(text, "utf8")} bytes`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the panel asks nothing Orca would refuse, and drops no props", async () => {
+  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM, [SCRUB_REQUEST]: DIRTY_SCAN }), answers({ [TEAM_STATUS_REQUEST]: { members: [], problems: [], held: [], issues: [] } })]) {
+    const view = await openPanel(requests);
+    try {
+      assert.deepEqual(view.refusals, [], "no host call here is one a panel may not make");
+      assert.deepEqual(view.warnings, [], "and Orca would drop no prop of what it drew");
+      assert.deepEqual(view.errors, [], "nothing threw");
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("the check fixture answers the names the worker registers", () => {
+  for (const [scenario, given] of Object.entries(panelCheckScenarios)) {
+    assert.deepEqual(
+      Object.keys(given.requests ?? {}).sort(),
+      [...PANEL_REQUESTS].sort(),
+      `${scenario}: the fixture answers every request the panel makes, so a render is not silently half-built`,
+    );
+  }
+});
+
+test("the panel bundle stays a panel's bundle", () => {
+  // 1 MiB is what one file may take in the browser sandbox (D37), and the way to blow it is to
+  // import the schema into a panel: the validator and its zod are the worker's, and asking the
+  // worker is what keeps this file a tenth of the budget.
+  const outputs = buildSync({ ...sharedCommon, ...panelBrowserOptions, entryPoints: ["src/panel/panel.tsx"], absWorkingDir: process.cwd(), write: false }).outputFiles ?? [];
+  assert.equal(outputs.length, 1, "the panel bundles to one file");
+  const bundle = outputs[0]?.text ?? "";
+  const bytes = Buffer.byteLength(bundle, "utf8");
+  assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `the panel bundle is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+  assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `the panel bundle should be a fraction of the budget, not all of it: ${bytes} bytes`);
+  assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");
+  assert.match(bundle, /agent-profiles\.teamStatus/, "and it is really the panel that bundled");
+});
+
+test("the panel and the worker agree on one host, through the real handlers", async () => {
+  const tree = tempTree("agent-profiles-panel-");
+  const before = process.env["AGENT_PROFILES_TEAM"];
+  try {
+    const file = tree.write("team.team.json", validTeamText());
+    process.env["AGENT_PROFILES_TEAM"] = file;
+    const host = mockHost();
+    const mounted = await mountWorker(worker, { host });
+    const view = await mount(panel, { host });
+    try {
+      await view.settled();
+      assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
+      assert.deepEqual(
+        view.findAll({ type: "Switch" }).map((element) => element.label),
+        ["Engineer", "Reviewer"],
+        "the roster is the file's, not a fixture's",
+      );
+      assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
+
+      await view.toggle({ type: "Switch", label: "Reviewer" });
+      assert.ok(
+        drawn(view).some((text) => text.includes("writes no files")),
+        "under the plugin-check guard the worker writes nothing, and says so to the panel",
+      );
+      assert.equal(readFileSync(file, "utf8"), validTeamText(), "and the file on disk is the file that went in");
+      assert.ok(
+        mounted.posts.some((post) => post.event === "agent-profiles.teamChanged") === false,
+        "a refused change posts nothing, so no panel is told to re-read a file that did not change",
+      );
+    } finally {
+      await view.unmount();
+      await mounted.deactivate();
+    }
+  } finally {
+    if (before === undefined) delete process.env["AGENT_PROFILES_TEAM"];
+    else process.env["AGENT_PROFILES_TEAM"] = before;
+    tree.remove();
+  }
+});

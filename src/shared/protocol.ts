@@ -61,7 +61,7 @@ export const MEMBER_SORT_KEY = "agent-profiles.memberSort";
 export const SECTIONS_KEY = "agent-profiles.sections";
 
 /** The member table's sort column; `member` is the order the file itself is in. */
-export type MemberSortColumn = "member" | "whenToUse" | "agent" | "model" | "writes" | "selection";
+export type MemberSortColumn = "member" | "whenToUse" | "writes" | "selection";
 export type MemberSort = { column: MemberSortColumn; direction: "asc" | "desc" };
 /** The sections whose open state the panel remembers between openings. */
 export type PanelSections = { held: boolean; export: boolean };
@@ -116,9 +116,6 @@ export type TeamStatusMember = {
   whenToUse: string;
   notFor: string;
   writes: boolean;
-  /** `""` is a value here: a shipped starter leaves the choice to the host (amendment 5). */
-  agent: string;
-  model: string;
 };
 
 /**
