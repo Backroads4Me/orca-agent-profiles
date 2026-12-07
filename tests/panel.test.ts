@@ -593,6 +593,11 @@ test("the panel bundle that ships is a panel's bundle", () => {
   );
 
   const bytes = statSync(built).size;
+  // Printed rather than hand-copied, so a quoted figure is a figure a run produced:
+  // `APS_SIZE_REPORT=1 npm test`, the same report the other slices' gates give.
+  if (process.env["APS_SIZE_REPORT"] !== undefined) {
+    console.log(`size ${entry} (esm, orca external): ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+  }
   assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${entry} is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
   assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `${entry} should be a fraction of the budget, not all of it: ${bytes} bytes`);
   const bundle = readFileSync(built, "utf8");
