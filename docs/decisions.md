@@ -961,7 +961,7 @@ opening, a file nobody chose today.
 `tests/panel.test.ts` types into the box and presses the button, and requires the path to arrive on
 each request and on the write and to be absent before the first press; `tests/worker.test.ts`
 drives an aimed check and requires the named file's bytes to move and the searched file's not to.
-Status: accepted, an aimable panel and bar.
+Status: accepted, an aimable panel.
 
 **D59 - asking the panel for status runs the check, so one screen cannot hold two answers about one file.**
 `STATUS_REQUEST` used to return the `WorkerStatus` the last full check had produced, while
@@ -994,8 +994,11 @@ claim. A path a person typed is a path, and a path with nothing readable at it i
 names itself; `none`, `unlistable` and `ambiguous` are endings a walk produces and `none` is the
 only state that may say there is no team file (D56). `TeamTargetOrigin` carries `panel` apart from
 `argument` for the same reason: that the command named this file and that a person named it on a
-screen are two facts a surface has to be able to tell apart, and the bar says which of the two it
-is answering for.
+screen are two facts a surface has to be able to tell apart. It is the screen that was aimed which
+says so - its Team files card names the path as the person's own - while the line in the bar only
+ever answers the unaided search (D59) and therefore never claims a file a panel was asked about;
+the one origin the line does name is a value the environment carried into the process, which
+nobody reading it could guess at or have set.
 Rejected: advice written in the resolver, which would have one sentence to serve four surfaces and
 served none of them truly; and answering a missing named path with `none`, which would have let an
 absence be claimed by a surface that had run no search.

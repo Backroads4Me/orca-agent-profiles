@@ -151,7 +151,7 @@ export type LoadedTeamFile =
  * `panel` is the only one a person supplies by hand: the path they typed into the panel's Team
  * file box, carried with the request that reads it. It is its own member and never `argument`,
  * because "the command named this file" and "the person named this file on a screen" are
- * different facts and the bar's tooltip has to be able to tell them apart.
+ * different facts and the surface answering for the file has to be able to tell them apart.
  *
  * The list is written once and the type is read off it: an origin no state-table row speaks to
  * is an origin no test says what may be claimed about it, and the build gate refuses that.

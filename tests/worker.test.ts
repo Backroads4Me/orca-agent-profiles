@@ -969,12 +969,13 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
   }
 });
 
-// The five origins are the answer to "which team am I reading?", and two of them are invisible
-// from the line alone: a path somebody typed into the panel and a value the environment happened
-// to carry both read exactly like the fruit of a search unless the bar says otherwise. A searched
-// file keeps its bare sentence, because naming the search again would be padding and the bar's
-// own clause already says a search ran.
-test("a file a person named says they named it, and one the search found does not", async () => {
+// The line answers one question: which team does the plugin's own search find. A path somebody
+// typed into a panel is answered on that panel and never repaints the item, so the line has no
+// panel-named file to talk about, and saying it had one would be a claim about a file nobody was
+// asking the bar about. The one origin the line does name is the value the environment carried
+// into this process: nobody reading it could guess at it or have set it, and a file that arrived
+// that way otherwise reads exactly like the fruit of a walk.
+test("the line names what the search reached, and never claims a file a panel was asked about", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     const searched = teamFile(tree, VALID_TEAM);
@@ -986,16 +987,27 @@ test("a file a person named says they named it, and one the search found does no
       `a file the walk reached is named and nothing more, and it said: ${found.bar.tooltip}`,
     );
 
+    // The aimed answer is the one an item never receives, so the tooltip it carries must not
+    // speak of a hand-typed path: were it ever shown, it would be the line vouching for a file
+    // it did not look for.
     const named = statusFrom(teamAnswer(deps, aimed), [], []);
     assert.ok(
-      named.bar.tooltip.endsWith(`Team file: you named it in the Agent Profiles panel: ${aimed}`),
-      `a hand-named file says who named it, and it said: ${named.bar.tooltip}`,
+      named.bar.tooltip.endsWith(`Team file: ${aimed}`),
+      `an aimed answer names its file and lays no claim to how it was chosen; it said: ${named.bar.tooltip}`,
+    );
+    assert.ok(
+      !named.bar.tooltip.includes("panel"),
+      `and it never says the panel named it, because the line cannot be answering a panel; it said: ${named.bar.tooltip}`,
     );
 
     const fromEnv = statusFrom(teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1", AGENT_PROFILES_TEAM: aimed } })), [], []);
     assert.ok(
-      fromEnv.bar.tooltip.startsWith("Team file: the environment named it:") || fromEnv.bar.tooltip.includes("the environment named it:"),
+      fromEnv.bar.tooltip.includes("the environment named it:"),
       `a value the environment carried is said as such, and it said: ${fromEnv.bar.tooltip}`,
+    );
+    assert.ok(
+      !fromEnv.bar.tooltip.includes("AGENT_PROFILES_TEAM"),
+      `and it is named without naming the variable a person here could not set; it said: ${fromEnv.bar.tooltip}`,
     );
   } finally {
     tree.remove();

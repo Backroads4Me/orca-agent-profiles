@@ -315,24 +315,23 @@ function barText(answer: TeamAnswer, count: number): string {
 /**
  * How the bar came to be reading this file, as a prefix to the `Team file:` clause.
  *
- * Empty for a search and for a file beside the plugin, because the bar's own sentence already
- * says a search ran, and repeating it would be padding. It is said for the two origins a
- * person could not guess at from the line alone: a path they typed into the panel, and a
- * value the environment happened to carry into this process. Without it a hand-named file
- * reads exactly like the fruit of a walk, which is the misstatement this clause exists to
- * prevent - and it names the environment's value without naming the variable, because on this
- * surface that variable is a fact about how the worker was started and never something the
- * person reading the line can set.
+ * Empty for a search, for a file beside the plugin, and for a file a panel named. The bar's own
+ * sentence already says a search ran, so repeating it there would be padding, and a hand-typed
+ * path never reaches this clause at all: an aimed check answers its panel and does not repaint
+ * the item, so the line only ever speaks for the unaided answer and the card on the screen that
+ * was aimed says `the path you typed in the Team file box` instead. What is said here is the one
+ * origin nobody reading the line could guess at or have set - a value the environment carried
+ * into this process - and it is named without naming the variable, because on this surface that
+ * variable is a fact about how the worker was started.
  */
 function barOrigin(answer: TeamAnswer): string {
   if (!("origin" in answer)) return "";
   switch (answer.origin) {
-    case "panel":
-      return "you named it in the Agent Profiles panel: ";
     case "environment":
       return "the environment named it: ";
     case "argument":
     case "beside":
+    case "panel":
     case "working directory":
       return "";
   }
