@@ -1205,8 +1205,8 @@ test("a lead that says nothing about the dispatch skill is drawn as the default,
 test("the panel's count is the worker's count, not the panel's own", async () => {
   // The count is one quantity: `WorkerStatus.problems`. The digit beside the panel's words and the
   // problem lines it lists are the same list read twice, so a screen that numbers problems it never
-  // lists is saying a number the answer does not show. The unlistable row is where that shows: the
-  // worker counts one read failure, and no card on the screen carries the line it counted.
+  // lists is saying a number the answer does not show. The unlistable row is where the property
+  // bites: the worker counts one read failure there, and the callout has to carry that line.
   const row = STATE_ROWS.find((each) => each.id === "S2-unlistable");
   assert.ok(row !== undefined, "the table has an unlistable row to ask this of");
   const run = await openRowPanel(row);
