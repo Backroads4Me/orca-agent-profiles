@@ -44,6 +44,7 @@ import {
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
 import { statusTone } from "../src/shared/protocol.ts";
+import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, barTextFor, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
@@ -1184,10 +1185,55 @@ test("the state table speaks to every state the answer union declares", () => {
  * One test per row, generated. A state cannot be added without saying what draws, what the bar
  * says, and which of the five claims it may not make - which is the point of generating it.
  */
+test("a lead that says nothing about the dispatch skill is drawn as the default, not as a person's no", async () => {
+  // `dispatchSkill` is a field in the person's file that defaults to true, and `defaults.projectMode`
+  // defaults to pr-only. Silence is not a no: a build that reads an absent key as false shows a
+  // lead who never opted out as one who did, in a card whose whole job is saying what the file says.
+  const silent: TeamAnswer = { ...CLEAN_TEAM, leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude" } };
+  const stated: TeamAnswer = {
+    ...CLEAN_TEAM,
+    leadProfile: { name: "Coordinator", bot: "orca/team-delivery", agent: "claude", dispatchSkill: false, projectMode: "local-merge" },
+  };
+  const quiet = await openPanel(answers({ [TEAM_STATUS_REQUEST]: silent }));
+  try {
+    const words = drawn(quiet).join(" | ");
+    assert.ok(
+      words.includes(`${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: the file does not say)`),
+      `a file with no dispatchSkill key carries the schema's default, and the card has to say so; it drew ${words}`,
+    );
+    assert.ok(
+      words.includes(`${PROJECT_MODE_DEFAULT} (the default: the file does not say)`),
+      `a file with no defaults.projectMode carries the schema's default too; it drew ${words}`,
+    );
+    assert.ok(!words.includes("disabled"), "the panel may not read a person's silence as their no");
+  } finally {
+    await quiet.unmount();
+  }
+  const decided = await openPanel(answers({ [TEAM_STATUS_REQUEST]: stated }));
+  try {
+    const words = drawn(decided).join(" | ");
+    assert.ok(words.includes("disabled"), `a file that says false is drawn as false; it drew ${words}`);
+    assert.ok(words.includes("local-merge"), "and a mode the file names is drawn as the mode it names");
+    assert.ok(!words.includes("the file does not say"), "nothing on this card is a default, so nothing may say it is");
+  } finally {
+    await decided.unmount();
+  }
+});
+
 for (const row of STATE_ROWS) {
   test(`state ${row.id}: ${row.note}`, async () => {
     const run = await openRowPanel(row);
     try {
+      if (row.bar !== undefined) {
+        // One answer, one tone. The badge beside the panel's own words and the item in the host's
+        // bar are the same reading of the same answer, so a screen free to colour itself as it
+        // likes - green because green looks finished - is the first thing this row refuses.
+        const tone = run.view
+          .findAll({ type: "Badge" })
+          .map((element) => element.props["tone"])
+          .filter((each: unknown) => each !== undefined)[0];
+        assert.equal(tone, row.bar.tone, `${row.id}: the panel's tone is the tone the ruling's table gives this state`);
+      }
       const toggle = row.write;
       if (toggle !== undefined) {
         const onScreen = run.view.findAll({ type: "Switch" }).find((element) => element.label === toggle.name);

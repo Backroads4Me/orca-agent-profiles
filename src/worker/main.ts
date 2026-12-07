@@ -573,18 +573,23 @@ export function teamList(deps: Pick<WorkerDeps, "env" | "cwd" | "readFs">): Team
 /**
  * Show one member to the lead, or hide it: the only change a panel may make.
  *
- * Four things keep the write honest. The file is edited as its own text parsed back into an
- * object, not as the validator's normalised team, so the keys the person wrote and the order
- * they wrote them in come back out of the save and none of the validator's defaults are written
- * into the file. The schema is strict on purpose: every object is `.strict()`, the way Orca
- * refuses an unknown manifest key, so a mistyped field is an error with a path rather than a
- * field nobody notices missing. A file carrying a key this version does not know is therefore
- * refused here, where `loadTeamFile` returns not-ok and the panel shows the line naming the key,
- * and this function never rewrites such a file: the refusal is the whole of what it does with it
- * (D53). The answer is the status of the file as
- * it now stands on disk, re-read and re-validated, so the panel draws what the worker found
- * rather than what the click implied. And under the plugin-check guard nothing is written at all,
- * which is what keeps `plugin check` free of side effects.
+ * Four things, and together they are the whole of what a save confirms. The value written is the
+ * one that was asked for, edited into the file as its own text rather than as the validator's
+ * normalised team, so the keys the person wrote and the order they wrote them in come back out and
+ * no default the validator invented is written in. The write landed: `saveTeamFile` writes
+ * atomically and reports `unchanged` when the file already held exactly those bytes, so a repeated
+ * press is a no-op rather than a rewrite. The file still parses: the team this returns is the file
+ * re-read and re-validated from disk, so a write whose bytes did not land cannot come back wearing
+ * a roster. And what each surface may claim stops there: the panel may show the roster that came
+ * back and the switch its value, and nothing about what the lead will now see or whether a bot
+ * folder exists, which is `WORDING.writeSays` in `tests/state-table.ts` and `CLAIMS.write` in
+ * `tests/panel.test.ts`.
+ *
+ * The schema being strict is what makes a refusal cost nothing: every object is `.strict()`, the
+ * way Orca refuses an unknown manifest key, so a file carrying a key this version does not know is
+ * refused here - `loadTeamFile` returns not-ok, the panel shows the line naming the key, and this
+ * function never rewrites such a file (D53). Under the plugin-check guard nothing is written at
+ * all, which is what keeps `plugin check` free of side effects.
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps) });
