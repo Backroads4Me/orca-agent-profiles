@@ -48,7 +48,7 @@ import {
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
 import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
-import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, ownershipHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
 
 /** The line that opens and closes a skill's YAML frontmatter block. */
 const FRONTMATTER_DELIMITER = "---";
@@ -217,7 +217,7 @@ export function installTeamCli(options: {
   const fs = options.fs ?? nodeWriteFs;
   const path = options.path ?? resolveTeamCliPath(options.roots);
   const bytes = typeof options.teamCli === "string" ? new TextEncoder().encode(options.teamCli) : options.teamCli;
-  const wanted = new TextEncoder().encode(ownershipHeader(options.ownership) + new TextDecoder().decode(bytes));
+  const wanted = ownedBytesWithHeader(bytes, options.ownership);
 
   const current = fs.read(path);
   if (current !== undefined) {

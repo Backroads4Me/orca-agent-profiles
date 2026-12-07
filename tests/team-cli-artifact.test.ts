@@ -22,7 +22,7 @@ import { tempTree } from "../dev/fixtures.ts";
 import { HARNESS_SKILL_ROOT_SEGMENTS, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, harnessSkillDir, sharedSkillDir, teamCliPath } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import { PLUGIN_OWNERSHIP, productionDeps, runCheck, type WorkerDeps } from "../src/worker/main.ts";
-import { ownershipHeader } from "../src/worker/mcp-copy.ts";
+import { ownershipHeader, type Ownership } from "../src/worker/mcp-copy.ts";
 import { skillBytesWithHeader } from "../src/worker/skill-copy.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -31,6 +31,16 @@ const dist = join(repoRoot, "dist");
 const BUILT_CLI = join(dist, TEAM_CLI_FILE);
 const BUILT_SKILL = join(dist, "skills", SKILL_NAME, SKILL_FILE);
 const SHIPPED_SKILL = join(repoRoot, "skills", SKILL_NAME, SKILL_FILE);
+
+/**
+ * The bytes an install puts on disk for a bundle: its shebang line, then the ownership header,
+ * then the bundle's own bytes. A `#!` line is a shebang only at byte 0, which is why the header
+ * follows it instead of going in front.
+ */
+function installedBytes(bundle: string, ownership: Ownership): string {
+  const afterShebang = bundle.indexOf("\n") + 1;
+  return `${bundle.slice(0, afterShebang)}${ownershipHeader(ownership)}${bundle.slice(afterShebang)}`;
+}
 
 /** Every source file the bundles are built from, including the skill's own text. */
 function sourcesUnder(dir: string, into: string[] = []): string[] {
@@ -203,7 +213,7 @@ test("the worker's check installs the skill, its harness links, and the CLI the 
     assert.ok(existsSync(cli), `the worker did not install the CLI at ${cli}`);
     assert.deepEqual(
       new Uint8Array(readFileSync(cli)),
-      new TextEncoder().encode(ownershipHeader(PLUGIN_OWNERSHIP) + new TextDecoder().decode(builtCli)),
+      new TextEncoder().encode(installedBytes(new TextDecoder().decode(builtCli), PLUGIN_OWNERSHIP)),
       "the installed CLI is the built bundle with this plugin's header and nothing else",
     );
     assert.equal(statSync(cli).mode & 0o111, 0o111, "the installed CLI is executable, because an agent runs it");
