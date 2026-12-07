@@ -330,13 +330,51 @@ test("an acceptance made in the panel still resolves in the worker's context", a
   assert.deepEqual(unresolved(report, asPanelsSawThem), [], "accepted there, resolved here");
 });
 
-test("the panel draws team text without outgrowing a components node", async () => {
-  const long = "u".repeat(40_000);
-  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: { ...CLEAN_TEAM, description: long, members: [{ ...CLEAN_TEAM.members[0]!, whenToUse: long }] } }));
+// The host's two size limits fail in two different ways, and only one of them is loud. A text
+// node over 16 KiB refuses the render outright; a prop over 1,024 characters quietly takes
+// something else away - an oversized Table cell discards the whole row set and Orca draws a
+// placeholder, and an oversized ListItem key refuses the render. A person who writes a long
+// `whenToUse` today would lose the roster and every toggle in it with no error on screen, so
+// the probes below put a long value where each limit bites and assert that nothing was dropped
+// and nothing warned, rather than merely that what survived was short.
+test("a long team file still draws the whole roster, with nothing dropped", async () => {
+  const longProp = "p".repeat(1_025);
+  const longChild = "c".repeat(20_000);
+  const longPath = `/${"d".repeat(2_000)}/team.team.json`;
+  const over: TeamStatus = {
+    ...CLEAN_TEAM,
+    path: longPath,
+    team: longChild,
+    description: longChild,
+    members: [
+      { ...CLEAN_TEAM.members[0]!, name: longProp, whenToUse: longProp },
+      { ...CLEAN_TEAM.members[1]!, notFor: longProp },
+    ],
+  };
+  const view = await openPanel(
+    answers({ [TEAM_STATUS_REQUEST]: over, [TEAM_LIST_REQUEST]: { current: longPath, dir: `/${"d".repeat(2_000)}`, files: [longPath] } }),
+  );
   try {
+    await view.settled();
+    assert.deepEqual(view.warnings, [], "Orca dropped no prop of what the panel drew");
+    assert.deepEqual(view.errors, [], "and refused no part of the render");
+    assert.deepEqual(
+      view.rowsOf({ type: "Table" }),
+      ["members.0", "members.1"],
+      "a 1,025-character whenToUse and member name cost the roster nothing",
+    );
+    const switches = view.findAll({ type: "Switch" });
+    assert.equal(switches.length, CLEAN_TEAM.members.length, "both toggles are on the screen");
+    for (const element of switches) {
+      assert.ok((element.label ?? "").length <= 1_024, `the Switch label is a prop: ${(element.label ?? "").length} characters`);
+    }
     for (const text of drawn(view)) {
       assert.ok(Buffer.byteLength(text, "utf8") <= 16_384, `Orca drops a text node over 16 KiB; this one is ${Buffer.byteLength(text, "utf8")} bytes`);
     }
+    assert.ok(
+      drawn(view).some((text) => text.includes("1 of 2 shown to the lead")),
+      "the card is still describing the real roster, not a placeholder",
+    );
   } finally {
     await view.unmount();
   }

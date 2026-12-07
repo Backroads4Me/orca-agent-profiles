@@ -100,14 +100,30 @@ const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true },
 let signal: AbortSignal | undefined;
 
 /**
- * Text this panel draws, kept inside the size Orca refuses a components node over: 16 KiB per
- * text node (amendment 43), and 3000 characters is under that even where a character costs
- * four bytes. Every string below comes out of a team file a person edits, so its length is
- * not something this panel may rely on.
+ * Two host limits, two different failures, both reached only by a person typing a long value
+ * into a team file. A text node over 16 KiB refuses the whole render ("text is too long"), so
+ * every text child is clipped here at 3000 characters, which is under the limit even where one
+ * character costs four bytes. A string a component *carries as a prop* has a far tighter limit
+ * of 1,024 characters, and it fails worse: an oversized cell is not dropped on its own, the
+ * whole Table row set is discarded and Orca draws a placeholder, and an oversized ListItem key
+ * refuses the render outright. So props - cells, labels, keys, titles, descriptions, values -
+ * go through `clipProp`, and nothing may assume a length it did not measure.
  */
 const MAX_TEXT = 3_000;
+const MAX_PROP = 1_024;
+
+function cut(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** A text child: 3,000 characters, under the 16 KiB a node may carry. */
 function clip(text: string): string {
-  return text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT - 1)}…`;
+  return cut(text, MAX_TEXT);
+}
+
+/** A prop the host validates: 1,024 characters, or Orca discards more than the one string. */
+function clipProp(text: string): string {
+  return cut(text, MAX_PROP);
 }
 
 
@@ -257,10 +273,10 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
   return ranked.map((row) => ({
     key: row.key,
     cells: {
-      member: row.name,
-      whenToUse: row.whenToUse,
+      member: clipProp(row.name),
+      whenToUse: clipProp(row.whenToUse),
       writes: row.writes,
-      selection: row.selection,
+      selection: clipProp(row.selection),
     },
   }));
 }
@@ -278,8 +294,7 @@ export function setup(ctx: PanelContext): void {
 }
 
 export default function Panel(): OrcaNode {
-  const current = read(detail);
-  const shown = current !== null && current.path !== undefined;
+  const shown = read(detail);
   return (
     <Stack gap="md">
       <Toolbar label="Team">
@@ -298,7 +313,7 @@ export default function Panel(): OrcaNode {
       {statusLine()}
       {notices()}
       {teamList()}
-      {shown ? <TeamBody team={current!} /> : <MissingTeam />}
+      {drawable(shown) ? <TeamBody team={shown} /> : <MissingTeam />}
     </Stack>
   );
 }
@@ -320,8 +335,8 @@ function notices(): OrcaNode {
   return (
     <Callout tone="danger" title="The worker could not answer" icon="warning">
       <Stack gap="xs">
-        {lines.map((line) => (
-          <Text key={line}>{line}</Text>
+        {lines.map((line, index) => (
+          <Text key={`notice.${String(index)}`}>{line}</Text>
         ))}
       </Stack>
     </Callout>
@@ -336,13 +351,18 @@ function teamList(): OrcaNode {
   // file here would put the panel out of step with the status line and the MCP server,
   // which answer for the file the plugin resolves.
   return (
-    <Card title="Team files" description={known.dir ?? "the plugin's own resolution"}>
+    <Card title="Team files" description={clipProp(known.dir ?? "the plugin's own resolution")}>
       {known.files.length === 0 ? (
         <Text muted>No team file was found. Name one with AGENT_PROFILES_TEAM or keep one above this window.</Text>
       ) : (
         <List label="Team files">
-          {known.files.map((path) => (
-            <ListItem key={path} title={path.slice(path.lastIndexOf("/") + 1)} description={path} current={path === known.current} />
+          {known.files.map((path, index) => (
+            <ListItem
+              key={`team-file.${String(index)}`}
+              title={clipProp(path.slice(path.lastIndexOf("/") + 1))}
+              description={clipProp(path)}
+              current={path === known.current}
+            />
           ))}
         </List>
       )}
@@ -355,22 +375,31 @@ function MissingTeam(): OrcaNode {
   if (failed?.failure !== undefined) {
     return (
       <Callout tone="danger" title="The team file could not be read" icon="error">
-        <Text>{failed.failure}</Text>
+        <Text>{clip(failed.failure)}</Text>
       </Callout>
     );
   }
   return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
 }
 
-function TeamBody({ team }: { team: TeamStatus }): OrcaNode {
+/**
+ * A team is drawable once the worker resolved a file for it. Without a path there is nothing to
+ * name on the screen, and `MissingTeam` says so instead; naming the predicate is what lets the
+ * body print the path it is showing without re-checking it at every string.
+ */
+function drawable(answer: TeamStatus | null): answer is TeamStatus & { path: string } {
+  return answer !== null && answer.path !== undefined;
+}
+
+function TeamBody({ team }: { team: TeamStatus & { path: string } }): OrcaNode {
   const blocking = team.issues.filter((issue) => issue.layer !== "unverified");
   const held = team.issues.filter((issue) => issue.layer === "unverified");
   const enabled = team.members.filter((member) => member.enabled).length;
   return (
     <Stack gap="md">
       <Stack gap="xs">
-        <Heading level={1}>{team.team ?? team.path}</Heading>
-        <Text muted>{team.path}</Text>
+        <Heading level={1}>{clip(team.team ?? team.path)}</Heading>
+        <Text muted>{clip(team.path)}</Text>
         {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
       </Stack>
       <LeadCard team={team} />
@@ -384,17 +413,17 @@ function TeamBody({ team }: { team: TeamStatus }): OrcaNode {
 
 function LeadCard({ team }: { team: TeamStatus }): OrcaNode {
   const lead = team.leadProfile;
-  if (lead === undefined) return <Card title="Lead" description={team.lead ?? "none"} />;
+  if (lead === undefined) return <Card title="Lead" description={clipProp(team.lead ?? "none")} />;
   return (
-    <Card title="Lead" description={lead.name}>
+    <Card title="Lead" description={clipProp(lead.name)}>
       <KeyValue
         label="Lead"
         items={[
-          { label: "Bot", value: lead.bot, code: true },
-          { label: "Agent", value: lead.agent === "" ? "not chosen" : lead.agent },
-          { label: "Model", value: lead.model === undefined ? "not chosen" : lead.model },
+          { label: "Bot", value: clipProp(lead.bot), code: true },
+          { label: "Agent", value: clipProp(lead.agent === "" ? "not chosen" : lead.agent) },
+          { label: "Model", value: clipProp(lead.model === undefined ? "not chosen" : lead.model) },
           { label: "Dispatch skill", value: lead.dispatchSkill ? "installed" : "not installed" },
-          { label: "Project mode", value: lead.projectMode },
+          { label: "Project mode", value: clipProp(lead.projectMode) },
         ]}
       />
       <Text muted>The lead's model is what the profile intends. Nothing a bot chat reports confirms it.</Text>
@@ -420,7 +449,7 @@ function MembersCard({ team, enabled }: { team: TeamStatus; enabled: number }): 
           return (
             <Row key={`control.members.${String(index)}`} gap="sm" align="center" wrap>
               <Switch
-                label={member.name}
+                label={clipProp(member.name)}
                 checked={member.enabled}
                 disabled={read(busy)}
                 onChange={(checked) => void setMember(member.name, checked)}
@@ -454,8 +483,8 @@ function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): Or
         </Callout>
       ) : (
         <Stack gap="xs">
-          {blocking.map((issue) => (
-            <Row key={`${issue.layer}:${issue.path}:${issue.message}`} gap="sm" align="start" wrap>
+          {blocking.map((issue, index) => (
+            <Row key={`blocking.${String(index)}`} gap="sm" align="start" wrap>
               <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
