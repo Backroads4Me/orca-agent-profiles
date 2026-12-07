@@ -26,7 +26,8 @@ import {
   skillBytesWithHeader,
   skillOwnershipHeader,
 } from "../src/worker/skill-copy.ts";
-import { HEADER_END, HEADER_START, installStableCopy, ownershipHeader, type Ownership } from "../src/worker/mcp-copy.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
+import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
 import { recordingWriteFs } from "./team-fixtures.ts";
 
 // Where the repository is, so a runner that starts the tests from elsewhere still finds the
@@ -106,13 +107,10 @@ test("the built skill and CLI install byte for byte", async () => {
   const stable = join(tree.dir, "scripts", "agent-profiles");
   const cli = installStableCopy({ server: cliBytes, ownership: OWNERSHIP, path: join(stable, TEAM_CLI_FILE), fs: recordingWriteFs() });
   assert.equal(cli.status, "installed", JSON.stringify(cli));
-  // The stable copy's contract is the shipped bytes with the ownership header in front and
-  // nothing else changed, so that is the equality worth pinning.
-  assert.deepEqual(
-    new Uint8Array(readFileSync(join(stable, TEAM_CLI_FILE))),
-    new TextEncoder().encode(installedBytes(new TextDecoder().decode(cliBytes), OWNERSHIP)),
-    "the installed CLI is the built CLI with only the ownership header added",
-  );
+  // The contract of a stable copy is the built bundle with the ownership header added after
+  // its shebang and nothing else changed, which is what makes the file both runnable and
+  // ours; the assertion is the installer's own rule, not a second copy of it.
+  assertInstalledBundle(join(stable, TEAM_CLI_FILE), new TextDecoder().decode(cliBytes), OWNERSHIP);
   tree.remove();
 });
 
@@ -197,7 +195,23 @@ test("the header names the plugin that owns the file, in a form Markdown shows n
   assert.match(header, /<!-- >>> agent-profiles-owned-file >>> -->/);
   assert.match(header, /<!-- plugin: agent-profiles -->/);
   assert.match(header, /<!-- plugin-version: 0\.1\.0 -->/);
-  assert.ok(!header.includes("//"), "no line-comment form, which a rendered skill would show");
+  assert.ok(!header.includes("//"), `no line-comment form, which a rendered skill would show. ${HEADER_MIGRATION}`);
+
+  // A form no reader reads is a file the plugin disowns, so the claim is not that the header
+  // looks like a comment but that the reader takes it back, from where an install puts it:
+  // after the frontmatter, inside the `HEADER_SCAN_BYTES` of leading bytes it searches.
+  assert.deepEqual(
+    readMarkdownOwnership(header),
+    OWNERSHIP,
+    `the markdown reader reads back the header the installer writes, form and all, and a header it cannot read makes the file one it will refuse to replace. ${HEADER_MIGRATION}`,
+  );
+  const installedHeader = new TextDecoder().decode(skillBytesWithHeader(shipped(), OWNERSHIP));
+  const throughEnd = installedHeader.slice(0, installedHeader.indexOf(HEADER_END) + HEADER_END.length);
+  const throughEndBytes = new TextEncoder().encode(throughEnd).byteLength;
+  assert.ok(
+    throughEndBytes <= HEADER_SCAN_BYTES,
+    `an installed SKILL.md carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}. ${HEADER_MIGRATION}`,
+  );
 });
 
 test("a test process cannot resolve the live host skills folders", () => {
@@ -260,15 +274,6 @@ const CLAUDE_ROOT = [".claude", "skills"];
 const GEMINI_ROOT = [".gemini", "config", "skills"];
 const BUILT_CLI = "#!/usr/bin/env node\n// the built bundle, as esbuild left it\n";
 
-/**
- * The bytes the installer puts on disk for a bundle: its shebang line, then the ownership
- * header, then the bundle's own bytes. A `#!` line is a shebang only at byte 0, so the header
- * follows it rather than pushing it down into the program.
- */
-function installedBytes(bundle: string, ownership: Ownership): string {
-  const afterShebang = bundle.indexOf("\n") + 1;
-  return `${bundle.slice(0, afterShebang)}${ownershipHeader(ownership)}${bundle.slice(afterShebang)}`;
-}
 
 function rootsFor(tree: ReturnType<typeof tempTree>): PathRoots {
   return { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
@@ -281,12 +286,12 @@ test("the installed CLI is the bundle with the header, and it is executable", ()
   try {
     const outcome = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
     assert.equal(outcome.status, "installed", JSON.stringify(outcome));
-    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, OWNERSHIP), "the shebang stays first and the ownership header follows it");
+    assertInstalledBundle(path, BUILT_CLI, OWNERSHIP);
     assert.equal(statSync(path).mode & 0o111, 0o111, "an owner's agent runs this file, so it carries the executable bit");
 
     const again = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
     assert.equal(again.status, "unchanged", JSON.stringify(again));
-    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, OWNERSHIP), "a repeat install leaves the bytes alone");
+    assertInstalledBundle(path, BUILT_CLI, OWNERSHIP);
   } finally {
     tree.remove();
   }
@@ -309,15 +314,7 @@ test("the installed CLI parses as the command the skill tells an agent to run", 
     const outcome = installTeamCli({ teamCli: bundle, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
     assert.equal(outcome.status, "installed", JSON.stringify(outcome));
 
-    const installed = readFileSync(path, "utf8");
-    assert.equal(installed.split("\n")[0], "#!/usr/bin/env node", "the shebang is the installed file's first line");
-    assert.ok(
-      installed.includes(HEADER_START) && installed.includes(HEADER_END),
-      "the installed file still carries the ownership header, so the parse is not bought by deleting it",
-    );
-    const check = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
-    assert.equal(check.status, 0, `node refuses to parse the installed CLI:\n${check.stderr}`);
-    assert.equal(installed, installedBytes(bundle, OWNERSHIP), "the installed bytes are the built bundle with only the header added after its shebang");
+    assertInstalledBundle(path, bundle, OWNERSHIP);
   } finally {
     tree.remove();
   }
@@ -348,16 +345,20 @@ test("another plugin's CLI copy is refused, and a newer one is left alone", () =
   try {
     mkdirSync(join(path, ".."), { recursive: true });
 
-    writeFileSync(path, installedBytes(BUILT_CLI, { ...OWNERSHIP, plugin: "other-profiles" }));
+    writeFileSync(path, ownedBytesWithHeader(BUILT_CLI, { ...OWNERSHIP, plugin: "other-profiles" }));
     const foreign = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
     assert.equal(foreign.status, "refused", JSON.stringify(foreign));
     assert.match(foreign.reason ?? "", /belongs to plugin "other-profiles"/, "a shared directory is no licence to overwrite a competitor's file");
 
-    writeFileSync(path, installedBytes(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }));
+    writeFileSync(path, ownedBytesWithHeader(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }));
     const newer = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs: recordingWriteFs() });
     assert.equal(newer.status, "refused", JSON.stringify(newer));
     assert.match(newer.reason ?? "", /newer version \(9\.9\.9\)/, "whichever install runs last must not downgrade the other");
-    assert.equal(readFileSync(path, "utf8"), installedBytes(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }));
+    assert.deepEqual(
+      new Uint8Array(readFileSync(path)),
+      ownedBytesWithHeader(BUILT_CLI, { ...OWNERSHIP, version: "9.9.9" }),
+      "the refused copy is the bytes that install wrote, left exactly as they were",
+    );
   } finally {
     tree.remove();
   }

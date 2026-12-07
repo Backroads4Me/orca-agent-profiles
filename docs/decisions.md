@@ -396,6 +396,28 @@ test means "zero writes". `dev/**`, `tests/**` and `tools/**` are never loaded b
 claiming to be the only writer. The assertion over `src/**` lands with S6, the slice that adds the activation guard that makes mounting the worker safe.
 Status: accepted, amendment 50.
 
+**D58 - the ownership header's markers, its comment form and its place in the leading bytes are all pinned, because the header is read by a rule and not by a parser.**
+An installed file says whose it is through `readOwnership` and `readMarkdownOwnership`, and
+neither one parses. Each finds `HEADER_START` and `HEADER_END` by `indexOf` in the file's
+first `HEADER_SCAN_BYTES` bytes and then reads the fields with a regex that asks each line to
+open with that artifact's comment token: `//` in a bundle, which is also what keeps the header
+inert to `node`, and `<!-- -->` in a `SKILL.md`, which is the form Markdown renders as
+nothing. Three properties of the header therefore decide whether a copy on an owner's machine
+is still ours to replace, and a test pins each. Its marker literals are pinned in
+`tests/mcp-copy.test.ts` beside the installed copy. Its comment form is pinned by the form
+test there, and by the skill's own header test in `tests/skill-copy.test.ts`, each of which
+hands the header back to the reader that consumes it. Its place is pinned by measuring the
+header's last byte against `HEADER_SCAN_BYTES` from byte 0, with the shebang line in front of
+it in a bundle and the frontmatter in front of it in a skill. What stays free is the wording
+of any line the readers do not look up, such as the "do not edit" sentence, and the order the
+lines come in, since the fields are collected into a map. None of the three pinned properties
+may change as an edit: a deliberate change is a migration in which the readers take the old
+and the new while installs write only the new, so a copy already on disk is recognised
+throughout and the next install puts it in the current layout. A header no reader recognises
+is not cosmetic: it answers "whose file is this?" with "not ours", and the install that could
+have repaired the copy refuses to touch it.
+Status: accepted, review of the shebang-at-byte-0 branch.
+
 ## Writing to disk and to the host
 
 **D17 - export goes through `files.saveAs` from a panel control press, with no worker-side fallback

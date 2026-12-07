@@ -18,7 +18,6 @@
 // because a contributed server that fails to start produces no Orca log line at all.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -31,6 +30,7 @@ import {
   botToolCommand,
   compareVersions,
   HEADER_END,
+  HEADER_SCAN_BYTES,
   HEADER_START,
   installStableCopy,
   ownershipHeader,
@@ -39,6 +39,7 @@ import {
   stableCopyPath,
   type Ownership,
 } from "../src/worker/mcp-copy.ts";
+import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
 import { recordingWriteFs } from "./team-fixtures.ts";
 
 const OWNER: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
@@ -233,6 +234,48 @@ test("the install refuses to touch the real ~/.orca from a test process", () => 
   );
 });
 
+test("the header's comment form is the one its readers parse, inside the window they search", () => {
+  // The marker literals are pinned beside the installed copy, and the form around them is
+  // pinned here because it carries the same weight. `readOwnership` finds the markers by
+  // `indexOf` in the file's first `HEADER_SCAN_BYTES` bytes and then reads each field with a
+  // regex that asks the line to open with `//`, so a header written as `/* */`, or one grown
+  // past the window, is a file this plugin no longer recognises as its own: every copy it has
+  // installed would meet a "not this plugin's file to replace" refusal, and every test that
+  // reads the constants would stay green. Each assertion here fails with the way out of that,
+  // which is the same for all of them and lives in `HEADER_MIGRATION`.
+  const header = ownershipHeader(OWNER);
+  for (const line of header.split("\n")) {
+    assert.ok(
+      line === "" || line.startsWith("//"),
+      `every header line is a line comment, so the bundle still parses and the fields stay readable: ${JSON.stringify(line)}. ${HEADER_MIGRATION}`,
+    );
+  }
+  assert.deepEqual(
+    readOwnership(header),
+    OWNER,
+    `the reader reads back the header the installer writes, form and all, and a header it cannot read makes the file one it will refuse to replace. ${HEADER_MIGRATION}`,
+  );
+
+  // The shebang owns the first line of an installed copy, so the header has to fit the window
+  // with that line in front of it, or the installed copy stops being ours.
+  const belowShebang = `#!/usr/bin/env node\n${header}`;
+  assert.deepEqual(readOwnership(belowShebang), OWNER, "the header is still read from where an install puts it, below the shebang");
+  const throughEnd = belowShebang.slice(0, belowShebang.indexOf(HEADER_END) + HEADER_END.length);
+  const throughEndBytes = new TextEncoder().encode(throughEnd).byteLength;
+  assert.ok(
+    throughEndBytes <= HEADER_SCAN_BYTES,
+    `an installed copy carries its whole header inside the ${HEADER_SCAN_BYTES} leading bytes the reader searches; this one ends at byte ${throughEndBytes}. ${HEADER_MIGRATION}`,
+  );
+
+  // What the window is, pinned off the constant so the assertion holds at any size of it: the
+  // reader searches the leading bytes and nothing beyond them.
+  assert.equal(
+    readOwnership(`// ${"x".repeat(HEADER_SCAN_BYTES)}\n${header}`),
+    undefined,
+    "a header past the searched bytes is no header at all, which is what makes the fit above a limit rather than a formality",
+  );
+});
+
 test("the installed stable copy parses as the file the manifest launches, header and all", () => {
   // The gate this repository was missing. Every install above this line feeds the installer
   // hand-written bytes, and hand-written bytes have no shebang to displace, which is exactly how
@@ -250,34 +293,24 @@ test("the installed stable copy parses as the file the manifest launches, header
     const outcome = installStableCopy({ server: bundle, ownership: OWNER, path });
     assert.equal(outcome.status, "installed", JSON.stringify(outcome));
 
-    const installed = readFileSync(path, "utf8");
     // The marker text belongs to the file on disk, not to this build: every copy this plugin has
     // ever written carries these exact bytes and `readOwnership` searches for them, so renaming a
     // marker strands every installed copy behind a "not this plugin's file to replace" refusal
     // while every test that reads the constants stays green.
-    assert.equal(HEADER_START, ">>> agent-profiles-owned-file >>>", "the start marker is the one installed copies carry");
-    assert.equal(HEADER_END, "<<< agent-profiles-owned-file <<<", "the end marker is the one installed copies carry");
-    // Both halves matter together: the shebang at byte 0 is what makes the file runnable, and the
-    // header below it is what makes the file ours. Neither alone is the fix.
-    assert.equal(installed.split("\n")[0], "#!/usr/bin/env node", "the shebang is the installed file's first line");
-    assert.ok(
-      installed.includes(HEADER_START) && installed.includes(HEADER_END),
-      "the installed file still carries the ownership header, so the parse is not bought by deleting it",
-    );
-    assert.deepEqual(readOwnership(installed), OWNER, "ownership is still readable from the header below the shebang");
-
-    // `node <this file>` is how the manifest launches the server and how the probe asks whether it
-    // is alive, so a file node will not parse is a dead server whose death the owner has to be told.
-    const check = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
-    assert.equal(check.status, 0, `node refuses to parse the installed copy:\n${check.stderr}`);
-
-    // Nothing else about the bundle changed: the emitted bytes are all still there, in order.
-    const afterShebang = bundle.indexOf("\n") + 1;
     assert.equal(
-      installed,
-      `${bundle.slice(0, afterShebang)}${ownershipHeader(OWNER)}${bundle.slice(afterShebang)}`,
-      "the installed bytes are the built bundle with only the ownership header added after its shebang",
+      HEADER_START,
+      ">>> agent-profiles-owned-file >>>",
+      `the start marker is the one installed copies carry, and a copy this plugin no longer recognises is a file it refuses to replace. ${HEADER_MIGRATION}`,
     );
+    assert.equal(
+      HEADER_END,
+      "<<< agent-profiles-owned-file <<<",
+      `the end marker is the one installed copies carry, and a copy this plugin no longer recognises is a file it refuses to replace. ${HEADER_MIGRATION}`,
+    );
+    // The shebang at byte 0, the ownership header below it, the built bundle unchanged under
+    // that, and `node` accepting the whole file: stated once, in
+    // `tests/install-invariants.ts`, for every bundle this plugin installs with a header.
+    assertInstalledBundle(path, bundle, OWNER);
   } finally {
     tree.remove();
   }
