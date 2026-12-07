@@ -409,10 +409,10 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
   const entries: { surface: ViewerSurface; schema: unknown }[] = [
     { surface: "profile", schema: memberSchema },
     { surface: "lead", schema: leadSchema },
-    // SAFETY: zod keeps the document's `team` object behind `shape`; the gate only enumerates that
-    // object's declared keys through this and asserts nothing about their types. The team block is
-    // an entry of the document like the other two: the frame prints its declared keys above the
-    // lead, so they are compared with its schema too.
+    // The team block is an entry of the document like the other two: the frame prints its declared
+    // keys above the lead, so the rows are held against its schema too.
+    // SAFETY: zod keeps that object behind `shape`, and the gate only enumerates its declared keys
+    // through this cast - it never reads a value, so nothing typed can reach the check unsound.
     { surface: "team", schema: (teamFileSchema as unknown as { shape: Record<string, unknown> }).shape.team },
   ];
   for (const { surface, schema } of entries) {

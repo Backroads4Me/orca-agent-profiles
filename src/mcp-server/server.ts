@@ -32,6 +32,7 @@ import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT } from "../shared/paths.ts";
 import { nodeReadFs, resolveTeamTarget, type ReadFs } from "../shared/team-target.ts";
 import { gateBlocked, validateTeam, type TeamFile } from "../shared/schema.ts";
 import { nameKey, nameListed, slotValue } from "../shared/slots.ts";
+import { SELECTION_DEFAULT } from "../shared/defaults.ts";
 
 const SERVER_NAME = "agent-profiles";
 const SERVER_VERSION = "0.1.0";
@@ -313,7 +314,9 @@ export function listProfiles(team: TeamFile): ProfileListing {
       whenToUse: member.whenToUse,
       notFor: member.notFor ?? "",
       writes: member.writes,
-      selection: member.selection ?? "auto",
+      // The value the lead chooses with, settled the way every other surface settles it: the
+      // answer carries `selection`, so a default invented here would be one an agent dispatches on.
+      selection: member.selection ?? SELECTION_DEFAULT,
     })),
   };
 }
@@ -343,7 +346,9 @@ export function getProfile(team: TeamFile, name: string): MemberProfile | undefi
     instructions: member.instructions ?? "",
     writes: member.writes,
     folders: [...(member.folders ?? [])],
-    selection: member.selection ?? "auto",
+    // The same value `get_profile` answers with, from the same constant; a launch that honours
+    // `named-only` compares against this.
+    selection: member.selection ?? SELECTION_DEFAULT,
   };
   const agent = slotValue("agent", member.agent);
   if (agent !== undefined) profile.agent = agent;
