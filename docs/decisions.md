@@ -289,8 +289,9 @@ Every object in the schema is `.strict()`, the way Orca refuses an unknown manif
 mistyped field arrives as an error addressed at that key instead of a field silently ignored. A
 team file carrying a key this version does not know is refused rather than tidied. `loadTeamFile`
 returns not-ok with `${path}: ${message}` naming the key (`src/worker/teams.ts:85-93`); the panel
-draws that line in place of a team, because `drawable` requires a file the worker read as a team
-and `MissingTeam` prints the failure beside the name of the file it refused (`src/panel/panel.tsx`);
+draws that line in place of a team, because `readAsTeam` accepts only an answer the worker read
+as a team, and `bodySlot` prints the failure for everything else - the line itself naming the file
+it refused (`src/panel/panel.tsx`);
 and `setMemberEnabled` refuses to write such a file for that reason, its bytes left untouched
 (`src/worker/main.ts`). `tests/schema.test.ts`, `tests/worker.test.ts` and `tests/panel.test.ts`
 hold those three halves. The text-preserving save - the file is edited as its own text rather than

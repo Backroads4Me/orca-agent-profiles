@@ -21,7 +21,19 @@ const CHECKED_TEAM = "/project/work/team.team.json";
 const CLEAN_STATUS: WorkerStatus = {
   text: "Profiles: OK",
   tone: "success",
-  tooltip: "the team file and the MCP server copy are in order",
+  tooltip: `Agent Profiles: no problems. Team file: ${CHECKED_TEAM}`,
+  problems: [],
+  checked: true,
+  hostFactsUnavailable: [],
+};
+
+/** The status line beside the empty scenario. A plugin with no team file has no problems to
+ * report and no file to name, which is a different sentence from the one a read file earns;
+ * `tests/panel.test.ts` holds both against the worker's own `statusFrom`. */
+const ABSENT_STATUS: WorkerStatus = {
+  text: "Profiles: OK",
+  tone: "success",
+  tooltip: "Agent Profiles: no problems. Team file: no team file was found",
   problems: [],
   checked: true,
   hostFactsUnavailable: [],
@@ -117,7 +129,7 @@ const DIRTY_SCAN: ScrubAnswer = {
 const BROKEN_STATUS: WorkerStatus = {
   text: "Profiles: 1",
   tone: "warning",
-  tooltip: `1 problem in ${CHECKED_TEAM}`,
+  tooltip: `Agent Profiles: 1 problem (host facts unavailable: user name). Open the Agent Profiles panel in the right sidebar. Team file: ${CHECKED_TEAM}`,
   problems: BROKEN_DETAIL.problems,
   checked: true,
   hostFactsUnavailable: ["user name"],
@@ -139,7 +151,7 @@ const REFUSED_DETAIL: TeamStatus = {
 const REFUSED_STATUS: WorkerStatus = {
   text: "Profiles: 1",
   tone: "warning",
-  tooltip: `1 problem. Open the Agent Profiles panel in the right sidebar. Team file: ${CHECKED_TEAM}, which this version could not read as a team`,
+  tooltip: `Agent Profiles: 1 problem. Open the Agent Profiles panel in the right sidebar. Team file: ${CHECKED_TEAM}, which this version could not read as a team`,
   problems: [REFUSAL],
   checked: true,
   hostFactsUnavailable: [],
@@ -154,7 +166,7 @@ export const panelCheckScenarios = defineCheck({
   /** The state a fresh install is in: the worker answers, and there is nothing to show yet. */
   empty: {
     requests: {
-      "agent-profiles.status": CLEAN_STATUS,
+      "agent-profiles.status": ABSENT_STATUS,
       "agent-profiles.teamList": NO_TEAM,
       "agent-profiles.teamStatus": NO_DETAIL,
       "agent-profiles.setMember": { status: "refused", reason: "no team file could be resolved", team: NO_DETAIL } satisfies SetMemberResult,

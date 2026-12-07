@@ -1,8 +1,9 @@
 // The panel: the owner's view of the team file the plugin resolves, and the one place
 // every problem in it is listed.
 //
-// The panel holds no copy of the team. Everything on screen came from a worker request, and
-// the only change it can make - showing a member to the lead or hiding it - goes back to the
+// The panel holds no copy of the team. Every fact on screen came from a worker request, and
+// where nothing has answered the screen says so, rather than claiming a state nobody established.
+// The only change it can make - showing a member to the lead or hiding it - goes back to the
 // worker, which revalidates and writes. A panel that kept its own editable team would be a
 // second copy of a file that is shared through git, and the two would disagree (brief 251-255,
 // design part 4).
@@ -86,6 +87,13 @@ import type { ValidationLayer } from "../shared/schema.ts";
 // State. Persisted keys are the panel's own display state; `accepted` is deliberately
 // not persisted at all (amendment 70).
 // ---------------------------------------------------------------------------
+/**
+ * A line the panel has to say about a request, and which of the two things happened. A worker
+ * that did not answer and a worker that answered and refused are different facts about the
+ * plugin, and a person deciding what to do next needs them kept apart.
+ */
+type Notice = { kind: "unanswered" | "refused"; line: string };
+
 
 const status = atom<WorkerStatus | null>(null);
 const listing = atom<TeamList | null>(null);
@@ -93,7 +101,10 @@ const detail = atom<TeamStatus | null>(null);
 const scan = atom<ScrubAnswer | null>(null);
 const readiness = atom<Readiness | null>(null);
 const accepted = atom<readonly ScrubAcceptance[]>([]);
-const notice = atom<string[]>([]);
+const notice = atom<Notice[]>([]);
+/** Whether the team-file request has come back, answered or not. It is what keeps "I have heard
+ * nothing about a team file" from quietly becoming "there is no team file". */
+const asked = atom(false);
 const busy = atom(false);
 const memberSort = atom<MemberSort>(MEMBER_SORT_KEY, { column: "member", direction: "asc" }, { persist: "storage" });
 const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true }, { persist: "storage" });
@@ -151,7 +162,13 @@ async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => vo
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const line = clip(`${name}: ${reason}`);
-    update(notice, (lines) => (lines.includes(line) ? lines : [...lines, line]));
+    update(
+      notice,
+      (lines) =>
+        lines.some((each) => each.kind === "unanswered" && each.line === line)
+          ? lines
+          : [...lines, { kind: "unanswered" as const, line }],
+    );
   }
 }
 
@@ -173,6 +190,9 @@ async function load(): Promise<void> {
       ask(READINESS_REQUEST, () => plugin.request(READINESS_REQUEST, { accepted: grants }, options()), (next) => set(readiness, next)),
     ]);
   } finally {
+    // Every request has come back by now, answered or not, which is what lets the body tell
+    // "still waiting" apart from "asked and got nothing".
+    set(asked, true);
     set(busy, false);
   }
 }
@@ -184,7 +204,10 @@ async function setMember(name: string, enabled: boolean): Promise<void> {
   try {
     await ask(SET_MEMBER_REQUEST, () => plugin.request(SET_MEMBER_REQUEST, input, options()), (result) => {
       set(detail, result.team);
-      set(notice, result.status === "refused" ? [result.reason ?? `${name}: the worker refused the change`] : []);
+      // A refusal is an answer, so it does not join the lines that say nobody answered; lines
+      // from an earlier attempt at the same change are replaced, and nothing else is.
+      const kept = read(notice).filter((each) => each.kind !== "refused");
+      set(notice, result.status === "refused" ? [...kept, { kind: "refused" as const, line: clip(result.reason ?? `${name}: the worker refused the change`) }] : kept);
     });
   } finally {
     set(busy, false);
@@ -219,11 +242,19 @@ function reportOf(answer: ScrubAnswer): ScrubReport {
 
 /** The slot a badge reports, most consequential first: no agent means nothing runs. */
 const BADGE_SLOTS = ["agent", "whenToUse", "model", "effort"] as const;
-const BADGE_LABEL: Record<(typeof BADGE_SLOTS)[number], string> = {
-  agent: "agent missing",
-  whenToUse: "whenToUse empty",
-  model: "model missing",
-  effort: "effort refused",
+/**
+ * A badge says what the validator's entry for that slot established, and the layer is half of
+ * that fact. `incomplete` is a slot nobody filled, `host` is a value this machine turned down,
+ * `unverified` is nobody having been able to ask at all, and `structure` is a value too malformed
+ * to use. Labelling from the slot alone let an agent nobody could check read as a missing one,
+ * which is a claim about the owner's machine that no worker ever made: amendment 55 keeps this
+ * panel from adding rules of its own, and this table is what keeps it from adding facts.
+ */
+const BADGE_LABEL: Record<(typeof BADGE_SLOTS)[number], Record<ValidationLayer | "unverified", string>> = {
+  agent: { structure: "agent unusable", host: "agent not offered", incomplete: "agent missing", unverified: "agent not checked here" },
+  whenToUse: { structure: "whenToUse empty", host: "whenToUse refused", incomplete: "whenToUse empty", unverified: "whenToUse not checked here" },
+  model: { structure: "model unusable", host: "model not offered", incomplete: "model missing", unverified: "model not checked here" },
+  effort: { structure: "effort unusable", host: "effort refused", incomplete: "effort missing", unverified: "effort not checked here" },
 };
 const LAYER_TONE: Record<ValidationLayer | "unverified", Tone> = {
   structure: "danger",
@@ -238,7 +269,7 @@ function memberBadge(path: string, enabled: boolean): Badge_ {
   const entries = (read(detail)?.issues ?? []).filter((issue) => issue.path.startsWith(`${path}.`));
   for (const slot of BADGE_SLOTS) {
     const entry = entries.find((issue) => issue.path === `${path}.${slot}`);
-    if (entry !== undefined) return { tone: LAYER_TONE[entry.layer], label: BADGE_LABEL[slot] };
+    if (entry !== undefined) return { tone: LAYER_TONE[entry.layer], label: BADGE_LABEL[slot][entry.layer] };
   }
   if (entries.length > 0) return { tone: LAYER_TONE[entries[0]!.layer], label: "read the list" };
   if (!enabled) return { tone: "neutral", label: "hidden from the lead" };
@@ -267,7 +298,7 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
   const members = read(detail)?.members ?? [];
   const { column, direction } = read(memberSort);
   const rows = members.map((member, index) => ({
-    key: `members.${String(index)}`,
+    key: positionKey("members", index),
     order: index,
     name: member.name,
     whenToUse: member.whenToUse,
@@ -311,7 +342,6 @@ export function setup(ctx: PanelContext): void {
 }
 
 export default function Panel(): OrcaNode {
-  const shown = read(detail);
   return (
     <Stack gap="md">
       <Toolbar label="Team">
@@ -330,7 +360,7 @@ export default function Panel(): OrcaNode {
       {statusLine()}
       {notices()}
       {teamList()}
-      {drawable(shown) ? <TeamBody team={shown} /> : <MissingTeam />}
+      {bodySlot()}
     </Stack>
   );
 }
@@ -349,14 +379,32 @@ function statusLine(): OrcaNode {
 function notices(): OrcaNode {
   const lines = read(notice);
   if (lines.length === 0) return null;
+  // Two titles, because two different things happened. Lines in the first callout are requests
+  // nobody answered; lines in the second are the worker answering and declining, which is an
+  // answer and must not read as a breakdown (`tests/panel.test.ts` drives both).
+  const stalled = lines.filter((each) => each.kind === "unanswered");
+  const declined = lines.filter((each) => each.kind === "refused");
   return (
-    <Callout tone="danger" title="The worker could not answer" icon="warning">
-      <Stack gap="xs">
-        {lines.map((line, index) => (
-          <Text key={positionKey("notice", index)}>{line}</Text>
-        ))}
-      </Stack>
-    </Callout>
+    <Stack gap="sm">
+      {stalled.length === 0 ? null : (
+        <Callout tone="danger" title="The worker could not answer" icon="warning">
+          <Stack gap="xs">
+            {stalled.map((each, index) => (
+              <Text key={positionKey("stalled", index)}>{each.line}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      )}
+      {declined.length === 0 ? null : (
+        <Callout tone="danger" title="The worker refused the change" icon="error">
+          <Stack gap="xs">
+            {declined.map((each, index) => (
+              <Text key={positionKey("declined", index)}>{each.line}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      )}
+    </Stack>
   );
 }
 
@@ -387,27 +435,59 @@ function teamList(): OrcaNode {
   );
 }
 
-function MissingTeam(): OrcaNode {
-  const failed = read(detail);
-  if (failed?.failure !== undefined) {
+
+/**
+ * What the panel knows about the team file, and the one place the screen decides it. Each state
+ * is a different fact and each gets its own words, because the failure mode of this panel is
+ * saying something the worker never told it: `asking` and `unanswered` are the panel admitting it
+ * has heard nothing, `absent` is the worker establishing that there is no file, `refused` is the
+ * worker establishing that it will not read the file it found, and `team` is a file it read as a
+ * team. Absence may be claimed only in `absent`, and a body drawn only in `team`: an answer
+ * carrying a path *and* a failure is a file nobody validated, and hanging a green "No problems"
+ * over it is the one thing this panel may not do (D53).
+ */
+type BodyState =
+  | { kind: "asking" }
+  | { kind: "unanswered" }
+  | { kind: "absent" }
+  | { kind: "refused"; failure: string }
+  | { kind: "team"; team: TeamStatus & { path: string } };
+
+function readAsTeam(answer: TeamStatus): answer is TeamStatus & { path: string } {
+  return answer.path !== undefined;
+}
+
+function bodyState(answer: TeamStatus | null, hasAsked: boolean): BodyState {
+  if (answer === null) return hasAsked ? { kind: "unanswered" } : { kind: "asking" };
+  if (answer.failure !== undefined) return { kind: "refused", failure: answer.failure };
+  if (readAsTeam(answer)) return { kind: "team", team: answer };
+  return { kind: "absent" };
+}
+
+/** The body slot: one of the five states above, and nothing else decides which. */
+function bodySlot(): OrcaNode {
+  const state = bodyState(read(detail), read(asked));
+  if (state.kind === "team") return <TeamBody team={state.team} />;
+  if (state.kind === "refused") {
     return (
       <Callout tone="danger" title="The team file could not be read" icon="error">
-        <Text>{clip(failed.failure)}</Text>
+        <Text>{clip(state.failure)}</Text>
       </Callout>
     );
   }
-  return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
-}
-
-/**
- * A team is drawable once the worker has resolved a file *and* read it as a team. A path alone
- * is not enough: `teamStatus` reports the path of a file the schema refused beside its
- * `failure`, and drawing that as a body would hang a green "No problems" over a file nobody
- * validated, which is the one thing this panel may not say (D53). Where there is no team to
- * draw, `MissingTeam` names the file and the key that caused the refusal instead.
- */
-function drawable(answer: TeamStatus | null): answer is TeamStatus & { path: string } {
-  return answer !== null && answer.path !== undefined && answer.failure === undefined;
+  if (state.kind === "absent") {
+    return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
+  }
+  if (state.kind === "asking") {
+    return <EmptyState title="Asking the worker" description="The panel has asked which team file the plugin resolves. What the worker answers appears here." icon="bot" />;
+  }
+  return (
+    <EmptyState
+      title="No answer about the team file"
+      description="The panel asked which team file the plugin resolves, and that request did not answer. The reason is named above, and Refresh asks again."
+      icon="bot"
+    />
+  );
 }
 
 function TeamBody({ team }: { team: TeamStatus & { path: string } }): OrcaNode {
@@ -492,7 +572,7 @@ function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): Or
       title="Problems"
       description={
         count === 0
-          ? "nothing the validator reported"
+          ? "nothing blocking a save"
           : `${String(count)} reported, ${String(blocking.filter((issue) => issue.layer === "structure").length)} of them blocking a save`
       }
     >
