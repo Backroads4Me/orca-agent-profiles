@@ -121,6 +121,9 @@ function rowDeps(row: StateRow, dir: string, cwd: string, guarded: boolean): Wor
   return {
     env,
     cwd,
+    // No `team.json` beside this script's own directory, so step 4 of the order stays out of
+    // the way of a scenario whose whole point is what the search found.
+    selfDir: STATE_TABLE_ROOT,
     roots: { home: STATE_TABLE_ROOT, orcaRoot: join(STATE_TABLE_ROOT, ".orca") },
     readFs: nodeReadFs,
     writeFs: nodeWriteFs,

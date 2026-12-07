@@ -44,6 +44,7 @@ import {
   productionDeps,
   readHostFacts,
   resolveTeamFile,
+  setMemberEnabled,
   runCheck,
   statusFrom,
   teamAnswer,
@@ -55,7 +56,8 @@ import {
 } from "../src/worker/main.ts";
 import { BAR_ONLY, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
 import type { OrcaWorkerApi } from "orca/worker";
-import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
+import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as {
@@ -138,6 +140,10 @@ function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDep
   return {
     env: {},
     cwd: tree.dir,
+    // A directory of the plugin's own that no test writes into, so step 4 of the order - the
+    // `team.json` beside the running file - stays inert and every row keeps answering from the
+    // lever that row actually set.
+    selfDir: join(tree.dir, "plugin-self"),
     roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
     readFs: realReadFs,
     writeFs: recordingWriteFs(),
@@ -403,11 +409,11 @@ test("the status before any check has run is checking, and it is not a checked s
   assert.equal(checking.team.state, "unchecked");
   // The pending line is the one state that may not borrow a verdict from the finished ones.
   assert.equal(checking.bar.tooltip.includes("no problems"), false, "a check that has not run has established nothing to be clean about");
-  assert.equal(statusFrom({ state: "none" }, [], []).checked, true);
+  assert.equal(statusFrom({ state: "none", searchedFrom: "/tmp/a-project" }, [], []).checked, true);
 });
 
 test("host facts that could not be read are named on the line, never quietly dropped", () => {
-  const status = statusFrom({ state: "none" }, [], ["host name", "user name"]);
+  const status = statusFrom({ state: "none", searchedFrom: "/tmp/a-project" }, [], ["host name", "user name"]);
   assert.match(status.bar.tooltip, /host facts unavailable: host name, user name/);
   assert.deepEqual(status.hostFactsUnavailable, ["host name", "user name"]);
 });
@@ -583,7 +589,9 @@ test("the panel can read the status and the team, and the team it reads is the v
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
 
-    const status = orca.requests.get(STATUS_REQUEST)?.(undefined) as WorkerStatus;
+    // Awaited, because asking for the status now runs the check rather than returning the last
+    // one: the panel's status line and the team body beneath it are answers from one moment.
+    const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.bar.text, "Profiles: OK");
 
     const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
@@ -635,10 +643,16 @@ test("the current team file is the named one, else the nearest above the working
   const tree = tempTree("agent-profiles-worker-");
   try {
     const named = tree.write("named.team.json", VALID_TEAM);
-    assert.deepEqual(resolveTeamFile({ env: { AGENT_PROFILES_TEAM: `  ${named}  ` }, cwd: tree.dir, readFs: realReadFs }), { path: named }, "a named file is trimmed and used as given");
+    // The origin travels with the file, because "which team am I reading?" is answered by how
+    // the plugin got there and not only by where it is.
+    assert.deepEqual(
+      resolveTeamFile({ env: { AGENT_PROFILES_TEAM: `  ${named}  ` }, cwd: tree.dir, selfDir: join(tree.dir, "plugin-self"), readFs: realReadFs }),
+      { path: named, origin: "environment" },
+      "a named file is trimmed and used as given, and says the environment named it",
+    );
 
     tree.write("project/deep/team.team.json", VALID_TEAM);
-    const found = resolveTeamFile({ env: {}, cwd: join(tree.dir, "project", "deep", "src"), readFs: realReadFs });
+    const found = resolveTeamFile({ env: {}, cwd: join(tree.dir, "project", "deep", "src"), selfDir: join(tree.dir, "plugin-self"), readFs: realReadFs });
     assert.equal(found?.path, join(tree.dir, "project", "deep", "team.team.json"));
   } finally {
     tree.remove();
@@ -886,6 +900,124 @@ test("the status line says which of the three team-file states the plugin is in"
   }
 });
 
+// The two surfaces the person actually looks at used to answer on different clocks: the team
+// body re-read the disk on every ask, and the status line repeated whatever the last full check
+// had found. A team file appearing while the worker was up therefore produced a screen holding
+// both answers at once, and a bar contradicting both, over a file that had not moved. This is
+// that probe, kept as a test: the bar's line is not the last check's answer, it is the check the
+// screen just asked for.
+test("the line the bar carries and the screen the panel draws come from one check", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const before = await handle.refresh();
+    assert.equal(before.bar.text, "Profiles: no team file", "with nothing on disk the line says the search found none");
+
+    // The file appears after the check that produced that line, which is the whole point: the
+    // worker is not restarted, and nothing is pushed to it.
+    const file = teamFile(tree, VALID_TEAM);
+    const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
+    assert.equal(status.team.state, "team", "asking for the status runs the check again, so it answers the file as it now stands");
+    assert.equal(status.bar.text, "Profiles: OK", "and the line it carries is the same answer, not the one from before the file existed");
+
+    const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
+    const last = pushed.at(-1)?.params as { text: string };
+    assert.equal(last.text, "Profiles: OK", "and the item in the host's bar is brought round to what the screen was just given");
+    const body = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
+  } finally {
+    tree.remove();
+  }
+});
+
+// A panel aiming at a file of its own is asking its own question. The answer is that panel's, and
+// moving the line every other window and the person's own bar are reading would let one screen
+// silently retarget another. The deliberate way to bring the bar round is to ask without an aim.
+test("a panel aiming at a file of its own leaves the line the bar is carrying alone", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const aimed = tree.write("elsewhere/other.team.json", VALID_TEAM.replace('"Test team"', '"Aimed team"'));
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const pushedBefore = orca.calls.filter((call) => call.method === "statusBar.update").length;
+
+    const status = await handle.refresh(aimed);
+    assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
+    assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
+    const pushedAfter = orca.calls.filter((call) => call.method === "statusBar.update").length;
+    assert.equal(pushedAfter, pushedBefore, "and the item in the bar is not touched by an answer addressed to one panel");
+
+    const unaimed = await handle.refresh();
+    assert.equal("path" in unaimed.team ? unaimed.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
+    assert.equal(
+      orca.calls.filter((call) => call.method === "statusBar.update").length,
+      pushedBefore + 1,
+      "and that is the act that repaints the line",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+// The five origins are the answer to "which team am I reading?", and two of them are invisible
+// from the line alone: a path somebody typed into the panel and a value the environment happened
+// to carry both read exactly like the fruit of a search unless the bar says otherwise. A searched
+// file keeps its bare sentence, because naming the search again would be padding and the bar's
+// own clause already says a search ran.
+test("a file a person named says they named it, and one the search found does not", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const searched = teamFile(tree, VALID_TEAM);
+    const aimed = tree.write("elsewhere/other.team.json", VALID_TEAM);
+    const deps = depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } });
+    const found = statusFrom(teamAnswer(deps), [], []);
+    assert.ok(
+      found.bar.tooltip.endsWith(`Team file: ${searched}`),
+      `a file the walk reached is named and nothing more, and it said: ${found.bar.tooltip}`,
+    );
+
+    const named = statusFrom(teamAnswer(deps, aimed), [], []);
+    assert.ok(
+      named.bar.tooltip.endsWith(`Team file: you named it in the Agent Profiles panel: ${aimed}`),
+      `a hand-named file says who named it, and it said: ${named.bar.tooltip}`,
+    );
+
+    const fromEnv = statusFrom(teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1", AGENT_PROFILES_TEAM: aimed } })), [], []);
+    assert.ok(
+      fromEnv.bar.tooltip.startsWith("Team file: the environment named it:") || fromEnv.bar.tooltip.includes("the environment named it:"),
+      `a value the environment carried is said as such, and it said: ${fromEnv.bar.tooltip}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+// Only a search may say there is no team file. A path a person typed is a path, and a path that
+// is not there is a file that could not be read: it names itself, and the sentence the bar saves
+// for an empty search never appears over it. This is enforced by the resolver's shape rather
+// than by care taken, and the test is here so the shape is missed if it is ever relaxed.
+test("a path a person named is never answered as no team file", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    tree.write("keep", "");
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const searched = await handle.refresh();
+    assert.equal(searched.team.state, "none", "unaided, the search finds nothing and is allowed to say so");
+
+    const aimed = await handle.refresh(join(tree.dir, "nowhere.team.json"));
+    assert.equal(aimed.team.state, "unreadable", "named, the same nothing becomes a file that could not be read");
+    assert.equal("path" in aimed.team ? aimed.team.path : undefined, join(tree.dir, "nowhere.team.json"), "and it names the path that was typed");
+    assert.ok(!aimed.bar.tooltip.includes("no team file was found"), `the search's sentence does not travel with a name; it said: ${aimed.bar.tooltip}`);
+    assert.ok(aimed.problems.length === 1, "and it is one problem, whoever pointed at the file");
+  } finally {
+    tree.remove();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The state table, from the worker's side.
 //
@@ -930,7 +1062,10 @@ for (const row of workerRows()) {
             : {}),
         }),
       );
-      const status = await handle.refresh();
+      // The aim is pressed as an argument to the check rather than typed into a box, because the
+      // worker suite has no panel to type into. The panel suite drives the box itself.
+      const aim = row.aim === undefined ? undefined : join(tree.dir, row.aim);
+      const status = await handle.refresh(aim);
       const declared = row.bar?.text ?? "";
       if (declared.includes("<dir>")) {
         // The one sentence the ruling spells out with a path in it. The item takes 64 characters
@@ -944,7 +1079,7 @@ for (const row of workerRows()) {
         assert.equal(status.bar.text, declared, `${row.id}: the line the item carries is the ruling's for this answer`);
       }
       assert.equal(status.bar.tone, row.bar?.tone, `${row.id}: the tone is the ruling's, not the worker's mood`);
-      const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+      const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(aim === undefined ? undefined : { target: { path: aim } }) as TeamAnswer;
       assert.equal(answer.state, row.answer, `${row.id}: the answer the panel is handed is the state the row names`);
       if (row.bar?.text === "Profiles: OK") {
         assert.equal(status.problems.length, 0, `${row.id}: the success tone is earned by a zero-length list and by nothing else`);
@@ -1016,3 +1151,25 @@ for (const row of workerRows()) {
     }
   });
 }
+// The write is the one thing on this boundary that cannot be taken back, and an aim makes two
+// readable team files exist at once. A toggle that landed on whatever the plugin's own search
+// happened to reach would edit a file the person on screen is not looking at, so the aimed write
+// is pinned in both directions: the named file's bytes move and the searched file's do not.
+test("an aimed change is written to the file that was aimed at, and only to it", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const searched = tree.write("searched.team.json", validTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", validTeamText());
+    const deps = depsFor(tree, { writeFs: nodeWriteFs });
+    const result = setMemberEnabled(deps, { name: "Reviewer", enabled: false, target: { path: aimed } });
+    assert.equal(result.status, "saved", "the file on screen is the file the switch edits");
+    assert.ok(readFileSync(aimed, "utf8").includes('"enabled": false'), "and its bytes moved");
+    assert.ok(
+      !readFileSync(searched, "utf8").includes('"enabled": false'),
+      "and the file the plugin's own search would have reached is left exactly as it was",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+

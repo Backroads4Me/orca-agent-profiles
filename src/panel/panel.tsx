@@ -44,6 +44,7 @@ import {
   Collapsible,
   EmptyState,
   Heading,
+  Input,
   KeyValue,
   List,
   ListItem,
@@ -75,6 +76,8 @@ import {
   type StatusTone,
   type TeamAnswer,
   type TeamList,
+  type TargetedRequest,
+  type TeamRequestTarget,
   type TeamStatusIssue,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -122,6 +125,19 @@ const asked = atom(false);
 const busy = atom(false);
 const memberSort = atom<MemberSort>(MEMBER_SORT_KEY, { column: "member", direction: "asc" }, { persist: "storage" });
 const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true }, { persist: "storage" });
+// The path the person typed and the path actually in force are kept apart on purpose.
+// `targetDraft` is what the box shows, which changes under every keystroke; `target` is what the
+// last press of Aim settled on, and it is the only one requests carry. A screen that asked
+// after the draft would answer a question half-typed, and a person editing the box would watch
+// the roster change under their cursor with no way to tell which file the lines described.
+//
+// Neither is persisted, and that is a rule rather than an omission. `load()` runs at startup on
+// whatever was last typed, so a remembered aim means a panel opening weeks later is reading a
+// file nobody chose today, and one that has since moved or gone is reported as a problem in
+// somebody's team. An old sort order is a preference; an old target is an act being repeated
+// without anyone doing it.
+const targetDraft = atom("");
+const target = atom<TeamRequestTarget | undefined>(undefined);
 
 /** Aborts the panel's outstanding requests when Orca closes it. */
 let signal: AbortSignal | undefined;
@@ -194,20 +210,40 @@ async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => vo
 
 const options = () => (signal === undefined ? undefined : { signal });
 
+/**
+ * The aim as a request carries it: a `target` field on the input, absent rather than empty when
+ * the person has named nothing. Absent matters - an input that always carried the field would
+ * make every request on this screen an aimed one, and the search the worker runs when nobody
+ * aims it would never happen.
+ */
+function requested(): TargetedRequest | undefined {
+  const typed = read(target);
+  return typed === undefined ? undefined : { target: typed };
+}
+
 async function load(): Promise<void> {
   const grants = [...read(accepted)];
-  // Every request below asks again, so a line naming one that failed is now about a request
-  // that has been retried. Leaving them would let a panel that recovered keep saying it is
-  // degraded; whatever still fails re-adds its own line as it fails.
+  // The one target every request on this screen is made against, read once. Read per request
+  // and the status line, the roster, the card, the scan and the export would answer for
+  // whatever the box happened to hold as each of them happened to fire. Wrapped once here,
+  // because a request asks for a target as a field of its input and not as the input itself.
+  const aimed = requested();
+  // An aim is part of the question, so asking again with one is asking the same question again:
+  // the lines naming a request that failed are about a request now retried, and whatever still
+  // fails re-adds its own line as it fails.
   set(notice, []);
   set(busy, true);
   try {
     await Promise.all([
-      ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, undefined, options()), (next) => set(status, next)),
-      ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next)),
-      ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, undefined, options()), (next) => set(detail, next)),
-      ask(SCRUB_REQUEST, () => plugin.request(SCRUB_REQUEST, undefined, options()), (next) => set(scan, next)),
-      ask(READINESS_REQUEST, () => plugin.request(READINESS_REQUEST, { accepted: grants }, options()), (next) => set(readiness, next)),
+      ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => set(status, next)),
+      ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
+      ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
+      ask(SCRUB_REQUEST, () => plugin.request(SCRUB_REQUEST, aimed, options()), (next) => set(scan, next)),
+      ask(
+        READINESS_REQUEST,
+        () => plugin.request(READINESS_REQUEST, { accepted: grants, ...aimed }, options()),
+        (next) => set(readiness, next),
+      ),
     ]);
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
@@ -229,7 +265,11 @@ async function load(): Promise<void> {
  * answer and not a breakdown, and the file it reports is the one as it now stands.
  */
 async function setMember(name: string, enabled: boolean): Promise<void> {
-  const input: SetMemberInput = { name, enabled };
+  // The change is addressed to the file on screen. Written instead wherever the worker's own
+  // search lands, it would edit a file this person is not looking at and bring back that other
+  // file's roster to prove it.
+  const aimed = read(target);
+  const input: SetMemberInput = { name, enabled, ...(aimed === undefined ? {} : { target: aimed }) };
   set(busy, true);
   try {
     await ask(SET_MEMBER_REQUEST, () => plugin.request(SET_MEMBER_REQUEST, input, options()), (result) => {
@@ -375,6 +415,32 @@ export default function Panel(): OrcaNode {
   return (
     <Stack gap="md">
       <Toolbar label="Team">
+        {/* The one way this surface can be aimed. Orca gives a panel a focused workspace's id,
+            branch and display name and no path of its own, there is no document to read a file
+            from, and there is no picker to choose one with, so a path has to be something a
+            person types and presses. It travels with the requests; the worker is never told it
+            exists, so no other panel and no status line inherits it. */}
+        <Input
+          label="Team file"
+          placeholder="an absolute path to a .team.json file"
+          value={read(targetDraft)}
+          disabled={read(busy)}
+          onChange={(value) => set(targetDraft, value)}
+        />
+        <Button
+          icon="search"
+          variant="ghost"
+          disabled={read(busy)}
+          onPress={() => {
+            // The box decides what is in force, in both directions: typed text becomes the
+            // aim, and clearing the box and pressing is how a person gets the search back.
+            const typed = read(targetDraft).trim();
+            set(target, typed === "" ? undefined : { path: typed });
+            void load();
+          }}
+        >
+          Aim
+        </Button>
         <Button icon="refresh" variant="ghost" disabled={read(busy)} onPress={() => void load()}>
           Refresh
         </Button>
@@ -382,7 +448,12 @@ export default function Panel(): OrcaNode {
           icon="gauge"
           variant="ghost"
           disabled={read(busy)}
-          onPress={() => void ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, undefined, options()), (next) => set(status, next))}
+          onPress={() => {
+            // Re-checking runs the check against the file on screen, so the bar the check
+            // repaints and this screen describe the same file.
+            const aimed = read(target);
+            void ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
+          }}
         >
           Check again
         </Button>
@@ -498,9 +569,24 @@ function teamList(): OrcaNode {
     );
   }
   return (
-    <Card title="Team files" description={clipProp(known.dir ?? "the plugin's own resolution")}>
+    <Card
+      title="Team files"
+      // The listing says how it got the file it is listing. "The plugin's own resolution" is
+      // true of a search and false of a path a person typed, and using it for the second case
+      // would dress their own file in the plugin's authority.
+      description={clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}
+    >
       {known.files.length === 0 ? (
-        <Text muted>No team file was found. Name one with AGENT_PROFILES_TEAM or keep one above this window.</Text>
+        // The one screen allowed to say there is no team file, and it says where it looked.
+        // Naming the directory is the difference between advice and a dead end: an environment
+        // variable and a command flag are both levers this surface cannot pull, so the two
+        // things a person standing here can actually do are name a path above, or put a file
+        // in the one directory named below.
+        <Text muted>
+          {known.searchedFrom === undefined
+            ? "No team file was found. Type the path of a .team.json file into the Team file box and press Aim."
+            : `No team file was found at or above ${known.searchedFrom}. Type the path of a .team.json file into the Team file box and press Aim, or keep one there.`}
+        </Text>
       ) : (
         <List label="Team files">
           {known.files.map((path, index) => (
@@ -626,8 +712,8 @@ function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly stri
           ))}
         </List>
         <Text muted>
-          The plugin will not choose between these. Keep one `.team.json` file in this directory, or name the one you mean with
-          AGENT_PROFILES_TEAM.
+          The plugin will not choose between these. Keep one `.team.json` file in this directory, or type the path of the one you
+          mean into the Team file box and press Aim.
         </Text>
       </Stack>
     </Card>

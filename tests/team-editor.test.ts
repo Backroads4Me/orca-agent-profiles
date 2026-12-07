@@ -18,6 +18,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
@@ -1773,7 +1774,7 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
   const tree = tempTree("agent-profiles-editor-defaults-");
   try {
     const path = tree.write("defaults.team.json", viewerText("lead", "default"));
-    const deps = { env: { [TEAM_FILE_ENVIRONMENT_VARIABLE]: path }, cwd: tree.dir, readFs: nodeReadFs };
+    const deps = { env: { [TEAM_FILE_ENVIRONMENT_VARIABLE]: path }, cwd: tree.dir, selfDir: join(tree.dir, "plugin-self"), readFs: nodeReadFs };
     const answer = teamAnswer(deps);
     assert.equal(answer.state, "team", "the fixture is a team the loader accepts");
     if (answer.state !== "team") return;

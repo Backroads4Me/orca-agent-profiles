@@ -287,6 +287,14 @@ export type StateRow = {
   /** Throw from the check, which is the only way `checkFailed` happens. */
   throwFromCheck?: boolean;
   /**
+   * A path a person types into the panel's Team file box and presses Aim on, relative to the
+   * row's tree. It is the one lever a panel has, so an aimed row drives it for real: the box is
+   * typed and the button pressed, and every request that follows carries the path. The search
+   * from the working directory is left running underneath, so a row can show the two answers
+   * parting and each surface naming the one it answered for.
+   */
+  aim?: string;
+  /**
    * The bar's own rendering; for a worker row the worker has to agree with it.
    *
    * `says` is the tooltip's clause about the check itself - the sentence between `Agent Profiles: `
@@ -338,6 +346,7 @@ export function listingFor(answer: TeamAnswer): TeamList {
 export const CLEAN_ANSWER: TeamAnswer = {
   state: "team",
   path: "/tmp/agent-profiles-clean.team.json",
+  origin: "working directory",
   team: "Clean team",
   description: "A team with nothing at all to report.",
   lead: "Lead",
@@ -379,6 +388,7 @@ export const DEAD_CHECK: TeamAnswer = { state: "checkFailed", failure: "the chec
 export const REFUSED_ANSWER: TeamAnswer = {
   state: "refused",
   path: "/tmp/agent-profiles-refused.team.json",
+  origin: "working directory",
   failure: 'members.0.futureField: unrecognized key "futureField"',
 };
 
@@ -649,6 +659,64 @@ export const STATE_ROWS: readonly StateRow[] = [
     allowed: ["No answer about the team file"],
     forbidden: EVERY_CLAIM,
     mock: { detail: undefined },
+  },
+  // ---------------------------------------------------------------------------
+  // The aimed rows: a person typed a path into the panel's Team file box and
+  // pressed Aim. Each is its own row because each is its own answer, and each
+  // brings the bar sentence and the claim classes that answer earned. The route
+  // a file arrived by changes what a surface may say about how it got there and
+  // nothing else, so these rows sit beside the searched ones rather than
+  // replacing them: `S1-none` remains the only screen allowed to say there is no
+  // team file, and an aimed row is where that sentence must never appear even
+  // when the search underneath the aim found nothing at all.
+  // ---------------------------------------------------------------------------
+  {
+    id: "A1-aimed-team",
+    state: "team",
+    drive: "worker",
+    workerRow: true,
+    // A check render answers every request before it draws and cannot type into a box, so the
+    // check child would draw the unaimed screen and testify to a state nobody aimed at. Both
+    // suites still drive this row; only the rendered scenario is left out.
+    checkScenario: false,
+    note: "A file the person named in the panel is read as a team, in a directory where the search from the working directory finds none.",
+    cwd: "empty",
+    files: { "sibling/named.team.json": validTeamText() },
+    aim: "sibling/named.team.json",
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    answer: "team",
+    allowed: ["named.team.json", "the path you typed in the Team file box"],
+    forbidden: ["absence", "installation", "write"],
+  },
+  {
+    id: "A2-aimed-unreadable",
+    state: "unreadable",
+    drive: "worker",
+    workerRow: true,
+    checkScenario: false,
+    note: "A named path with nothing readable at it, where the search would have found a good file: a path that is not there is a file that could not be read, and never a directory with nothing in it.",
+    cwd: "root",
+    files: { "searched.team.json": validTeamText() },
+    aim: "nowhere.team.json",
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
+    answer: "unreadable",
+    allowed: ["nowhere.team.json"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
+  },
+  {
+    id: "A3-aimed-refused",
+    state: "refused",
+    drive: "worker",
+    workerRow: true,
+    checkScenario: false,
+    note: "A file the person named that the shape rules refuse: the path came from them and the refusal came from the loader, so neither surface may call it missing or call the team clean.",
+    cwd: "root",
+    files: { "searched.team.json": validTeamText(), "future.team.json": refusedTeamText() },
+    aim: "future.team.json",
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
+    answer: "refused",
+    allowed: ["future.team.json", "futureField", "unrecognized key"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
   },
 ];
 
