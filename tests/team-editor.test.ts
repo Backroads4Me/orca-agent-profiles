@@ -35,7 +35,7 @@ import {
 import { BADGE_SLOTS, badgeFor, teamStatus, type BadgeLayer, type BadgeSlot, type BadgeTone } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
 import { gateIssues, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
-import type { OrcaFrameApi } from "orca/frame";
+import type { EditorContent, EditorSession, EditorSessionOptions, OrcaFrameApi } from "orca/frame";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -137,27 +137,21 @@ test("a document the viewer cannot read is a reason that names the key, never an
 test("nothing the viewer does can put a byte in the file", async () => {
   const text = textOf(teamOf(["Engineer", "Reviewer"]));
   const editorHost = mockEditorHost({ text });
-  // The two doors a byte can leave the frame through. Everything else the frame API offers reads.
+  // Every door the frame API offers that could put bytes or a request outside the frame: the
+  // document's edit, `files.saveAs`, `shell.openExternal`, `host.call` and `plugin.request`. The
+  // session's own two write methods are watched where they land, not where they are called - the
+  // host declares them non-configurable, so no wrapper can stand in front of them - which is
+  // `editorHost.edits` and the file text, both asserted below.
   const writes: string[] = [];
   const documentApi = editorHost.orca.document;
   if (documentApi === undefined) throw new Error("the mock editor host must offer a document API");
   const frame: OrcaFrameApi = {
     ...editorHost.orca,
-    document: {
-      get: () => documentApi.get(),
-      onDidChange: (handler) => documentApi.onDidChange(handler),
-      applyEdit: async (edit) => {
-        writes.push(`document.applyEdit@${edit.baseVersion}`);
-        return documentApi.applyEdit(edit);
-      },
-      session: async (options) => {
-        // The session's own write methods cannot be stubbed - the host declares them
-        // non-configurable, and a Proxy has to hand back the value it holds - so the session door
-        // is watched where it lands instead: `editorHost.edits` below, which is what a session send
-        // turns into, and the file text, which is what it leaves behind.
-        return documentApi.session(options);
-      },
-    },
+    document: watching(documentApi, "document", writes, ["applyEdit"]),
+    files: editorHost.orca.files === undefined ? undefined : watching(editorHost.orca.files, "files", writes, ["saveAs"]),
+    shell: editorHost.orca.shell === undefined ? undefined : watching(editorHost.orca.shell, "shell", writes, ["openExternal"]),
+    host: watching(editorHost.orca.host, "host", writes, ["call"]),
+    plugin: watching(editorHost.orca.plugin, "plugin", writes, ["request"]),
   };
 
   const stored = new Map<string, unknown>();
@@ -178,7 +172,11 @@ test("nothing the viewer does can put a byte in the file", async () => {
       await editorHost.flush();
       await settle();
 
-      assert.deepEqual(writes, [], "no applyEdit and no session write left the frame, whatever happened while it was open");
+      assert.deepEqual(
+        writes,
+        [],
+        "no applyEdit, saveAs, openExternal, host.call or plugin.request left the frame, whatever happened while it was open",
+      );
       assert.deepEqual(editorHost.edits, [], "and the host recorded no edit either, refused ones included");
       assert.equal(editorHost.text, "{ half a file, written by an agent mid-sentence", "the file is what the last outside write left");
       editor.dispose();
@@ -212,12 +210,12 @@ test("the viewer draws no box to type into", async () => {
 // Refresh: the only way the file changes is from outside, so that has to work.
 // ---------------------------------------------------------------------------
 
-test("an outside change reaches the screen through both document paths", async () => {
-  // The session's `onReplace` is the ordinary path now that nothing on the tab side can hold work
-  // back; `onDidChange` is the one that carries bytes the session never accepted. A viewer wired
-  // to only one of the two still refreshes most of the time, which is the worst kind of failure.
+test("the session's replace path alone carries an outside change to the screen", async () => {
+  // `onReplace` carries a value the session has accepted, which is the ordinary case now that nothing
+  // on the tab side can hold work back. The document listener is deaf here, so this path is the only
+  // thing that can move the screen: delete its wiring and this test dies.
   const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
-  const viewer = createTeamViewer({ frame: editorHost.orca });
+  const viewer = createTeamViewer({ frame: frameWithDeafDocumentListener(editorHost.orca) });
   const redraws: number[] = [];
   try {
     await viewer.ready();
@@ -225,7 +223,7 @@ test("an outside change reaches the screen through both document paths", async (
 
     editorHost.replace(textOf(teamOf(["Engineer", "Translator"])));
     await settle();
-    assert.ok(redraws.length > 0, "the outside change woke the view");
+    assert.ok(redraws.length > 0, "the replace path woke the view with the document listener deaf");
     assert.deepEqual(
       viewer.value().members.map((each) => each.name),
       ["Engineer", "Translator"],
@@ -235,6 +233,38 @@ test("an outside change reaches the screen through both document paths", async (
     editorHost.replace(textOf(teamOf(["Engineer", "Translator", "Verifier"])));
     await settle();
     assert.equal(viewer.value().members.length, 3, "again, for a second change");
+    stop();
+  } finally {
+    viewer.dispose();
+    editorHost.dispose();
+  }
+});
+
+test("the document listener alone carries a change the session never accepted", async () => {
+  // The document listener is the gate the viewer cannot afford to lose, because it is the only path
+  // that carries bytes: an accepted change has to redraw with the session's replace handler swallowed,
+  // and a file that cannot be decoded has to arrive as a refusal, which no session ever accepts.
+  // Delete its wiring and this test dies.
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
+  const viewer = createTeamViewer({ frame: frameWithDeafSession(editorHost.orca) });
+  const redraws: number[] = [];
+  try {
+    await viewer.ready();
+    const stop = viewer.onDidChange(() => redraws.push(redraws.length));
+
+    editorHost.replace(textOf(teamOf(["Engineer", "Translator"])));
+    await settle();
+    assert.ok(redraws.length > 0, "the document listener woke the view with the session deaf");
+    assert.deepEqual(
+      viewer.value().members.map((each) => each.name),
+      ["Engineer", "Translator"],
+      "and redrew from the bytes it was sent",
+    );
+
+    editorHost.replace("{ half a file, written by an agent mid-sentence");
+    await settle();
+    assert.match(viewer.status().headline, /not shown as a team/, "and the bytes no session can accept still arrive");
+    assert.notEqual(viewer.refusal(), undefined, "and it says why, rather than going on showing the old team");
     stop();
   } finally {
     viewer.dispose();
@@ -501,6 +531,37 @@ test("the problems card names what is wrong and the headline sends the person to
       );
       assert.deepEqual(cardLines(root, "held"), []);
       assert.match(cardEmpty(root, "held") ?? "", /nothing was left unchecked/i);
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a file the strict schema refuses still draws its team and names the key it refused", async () => {
+  // The strict schema is the last thing between a typo and a team that loads, so the frame has to
+  // show the key it refused next to the team that is still there: not an empty page, and not a file
+  // that looks fine. `teamOf` builds a valid team, so the unrecognized key is the only defect here.
+  const team = teamOf(["Engineer", "Reviewer"]) as unknown as Record<string, unknown>;
+  const members = team.members as Record<string, unknown>[];
+  members[1]!.oops = "yes";
+  const text = JSON.stringify(team);
+  const editorHost = mockEditorHost({ text });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+
+      assert.match(headlineText(root), /will not load as a team/, "the headline refuses to call the file fine");
+      assert.ok(
+        cardLines(root, "problems").some((line) => line.includes("members.1.oops") && line.includes('unrecognized key "oops"')),
+        `the problems card carries the validator's own line, got: ${cardLines(root, "problems").join(" | ")}`,
+      );
+      assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the team that is readable is still drawn");
+      assert.match(root.drawnText(), /ask your agent/i, "the person is sent to the agent that can fix it");
+      assert.equal(editorHost.text, text, "and the file was not touched by being refused");
       editor.dispose();
     });
   } finally {
@@ -822,12 +883,24 @@ test("the viewer never offers to save, undo or discard anything", async () => {
 });
 
 test("the frame Orca loads contains no write call at all", () => {
-  // The runtime test proves the viewer never writes. This one is stronger and cheaper: the code the
-  // host actually loads does not contain the frame's only write method, so there is no call left to
-  // reach. `applyEdit` lives in the host, never in a frame, unless the frame means to write.
+  // The runtime test proves the viewer never calls these. This one is stronger and cheaper: the code
+  // the host actually loads does not contain them at all, so there is no call left to reach. Every
+  // door the frame API offers that could put bytes or a request anywhere is listed, not only the two
+  // that could rewrite the open file - `saveAs` writes somewhere else with a consent dialog a viewer
+  // has no business raising, and `host.call`/`plugin.request` are the two doors a call of any name
+  // can be walked through.
   const html = readFileSync(`${repoRoot}/${EDITOR_OUT}`, "utf8");
-  assert.doesNotMatch(html, /applyEdit/, "the shipped frame contains no applyEdit");
-  assert.doesNotMatch(html, /\bsession\b[^;{]*\.change\s*\(/, "and no session write either");
+  const doors: [string, RegExp][] = [
+    ["document.applyEdit", /\bapplyEdit\b/],
+    ["a session send", /\bsession\b[^;{]*\.change\s*\(/],
+    ["files.saveAs", /\bsaveAs\b/],
+    ["shell.openExternal", /\bopenExternal\b/],
+    ["host.call", /\bhost\s*\.\s*call\s*\(/],
+    ["plugin.request", /\bplugin\s*\.\s*request\s*\(/],
+  ];
+  for (const [name, pattern] of doors) {
+    assert.doesNotMatch(html, pattern, `the shipped frame contains no ${name}`);
+  }
 });
 
 test("the manifest names the frame the build emits", () => {
@@ -865,6 +938,14 @@ test("the editor frame the host loads stays inside the plugin's own size budget"
     bytes <= BROWSER_FILE_LIMIT_BYTES,
     `the frame Orca loads is ${bytes} bytes, over the ${BROWSER_FILE_LIMIT_BYTES}-byte budget the plugin sets itself`,
   );
+  // The figure D37 quotes for the shipped artifact, printed rather than hand-copied so the record can
+  // be checked against a run. It is a different measurement from the two `size the whole of
+  // src/shared ...` lines `tests/paths.test.ts` prints: those bundle the shared modules in each
+  // shape and do not move when the frame's own code is deleted, so a reader must not take either for
+  // this file. `APS_SIZE_REPORT=1 npm test` prints all three.
+  if (process.env.APS_SIZE_REPORT !== undefined) {
+    console.log(`size the frame Orca loads, the bytes of ${EDITOR_OUT}: ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+  }
   // A frame that lost its stylesheet would still load, look unstyled in Orca and measure
   // smaller, which is exactly what a size gate must refuse.
   assert.match(html, /\.member\s*\{/, "the frame inlines its stylesheet");
@@ -1033,6 +1114,87 @@ async function withDom<Out>(run: (root: FakeElement) => Promise<Out> | Out): Pro
 /** The frame Orca gives the editor, with the plugin's storage backed by a map. */
 function editorFrame(host: { orca: OrcaFrameApi }, stored: Map<string, unknown>): OrcaFrameApi {
   return storageOver(host.orca, stored);
+}
+
+/**
+ * A frame whose document listener never hears anything, so only the session's `onReplace` can reach a
+ * viewer. The initial document still arrives, because the viewer takes it from `document.get()` at open.
+ */
+function frameWithDeafDocumentListener(frame: OrcaFrameApi): OrcaFrameApi {
+  const documentApi = frame.document;
+  if (documentApi === undefined) throw new Error("the mock editor host must offer a document API");
+  return { ...frame, document: { ...documentApi, onDidChange: () => ({ dispose: () => undefined }) } };
+}
+
+/**
+ * A frame whose session swallows its replace handler, so only `document.onDidChange` can reach a
+ * viewer. Everything else about the session is the host's own, disposal included.
+ */
+function frameWithDeafSession(frame: OrcaFrameApi): OrcaFrameApi {
+  const documentApi = frame.document;
+  if (documentApi === undefined) throw new Error("the mock editor host must offer a document API");
+  return {
+    ...frame,
+    document: {
+      ...documentApi,
+      session: async <T,>(options?: EditorSessionOptions<T>): Promise<EditorSession<T>> => {
+        // The host replays the open document through `decode` and rebases through it on every outside
+        // change, so a session that only swallows `onReplace` still delivers bytes and the document
+        // listener's own `take` is never load-bearing. After the opening replay this session takes
+        // nothing and replaces nothing: from then on the only thing that can move the view is
+        // `document.onDidChange`.
+        let replayed = false;
+        const opened = await documentApi.session({
+          ...options,
+          decode: (content: EditorContent) => {
+            if (!replayed) {
+              replayed = true;
+              return (options?.decode?.(content) ?? null) as T;
+            }
+            // The one session this fixture ever wraps is the viewer's, instantiated with a nullable
+            // value type (`TeamFile | null`), which is what a refused decode answers.
+            return null as T;
+          },
+        });
+        // `onReplace` is declared non-configurable, so it is shadowed on an object that inherits the
+        // host's session rather than replaced on it: `value`, `change`, `flush` and `dispose` all stay
+        // the host's own, read live.
+        const deaf = Object.create(opened) as EditorSession<T>;
+        Object.defineProperty(deaf, "onReplace", { value: () => ({ dispose: () => undefined }) });
+        return deaf;
+      },
+    },
+  };
+}
+
+/**
+ * A stand-in for one sub-API of the frame that records every call to `methods` as
+ * `<surface>.<name>` and then passes the call to the host unchanged.
+ *
+ * The watched members are the only own properties, so anything else the sub-API offers still
+ * resolves the way the host declared it. A cast at the edge is the price of watching methods whose
+ * host signatures are generic or overloaded - `host.call` and `plugin.request` both are - and the
+ * call sites stay typed because the parameter and return types come from `T`.
+ */
+function watching<T extends object>(original: T, surface: string, writes: string[], methods: readonly string[]): T {
+  const wrapper = Object.create(Object.getPrototypeOf(original) as object | null) as Record<string, unknown>;
+  Object.assign(wrapper, original);
+  for (const name of methods) {
+    const value = (original as Record<string, unknown>)[name];
+    if (typeof value !== "function") continue;
+    wrapper[name] = (...args: unknown[]) => {
+      const first = args[0];
+      const detail =
+        first === undefined
+          ? ""
+          : typeof first === "object"
+            ? `(${Object.keys(first as object).join(",")})`
+            : `(${String(first)})`;
+      writes.push(`${surface}.${name}${detail}`);
+      return (value as (...callArgs: unknown[]) => unknown).apply(original, args);
+    };
+  }
+  return wrapper as unknown as T;
 }
 
 /** Any frame, with the plugin's storage backed by a map. */

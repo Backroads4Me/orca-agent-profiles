@@ -30,7 +30,6 @@ function reasonFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-
 /** The open document as a team. Throws `UnrepresentableDocument` rather than answering empty. */
 export function decodeTeam(content: EditorContent): TeamFile {
   if (content.kind !== "text") throw new UnrepresentableDocument("a team file is text");

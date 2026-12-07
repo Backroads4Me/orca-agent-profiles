@@ -103,9 +103,13 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 734,374 bytes in the panel's shape and 774,423 in the editor's, measured at
-this repository's `b29acf0`; `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so
-the figures come off the build instead of being carried along by hand. The two shapes differ because the
+for `platform: browser` measures 734,236 bytes in the panel's shape and 774,285 in the editor's;
+`APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
+build instead of being carried along by hand. Those two measure the shared modules in each build shape,
+not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
+deleted. What the host loads for the editor is measured separately, at 762,672 bytes, read off
+`dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
+test. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
 1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
@@ -690,8 +694,11 @@ through a CLI that does not exist yet; until it does, the file changes only wher
 it. The person who wants a member renamed asks their agent; they do not type it into the page.
 
 Because the agent is the only writer, an outside change is the only change the viewer can meet, which
-makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and the
-session's `onReplace` and the document's `onDidChange` both redraw from them. `decode` never throws
+makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and both
+document paths redraw from them: the session's `onReplace` carries a value the session has accepted,
+and the document's `onDidChange` carries the bytes themselves, which is the only way a file no session
+accepted can arrive, so that is the path the viewer cannot lose. Each is proved with the other deaf.
+`decode` never throws
 at the host, because it runs inside Orca's own document dispatch and an exception there is thrown
 into the loop that hands the document to every handler in the frame; a file that does not decode
 answers `null`, and the reason is held beside it.
@@ -699,11 +706,14 @@ answers `null`, and the reason is held beside it.
 Two promises the viewer carries on its own, because nothing else vouches for them. A file the strict
 schema refuses still opens, and says which key it refused and why, in words that send the person to
 their agent rather than implying the file is fine; the bytes are untouched throughout, which is the
-same guarantee the destructive paths make in D53. And a value this host could not check is labelled
-as unverified - `agent not checked here` - never as a defect: the frame has no filesystem and no
-CLI, so every host rule arrives unanswered, and calling that `missing` would state a fact about the
-owner's machine that nothing established (amendments 2 and 55).
-Status: proposed.
+same ground the destructive paths stand on, where a host rule that cannot be answered blocks Import
+and Install instead of writing on a guess (D9). The matching promise for a refused file, that Orca
+opens it without rewriting a byte of it, is the strict-file rule recorded on the S8 branch as D53, and
+it lands with that slice. And a value this host could not check is labelled as unverified -
+`agent not checked here` - never as a defect: the frame has no filesystem and no CLI, so every host
+rule arrives unanswered, and calling that `missing` would state a fact about the owner's machine that
+nothing established (amendments 2 and 55).
+Status: accepted, S9 round-5 review.
 
 ## Lead, models and the converter
 

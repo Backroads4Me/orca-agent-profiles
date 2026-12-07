@@ -169,3 +169,12 @@ export function refusedStatus(reason: string): TeamStatus {
     headline: `This file is not shown as a team: ${reason}. Ask your agent to fix that key; the file is left exactly as it is.`,
   };
 }
+
+/**
+ * The viewer is mounted and Orca has not sent a document yet. Nothing has been read, so nothing can be
+ * reported wrong: the refusal wording names a key and sends the person to their agent, which would
+ * describe a defect nobody found.
+ */
+export function waitingStatus(): TeamStatus {
+  return { problems: [], held: [], entries: [], members: [], headline: "Waiting for Orca to send this file. Nothing has been read yet." };
+}

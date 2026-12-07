@@ -86,8 +86,19 @@ type BrowserShape = { label: string; options: Parameters<typeof buildSync>[0] };
 // The options come from the same module `build.mjs` builds with, so the guard cannot drift
 // from the build it guards. The panel is an ES module with `orca` external; the editor is an
 // IIFE with nothing external, because a frame has no module loader to resolve anything.
-const PANEL_SHAPE: BrowserShape = { label: "panel (esm, orca external)", options: { ...sharedCommon, ...panelBrowserOptions, logLevel: "silent" } };
-const EDITOR_SHAPE: BrowserShape = { label: "editor frame (iife, nothing external)", options: { ...sharedCommon, ...editorBrowserOptions, logLevel: "silent" } };
+//
+// Each shape is measured over the whole of `src/shared`, never over a shipped artifact: the probe
+// entry below exports every shared module and imports nothing from `src/editor`. So a label here
+// names whose *build shape* is being tried, not how big a shipped file is - the bytes of
+// `dist/team-editor.html` are printed by the frame's own test, which reads the emitted file.
+const PANEL_SHAPE: BrowserShape = {
+  label: "the whole of src/shared in the panel's build shape (esm, orca external)",
+  options: { ...sharedCommon, ...panelBrowserOptions, logLevel: "silent" },
+};
+const EDITOR_SHAPE: BrowserShape = {
+  label: "the whole of src/shared in the editor's build shape (iife, nothing external)",
+  options: { ...sharedCommon, ...editorBrowserOptions, logLevel: "silent" },
+};
 const BROWSER_SHAPES: readonly BrowserShape[] = [PANEL_SHAPE, EDITOR_SHAPE];
 
 /** The esbuild call `build.mjs` makes for one shape, run in memory over `contents`. */

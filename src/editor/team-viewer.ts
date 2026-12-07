@@ -30,7 +30,7 @@
 import type { EditorContent, EditorSession, OrcaFrameApi } from "orca/frame";
 import type { HostFacts, TeamFile } from "../shared/schema.ts";
 import { decodeTeam } from "./team-document.ts";
-import { refusedStatus, teamStatus, type TeamStatus } from "./team-status.ts";
+import { refusedStatus, teamStatus, waitingStatus, type TeamStatus } from "./team-status.ts";
 
 export type TeamViewerOptions = {
   /** The frame API: `globalThis.orca` in Orca, `mockEditorHost().orca` in a test. */
@@ -95,11 +95,10 @@ export function createTeamViewer(options: TeamViewerOptions): TeamViewer {
     },
   });
 
-  // The two refresh paths. The session's `onReplace` carries a value the session has accepted,
-  // which is the ordinary one now that nothing on the tab side can hold work back. The document's
-  // `onDidChange` carries the bytes. They reach the same state by different routes, so the view
-  // redraws from either; a viewer wired to only one still refreshes most of the time, which is the
-  // kind of failure that waits for a Sunday.
+  // The two refresh paths, each proved with the other one deaf. The session's `onReplace` carries a
+  // value the session has accepted, which is the ordinary route now that nothing on the tab side can
+  // hold work back. The document's `onDidChange` carries the bytes themselves, so it is the only path
+  // that can report a file no session will accept; it is the one this viewer cannot afford to lose.
   const opening: Promise<EditorSession<TeamFile | null> | undefined> = session.then(
     (opened) => {
       open = opened;
@@ -136,7 +135,7 @@ export function createTeamViewer(options: TeamViewerOptions): TeamViewer {
     },
     status(): TeamStatus {
       if (refusal !== undefined) return refusedStatus(refusal);
-      if (decoded === undefined) return refusedStatus("no document has arrived yet");
+      if (decoded === undefined) return waitingStatus();
       return teamStatus(decoded, options.host);
     },
     refusal: () => refusal,
