@@ -960,7 +960,10 @@ every other screen's answer, and a remembered aim, which would have a panel read
 opening, a file nobody chose today.
 `tests/panel.test.ts` types into the box and presses the button, and requires the path to arrive on
 each request and on the write and to be absent before the first press; `tests/worker.test.ts`
-drives an aimed check and requires the named file's bytes to move and the searched file's not to.
+drives the one write through `orca.panels.handle(SET_MEMBER_REQUEST, ...)` - the request the panel's
+press actually sends, not a direct call to `setMemberEnabled`, which is a function nothing on the
+screen calls - and requires the named file's bytes to move, the searched file's not to, and the
+answer handed back to be the aimed file's roster.
 Status: accepted, an aimable panel.
 
 **D59 - asking the panel for status runs the check, so one screen cannot hold two answers about one file.**
@@ -981,6 +984,16 @@ ask for the file and the count at two different times, which is the drift in a d
 `tests/worker.test.ts` lays down no file, takes the bar's line, creates the file, asks the panel's
 status question, and requires the line, the digit and the roster to name the file that now exists.
 Status: accepted, one answer per screen per moment.
+
+One check per request is also what the aim makes necessary rather than merely preferable: the bar's
+cached reading belongs to the unaided search and cannot be handed to a screen aimed somewhere else,
+so a cache that served both would have to be keyed by the file it described, and a panel retargeting
+continuously would produce keys nothing else ever reads. It is not free. `runCheck` calls
+`probeHostProfiles`, which forks a `node --input-type=module -e` probe costing about a tenth of a
+second, so every status request now spawns one probe and every press of Aim asks one. The cache was
+rejected above for being a second answer, and if the spawn ever has to be paid for the way to pay it
+is to keep the check on request and give the probe a host-profiles cache of its own with its own
+invalidation - a change to what a host profile is allowed to say, which is larger than a cache key.
 
 **D60 - advice belongs to the surface that gives it, and only a search may say there is no team file.**
 The panel and the bar used to tell a person to set `AGENT_PROFILES_TEAM` or pass a file flag. Orca
@@ -1005,6 +1018,29 @@ absence be claimed by a surface that had run no search.
 `tests/team-target.test.ts` holds the order and the endings, and `tests/panel.test.ts` fails if a
 screen offers a lever that surface cannot pull.
 Status: accepted, advice that fits the surface.
+
+**D61 - a state table owes a row for every answer at every route, not one row per answer and one per route.**
+
+`tests/state-table.ts` is the plugin's coverage claim: each row lays down a tree, drives a surface
+over it, and fixes what that screen may and may not say. It was held to two gates - every state of
+`TeamAnswer` has a row, and every route of `TEAM_TARGET_ORIGINS` has a row - and both were true while
+the table was thin in the place that matters. Eight rows answered for `(team, working directory)`
+together, so deleting any seven left the state covered by the eighth and the origin covered by
+anything: the product of the two sets was never walked, and twelve of the aim-and-status rows could
+vanish with `npm run build` and the whole suite green. `assertPairCoverage` walks the product,
+compares each pair with a declared inventory in both directions - a deleted row leaves its pair short
+of a declared row, an undeclared row is refused for arriving unannounced - and is called by
+`build.mjs` where the viewer's schema gate is called. The five states that resolve no file
+(`unchecked`, `none`, `unlistable`, `ambiguous`, `checkFailed`) are excluded by name with a reason,
+as `VIEWER_UNDRAWN_FIELDS` does for the viewer, because an exclusion that is not written down is an
+accident of the traversal.
+
+Rejected: a lower bound of one row per pair, which is what the table had in all but name and is
+exactly what let seven of eight go unnoticed; and counting rows by `id` alone, which cannot see a row
+whose `state` or `origin` was quietly edited, since the inventory is keyed on both.
+Deleting each of the twelve rows the review named is refused by name in `tests/panel.test.ts` and by
+`npm run build`; the panel's own row gates and `dev/check-scenarios.ts` share the one inventory.
+Status: accepted, coverage that walks the product.
 
 ## Verification rule
 
