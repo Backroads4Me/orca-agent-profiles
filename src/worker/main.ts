@@ -937,11 +937,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     // names a path against that path, and every other surface on this screen does the same; a
     // handler that rebuilt the input without the target would send the one write the panel can
     // make to whatever the worker's own search reached, and then draw that other file's roster.
-    const result = setMemberEnabled(deps, {
-      name,
-      enabled: input.enabled,
-      ...(input.target === undefined ? {} : { target: input.target }),
-    });
+    const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
     // Only a write that landed on a readable file is a change to announce: the answer carries the
     // path precisely in that state, so the event can never name a file the worker did not read.
     if (result.status !== "refused" && result.team.state === "team") {
