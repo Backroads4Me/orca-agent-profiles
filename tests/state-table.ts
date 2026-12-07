@@ -148,6 +148,35 @@ export function assertNoForbiddenClaims(row: StateRow, surface: string, said: re
   );
 }
 /**
+ * Which of the bare words a claim turns on an excerpt uses, matched as whole words and without
+ * regard to case.
+ */
+export function forbiddenWordHits(text: string, words: readonly string[]): string[] {
+  const spoken = text.toLowerCase();
+  return words.filter((word) => new RegExp(`\\b${word.toLowerCase()}\\b`).test(spoken));
+}
+
+/**
+ * Hold a surface's *own* wording to the row's bare words.
+ *
+ * `CLAIMS` carries some classes as words rather than sentences - `installation` is
+ * `{ phrases: [], words: ["installed", "uninstalled", "installation"] }` - so a surface checked only
+ * against phrases can make such a claim in any words it likes. Words are matched where the surface
+ * chose them and not where it quotes someone else: the panel applies them to the labels it writes and
+ * exempts a validator sentence it repeats, and the bar's line and tooltip are the worker's own
+ * wording, so they carry them. Phrases are the wider net and reach quoted text too.
+ */
+export function assertNoForbiddenWords(row: StateRow, surface: string, said: readonly string[]): void {
+  const text = said.join(" | ");
+  const hits = forbiddenWordHits(text, forbiddenVocabulary(row).words);
+  assert.deepEqual(
+    hits,
+    [],
+    `${surface} says ${hits.map((hit) => JSON.stringify(hit)).join(", ")} over a "${row.state}" answer. ${row.note} That is the vocabulary of a claim this answer does not establish; it said: ${text}`,
+  );
+}
+
+/**
  * The sentences the panel is allowed to use for the three claims that arrived as three separate
  * patches once: the change the worker refused, the slot this host could not check, and the toggle
  * that saved. They are rows of this one table beside the five claim classes, so the callout and the
@@ -257,8 +286,20 @@ export type StateRow = {
   unlistable?: string;
   /** Throw from the check, which is the only way `checkFailed` happens. */
   throwFromCheck?: boolean;
-  /** The bar's own rendering; for a worker row the worker has to agree with it. */
-  bar?: { text: string; tone: StatusTone };
+  /**
+   * The bar's own rendering; for a worker row the worker has to agree with it.
+   *
+   * `says` is the tooltip's clause about the check itself - the sentence between `Agent Profiles: `
+   * and the `Team file:` clause, and the one in brackets when `openTeam` has nowhere to open. It
+   * belongs to the row rather than to the worker's count because it is a claim: `no problems` is a
+   * verdict about the owner's profiles, and only a team the worker read and found nothing to count
+   * against earns it. A state that forbids `cleanliness` therefore has to bring its own sentence,
+   * which is what keeps `none` and `ambiguous` from borrowing the clean team's.
+   *
+   * It carries no `(host facts unavailable: ...)` suffix and no leading `Agent Profiles: `; the
+   * worker adds the suffix from the classes it could not test, and the row keeps the claim.
+   */
+  bar?: { text: string; tone: StatusTone; says: string };
   /** The answer the worker must produce. */
   answer?: TeamAnswerState;
   /** Sentences every surface of this row draws. */
@@ -382,7 +423,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     state: "unchecked",
     drive: "mock",
     note: "No check has finished, so the plugin knows nothing and may claim nothing.",
-    bar: { text: "Profiles: checking", tone: "neutral" },
+    bar: { text: "Profiles: checking", tone: "neutral", says: "the first check is still running" },
     allowed: ["checking"],
     forbidden: EVERY_CLAIM,
     mock: { detail: { state: "unchecked" }, status: mockStatus({ state: "unchecked" }) },
@@ -393,7 +434,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "worker",
     note: "The walk listed every directory it could and found no team file: the one state that may say so.",
     cwd: "empty",
-    bar: { text: "Profiles: no team file", tone: "neutral" },
+    bar: { text: "Profiles: no team file", tone: "neutral", says: "the check ran, the search listed every directory it could, and it found no team file" },
     answer: "none",
     allowed: ["No team file", "No team file was found"],
     forbidden: ["cleanliness", "installation", "count", "write"],
@@ -408,7 +449,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     // The ruling's sentence for this state, written as the ruling writes it. `<dir>` stays a
     // placeholder because the directory is the temp tree this row is laid out in, and the item
     // refuses a text over 64 characters, so the worker shortens a long path from the front.
-    bar: { text: "Profiles: could not read <dir>", tone: "warning" },
+    bar: { text: "Profiles: could not read <dir>", tone: "warning", says: "1 problem" },
     answer: "unlistable",
     allowed: ["could not read"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -419,7 +460,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "worker",
     note: "The file AGENT_PROFILES_TEAM names has nothing readable at it.",
     env: { AGENT_PROFILES_TEAM: "missing.team.json" },
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "unreadable",
     allowed: ["missing.team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -431,7 +472,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The same unreadable file found by the search rather than named: the route changes the wording, never the count.",
     files: { "found.team.json/keep.txt": "" },
     cwd: "root",
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "unreadable",
     allowed: ["found.team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -443,7 +484,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The bytes are there and are not JSON: a different fact from a refusal, with its own sentence.",
     files: { "bad.team.json": NOT_JSON_TEAM },
     cwd: "root",
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "invalid",
     allowed: ["is not valid JSON"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -455,7 +496,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The bytes parsed and the shape rules refused them: the key is named, and nothing may read as healthy.",
     files: { "future.team.json": refusedTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "refused",
     allowed: ["futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -467,7 +508,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "Two candidates in one directory: not absence, not a team, and not the plugin's to choose between.",
     files: { "one.team.json": candidateTeamText("One team"), "two.team.json": candidateTeamText("Two team") },
     cwd: "root",
-    bar: { text: "Profiles: choose a team file", tone: "neutral" },
+    bar: { text: "Profiles: choose a team file", tone: "neutral", says: "the check ran and the search found more than one team file in one directory" },
     answer: "ambiguous",
     allowed: ["one.team.json", "two.team.json", "choose a team file"],
     forbidden: ["absence", "cleanliness", "installation", "count", "write"],
@@ -479,7 +520,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "A file read as a team with a defect that blocks a save: the bar's number and the panel's lines are the same lines.",
     files: { "team.team.json": blockingTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "team",
     allowed: ["members.0.whenToUse"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -491,7 +532,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "A file read as a team with nothing counted against it: the only state that earns the success tone.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: OK", tone: "success" },
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["no problems"],
     forbidden: ["absence", "installation", "write"],
@@ -501,7 +542,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     state: "team",
     drive: "mock",
     note: "A team with no entry at all, which this branch's loader cannot answer: it validates without host facts, so host rules stay unverified.",
-    bar: { text: "Profiles: OK", tone: "success" },
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["no problems", "Nothing is waiting on a fact this host cannot supply."],
     forbidden: ["absence", "installation", "write"],
     mock: { detail: CLEAN_ANSWER, status: mockStatus(CLEAN_ANSWER), listing: listingFor(CLEAN_ANSWER) },
@@ -511,7 +552,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     state: "team",
     drive: "mock",
     note: "A slot this host could not check: named, never counted, and never called missing.",
-    bar: { text: "Profiles: OK", tone: "success" },
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["members.0.effort", WORDING.unchecked],
     forbidden: ["absence", "installation", "write"],
     mock: {
@@ -527,7 +568,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     workerRow: true,
     note: "The check threw, which a person has to be able to tell apart from a check still running.",
     throwFromCheck: true,
-    bar: { text: "Profiles: the check failed", tone: "warning" },
+    bar: { text: "Profiles: the check failed", tone: "warning", says: "the check did not finish" },
     answer: "checkFailed",
     allowed: ["the check failed"],
     forbidden: ["absence", "cleanliness", "installation", "count", "write"],
@@ -545,7 +586,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The toggle's write landed and the file was re-read, which is the whole of what a save confirms.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: OK", tone: "success" },
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["Reviewer"],
     forbidden: ["absence", "installation", "write"],
@@ -561,7 +602,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The toggle was already where it was pressed, so the write was a byte-equal no-op.",
     files: { "team.team.json": validTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: OK", tone: "success" },
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["Reviewer"],
     forbidden: ["absence", "installation", "write"],
@@ -575,7 +616,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     note: "The worker answered and declined: a refusal is an answer, and the file is left as it was.",
     files: { "future.team.json": refusedTeamText() },
     cwd: "root",
-    bar: { text: "Profiles: 1", tone: "warning" },
+    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
     answer: "refused",
     allowed: ["futureField", WORDING.refusedChange.title],
     forbidden: ["absence", "cleanliness", "installation", "write"],

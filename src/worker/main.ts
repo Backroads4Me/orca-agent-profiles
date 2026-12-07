@@ -228,11 +228,37 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
   };
 }
 
-/** What the tooltip says about the check itself, keeping "no problems" off a check that never ran. */
+/**
+ * The tooltip's clause about the check itself, chosen by the state and by nothing else.
+ *
+ * `barText` names the state where a digit would claim more than the answer did, and this is the same
+ * rule one clause further along. `no problems` is a verdict about the owner's profiles rather than a
+ * report of what the check did, so it sits under `team` alone, where a team the worker read with
+ * nothing left to count against it is the only way to reach it. `none` and `ambiguous` used to reach
+ * it through an empty problem list, which put `Profiles: no team file` and "nothing is wrong" in the
+ * same tooltip, and `Profiles: choose a team file` above a tooltip that said so while the next
+ * clause named the two files sitting unchosen. Each state says what its own answer established; the
+ * sentences are the state table's, row by row, and `tests/worker.test.ts` holds the worker to them.
+ */
 function barSays(answer: TeamAnswer, count: number, named: string): string {
-  if (answer.state === "unchecked") return "the first check is still running";
-  if (answer.state === "checkFailed") return `the check did not finish${named}`;
-  return count === 0 ? `no problems${named}` : `${plural(count, "problem")}${named}`;
+  switch (answer.state) {
+    case "unchecked":
+      return "the first check is still running";
+    case "checkFailed":
+      return `the check did not finish${named}`;
+    case "none":
+      return `the check ran, the search listed every directory it could, and it found no team file${named}`;
+    case "ambiguous":
+      return `the check ran and the search found more than one team file in one directory${named}`;
+    case "unlistable":
+    case "unreadable":
+    case "invalid":
+    case "refused":
+      // One problem each, which is what each of the four is: the search, or the file it found.
+      return `${plural(count, "problem")}${named}`;
+    case "team":
+      return count === 0 ? `no problems${named}` : `${plural(count, "problem")}${named}`;
+  }
 }
 
 /**
@@ -729,7 +755,10 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
         const opened = await openInWorkspace(orca, located.path);
         if (opened) return undefined;
       }
-      const said = status.problems.length === 0 ? "no problems" : plural(status.problems.length, "problem");
+      // The tooltip's own clause, from the same switch, and not a second sentence chosen by the
+      // count: a state with an empty problem list has not thereby earned the clean team's verdict
+      // here either, and this line is what the person sees when there is no file to open.
+      const said = barSays(status.team, status.problems.length, "");
       return `Agent Profiles: open the Agent Profiles panel in the right sidebar (${said})`;
     },
     refresh: async () => {

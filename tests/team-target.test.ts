@@ -21,7 +21,7 @@ import { teamAnswer } from "../src/worker/main.ts";
 import { nearestTeamFile } from "../src/shared/team-target.ts";
 import { relativeImports } from "./import-graph.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
-import { assertNoForbiddenClaims, stateRow } from "./state-table.ts";
+import { assertNoForbiddenClaims, assertNoForbiddenWords, stateRow } from "./state-table.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -167,6 +167,7 @@ test("the unlistable refusal makes no claim about what the folder holds, on eith
       const text = each.said.join("\n");
       assert.ok(text.includes(lockedDir), `${each.surface} names the folder it could not list: ${text}`);
       assertNoForbiddenClaims(row, each.surface, each.said);
+      assertNoForbiddenWords(row, each.surface, each.said);
     }
   } finally {
     chmodSync(lockedDir, 0o755);
