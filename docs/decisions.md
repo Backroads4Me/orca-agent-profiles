@@ -755,10 +755,14 @@ panel and the status bar report what `teamAnswer` established, including what th
 check. Putting the worker behind the same screen as the document would give one page two answers to
 compare, which is the drift the state table exists to prevent. What keeps the two surfaces agreeing
 is a test that reads one file through both: `the defaults the plugin prints are the ones the plugin
-applies` runs the same team through `teamAnswer` and through the frame, and requires the frame's
-sentences for `Selectable`, `Enabled`, `Dispatch skill` and `Project mode` to name the value the
-worker's answer settled on. A frame that printed a default of its own fails that test, and so does a
-worker that settled on a different one.
+applies` runs the same team through `teamAnswer` and through the frame. For `Selectable` and
+`Enabled` the tie is with the answer itself: the frame's sentence must name the value `teamAnswer`
+settled, so a frame that printed a default of its own fails, and so does a worker that settled on a
+different one. For `Dispatch skill` and `Project mode` the answer carries no value to tie to: the
+worker settles neither for the lead, and the test asserts that silence on the answer and requires the
+frame's sentence to name the constant in `defaults.ts`. Those two are therefore held by the shared
+constant and by the answer staying silent about them, not by a settled value, because nothing settles
+one: the schema's decision is applied where it is read, by each surface that needs it.
 
 The values have one home. `src/shared/defaults.ts` holds them, `src/shared/schema.ts` builds its
 enums from the same tuples and re-exports the constants, and every consumer reads them from there:
@@ -772,13 +776,18 @@ constant `defaults.ts` exports; and `src/worker/main.ts` settles those two field
 counted, and a default produced by computation instead of by adjacent literals is refused by the two
 structural rules, which is what a second owner of a settled value looks like.
 
-A refused file gets a page of its own rather than an empty one. The frame names the key the strict
-rules refused, says who can fix it, and says that nothing is shown until the file can be read. Those
-three sentences are rows of `tests/state-table.ts` beside the field rows, so a viewer that cleared
-the page and said nothing fails its own rows instead of passing on a blank screen.
-`dev/check-scenarios.ts` holds the rows against the schema in both directions and `build.mjs` runs
-that check before anything bundles: a declared field with no row, or a row whose field has gone,
-stops the build and names the field.
+A refused file gets a page of its own rather than an empty one. The headline is the plugin's own
+sentence: what happened to the file, and who can act on it. The decoder's exact words appear once, on
+the card beneath, at the path that names the key an agent has to fix. Those three sentences are rows
+of `tests/state-table.ts` beside the field rows, so a viewer that cleared the page and said nothing
+fails its own rows instead of passing on a blank screen.
+`dev/check-scenarios.ts` holds the rows against the schemas in both directions - the member's, the
+lead's and the team block's - and `build.mjs` runs that check before anything bundles. It walks each
+entry's declared keys to every depth, so a key with no row, or a row whose field has gone, stops the
+build and is named. Two lists carry the keys that legitimately have no row of their own, each with the
+reason beside it: the one declared key the frame never draws, and the nested object it prints as one
+line, whose sub-keys that line's own sentence has to name. The three sentences of the refused page are
+required by the same gate, from the same list the table builds them from.
 Status: accepted, S10.
 
 ## Lead, models and the converter
