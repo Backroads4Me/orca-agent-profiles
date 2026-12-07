@@ -33,7 +33,7 @@ import {
   type ViewerRow,
   type ViewerSurface,
 } from "../tests/state-table.ts";
-import { leadSchema, memberSchema } from "../src/shared/schema.ts";
+import { leadSchema, memberSchema, teamFileSchema } from "../src/shared/schema.ts";
 import {
   DISPATCH_SKILL_DEFAULT,
   MEMBER_ENABLED_DEFAULT,
@@ -294,12 +294,14 @@ const VIEWER_REQUIRED_RENDERINGS: readonly ViewerRendering[] = ["present", "abse
 const VIEWER_DEFAULTED_FIELDS: Record<ViewerSurface, readonly string[]> = {
   profile: ["selection", "enabled"],
   lead: ["dispatchSkill", "defaults.projectMode"],
+  team: [],
 };
 
 /** The fields that hold no value that could be empty: a boolean or an enum. */
 const VIEWER_NOT_BLANKABLE: Record<ViewerSurface, readonly string[]> = {
   profile: ["writes", "selection", "enabled"],
   lead: ["dispatchSkill", "defaults.projectMode"],
+  team: [],
 };
 
 /**
@@ -314,31 +316,106 @@ const VIEWER_DEFAULT_WORDS: Record<string, string> = {
   "lead.defaults.projectMode": PROJECT_MODE_DEFAULT,
 };
 
-/** The keys one entry of the file declares, with the nested and never-fields folded in. */
-function declaredFields(shape: Record<string, unknown>, omit: readonly string[]): string[] {
-  return Object.keys(shape)
-    .filter((key) => !omit.includes(key))
-    .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
+/**
+ * The nested objects a surface prints as one composed line instead of one field each. The
+ * fallback's four sub-keys share a sentence, so they get no rows of their own; the gate reads the
+ * nested schema anyway and requires the parent row's line to name every key it declares. A key
+ * added inside `memberFallbackSchema` therefore stops the build until the line says what it
+ * prints for it, which is the only reason an entry here is not a hole in the gate.
+ */
+const VIEWER_COMPOSED_FIELDS: Record<ViewerSurface, readonly string[]> = {
+  profile: ["fallback"],
+  lead: [],
+  team: [],
+};
+
+/**
+ * Keys a schema declares that the frame deliberately never draws, each with the reason. This is the
+ * only way a declared key goes without a row, so the list is the whole answer to "why is that field
+ * not on the page": two entries today, and a third means someone decided a declared key deserves no
+ * screen. An exclusion that is not named is an accident of the traversal, which is the thing this
+ * gate exists to refuse.
+ */
+const VIEWER_UNDRAWN_FIELDS: readonly { surface: ViewerSurface; field: string; why: string }[] = [
+  {
+    surface: "lead",
+    field: "whenToUse",
+    why: "a lead is never chosen by itself, so the lead card has no such line; a dedicated test holds it out of the rows",
+  },
+];
+
+/**
+ * The declared keys of one object schema, duck-typed rather than cast.
+ *
+ * zod keeps them behind `shape`, wrapped once or twice by `optional`. Nothing is asserted about
+ * their types: the gate only enumerates names. A zod that stopped exposing `shape` would yield no
+ * keys at all, which the missing-row and stale-row checks below turn into a failure naming every
+ * field, not into a silent pass.
+ */
+function objectShape(value: unknown): Record<string, unknown> | undefined {
+  let current: { shape?: unknown; unwrap?: () => unknown } | null =
+    value as { shape?: unknown; unwrap?: () => unknown } | null;
+  for (let depth = 0; current !== null && current !== undefined && depth < 8; depth += 1) {
+    if (typeof current.shape === "object" && current.shape !== null) {
+      return current.shape as Record<string, unknown>;
+    }
+    current =
+      typeof current.unwrap === "function"
+        ? (current.unwrap() as { shape?: unknown; unwrap?: () => unknown } | null)
+        : null;
+  }
+  return undefined;
+}
+
+/**
+ * The object schema one dotted path of an entry names, or `undefined` for a leaf. Each step
+ * unwraps the optional wrappers zod puts between an object and the key below it, so a path reads
+ * the way the rows name it: `defaults.projectMode` reaches the object that declares `projectMode`.
+ */
+function nestedShape(schema: unknown, path: string): Record<string, unknown> | undefined {
+  let shape = objectShape(schema);
+  for (const part of path.split(".")) {
+    if (shape === undefined) return undefined;
+    shape = objectShape(shape[part]);
+  }
+  return shape;
+}
+
+/**
+ * Every key one entry declares, at every depth, in the dotted form the rows use.
+ *
+ * A nested object is descended rather than compared as a field of its own: `defaults` holds no
+ * value, `defaults.projectMode` does. A composed field stops the descent, because its own row is
+ * what carries its sub-keys, and the composed check below holds that row against the schema.
+ */
+function declaredPaths(schema: unknown, surface: ViewerSurface, prefix = ""): string[] {
+  const shape = objectShape(schema);
+  if (shape === undefined) return prefix === "" ? [] : [prefix];
+  const paths: string[] = [];
+  for (const [key, value] of Object.entries(shape)) {
+    const path = prefix === "" ? key : `${prefix}.${key}`;
+    if (VIEWER_COMPOSED_FIELDS[surface].includes(path)) {
+      paths.push(path);
+      continue;
+    }
+    paths.push(...declaredPaths(value, surface, path));
+  }
+  return paths;
 }
 
 export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): void {
-  // The gate needs one thing from the schema: the set of keys each entry declares. zod keeps
-  // that behind `shape`, whose precise type the gate has no use for, so it is read through
-  // the narrowest shape that says "an object with these keys". The cast is safe in the way
-  // that matters here: nothing zod does is asserted through it, and a zod that stopped
-  // exposing `shape` would hand back no keys at all, which the stale-row check below turns
-  // into a failure naming every field rather than a silent pass.
-  const entries: [ViewerSurface, Record<string, unknown>, readonly string[]][] = [
-    // SAFETY: zod exposes the declared keys as `shape`; the gate only enumerates their names and
-    // asserts nothing about their types through this. A zod without `shape` yields no keys, which
-    // the missing-row and stale-row checks below turn into a failure naming every field.
-    ["profile", (memberSchema as unknown as { shape: Record<string, unknown> }).shape, []],
-    // SAFETY: the same read on the lead, with `whenToUse` omitted because the lead schema declares
-    // it as `never` and its absence from the rows is held by its own test in `team-editor.test.ts`.
-    ["lead", (leadSchema as unknown as { shape: Record<string, unknown> }).shape, ["whenToUse"]],
+  const entries: { surface: ViewerSurface; schema: unknown }[] = [
+    { surface: "profile", schema: memberSchema },
+    { surface: "lead", schema: leadSchema },
+    // The team block is an entry of the document like the other two: the frame prints its declared
+    // keys above the lead, so they are compared with its schema too.
+    // SAFETY: the document schema keeps its `team` object behind `shape`; the gate only enumerates
+    // that object's declared keys through this and asserts nothing about their types.
+    { surface: "team", schema: (teamFileSchema as unknown as { shape: Record<string, unknown> }).shape.team },
   ];
-  for (const [surface, shape, omit] of entries) {
-    const fields = declaredFields(shape, omit);
+  for (const { surface, schema } of entries) {
+    const undrawn = VIEWER_UNDRAWN_FIELDS.filter((each) => each.surface === surface).map((each) => each.field);
+    const fields = declaredPaths(schema, surface).filter((field) => !undrawn.includes(field));
     // A field named `#…` is a screen row: a sentence the page owes that belongs to no field of the
     // file. It is checked like any other row, and it takes no part in the comparison with the schema.
     const named = new Set(
@@ -355,6 +432,27 @@ export function assertViewerCoverage(rows: readonly ViewerRow[] = VIEWER_ROWS): 
       throw new Error(
         `tests/state-table.ts carries viewer rows for the ${surface} field ${stale.join(", ")}, which the schema no longer declares`,
       );
+    }
+    // A field drawn as one composed line owes its sub-keys to the reader inside that line, so the
+    // nested schema is compared with the row's sentence rather than with rows: a key declared
+    // beneath it has to be named by the line, or drawn as a field of its own.
+    for (const field of VIEWER_COMPOSED_FIELDS[surface]) {
+      const nested = nestedShape(schema, field);
+      if (nested === undefined) {
+        throw new Error(
+          `the ${surface} field ${field} is listed as drawn as one line, but the schema declares no object under it to account for`,
+        );
+      }
+      const row = rows.find(
+        (each) => each.surface === surface && each.field === field && each.rendering === "present",
+      );
+      for (const key of Object.keys(nested)) {
+        if (row === undefined || !new RegExp(`(^|[; ])${key} `).test(row.expect)) {
+          throw new Error(
+            `the ${surface} field ${field}.${key} is declared inside a field the frame draws as one line, and that line prints "${row?.expect ?? "nothing"}": name it in the line or draw it as a field with rows of its own`,
+          );
+        }
+      }
     }
     const checks: [readonly string[], readonly ViewerRendering[], string][] = [
       [

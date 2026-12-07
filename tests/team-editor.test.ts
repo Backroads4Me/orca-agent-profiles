@@ -1567,10 +1567,15 @@ async function drawGroup<Out>(surface: ViewerSurface, rendering: ViewerRendering
 
 /** The entry the rows of one surface read: the lead's card, or the first member's row. */
 function drawnEntry(root: FakeElement, surface: ViewerSurface): DrawnEntry {
+  // Each surface is the block the frame draws for that entry of the file: the member row, the
+  // lead card, or the team block above them. A row is read out of its own block, so a value that
+  // reached the wrong block is a row that fails rather than a page that happens to mention it.
   const entry =
     surface === "lead"
       ? root.every("section").find((node) => node.className === "lead")
-      : memberRows(root)[0];
+      : surface === "team"
+        ? root.every("dl").find((node) => node.className === "team-fields")
+        : memberRows(root)[0];
   return {
     fields: entry === undefined ? {} : fieldsOf(entry),
     heading: entry?.every("h2").find((node) => node.className === "member-name")?.textContent,
@@ -1611,6 +1616,14 @@ function ownValues(value: unknown): string[] {
   return [];
 }
 
+/** Every string the fixtures put in the file, from every block of it. */
+function fileValues(): string[] {
+  // The refused page is drawn over a file whose member, lead and team block all carry text, so a
+  // leak is any of them: forbidding only the surface under test would let the team's name, or the
+  // other entry's, reach a page that was never allowed to read the file.
+  return ownValues(VIEWER_VALUES);
+}
+
 /** Whether the page carries the author's own text, at word edges rather than inside another word. */
 function ownText(page: string, value: string): boolean {
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1642,7 +1655,7 @@ for (const group of viewerGroups()) {
           `${row.id}: a refused page must read ${JSON.stringify(row.expect)}, and read ${JSON.stringify(actual)}`,
         );
       }
-      for (const value of ownValues(VIEWER_VALUES[group.surface])) {
+      for (const value of fileValues()) {
         assert.ok(
           !ownText(drawn.page, value),
           `${group.surface}: the refused page carries ${JSON.stringify(value)} out of a file that was never read`,

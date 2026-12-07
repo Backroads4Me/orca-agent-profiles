@@ -584,9 +584,21 @@ export function workerRows(): StateRow[] {
 // `npm run build`, and so does a row naming a field the schema no longer declares.
 // ---------------------------------------------------------------------------
 
-/** The two entries of the file the editor draws field by field. */
-export const VIEWER_SURFACES = ["profile", "lead"] as const;
+/**
+ * The three entries of the file the editor draws field by field: a member, the lead, and the
+ * team block above them. An entry is the unit the build gate compares against a schema, so a
+ * block that draws fields is a surface whether or not anyone remembered rows for it.
+ */
+export const VIEWER_SURFACES = ["profile", "lead", "team"] as const;
 export type ViewerSurface = (typeof VIEWER_SURFACES)[number];
+
+/**
+ * The sentences a refused page owes. They belong to the page and not to a field, so their rows
+ * carry a `#` and take no part in the comparison with the schema. The gate requires them by name
+ * from this list: a row that exists to pin a sentence is worth nothing unless losing it fails a
+ * build, and three older tests are not that.
+ */
+export const VIEWER_SCREEN_ROWS = ["#headline", "#problem", "#empty"] as const;
 
 /**
  * How one field can appear in the file. `off` is the other side of a value with two
@@ -674,6 +686,10 @@ export const VIEWER_VALUES = {
     icon: "magnifier",
     color: "#123456",
   },
+  team: {
+    name: "Viewer team",
+    description: "The team the rows below are drawn from.",
+  },
   lead: {
     name: "Lead",
     bot: "lead-bot",
@@ -723,8 +739,15 @@ const LEAD_FIELDS = {
   color: "Color",
 } as const satisfies Record<string, string>;
 
+/** The team block's two declared fields, as the frame labels them above the lead. */
+const TEAM_ROW_FIELDS = {
+  name: "Name",
+  description: "Description",
+} as const satisfies Record<string, string>;
+
 const pv = VIEWER_VALUES.profile;
 const lv = VIEWER_VALUES.lead;
+const tv = VIEWER_VALUES.team;
 
 /**
  * The rows. Written out one per line rather than generated: the expected sentence is
@@ -829,10 +852,20 @@ const viewerRows: ViewerRow[] = [
 
   viewerRow("lead", "dispatchSkill", "off", LEAD_FIELDS.dispatchSkill, "disabled"),
   viewerRow("lead", "defaults.projectMode", "off", LEAD_FIELDS["defaults.projectMode"], "read-only"),
+
+  // The team block above the lead. It is drawn by the same renderer on both pages, and the
+  // schema declares its keys, so it is a surface of its own: a key added to the team object
+  // without a row here is a key nobody ever checked the page for.
+  viewerRow("team", "name", "present", TEAM_ROW_FIELDS.name, tv.name),
+  viewerRow("team", "description", "present", TEAM_ROW_FIELDS.description, tv.description),
+  viewerRow("team", "name", "absent", TEAM_ROW_FIELDS.name, NOT_SAID),
+  viewerRow("team", "description", "absent", TEAM_ROW_FIELDS.description, NOT_SAID),
+  viewerRow("team", "name", "blank", TEAM_ROW_FIELDS.name, FILE_SAYS_BLANK),
+  viewerRow("team", "description", "blank", TEAM_ROW_FIELDS.description, FILE_SAYS_BLANK),
 ];
 
 // A field is only ever drawn over a file the viewer could read, so every field also
-// answers for the refused document: no field of either entry renders, and the page says
+// answers for the refused document: no field of any entry renders, and the page says
 // which key stopped it instead. Written per field because the rule is per field: a new
 // field that drew its value from somewhere other than the read would show up here first.
 for (const [field, label] of Object.entries(PROFILE_FIELDS)) {
@@ -841,15 +874,24 @@ for (const [field, label] of Object.entries(PROFILE_FIELDS)) {
 for (const [field, label] of Object.entries(LEAD_FIELDS)) {
   viewerRows.push(viewerRow("lead", field, "refused", label, NEVER_DRAWN));
 }
+for (const [field, label] of Object.entries(TEAM_ROW_FIELDS)) {
+  viewerRows.push(viewerRow("team", field, "refused", label, NEVER_DRAWN));
+}
 
 // And what the refused page does draw. A refused file is not an empty page: the frame names the
 // key the strict rules refused, says who can fix it, and says plainly that nothing is shown until
-// the file can be read. A frame that cleared the page and said nothing would fail these three rows
-// for each surface, which is the whole difference between a refused screen and a blank one.
+// the file can be read. A frame that cleared the page and said nothing would fail these rows for
+// each surface, which is the whole difference between a refused screen and a blank one. The names
+// come from `VIEWER_SCREEN_ROWS`, which is the same list the build gate requires.
+const SCREEN_SENTENCES: Record<(typeof VIEWER_SCREEN_ROWS)[number], string> = {
+  "#headline": VIEWER_REFUSAL.headline,
+  "#problem": VIEWER_REFUSAL.problem,
+  "#empty": VIEWER_REFUSAL.empty,
+};
 for (const surface of VIEWER_SURFACES) {
-  viewerRows.push(viewerRow(surface, "#headline", "refused", "#headline", VIEWER_REFUSAL.headline));
-  viewerRows.push(viewerRow(surface, "#problem", "refused", "#problem", VIEWER_REFUSAL.problem));
-  viewerRows.push(viewerRow(surface, "#empty", "refused", "#empty", VIEWER_REFUSAL.empty));
+  for (const screen of VIEWER_SCREEN_ROWS) {
+    viewerRows.push(viewerRow(surface, screen, "refused", screen, SCREEN_SENTENCES[screen]));
+  }
 }
 
 /** The contract, frozen: one row per declared field per rendering it can answer for. */
@@ -878,7 +920,15 @@ export function viewerGroups(): { surface: ViewerSurface; rendering: ViewerRende
  * could not leave a required key out without a cast.
  */
 export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering): Record<string, unknown> {
-  const teamName = surface === "lead" ? "Lead viewer team" : "Profile viewer team";
+  // The team block carries its two declared keys on every page. On the team surface it is the
+  // entry under test, so the rendering varies it the way the renderings vary a member or the
+  // lead; elsewhere it stays the well-formed block the rows above the lead were written against.
+  const teamBlock: Record<string, unknown> =
+    surface === "team" && rendering === "absent"
+      ? {}
+      : surface === "team" && rendering === "blank"
+        ? { name: "", description: "" }
+        : { name: tv.name, description: tv.description };
   const profile: Record<string, unknown> = {
     name: pv.name,
     whenToUse: pv.whenToUse,
@@ -909,7 +959,7 @@ export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering
   if (rendering === "present" || rendering === "refused") {
     // `refused` mounts the same well-formed file and then has the document broken below,
     // so the only thing the two groups differ in is whether the bytes decode.
-    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+    return { schemaVersion: 1, team: teamBlock, lead, members: [profile] };
   }
   if (rendering === "off") {
     profile.writes = false;
@@ -917,14 +967,14 @@ export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering
     profile.selection = "auto";
     lead.dispatchSkill = false;
     lead.defaults = { projectMode: "read-only" };
-    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+    return { schemaVersion: 1, team: teamBlock, lead, members: [profile] };
   }
   if (rendering === "default") {
     delete profile.selection;
     delete profile.enabled;
     delete lead.dispatchSkill;
     delete lead.defaults;
-    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+    return { schemaVersion: 1, team: teamBlock, lead, members: [profile] };
   }
   if (rendering === "blank") {
     for (const key of ["name", "whenToUse", "notFor", "agent", "model", "effort", "instructions", "icon", "color"]) {
@@ -935,12 +985,12 @@ export function viewerFixture(surface: ViewerSurface, rendering: ViewerRendering
     for (const key of ["name", "bot", "agent", "model", "instructions", "icon", "color"]) {
       lead[key] = "";
     }
-    return { schemaVersion: 1, team: { name: teamName }, lead, members: [profile] };
+    return { schemaVersion: 1, team: teamBlock, lead, members: [profile] };
   }
   // `absent`: the member and the lead carry nothing at all. `decodeTeam` only insists the
   // entries are objects, so the viewer holds this and prints the file's silence field by
   // field while the validator reports the missing required keys by path.
-  return { schemaVersion: 1, team: { name: teamName }, lead: {}, members: [{}] };
+  return { schemaVersion: 1, team: teamBlock, lead: {}, members: [{}] };
 }
 
 /** The document bytes one group hands the frame. */
