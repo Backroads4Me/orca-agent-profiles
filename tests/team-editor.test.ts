@@ -1938,6 +1938,7 @@ const DEFAULT_SCANNED_DIRS: readonly string[] = [
   "src/editor",
   "src/cli",
   "src/worker",
+  "src/mcp-server",
 ];
 
 /**
@@ -1947,14 +1948,17 @@ const DEFAULT_SCANNED_DIRS: readonly string[] = [
  */
 const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: readonly string[] }[] = [
   { file: "src/worker/main.ts", fields: ["selection", "enabled"] },
+  { file: "src/mcp-server/server.ts", fields: ["selection"] },
 ];
 
 test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
   // The frame may render a default; it may not own one. Each of the four lives in
-  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and the three trees
-  // that print or settle a default - the frame, the CLI and the worker's answer - read them from
-  // there. A hand-written default is behaviourally invisible until the constant moves and one
-  // surface does not.
+  // `src/shared/defaults.ts`, the schema builds its enum from the same tuple, and the four trees
+  // that print or settle a default - the frame, the CLI, the worker's answer, and the MCP server
+  // that answers for a profile - read them from there. A hand-written default is behaviourally
+  // invisible until the constant moves and one surface does not, and a default the MCP server
+  // invents is one an agent dispatches on, which is the same reasoning that put the worker's two
+  // lines in defaults.ts.
   const scannedSources = DEFAULT_SCANNED_DIRS.flatMap((dir) =>
     readdirSync(`${repoRoot}/${dir}`)
       .filter((name) => name.endsWith(".ts"))
@@ -2013,6 +2017,12 @@ test("every default the plugin prints comes from one module, and no surface name
     fields,
     /import \{[^}]*SELECTION_DEFAULT[^}]*\} from "\.\.\/shared\/defaults\.ts"/,
     "the renderer takes the default from defaults.ts rather than from anywhere else",
+  );
+  const mcp = readFileSync(`${repoRoot}/src/mcp-server/server.ts`, "utf8");
+  assert.match(
+    mcp,
+    /import \{[^}]*SELECTION_DEFAULT[^}]*\} from "\.\.\/shared\/defaults\.ts"/,
+    "the MCP server takes the selection default from defaults.ts, where every other surface reads it",
   );
   const schema = readFileSync(`${repoRoot}/src/shared/schema.ts`, "utf8");
   assert.match(schema, /z\.enum\(SELECTIONS\)/, "the schema builds its selection enum from the same tuple");
