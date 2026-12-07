@@ -26,3 +26,136 @@ body {
   margin: 0;
   color: var(--orca-muted-foreground);
 }
+
+.team-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+/* The one line that says whether the team is saveable, and how much of it is unverified. */
+.headline[data-tone="problem"] {
+  color: var(--orca-danger-foreground);
+}
+
+.headline[data-tone="unverified"] {
+  color: var(--orca-warning-foreground);
+}
+
+.headline[data-tone="ok"] {
+  color: var(--orca-muted-foreground);
+}
+
+.dropped-edits .dropped {
+  color: var(--orca-warning-foreground);
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  align-items: start;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.field-label {
+  color: var(--orca-muted-foreground);
+}
+
+.field input[type="text"],
+.field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+.field textarea {
+  min-height: 44px;
+  resize: vertical;
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.member {
+  border: 1px solid var(--orca-border);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+/* A problem is the file being wrong; an unverified row is only this host not knowing. */
+.member.tone-problem {
+  border-color: var(--orca-danger-border);
+}
+
+.member.tone-unverified {
+  border-color: var(--orca-warning-border);
+}
+
+.member-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.member-name {
+  flex: 1;
+  font-weight: 600;
+  background: var(--orca-background);
+  color: var(--orca-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+.member-toggle {
+  background: none;
+  color: var(--orca-muted-foreground);
+  border: 1px solid var(--orca-border);
+  border-radius: 4px;
+  font: inherit;
+  padding: 2px 6px;
+}
+
+.enabled {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+
+.status-line {
+  color: var(--orca-muted-foreground);
+  font-family: var(--orca-font-mono, monospace);
+  font-size: 12px;
+}
+
+.member.tone-problem .status-line {
+  color: var(--orca-danger-foreground);
+}
+
+.member.tone-unverified .status-line {
+  color: var(--orca-warning-foreground);
+}
+
+.empty {
+  padding: 12px;
+  border: 1px dashed var(--orca-border);
+  border-radius: 6px;
+}
