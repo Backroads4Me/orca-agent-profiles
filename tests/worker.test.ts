@@ -1164,3 +1164,33 @@ test("the same request with no aim writes the file the search reaches", async ()
   }
 });
 
+// A request naming no member is refused before any file is opened, and the answer that travels with
+// the refusal is drawn on the same screen as it. Under an aim that answer has to be about the file
+// the screen is showing: a refusal about one file beside a roster of another is the two-answers
+// failure, arriving by the door that never writes.
+test("a refusal to change anything still answers for the file that was aimed at", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    tree.write("searched.team.json", validTeamText());
+    const aimed = tree.write("elsewhere/other.team.json", validTeamText({ team: { name: "Aimed team" } }));
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
+
+    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({
+      name: "",
+      enabled: false,
+      target: { path: aimed },
+    }) as SetMemberResult;
+
+    assert.equal(result.status, "refused", "a request that names no member writes nothing");
+    assert.equal(
+      "path" in result.team ? result.team.path : undefined,
+      aimed,
+      "and the answer drawn beside the refusal is the aimed file's, not the one the search reached",
+    );
+    assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
+  } finally {
+    tree.remove();
+  }
+});
+
