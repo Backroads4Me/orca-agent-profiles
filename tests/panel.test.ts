@@ -48,9 +48,10 @@ import {
   type MemberSort,
   SECTIONS_KEY,
 } from "../src/panel/display-state.ts";
+import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeamText } from "./team-fixtures.ts";
+import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -388,13 +389,24 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
     const longProp = "p".repeat(length);
     const longChild = "c".repeat(20_000);
     const longPath = `/${"d".repeat(2_000)}/team.team.json`;
-    // The validator's own sentence for an `effort` nothing on this host can answer
-    // (schema.ts:438-447), carrying a model id long enough to swamp it. `path:message` of this
-    // entry is what the held row built its React key from, so its length is that key's length.
-    const heldEntry = {
-      path: "members.0.effort",
-      message: `could not check on this host: nothing says which efforts agent "claude" accepts with model "m${"x".repeat(length)}"`,
-    };
+    // The held row keyed itself on the validator's own words, so the probe asks the validator
+    // for them rather than paraphrasing: `claude` is never refused an unlisted model, so a
+    // member carrying a pasted model id reaches the `effort` rule, whose sentence interpolates
+    // that id and so grows with the file. `path:message` of the entry it returns is the key.
+    const model = `m${"x".repeat(length)}`;
+    const candidate = validTeam();
+    const flagged = (candidate["members"] as Record<string, unknown>[])[0]!;
+    flagged["agent"] = "claude";
+    flagged["model"] = model;
+    flagged["effort"] = "high";
+    const checked = validateTeam(candidate, {
+      installedAgents: ["claude"],
+      modelListing: () => ({ state: "listed", models: [model] }),
+      effortsFor: () => "unknown",
+    });
+    const held = checked.unverified.find((entry) => entry.rule === "effort");
+    assert.ok(held !== undefined, "the validator leaves this member's effort for a surface to hold back");
+    const heldEntry = { path: held.path, message: held.message };
     const heldKey = `${heldEntry.path}:${heldEntry.message}`;
     const over: TeamStatus = {
       ...CLEAN_TEAM,
