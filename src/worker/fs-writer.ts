@@ -1,0 +1,161 @@
+// The one module under `src/**` that writes to disk.
+//
+// Amendment 42 and ruling 50 make this a rule rather than a style choice: exactly one
+// module in the code Orca loads into the plugin host may import the fs write APIs. The
+// `ORCA_PLUGIN_CHECK` test proves "zero writes outside plugin storage" by injecting a spy
+// into the writer below, and that spy only means something while nothing else can write.
+// `tests/worker.test.ts` fails if a second module under `src/**` starts importing them.
+//
+// Reads are not covered: `readFileSync` and friends cannot change the host, and the CLI
+// layer and the MCP server already need them. The guarded set is the write APIs named
+// below, and `tests/worker.test.ts` greps `src/**` for exactly that set.
+//
+// Every write here is a temp file plus a rename, which is the only way a partial write is
+// impossible: a crash between the two leaves the old file whole and a stray temp file
+// behind, never a half-written server beside the path Orca launches.
+
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+/** The APIs this module alone may import from `node:fs`. */
+export const GUARDED_WRITE_APIS = [
+  "appendFile",
+  "appendFileSync",
+  "chmodSync",
+  "copyFile",
+  "copyFileSync",
+  "createWriteStream",
+  "mkdirSync",
+  "openSync",
+  "renameSync",
+  "rmSync",
+  "rmdirSync",
+  "unlinkSync",
+  "writeFile",
+  "writeFileSync",
+] as const;
+
+/** The bytes a writer needs, injectable so a test can see every write. */
+export type WriteFs = {
+  /** Whether `path` exists. */
+  exists(path: string): boolean;
+  /** The file's bytes, or `undefined` when it is absent. */
+  read(path: string): Uint8Array | undefined;
+  /** The file's permission bits, or `undefined` when it is absent. */
+  mode(path: string): number | undefined;
+  /** Create `dir` and any missing parent. */
+  mkdir(dir: string): void;
+  /** Create `path` with `bytes`, failing when it already exists (`O_EXCL`). */
+  createExclusive(path: string, bytes: Uint8Array): void;
+  /** Replace `to` with `from` in one step. */
+  rename(from: string, to: string): void;
+  /** Set `path`'s permission bits. */
+  chmod(path: string, mode: number): void;
+  /** Delete `path`, ignoring its absence. */
+  remove(path: string): void;
+};
+
+/** The real filesystem. The only place `node:fs` write APIs are called. */
+export const nodeWriteFs: WriteFs = {
+  exists: (path) => existsSync(path),
+  read(path) {
+    try {
+      return readFileSync(path);
+    } catch {
+      return undefined;
+    }
+  },
+  mode(path) {
+    try {
+      return statSync(path).mode & 0o777;
+    } catch {
+      return undefined;
+    }
+  },
+  mkdir: (dir) => mkdirSync(dir, { recursive: true }),
+  createExclusive(path, bytes) {
+    // `wx` is O_CREAT | O_EXCL: a temp name another process already took is an error here
+    // rather than an overwrite of someone else's file.
+    const handle = openSync(path, "wx", 0o600);
+    try {
+      writeFileSync(handle, bytes);
+      // Durability before the rename: a rename is atomic only against a file whose bytes
+      // are already on the disk.
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+  },
+  rename: (from, to) => renameSync(from, to),
+  chmod: (path, mode) => chmodSync(path, mode),
+  remove: (path) => rmSync(path, { force: true }),
+};
+
+/** What one write attempt did. */
+export type WriteOutcome = {
+  path: string;
+  /** Whether the file was replaced. `false` is the byte-equal no-op. */
+  wrote: boolean;
+  /** The temp file that was created and renamed, for the test that pins temp+rename. */
+  temp?: string;
+  /** Why nothing was written, when `wrote` is false. */
+  reason?: string;
+};
+
+let tempCounter = 0;
+
+/**
+ * Replace `path` with `bytes`, or do nothing when the bytes already match.
+ *
+ * The write is temp-plus-`rename` inside the target's own directory, so a rename cannot
+ * cross a device boundary and a crash cannot leave the target half written. The existing
+ * file's mode is carried onto the temp file before the rename, so a file someone made
+ * group-readable stays group-readable instead of resetting on every install.
+ */
+export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): WriteOutcome {
+  const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  const dir = dirname(path);
+  fs.mkdir(dir);
+
+  const current = fs.read(path);
+  if (current !== undefined && equalBytes(current, data)) {
+    return { path, wrote: false, reason: "the file already holds these bytes" };
+  }
+
+  // One dot-prefixed name per call, in the target's directory, so the rename is atomic and
+  // a leftover is visible beside the file it was meant to become.
+  tempCounter += 1;
+  const temp = join(dir, `.${basename(path)}.${process.pid}.${tempCounter}.tmp`);
+  const mode = fs.mode(path) ?? 0o644;
+  try {
+    fs.createExclusive(temp, data);
+    fs.chmod(temp, mode);
+    fs.rename(temp, path);
+  } catch (error) {
+    // The temp file is this call's own, so removing it on the way out is always safe.
+    fs.remove(temp);
+    throw error;
+  }
+  return { path, wrote: true, temp };
+}
+
+/** Whether two byte strings are the same length and the same bytes. */
+export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let at = 0; at < a.length; at += 1) {
+    if (a[at] !== b[at]) return false;
+  }
+  return true;
+}

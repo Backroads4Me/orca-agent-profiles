@@ -1,0 +1,136 @@
+// Test helpers shared by the worker, team-file and MCP-server tests.
+//
+// Nothing here writes outside a temp tree, and the write spy is how those tests prove what
+// the plugin's own writer did: the fs write APIs live in exactly one module under `src/**`,
+// so wrapping that module's `WriteFs` sees every byte the loaded plugin can put on disk
+// (amendment 50). A test that instead reached for `node:fs` itself would be proving nothing.
+
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+
+import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
+import type { ReadFs } from "../src/worker/teams.ts";
+
+/** The real filesystem, for a test whose fixture tree is already on disk. */
+export const realReadFs: ReadFs = {
+  exists: (path) => existsSync(path),
+  read(path) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return undefined;
+    }
+  },
+  list(dir) {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return undefined;
+    }
+  },
+};
+
+/** One recorded write, in the order the writer performed them. */
+export type WriteRecord = { op: string; path: string; bytes?: number; mode?: number };
+
+/** The real writer, with a log of every operation it was asked to perform. */
+export type RecordingWriteFs = WriteFs & {
+  records: WriteRecord[];
+  /** The operations that put bytes somewhere: what "wrote nothing" is measured against. */
+  writes(): WriteRecord[];
+};
+
+export function recordingWriteFs(): RecordingWriteFs {
+  const records: WriteRecord[] = [];
+  return {
+    records,
+    writes() {
+      return records.filter((record) => record.op === "createExclusive" || record.op === "rename");
+    },
+    exists: (path) => nodeWriteFs.exists(path),
+    read: (path) => nodeWriteFs.read(path),
+    mode: (path) => nodeWriteFs.mode(path),
+    mkdir(dir) {
+      records.push({ op: "mkdir", path: dir });
+      nodeWriteFs.mkdir(dir);
+    },
+    createExclusive(path, bytes) {
+      records.push({ op: "createExclusive", path, bytes: bytes.length });
+      nodeWriteFs.createExclusive(path, bytes);
+    },
+    rename(from, to) {
+      records.push({ op: "rename", path: to });
+      nodeWriteFs.rename(from, to);
+    },
+    chmod(path, mode) {
+      records.push({ op: "chmod", path, mode });
+      nodeWriteFs.chmod(path, mode);
+    },
+    remove(path) {
+      records.push({ op: "remove", path });
+      nodeWriteFs.remove(path);
+    },
+  };
+}
+
+/** A writer that records what was asked and touches no disk at all. */
+export function silentWriteFs(): RecordingWriteFs {
+  const records: WriteRecord[] = [];
+  return {
+    records,
+    writes() {
+      return records.filter((record) => record.op === "createExclusive" || record.op === "rename");
+    },
+    exists: (path) => records.some((record) => record.op === "rename" && record.path === path),
+    read: () => undefined,
+    mode: () => undefined,
+    mkdir: (dir) => void records.push({ op: "mkdir", path: dir }),
+    createExclusive: (path, bytes) => void records.push({ op: "createExclusive", path, bytes: bytes.length }),
+    rename: (from, to) => void records.push({ op: "rename", path: to }),
+    chmod: (path, mode) => void records.push({ op: "chmod", path, mode }),
+    remove: (path) => void records.push({ op: "remove", path }),
+  };
+}
+
+/** A team the validator accepts, written out so each test can see the fields it depends on. */
+export function validTeam(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    team: { name: "Test team" },
+    lead: { name: "Lead", bot: "lead-bot", agent: "" },
+    members: [
+      {
+        name: "Engineer",
+        whenToUse: "Writes the change, runs the tests and pushes the branch.",
+        notFor: "Reviewing a change its own author has just pushed.",
+        agent: "pi",
+        model: "local-model",
+        effort: "medium",
+        instructions: "Run the tests before pushing the branch.",
+        writes: true,
+        folders: ["src/"],
+        fallback: { agent: "claude", model: "hosted-model", effort: "low", when: "when the local model is busy" },
+      },
+      {
+        name: "Reviewer",
+        whenToUse: "Reads the whole diff line by line and reports what it finds.",
+        notFor: "Writing the change it is reading.",
+        agent: "antigravity",
+        model: "hosted-model",
+        effort: "high",
+        writes: false,
+        instructions: "Quote the line every finding points at.",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+/** The team as a string, which is what a team file on disk holds. */
+export function validTeamText(overrides: Record<string, unknown> = {}): string {
+  return `${JSON.stringify(validTeam(overrides), null, 2)}\n`;
+}
+
+/** A JSON-RPC request line the MCP server answers. */
+export function rpc(id: number, method: string, params: unknown = {}): string {
+  return `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+}

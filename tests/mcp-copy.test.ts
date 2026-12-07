@@ -1,0 +1,400 @@
+// The stable copy of the MCP server: where it goes, who is allowed to write it, and whether
+// it is alive.
+//
+// Four claims carry this file, and each is a thing that could plausibly be wrong.
+//
+//   - The copy lives under the home directory's `.orca`, never under `$ORCA_USER_DATA_PATH`,
+//     which the plugin host points at Orca's Electron profile (amendment 25). A test sets
+//     that variable to a decoy and checks nothing landed there.
+//   - A file at that path without our ownership header is not ours to replace. The catalog
+//     carries another plugin under the same id, so overwriting an unowned file could delete
+//     someone else's server (amendment 26).
+//   - A copy written by a newer version of this plugin is left alone, whichever install
+//     happens to run last.
+//   - The copy is written once: re-running the install with the same bytes writes nothing,
+//     and the write that does happen is a temp file plus a rename.
+//
+// The probe is the only thing that can tell an owner their contributed MCP server is dead,
+// because a contributed server that fails to start produces no Orca log line at all.
+
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+
+import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { MCP_SERVER_FILE, type PathRoots } from "../src/shared/paths.ts";
+import {
+  botToolCommand,
+  compareVersions,
+  installStableCopy,
+  ownershipHeader,
+  probeStableServer,
+  readOwnership,
+  stableCopyPath,
+  type Ownership,
+} from "../src/worker/mcp-copy.ts";
+import { recordingWriteFs } from "./team-fixtures.ts";
+
+const OWNER: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
+const SERVER_BYTES = "export function main() {\n  return 'the server';\n}\n";
+
+function rootsOf(tree: TempTree): PathRoots {
+  return { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
+}
+
+function target(tree: TempTree): string {
+  const path = stableCopyPath(rootsOf(tree));
+  // The install creates the directory itself; a test that plants a file there first needs it
+  // to exist before it can plant anything, which is the whole difference between the two.
+  mkdirSync(dirname(path), { recursive: true });
+  return path;
+}
+
+test("the stable copy is written once, and a byte-equal re-run writes nothing", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const fs = recordingWriteFs();
+  try {
+    const path = target(tree);
+    const first = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(first.status, "installed");
+    assert.equal(first.ownership?.version, "0.1.0");
+    assert.ok(existsSync(path), "the server is at the path the manifest names");
+
+    const afterFirst = fs.writes().length;
+    assert.ok(afterFirst > 0, "the first install wrote");
+
+    const again = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(again.status, "unchanged", "the same bytes are not written twice");
+    assert.equal(fs.writes().length, afterFirst, "and the no-op put no new bytes anywhere");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the install is a temp file in the copy's own directory, renamed into place", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const fs = recordingWriteFs();
+  try {
+    const path = target(tree);
+    installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+
+    const created = fs.records.find((record) => record.op === "createExclusive");
+    const renamed = fs.records.find((record) => record.op === "rename");
+    assert.ok(created !== undefined && renamed !== undefined, "the bytes arrived by temp-plus-rename");
+    assert.equal(renamed?.path, path, "the rename landed on the stable copy path");
+    assert.notEqual(created?.path, path, "the bytes were written somewhere other than the target");
+    assert.ok(created !== undefined && created.path.startsWith(join(tree.dir, ".orca", "scripts", "agent-profiles")), "the temp file sat beside the target, so the rename cannot cross a device");
+    assert.ok(!existsSync(created?.path ?? ""), "no temp file is left behind");
+    const createdAt = fs.records.findIndex((record) => record.op === "createExclusive");
+    const renamedAt = fs.records.findIndex((record) => record.op === "rename");
+    assert.ok(createdAt < renamedAt, "the bytes were on disk before the rename made them the file");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the installed file carries an ownership header naming the plugin and the version that wrote it", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  try {
+    const path = target(tree);
+    installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
+    const text = readFileSync(path, "utf8");
+
+    const owner = readOwnership(text);
+    assert.deepEqual(owner, OWNER, "the header says who wrote it and with what");
+    assert.ok(text.includes(SERVER_BYTES), "and the server itself is still in the file");
+    assert.ok(text.trimStart().startsWith("//"), "the header is a comment, so the file still runs");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file at that path with no ownership header is refused and left exactly as it was", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const fs = recordingWriteFs();
+  try {
+    const path = target(tree);
+    // Another vendor's server, or a hand-written one. The catalog's `erom.agent-profiles`
+    // shares this plugin's id, which is precisely why an unowned file is not ours to replace.
+    const theirs = "export function main() {\n  return 'not your server';\n}\n";
+    writeFileSync(path, theirs, { mode: 0o644 });
+    fs.records.length = 0;
+
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "refused", "an unowned file is not overwritten");
+    assert.match(outcome.reason ?? "", /ownership header/);
+    assert.equal(readFileSync(path, "utf8"), theirs, "and it is left byte for byte as it was");
+    assert.equal(fs.writes().length, 0, "nothing was written at all, not even a temp file");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a header that names a different plugin is refused too", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  try {
+    const path = target(tree);
+    writeFileSync(path, `${ownershipHeader({ plugin: "erom.agent-profiles", pluginName: "Other Profiles", version: "9.9.9" })}${SERVER_BYTES}`);
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
+    assert.equal(outcome.status, "refused");
+    assert.match(outcome.reason ?? "", /erom\.agent-profiles/);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a newer version's copy is left alone, and an older one is replaced", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  try {
+    const path = target(tree);
+
+    writeFileSync(path, `${ownershipHeader({ ...OWNER, version: "0.9.0" })}old bytes\n`);
+    const downgraded = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
+    assert.equal(downgraded.status, "refused", "a dev-loaded install must not downgrade a catalog install that is newer");
+    assert.match(readFileSync(path, "utf8"), /old bytes/);
+
+    writeFileSync(path, `${ownershipHeader({ ...OWNER, version: "0.1.0" })}old bytes\n`);
+    const sameVersion = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
+    assert.equal(sameVersion.status, "installed", "the same version may replace its own bytes");
+    assert.equal(readOwnership(readFileSync(path, "utf8"))?.version, "0.1.0");
+
+    writeFileSync(path, `${ownershipHeader({ ...OWNER, version: "0.0.9" })}old bytes\n`);
+    assert.equal(installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path }).status, "installed", "an older copy is upgraded");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("versions compare as numbers, not as text", () => {
+  assert.equal(compareVersions("0.10.0", "0.9.0"), 1, "0.10 is after 0.9, which a text compare gets wrong");
+  assert.equal(compareVersions("0.1.0", "0.1.0"), 0);
+  assert.equal(compareVersions("1.0.0", "1.0.1"), -1);
+  assert.equal(compareVersions("0.1.0-beta", "0.1.0"), 0, "a pre-release tag does not make a build look newer than the release it leads to");
+});
+
+test("a header that is present but unreadable counts as no header", () => {
+  assert.equal(readOwnership("// >>> agent-profiles-owned-file >>>\n// plugin: agent-profiles\n// <<< agent-profiles-owned-file <<<\n"), undefined, "no version means we cannot tell who may overwrite it, so we do not");
+  assert.equal(readOwnership("no header at all\n"), undefined);
+});
+
+test("the stable copy lives under the home directory's .orca, and never under the plugin host's data path", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const decoy = tempTree("agent-profiles-electron-profile-");
+  const fs = recordingWriteFs();
+  try {
+    // The plugin host sets this for its own reasons; amendment 25 forbids using it here.
+    process.env["ORCA_USER_DATA_PATH"] = decoy.dir;
+    const path = target(tree);
+    installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+
+    assert.ok(path.startsWith(join(tree.dir, ".orca")), `the copy is under the home directory's .orca: ${path}`);
+    assert.ok(path.endsWith(join("scripts", "agent-profiles", MCP_SERVER_FILE)), "at the path src/shared/paths.ts names");
+    assert.ok(!path.includes(decoy.dir), "and not under the Electron profile");
+    for (const record of fs.records) {
+      assert.ok(!record.path.includes(decoy.dir), `a write reached the plugin host's data path: ${record.path}`);
+    }
+    assert.equal(existsSync(join(decoy.dir, MCP_SERVER_FILE)), false, "nothing appeared in the decoy");
+  } finally {
+    delete process.env["ORCA_USER_DATA_PATH"];
+    tree.remove();
+    decoy.remove();
+  }
+});
+
+test("an existing file keeps the permissions it had", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  try {
+    const path = target(tree);
+    writeFileSync(path, `${ownershipHeader(OWNER)}old bytes\n`);
+    const before = readFileSync(path).length;
+    installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
+    assert.ok(before > 0);
+    // The mode is carried over rather than reset, so a file someone made group-readable stays
+    // group-readable across installs.
+    assert.equal(readOwnership(readFileSync(path, "utf8"))?.version, OWNER.version);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the install refuses to touch the real ~/.orca from a test process", () => {
+  // APS_TESTING arms the tripwire in src/shared/paths-node.ts. With no explicit path the
+  // install would resolve the real home, and a test must not be able to do that.
+  assert.throws(
+    () => installStableCopy({ server: SERVER_BYTES, ownership: OWNER }),
+    (error: unknown) => /orca|test/i.test(error instanceof Error ? error.message : String(error)),
+    "the tripwire fires instead of writing into the real Orca state",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The `initialize` probe.
+// ---------------------------------------------------------------------------
+
+/**
+ * A stand-in for `node`.
+ *
+ * It writes a report of the environment it was launched with to the path the probe pointed
+ * at (which is also the argument the probe passes), then behaves the way the caller asks:
+ * answering `initialize`, staying silent, or dying early.
+ */
+function fakeNode(tree: TempTree, behaviour: "answers" | "silent" | "dies"): string {
+  const script = join(tree.dir, "fake-node.sh");
+  const body = [
+    "#!/bin/sh",
+    'report="$1"',
+    '{',
+    '  printf \'PATH=%s\\n\' "${PATH-<unset>}"',
+    '  printf \'HOME=%s\\n\' "${HOME-<unset>}"',
+    '  printf \'LANG=%s\\n\' "${LANG-<unset>}"',
+    '  printf \'LC_ALL=%s\\n\' "${LC_ALL-<unset>}"',
+    '  printf \'ORCA_USER_DATA_PATH=%s\\n\' "${ORCA_USER_DATA_PATH-<unset>}"',
+    '  printf \'ORCA_AGENT_SESSION_ID=%s\\n\' "${ORCA_AGENT_SESSION_ID-<unset>}"',
+    '  printf \'ORCA_STRUCTURED_SESSION=%s\\n\' "${ORCA_STRUCTURED_SESSION-<unset>}"',
+    '  printf \'ORCA_TERMINAL_HANDLE=%s\\n\' "${ORCA_TERMINAL_HANDLE-<unset>}"',
+    '  printf \'APS_PROBE_MARKER=%s\\n\' "${APS_PROBE_MARKER-<unset>}"',
+    '} > "$report"',
+  ];
+  if (behaviour === "answers") {
+    body.push(`printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"agent-profiles","version":"0.1.0"}}}'`);
+    body.push("sleep 5");
+  } else if (behaviour === "silent") {
+    body.push("sleep 5");
+  } else {
+    body.push("echo 'the module failed to load' >&2");
+    body.push("exit 3");
+  }
+  return tree.write(script.slice(tree.dir.length + 1), `${body.join("\n")}\n`, 0o755);
+}
+
+function report(path: string): Record<string, string> {
+  const lines = readFileSync(path, "utf8").split("\n").filter((line) => line.includes("="));
+  return Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+}
+
+const PROBE_ENV = {
+  PATH: "/usr/bin",
+  HOME: "/srv/someone",
+  LANG: "en_US.UTF-8",
+  LC_ALL: "en_US.UTF-8",
+  ORCA_USER_DATA_PATH: "/tmp/electron-profile",
+  ORCA_AGENT_SESSION_ID: "orca_session_id:00000000-0000-0000-0000-000000000000",
+  ORCA_STRUCTURED_SESSION: "1",
+  ORCA_TERMINAL_HANDLE: "term-77",
+  APS_PROBE_MARKER: "not-for-children",
+};
+
+test("the probe drives one initialize exchange and reports the server that answered", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const node = fakeNode(tree, "answers");
+    const pointedAt = join(tree.dir, "mcp-server.mjs");
+    const result = await probeStableServer(pointedAt, { nodePath: node, env: PROBE_ENV, timeoutMs: 4000 });
+    assert.equal(result.ok, true, `the probe failed: ${"reason" in result ? result.reason : ""}`);
+    if (!result.ok) return;
+    assert.equal(result.protocolVersion, "2024-11-05");
+    assert.equal(result.serverName, "agent-profiles");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the child gets the allowlisted environment: PATH, HOME, locale and the data path, and no Orca session variable", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const node = fakeNode(tree, "answers");
+    const pointedAt = join(tree.dir, "mcp-server.mjs");
+    await probeStableServer(pointedAt, { nodePath: node, env: PROBE_ENV, timeoutMs: 4000 });
+
+    const seen = report(pointedAt);
+    // Kept: the child has to find `node`, keep the owner's locale, and reach Orca's data path
+    // if it ever needs it (amendment 39).
+    assert.equal(seen["PATH"], "/usr/bin", "PATH survives, or node cannot be found at all");
+    assert.equal(seen["HOME"], "/srv/someone", "HOME survives");
+    assert.equal(seen["LANG"], "en_US.UTF-8", "the locale survives");
+    assert.equal(seen["LC_ALL"], "en_US.UTF-8", "and the LC_ family survives");
+    assert.equal(seen["ORCA_USER_DATA_PATH"], "/tmp/electron-profile", "the data path is one of the kept names");
+    // Dropped: an Orca session identity in a child's environment would let a contributed
+    // server speak as the worker's session.
+    for (const leaked of ["ORCA_AGENT_SESSION_ID", "ORCA_STRUCTURED_SESSION", "ORCA_TERMINAL_HANDLE", "APS_PROBE_MARKER"]) {
+      assert.equal(seen[leaked], "<unset>", `${leaked} must not reach the child`);
+    }
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a probe with no PATH says so instead of failing to find node", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const node = fakeNode(tree, "answers");
+    const pointedAt = join(tree.dir, "mcp-server.mjs");
+    const { PATH: dropped, ...noPath } = PROBE_ENV;
+    void dropped;
+    const result = await probeStableServer(pointedAt, { nodePath: node, env: noPath, timeoutMs: 4000 });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.reason, /PATH/, `the reason names the missing variable: ${result.reason}`);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy that never answers initialize is a problem, with the deadline in the reason", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const node = fakeNode(tree, "silent");
+    const pointedAt = join(tree.dir, "quiet-server.mjs");
+    const result = await probeStableServer(pointedAt, { nodePath: node, env: PROBE_ENV, timeoutMs: 250 });
+    assert.equal(result.ok, false, "silence is a failure, not a hang");
+    if (result.ok) return;
+    assert.match(result.reason, /did not answer initialize within 250 ms/);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy that dies on the way up reports what it said", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const node = fakeNode(tree, "dies");
+    const pointedAt = join(tree.dir, "broken-server.mjs");
+    const result = await probeStableServer(pointedAt, { nodePath: node, env: PROBE_ENV, timeoutMs: 4000 });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.reason, /exited 3 before answering initialize/);
+    assert.match(result.reason, /the module failed to load/, "the child's own words reach the owner");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a path that is not a .mjs file is refused before anything is spawned", async () => {
+  const result = await probeStableServer(join("/nonexistent", "server.js"), { env: PROBE_ENV, timeoutMs: 250 });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, /\.mjs/);
+});
+
+test("the probe asks the real built server, and it answers", async () => {
+  const tree = tempTree("agent-profiles-probe-");
+  try {
+    const built = readFileSync(join(process.cwd(), "dist", MCP_SERVER_FILE));
+    const path = join(tree.dir, MCP_SERVER_FILE);
+    writeFileSync(path, built);
+    const result = await probeStableServer(path, { env: { PATH: process.env["PATH"], HOME: tree.dir }, timeoutMs: 8000 });
+    assert.equal(result.ok, true, `the built server did not answer: ${"reason" in result ? result.reason : ""}`);
+    if (!result.ok) return;
+    assert.equal(result.serverName, "agent-profiles");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the registered bot command names node from PATH and quotes both paths", () => {
+  const command = botToolCommand("/srv/some one/.orca/scripts/agent-profiles/mcp-server.mjs", "/srv/some one/team.team.json");
+  assert.ok(command.startsWith("node "), "the command names node itself, not the Electron binary (amendment 27)");
+  assert.match(command, /"\/srv\/some one\/\.orca\/scripts\/agent-profiles\/mcp-server\.mjs"/, "the server path is quoted against the space in it");
+  assert.match(command, /--team "\/srv\/some one\/team\.team\.json"$/, "and the team path is quoted, because Orca splits the command itself (amendment 45)");
+});

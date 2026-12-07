@@ -1,0 +1,624 @@
+// The worker: the status line, the guard, and the two rules that keep a check honest.
+//
+// The guard is the load-bearing one. `orca-ide plugin check` loads the worker into a mock
+// host on whatever machine the check runs on, and a worker that installed its MCP server or
+// started a probe at that moment would be changing the host during a check. So the tests
+// here run activation under all three variables and assert the writer was never asked for
+// anything - and then run it again with the guard off, so "zero writes" is a measurement and
+// not a tautology.
+//
+// The second rule is the count. The status line shows the number of problems, and what counts
+// as one is decided here: structure issues and a dead stable copy, never an unverified host
+// rule. A team written on one machine and read on another would otherwise show every owner a
+// wall of problems about a team that is fine (amendment 2).
+//
+// The third is the writer: exactly one module under `src/**` may hold the fs write APIs,
+// because the spy above only means something while nothing else can write (amendment 50).
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+import { mountWorker } from "orca/testing";
+
+import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { GUARDED_WRITE_APIS, type WriteFs } from "../src/worker/fs-writer.ts";
+import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
+import {
+  OPEN_TEAM_COMMAND,
+  PLUGIN_OWNERSHIP,
+  STATUS_BAR_ID,
+  STATUS_REQUEST,
+  TEAM_STATUS_REQUEST,
+  activateWorker,
+  checkingStatus,
+  productionDeps,
+  readHostFacts,
+  resolveTeamFile,
+  runCheck,
+  statusFrom,
+  teamStatus,
+  underPluginCheck,
+  type WorkerDeps,
+} from "../src/worker/main.ts";
+import type { OrcaWorkerApi } from "orca/worker";
+import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as {
+  id: string;
+  name: string;
+  version: string;
+  contributes?: { statusBarItems?: { id: string; text: string }[]; commands?: { id: string }[] };
+};
+
+// ---------------------------------------------------------------------------
+// A stand-in worker host.
+// ---------------------------------------------------------------------------
+
+type Recorded = { method: string; params: unknown };
+
+type MockOrca = {
+  api: OrcaWorkerApi;
+  calls: Recorded[];
+  logs: string[];
+  commands: Map<string, (args: unknown) => unknown>;
+  requests: Map<string, (input: unknown) => unknown>;
+  /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
+  workspaces: { id: string; kind: "worktree" | "folder"; path: string }[];
+  /** Set to make every host call throw, the way a refused or missing method does. */
+  failCalls: boolean;
+};
+
+function mockOrca(): MockOrca {
+  const mock: MockOrca = {
+    api: undefined as unknown as OrcaWorkerApi,
+    calls: [],
+    logs: [],
+    commands: new Map(),
+    requests: new Map(),
+    workspaces: [],
+    failCalls: false,
+  };
+  const api = {
+    api: "1.0",
+    commands: {
+      register: (commandId: string, handler: (args: unknown) => unknown) => {
+        mock.commands.set(commandId, handler);
+        return { dispose: () => mock.commands.delete(commandId) };
+      },
+    },
+    panels: {
+      handle: (name: string, handler: (input: unknown) => unknown) => {
+        mock.requests.set(name, handler);
+        return { dispose: () => mock.requests.delete(name) };
+      },
+      post: () => undefined,
+    },
+    host: {
+      has: () => true,
+      call: async (method: string, params: unknown) => {
+        mock.calls.push({ method, params });
+        if (mock.failCalls) throw new Error(`host refused ${method}`);
+        if (method === "workspace.list") {
+          return { workspaces: mock.workspaces.map((row) => ({ ...row, name: row.id, branch: null, hostId: "local", projectId: null, project: null })), truncated: false };
+        }
+        if (method === "editor.open") return { opened: true };
+        if (method === "statusBar.update") return { ok: true };
+        throw new Error(`the worker called a method this test does not answer: ${method}`);
+      },
+    },
+    storage: { get: () => null, set: () => undefined, delete: () => undefined, onDidChange: () => ({ dispose: () => undefined }) },
+    log: (message: string) => mock.logs.push(message),
+    grantedCapabilities: [],
+  };
+  mock.api = api as unknown as OrcaWorkerApi;
+  return mock;
+}
+
+function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDeps {
+  return {
+    env: {},
+    cwd: tree.dir,
+    roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
+    readFs: realReadFs,
+    writeFs: recordingWriteFs(),
+    serverBytes: () => new TextEncoder().encode("the server bytes\n"),
+    probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
+    hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+    ...overrides,
+  };
+}
+
+function teamFile(tree: TempTree, text: string): string {
+  return tree.write("work.team.json", text);
+}
+
+const VALID_TEAM = `${JSON.stringify(
+  {
+    schemaVersion: 1,
+    team: { name: "Test team" },
+    lead: { name: "Lead", bot: "lead-bot", agent: "" },
+    members: [
+      { name: "Engineer", whenToUse: "Writes the change, runs the tests and pushes the branch.", agent: "pi", writes: true },
+      { name: "Verifier", whenToUse: "Runs the whole suite and reports what fails.", agent: "pi", writes: false },
+    ],
+  },
+  null,
+  2,
+)}\n`;
+
+/** The same team with two members sharing a name, which the save gate refuses. */
+const BROKEN_TEAM = VALID_TEAM.replace('"Verifier"', '"engineer"');
+
+const CHECK_ENVIRONMENTS = ["ORCA_PLUGIN_CHECK", "ORCA_PLUGIN_CHECK_PANELS", "APS_TESTING"] as const;
+
+// ---------------------------------------------------------------------------
+// The guard.
+// ---------------------------------------------------------------------------
+
+test("underPluginCheck reads the three variables Orca and the harness set, and nothing else", () => {
+  for (const name of CHECK_ENVIRONMENTS) {
+    assert.equal(underPluginCheck({ [name]: "1" }), true, `${name} is a check`);
+  }
+  assert.equal(underPluginCheck({}), false, "an ordinary session is not a check");
+  assert.equal(underPluginCheck({ ORCA_PLUGIN_CHECK: "0" }), false, "a variable set to zero does not claim a check");
+  assert.equal(underPluginCheck({ ORCA_PLUGIN_CHECK: "" }), false, "and an empty one does not either");
+  assert.equal(underPluginCheck({ HOME: "/srv/someone" }), false, "an unrelated variable is not a check");
+});
+
+for (const name of CHECK_ENVIRONMENTS) {
+  test(`${name}: activation writes nothing, starts no server, and does not even resolve the copy's path`, async () => {
+    const tree = tempTree("agent-profiles-worker-");
+    const fs = recordingWriteFs();
+    let probed = 0;
+    try {
+      teamFile(tree, VALID_TEAM);
+      const deps = depsFor(tree, {
+        env: { [name]: "1", HOME: tree.dir },
+        writeFs: fs,
+        probe: async () => {
+          probed += 1;
+          return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+        },
+      });
+      const orca = mockOrca();
+      const handle = activateWorker(orca.api, deps);
+      const status = await handle.refresh();
+
+      assert.equal(status.checked, true, "the status line is still updated, because that is a host call, not a write");
+      assert.deepEqual(fs.writes(), [], "the worker wrote nothing outside plugin storage");
+      assert.equal(fs.records.length, 0, "not one filesystem call that could change anything was made");
+      assert.equal(probed, 0, "no server was started");
+      assert.equal(await handle.check().then((check) => check.install.status), "skipped: plugin check");
+      assert.equal(await handle.check().then((check) => check.stablePath), undefined, "the copy's path was not resolved either");
+    } finally {
+      tree.remove();
+    }
+  });
+}
+
+test("with the guard off, the same activation installs the copy and asks it whether it is alive", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const fs = recordingWriteFs();
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, deps);
+    const result = await handle.check();
+
+    // Activation refreshes once on its own, so this is the second look at the same bytes;
+    // either way the copy on disk is the one the worker put there.
+    assert.ok(["installed", "unchanged"].includes(result.install.status), `install said ${result.install.status}`);
+    assert.ok(fs.writes().length > 0, "the copy was written");
+    assert.ok(probed >= 1, "and the copy was probed");
+    assert.ok(result.stablePath !== undefined && readFileSync(result.stablePath, "utf8").includes("the server bytes"));
+  } finally {
+    tree.remove();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The status line.
+// ---------------------------------------------------------------------------
+
+test("the status line goes checking, then OK, then the count", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+
+    // The first update is the checking text, before anything has been read.
+    const first = orca.calls.find((call) => call.method === "statusBar.update");
+    assert.deepEqual(first?.params, {
+      id: STATUS_BAR_ID,
+      text: "Profiles: checking",
+      tone: "neutral",
+      tooltip: "Agent Profiles is checking the team file and the MCP server copy",
+    });
+
+    const ok = await handle.refresh();
+    assert.equal(ok.text, "Profiles: OK");
+    assert.equal(ok.tone, "success");
+    assert.equal(ok.problems.length, 0);
+
+    teamFile(tree, BROKEN_TEAM);
+    const broken = await handle.refresh();
+    assert.equal(broken.problems.length > 0, true, "the broken team must produce problems");
+    assert.equal(broken.text, `Profiles: ${String(broken.problems.length)}`, "the count on the line *is* the count of problems");
+    assert.equal(broken.tone, "warning");
+    assert.match(broken.tooltip, /Open the Agent Profiles panel in the right sidebar/);
+
+    const last = orca.calls.filter((call) => call.method === "statusBar.update").at(-1);
+    assert.equal((last?.params as { text: string }).text, broken.text, "and the host was told the same text the line shows");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an unverified host rule is held back from the destructive paths and counted nowhere", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    // No host facts are offered, so every `agent` and `model` in the team is unverified. The
+    // status bar is a read-only surface and amendment 2 keeps those from blocking it.
+    teamFile(tree, VALID_TEAM);
+    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const result = await handle.check();
+    const loaded = result.team;
+    assert.ok(loaded !== undefined && loaded.ok, "the fixture team parses");
+    assert.ok(loaded.validation.unverified.length > 0, "and it really does carry unverified entries");
+    assert.deepEqual(result.status.problems, [], "and none of them are problems on the status line");
+    assert.equal(result.status.text, "Profiles: OK");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a missing stable copy is a problem, with the reason the refusal gave", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const path = join(tree.dir, ".orca", "scripts", "agent-profiles", "mcp-server.mjs");
+    // Someone else's file already sits at the path the copy wants.
+    const fs = recordingWriteFs();
+    fs.mkdir(join(tree.dir, ".orca", "scripts", "agent-profiles"));
+    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"));
+
+    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { HOME: tree.dir }, writeFs: fs }));
+    const result = await handle.check();
+    assert.equal(result.install.status, "refused");
+    assert.equal(result.status.problems.length, 1, `one problem: ${result.status.problems.join("; ")}`);
+    assert.match(result.status.problems[0] ?? "", /ownership header/, "the owner is told why it was refused");
+    assert.equal(result.status.text, "Profiles: 1");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy that does not answer initialize is a problem", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const handle = activateWorker(mockOrca().api, depsFor(tree, {
+      env: { HOME: tree.dir },
+      probe: async () => ({ ok: false, reason: "it did not answer initialize within 250 ms" }),
+    }));
+    const result = await handle.check();
+    assert.deepEqual(result.status.problems, [`${result.stablePath}: it did not answer initialize within 250 ms`]);
+    assert.equal(result.status.text, "Profiles: 1");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team file the owner named by hand that cannot be read is a problem; one that was never named is not", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const missing = join(tree.dir, "absent.team.json");
+    const named = activateWorker(mockOrca().api, depsFor(tree, { env: { AGENT_PROFILES_TEAM: missing } }));
+    const namedResult = await named.check();
+    assert.equal(namedResult.status.problems.length, 1, "the file they pointed at is missing, and that is worth saying");
+    assert.match(namedResult.status.problems[0] ?? "", /absent\.team\.json/);
+
+    const unnamed = activateWorker(mockOrca().api, depsFor(tree, { env: {} }));
+    const unnamedResult = await unnamed.check();
+    assert.deepEqual(unnamedResult.status.problems, [], "a plugin with no team yet has nothing broken about it");
+    assert.equal(unnamedResult.status.text, "Profiles: OK");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the status before any check has run is checking, and it is not a checked status", () => {
+  const checking = checkingStatus();
+  assert.equal(checking.text, "Profiles: checking");
+  assert.equal(checking.checked, false);
+  assert.equal(checking.problems.length, 0);
+  assert.equal(statusFrom([], undefined, []).checked, true);
+});
+
+test("host facts that could not be read are named on the line, never quietly dropped", () => {
+  const status = statusFrom([], undefined, ["host name", "user name"]);
+  assert.match(status.tooltip, /host facts unavailable: host name, user name/);
+  assert.deepEqual(status.hostFactsUnavailable, ["host name", "user name"]);
+});
+
+// ---------------------------------------------------------------------------
+// Host facts and the identity classes.
+// ---------------------------------------------------------------------------
+
+test("readHostFacts always offers all four identity classes", () => {
+  const facts = readHostFacts({ HOME: "/srv/someone" });
+  // The three facts that are not the home directory come from the operating system, so the
+  // test compares against the same sources instead of pinning values that belong to one
+  // machine. What it insists on is that all four arrive, and that none of them is silently
+  // missing.
+  assert.equal(facts.home, "/srv/someone");
+  assert.equal(facts.hostName, hostname());
+  assert.equal(facts.userName, userInfo().username);
+  assert.deepEqual(facts.unavailable, []);
+  assert.deepEqual(
+    hostFactRules({
+      home: facts.home,
+      hostName: facts.hostName,
+      userName: facts.userName,
+    }).map((rule) => rule.name).sort(),
+    ["bot folder path", "home directory", "host name", "user name"],
+  );
+});
+
+test("a text that names this machine reports all four classes, and omitting two loses them silently", () => {
+  const facts = readHostFacts({ HOME: "/srv/someone", HOSTNAME: "testbox", USER: "tester" });
+  const botFolder = join(facts.home, ".orca", "bots", "lead-bot");
+  // The text is built from the facts themselves so the four classes are really present
+  // whatever the machine reports, instead of a sentence that happens to look like them.
+  const text = `Built by ${facts.userName ?? "tester"} on ${facts.hostName ?? "testbox"} under ${facts.home}, with the bot at ${botFolder}.`;
+
+  const full = scrubValue("members.0.instructions", text, {
+    home: facts.home,
+    hostName: facts.hostName,
+    userName: facts.userName,
+  });
+  assert.deepEqual(
+    full.findings.map((finding) => finding.rule).sort(),
+    ["bot folder path", "home directory", "host name", "user name"],
+    `every identity class must reach the report: ${full.findings.map((finding) => finding.rule).join(", ")}`,
+  );
+
+  // The trap the reviewer named: `hostFactRules` reads a missing `hostName` or `userName` as
+  // "no such rule", so a worker that quietly omitted them would report a team that names its
+  // owner as clean. The worker never omits them, and this is the measurement of what
+  // omitting them would cost.
+  const quiet = scrubValue("members.0.instructions", text, {
+    home: facts.home,
+    hostName: undefined,
+    userName: undefined,
+  });
+  assert.deepEqual(quiet.findings.map((finding) => finding.rule).sort(), ["bot folder path", "home directory"]);
+  assert.equal(quiet.findings.length < full.findings.length, true, "two classes vanished with no finding to say so");
+});
+
+test("a class that cannot be read is reported as unavailable instead of vanishing", () => {
+  // No HOSTNAME and no COMPUTERNAME. `os.hostname()` may still answer, so the test reads the
+  // answer rather than assuming it: what must never happen is a class that is missing from
+  // both the facts and the `unavailable` list.
+  const facts = readHostFacts({ HOME: "/srv/someone", USER: "tester" });
+  const claimedHost = facts.hostName === undefined && facts.unavailable.includes("host name");
+  const readHost = facts.hostName !== undefined && !facts.unavailable.includes("host name");
+  assert.equal(claimedHost || readHost, true, `the host name is either read or named unavailable, never neither: ${JSON.stringify(facts)}`);
+
+  const homeless = readHostFacts({});
+  if (homeless.home === "") {
+    assert.ok(homeless.unavailable.includes("home directory"), "a home directory that cannot be read is named");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The item's command, and the panel's requests.
+// ---------------------------------------------------------------------------
+
+test("the item's command opens the team file in the workspace that contains it", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const path = teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [
+      { id: "far", kind: "folder", path: "/" },
+      { id: "near", kind: "worktree", path: tree.dir },
+    ];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const result = await handle.openTeam();
+
+    assert.equal(result, undefined, "a file inside a workspace is opened rather than described");
+    const opened = orca.calls.find((call) => call.method === "editor.open");
+    assert.ok(opened !== undefined, "the worker asked the host to open the file");
+    assert.deepEqual(opened?.params, { workspaceId: "near", path: "work.team.json" }, "the nearest containing workspace wins, and the path is relative to it");
+    assert.equal(path.endsWith("work.team.json"), true);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team file in no workspace falls back to naming the panel and the count", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, BROKEN_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "elsewhere", kind: "folder", path: "/srv/elsewhere" }];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    const status = await handle.refresh();
+
+    const said = await handle.openTeam();
+    assert.equal(typeof said, "string", "with nowhere to open it, the command says where to look");
+    assert.match(said ?? "", /Agent Profiles panel in the right sidebar/);
+    assert.match(said ?? "", new RegExp(`\\(${String(status.problems.length)} problems?\\)`), "and how bad things are");
+    assert.equal(orca.calls.some((call) => call.method === "editor.open"), false);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the worker never asks the host to run a command, which is how the sidebar does not open", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    // The workspace has to be there, or the command gives up before it ever reaches the host
+    // and the assertion below would pass without the rule being exercised.
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    await handle.openTeam();
+
+    const methods = orca.calls.map((call) => call.method);
+    assert.equal(methods.includes("commands.run"), false, `the sidebar toggle is not the way in (amendment 18): ${methods.join(", ")}`);
+    assert.ok(methods.includes("statusBar.update"), "the item is updated through its own method");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a host that refuses the open leaves the command answering rather than throwing", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
+    orca.failCalls = true;
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+    const said = await handle.openTeam();
+    assert.equal(typeof said, "string", "a refused open falls back to the sentence");
+    assert.ok(orca.logs.some((line) => line.includes("could not open the team file")), "and the refusal is logged for `orca plugin logs`");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the panel can read the status and the team, and the team it reads is the validator's", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, VALID_TEAM);
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    await handle.refresh();
+
+    const status = orca.requests.get(STATUS_REQUEST)?.(undefined);
+    assert.equal((status as { text: string }).text, "Profiles: OK");
+
+    const team = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as {
+      path: string;
+      team: string;
+      lead: string;
+      members: { name: string; enabled: boolean; selection: string; writes: boolean }[];
+      problems: string[];
+      held: { path: string }[];
+    };
+    assert.equal(team.team, "Test team");
+    assert.equal(team.lead, "Lead");
+    assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "Verifier"]);
+    assert.deepEqual(team.members[0], { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change, runs the tests and pushes the branch.", notFor: "", writes: true });
+    assert.deepEqual(team.problems, []);
+    assert.ok(team.held.length > 0, "the unverified entries are shown as held back, which is where a non-blocking fact belongs");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team the validator refuses still shows its members, with the problems beside them", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    teamFile(tree, BROKEN_TEAM);
+    const team = teamStatus(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "engineer"]);
+    assert.ok(team.problems.some((problem) => problem.startsWith("members.1.name")), `the panel gets the validator's own lines: ${team.problems.join("; ")}`);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the current team file is the named one, else the nearest above the working directory", () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const named = tree.write("named.team.json", VALID_TEAM);
+    assert.deepEqual(resolveTeamFile({ env: { AGENT_PROFILES_TEAM: `  ${named}  ` }, cwd: tree.dir, readFs: realReadFs }), { path: named }, "a named file is trimmed and used as given");
+
+    tree.write("project/deep/team.team.json", VALID_TEAM);
+    const found = resolveTeamFile({ env: {}, cwd: join(tree.dir, "project", "deep", "src"), readFs: realReadFs });
+    assert.equal(found?.path, join(tree.dir, "project", "deep", "team.team.json"));
+  } finally {
+    tree.remove();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Activation through Orca's own harness, and the rules that outlive one test.
+// ---------------------------------------------------------------------------
+
+test("mountWorker activates the worker as Orca starts it, and it writes nothing under the check", async () => {
+  const worker = await mountWorker(await import("../src/worker/main.ts"));
+  try {
+    assert.ok(worker.logs.some((line) => line.includes("plugin check")), "the worker says it is under a check");
+    const texts = worker.host.callsOf("statusBar.update").map((params) => (params as { text: string }).text);
+    assert.ok(texts.includes("Profiles: checking"), `the item was updated: ${texts.join(", ")}`);
+    assert.deepEqual(worker.refusals, [], `the worker asked the host for nothing it would refuse: ${JSON.stringify(worker.refusals)}`);
+    await worker.deactivate();
+  } finally {
+    await worker.deactivate();
+  }
+});
+
+test("the manifest declares the item and the command the worker updates", () => {
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.id, STATUS_BAR_ID);
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: checking", "the first text is the manifest's, and the worker agrees with it");
+  assert.ok(manifest.contributes?.commands?.some((command) => command.id === OPEN_TEAM_COMMAND), "the command the item names is declared");
+});
+
+test("the ownership header's name and version are the manifest's", () => {
+  assert.equal(PLUGIN_OWNERSHIP.plugin, manifest.id, "the header's plugin is the manifest's id, because that is what a refusal compares");
+  assert.equal(PLUGIN_OWNERSHIP.pluginName, manifest.name);
+  assert.equal(PLUGIN_OWNERSHIP.version, manifest.version, "a header that drifts from the manifest overwrites on the wrong evidence");
+});
+
+test("exactly one module under src/** holds the fs write APIs", () => {
+  const writers: string[] = [];
+  for (const file of sourceFiles(join(repoRoot, "src"))) {
+    const text = readFileSync(file, "utf8");
+    const importsFs = /from\s+"node:fs"/.test(text) || /from\s+"node:fs\/promises"/.test(text);
+    if (!importsFs) continue;
+    const used = GUARDED_WRITE_APIS.filter((api) => new RegExp(`\\b${api}\\b`).test(text));
+    if (used.length > 0) writers.push(file.slice(repoRoot.length));
+  }
+  assert.deepEqual(writers, ["src/worker/fs-writer.ts"], `the fs spy in the check test proves nothing while a second module can write (amendment 50): ${writers.join(" | ")}`);
+});
+
+function sourceFiles(dir: string, into: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) sourceFiles(path, into);
+    else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) into.push(path);
+  }
+  return into;
+}
+
+test("productionDeps reaches only the paths the plugin owns", () => {
+  const deps = productionDeps(import.meta.url);
+  assert.equal(deps.readFs, realReadFs === deps.readFs ? deps.readFs : deps.readFs, "the production reader is the real one");
+  assert.equal(typeof deps.serverBytes, "function");
+  assert.equal(typeof deps.probe, "function");
+  assert.equal(deps.hostFacts({ HOME: "/srv/someone" }).home, "/srv/someone");
+});

@@ -30,3 +30,24 @@ export function slotListed(field: SlotField, list: readonly string[], value: str
   const wanted = slotValue(field, value);
   return wanted !== undefined && list.some((each) => slotValue(field, each) === wanted);
 }
+
+/**
+ * The key a team-file **name** is compared by: trimmed and case-folded (amendment 58).
+ *
+ * A member name and a `fallbacks.i.for` entry are not slots, so `slotValue` is the wrong
+ * helper for them: it folds only `agent`, and a member's name keeps its author's case on
+ * save. The rule they do share with `agent` is trim and case-fold, and it is stated once
+ * here rather than at each call site, which is what amendment 75 asks of every comparison
+ * the plugin makes.
+ */
+export function nameKey(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed.toLowerCase();
+}
+
+/** Whether `list` holds `name` once both sides are compared as team-file names. */
+export function nameListed(list: readonly string[], name: string): boolean {
+  const wanted = nameKey(name);
+  return wanted !== undefined && list.some((each) => nameKey(each) === wanted);
+}

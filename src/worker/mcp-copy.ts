@@ -1,0 +1,313 @@
+// The stable copy of the MCP server, and the ownership header on it.
+//
+// Orca launches `contributes.mcpServers` with the launched agent's working directory, and
+// names an installed plugin's folder by a content hash, so the manifest cannot point at
+// `dist/mcp-server.mjs`: the server is copied to a stable path under the home directory
+// and every registration names that path (D14, D28). The root is `os.homedir()/.orca`,
+// never `$ORCA_USER_DATA_PATH`, which the plugin host sets to Orca's Electron profile
+// directory (amendment 25); `src/shared/paths-node.ts` builds it.
+//
+// The copy carries an ownership header naming the plugin and the version that wrote it
+// (amendment 26). Two things follow, and both are refusals rather than repairs:
+//
+//   - A file at that path with no header is someone else's. The catalog's
+//     `erom.agent-profiles` shares this plugin id, so overwriting an unowned file could
+//     replace a different vendor's server.
+//   - A file written by a *newer* version of this plugin is left alone. Whichever install
+//     runs last must not downgrade the other.
+//
+// Every write goes through `fs-writer.ts`, the single writer under `src/**`, so the byte
+// comparison is exact and the write itself is temp-plus-rename.
+
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+
+import { childEnv, type Env } from "../shared/cli.ts";
+import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
+import { resolveStableServerPath } from "../shared/paths-node.ts";
+import { writeFileIfChanged, type WriteFs, nodeWriteFs } from "./fs-writer.ts";
+
+/** Who owns the stable copy: the values stamped into its header. */
+export type Ownership = {
+  /** The manifest's `id`, which is what a refusal is actually about. */
+  plugin: string;
+  /** The manifest's `name`, for whoever opens the file. */
+  pluginName: string;
+  /** The manifest's `version`, which decides who may overwrite whom. */
+  version: string;
+};
+
+const HEADER_START = ">>> agent-profiles-owned-file >>>";
+const HEADER_END = "<<< agent-profiles-owned-file <<<";
+/** Only this many leading bytes are searched for the header. */
+const HEADER_SCAN_BYTES = 4096;
+
+/** The header the stable copy is written with. A comment block, so the file still runs. */
+export function ownershipHeader(ownership: Ownership): string {
+  return [
+    `// ${HEADER_START}`,
+    `// plugin: ${ownership.plugin}`,
+    `// plugin-name: ${ownership.pluginName}`,
+    `// plugin-version: ${ownership.version}`,
+    "// Do not edit: the Agent Profiles plugin installs and replaces this file.",
+    `// ${HEADER_END}`,
+    "",
+  ].join("\n");
+}
+
+/** The header's `key: value` lines, as far as the end marker. */
+function headerLines(text: string): string[] | undefined {
+  const start = text.indexOf(HEADER_START);
+  const end = text.indexOf(HEADER_END);
+  if (start < 0 || end < 0 || end < start) return undefined;
+  return text.slice(start + HEADER_START.length, end).split("\n");
+}
+
+/**
+ * The header this file was written with, or `undefined` when it carries none.
+ *
+ * A header that is present but unreadable counts as no header: the safe answer to "whose
+ * file is this?" when the answer cannot be read is that it is not ours.
+ */
+export function readOwnership(bytes: Uint8Array | string): Ownership | undefined {
+  const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
+  const lines = headerLines(text.slice(0, HEADER_SCAN_BYTES));
+  if (lines === undefined) return undefined;
+  const fields = new Map<string, string>();
+  for (const line of lines) {
+    const match = /^\s*\/\/\s*([a-z-]+):\s*(.*)$/.exec(line);
+    if (match?.[1] !== undefined && match[2] !== undefined) fields.set(match[1], match[2].trim());
+  }
+  const plugin = fields.get("plugin");
+  const version = fields.get("plugin-version");
+  if (plugin === undefined || plugin === "" || version === undefined || version === "") return undefined;
+  return { plugin, pluginName: fields.get("plugin-name") ?? plugin, version };
+}
+
+/**
+ * Compare two versions written as dot-separated numbers.
+ *
+ * Only numbers are compared, so a pre-release tag cannot make a build look newer than the
+ * release it leads to: `0.1.0-beta` and `0.1.0` are the same version for the purpose of
+ * deciding who may overwrite whom, which is the only thing this ordering decides.
+ */
+export function compareVersions(a: string, b: string): number {
+  const parts = (value: string) => value.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const left = parts(a);
+  const right = parts(b);
+  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
+    const diff = (left[at] ?? 0) - (right[at] ?? 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** What an install attempt did. */
+export type InstallOutcome = {
+  path: string;
+  /** `installed` wrote the file, `unchanged` is the byte-equal no-op, `refused` wrote nothing. */
+  status: "installed" | "unchanged" | "refused";
+  /** Why nothing was written, for `refused` and `unchanged`. */
+  reason?: string;
+  /** The temp file that was renamed into place, for `installed`. */
+  temp?: string;
+  /** The header the file now carries, when one could be read. */
+  ownership?: Ownership;
+};
+
+/**
+ * Install `server` at the stable copy path, or explain why it will not.
+ *
+ * The bytes written are the header plus the server bytes, so a byte-equal re-run really
+ * is a no-op: the same input always produces the same output.
+ */
+export function installStableCopy(options: {
+  /** The bundled server bytes, as `dist/mcp-server.mjs` holds them. */
+  server: Uint8Array | string;
+  /** Who is writing. */
+  ownership: Ownership;
+  /** Where the copy goes. Defaults to the real roots, guarded by the test tripwire. */
+  path?: string;
+  /** The filesystem to write through. */
+  fs?: WriteFs;
+}): InstallOutcome {
+  const fs = options.fs ?? nodeWriteFs;
+  const path = options.path ?? resolveStableServerPath();
+  const bytes = typeof options.server === "string" ? new TextEncoder().encode(options.server) : options.server;
+  const wanted = new TextEncoder().encode(ownershipHeader(options.ownership) + new TextDecoder().decode(bytes));
+
+  const current = fs.read(path);
+  if (current !== undefined) {
+    const owner = readOwnership(current);
+    if (owner === undefined) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace`,
+      };
+    }
+    if (owner.plugin !== options.ownership.plugin) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} belongs to plugin "${owner.plugin}", not "${options.ownership.plugin}"`,
+        ownership: owner,
+      };
+    }
+    if (compareVersions(owner.version, options.ownership.version) > 0) {
+      return {
+        path,
+        status: "refused",
+        reason: `${path} was installed by a newer version (${owner.version}) than this one (${options.ownership.version})`,
+        ownership: owner,
+      };
+    }
+  }
+
+  const outcome = writeFileIfChanged(path, wanted, fs);
+  return outcome.wrote
+    ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
+    : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
+}
+
+/** Where the built server is read from, beside the worker this module is bundled into. */
+export function bundledServerBytes(moduleUrl: string): Uint8Array {
+  const beside = new URL(`./${MCP_SERVER_FILE}`, moduleUrl);
+  return readFileSync(beside);
+}
+
+/** The stable copy's path under an Orca root, for the panel and the status line. */
+export function stableCopyPath(roots: PathRoots): string {
+  return stableServerPath(roots);
+}
+
+/** What asking the stable copy whether it is alive produced. */
+export type ProbeResult =
+  | { ok: true; protocolVersion: string; serverName: string }
+  | { ok: false; reason: string };
+
+/**
+ * Ask `path` whether it is a server, by driving one `initialize` exchange.
+ *
+ * A contributed MCP server that fails to start produces no Orca log line at all, so this
+ * is the only thing that can tell an owner their copy is dead (brief 272-273, 381-383).
+ * It is launched with `node` from `PATH` (amendment 27): `process.execPath` in a worker is
+ * Orca's Electron binary under a version-hashed appimage path, which is not what the
+ * manifest or a registered bot tool should name. The child env is the D18 allowlist from
+ * `src/shared/cli.ts`, so no Orca session variable reaches it.
+ */
+export function probeStableServer(
+  path: string,
+  options: { env?: Env; timeoutMs?: number; nodePath?: string; cwd?: string } = {},
+): Promise<ProbeResult> {
+  const env = childEnv(options.env ?? process.env);
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const node = options.nodePath ?? "node";
+  if (env["PATH"] === undefined || env["PATH"] === "") {
+    return Promise.resolve({ ok: false, reason: "the worker env carries no PATH, so node cannot be found" });
+  }
+  if (!path.endsWith(".mjs")) {
+    return Promise.resolve({ ok: false, reason: `${path} is not a .mjs file` });
+  }
+
+  return new Promise<ProbeResult>((resolve) => {
+    let settled = false;
+    let buffer = "";
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(node, [path], {
+        env: env as NodeJS.ProcessEnv,
+        cwd: options.cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolve({ ok: false, reason: `${node} could not be started: ${error instanceof Error ? error.message : String(error)}` });
+      return;
+    }
+
+    const finish = (result: ProbeResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, reason: `${path} did not answer initialize within ${timeoutMs} ms` }), timeoutMs);
+
+    const stdout = child.stdout;
+    const stderr = child.stderr;
+    const stdin = child.stdin;
+    if (stdout === null || stderr === null || stdin === null) {
+      finish({ ok: false, reason: `${node} was started without the pipes the probe reads` });
+      return;
+    }
+
+    stdout.setEncoding("utf8");
+    stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, at).trim();
+        buffer = buffer.slice(at + 1);
+        if (line === "") continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line) as unknown;
+        } catch {
+          continue; // The server's own diagnostics on stdout are not an answer.
+        }
+        const reply = parsed as { id?: unknown; result?: { protocolVersion?: unknown; serverInfo?: { name?: unknown } } };
+        if (reply.id !== 1 || typeof reply.result !== "object" || reply.result === null) continue;
+        const protocolVersion = reply.result.protocolVersion;
+        const serverName = reply.result.serverInfo?.name;
+        if (typeof protocolVersion !== "string" || typeof serverName !== "string") {
+          finish({ ok: false, reason: `${path} answered initialize without a protocol version and a server name` });
+          return;
+        }
+        finish({ ok: true, protocolVersion, serverName });
+        return;
+      }
+    });
+    stderr.setEncoding("utf8");
+    let said = "";
+    stderr.on("data", (chunk: string) => {
+      said += chunk;
+    });
+    stdin.on("error", () => undefined);
+    child.on("error", (error) => finish({ ok: false, reason: `${node} could not run ${path}: ${error.message}` }));
+    child.on("close", (code) => {
+      if (settled) return;
+      const trimmed = said.trim().replace(/\s+/g, " ");
+      const carried = trimmed === "" ? "" : `: ${trimmed}`;
+      finish({ ok: false, reason: `${path} exited ${String(code)} before answering initialize${carried}` });
+    });
+
+    stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "agent-profiles-worker", version: "1" } } })}\n`);
+  });
+}
+
+/** The `node` the manifest and a registered bot tool name: the one on `PATH` (amendment 27). */
+export function nodeLaunchArgument(): string {
+  return "node";
+}
+
+/** The registered command for one bot's tool: `node <stable copy> --team <team file>`. */
+export function botToolCommand(serverPath: string, teamFile: string): string {
+  // Quoted because the command is one string to `bot tools add` and either path can carry
+  // a space, and the split Orca makes of it is not documented (amendment 45).
+  return `${nodeLaunchArgument()} "${serverPath}" --team "${teamFile}"`;
+}
+
+/** Where the PATH step would find `node`, or `undefined` when nothing does. */
+export function findNode(env: Env = process.env): string | undefined {
+  for (const directory of (env["PATH"] ?? "").split(delimiter)) {
+    if (directory === "") continue;
+    const candidate = join(directory, "node");
+    try {
+      if (readFileSync(candidate) !== undefined) return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
