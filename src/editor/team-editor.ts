@@ -32,6 +32,34 @@ export type DisplayState = { collapsedMembers: string[] };
 
 export const DEFAULT_DISPLAY_STATE: DisplayState = { collapsedMembers: [] };
 
+/**
+ * The one shape that key may hold: an object with that single field and nothing else. Reads are
+ * tolerant because state is the one thing the viewer may lose; writes are checked against this,
+ * because a durable write is the one thing the viewer must not do carelessly.
+ */
+export function isDisplayState(value: unknown): value is DisplayState {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const fields = Object.keys(value);
+  if (fields.length !== 1 || fields[0] !== "collapsedMembers") return false;
+  const collapsed = (value as { collapsedMembers: unknown }).collapsedMembers;
+  return Array.isArray(collapsed) && collapsed.every((entry) => typeof entry === "string");
+}
+
+/**
+ * What the viewer may put in durable plugin storage, and what each key is allowed to hold. This is the
+ * whole of it: one key, holding which members are folded, as names. No entry holds team-file bytes. The
+ * frame's own test checks every durable write against this list across all three durable surfaces the
+ * frame API exposes - `storage`, `settings` and `secrets` - so a write whose key or shape is not
+ * declared here fails the suite rather than quietly becoming a way to keep a copy of the file.
+ */
+export const DURABLE_KEYS: readonly {
+  readonly key: string;
+  readonly holds: string;
+  readonly is: (value: unknown) => boolean;
+}[] = [
+  { key: DISPLAY_STATE_KEY, holds: "which members are folded, as member names", is: isDisplayState },
+];
+
 /** What the viewer asks of the frame's storage: one key, read tolerantly and written best-effort. */
 export type FrameStorage = {
   get(key: string): Promise<unknown>;

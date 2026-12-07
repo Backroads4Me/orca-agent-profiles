@@ -26,6 +26,7 @@ import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } fro
 import { decodeTeam, UnrepresentableDocument } from "../src/editor/team-document.ts";
 import {
   createDisplayStateStore,
+  DURABLE_KEYS,
   DISPLAY_STATE_KEY,
   headlineTone,
   MEMBER_FIELDS,
@@ -186,6 +187,74 @@ test("nothing the viewer does can put a byte in the file", async () => {
   }
 });
 
+test("no copy of the team file reaches the plugin's storage, settings or secrets", async () => {
+  // The frame cannot write the file, and it must not keep a copy of it either: durable plugin storage
+  // outlives the tab. A reviewer persisted every open document through `storage.set` while the whole
+  // suite stayed green, so all three durable surfaces are watched here, not the one that was probed.
+  const text = textOf(teamOf(["Engineer", "Reviewer"]));
+  const editorHost = mockEditorHost({ text });
+  const durable: DurableWrite[] = [];
+  const frame = durableWatch(editorHost.orca, durable);
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(frame, { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+
+      // A person's whole session with the page, and the two things Orca itself does to it.
+      root.every("button")[0]?.dispatch("click");
+      root.every("button").find((node) => node.textContent === "Show")?.dispatch("click");
+      editorHost.setTheme("light");
+      editorHost.replace(textOf(teamOf(["Engineer", "Translator"])));
+      await settle();
+      editorHost.replace("{ half a file, written by an agent mid-sentence");
+      await settle();
+      await editorHost.flush();
+      await settle();
+
+      assertOnlyDeclaredDurableWrites(durable, text);
+      for (const write of durable) {
+        const packed = JSON.stringify(write.value) ?? "";
+        assert.ok(!packed.includes(WHEN), `${write.surface}.set(${write.key}) carries the file's own prose`);
+        assert.ok(!packed.includes(text.slice(0, 40)), `${write.surface}.set(${write.key}) carries the head of the file`);
+      }
+      assert.equal(editorHost.text, "{ half a file, written by an agent mid-sentence", "and the file is what the last outside write left");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("the fold is the durable write the viewer is allowed, and it still lands", async () => {
+  // The guard above is not a blanket ban, and a guard that banned every durable write would fail this
+  // test: folding has to outlive the tab or it is not worth storing.
+  const text = textOf(teamOf(["Engineer", "Reviewer"]));
+  const editorHost = mockEditorHost({ text });
+  const durable: DurableWrite[] = [];
+  const frame = durableWatch(editorHost.orca, durable);
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(frame, { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+
+      const toggle = memberRows(root)[0]?.every("button").find((node) => node.className === "member-toggle");
+      assert.equal(toggle?.textContent, "Hide", "there is a member to fold, so this control is not vacuous");
+      toggle?.dispatch("click");
+      await settle();
+
+      assert.equal(durable.length, 1, `folding persisted exactly one write, got: ${JSON.stringify(durable)}`);
+      assert.deepEqual(durable[0], { surface: "storage", key: DISPLAY_STATE_KEY, value: { collapsedMembers: ["Engineer"] } });
+      assertOnlyDeclaredDurableWrites(durable, text);
+      assert.equal(editorHost.text, text, "and the file heard nothing about it, byte for byte");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
 test("the viewer draws no box to type into", async () => {
   // The write path is gone, and with it the whole class of bug where uncommitted text is committed
   // against the wrong member or destroyed by a redraw. A box with nothing behind it is how that
@@ -265,6 +334,70 @@ test("the document listener alone carries a change the session never accepted", 
     await settle();
     assert.match(viewer.status().headline, /not shown as a team/, "and the bytes no session can accept still arrive");
     assert.notEqual(viewer.refusal(), undefined, "and it says why, rather than going on showing the old team");
+    stop();
+  } finally {
+    viewer.dispose();
+    editorHost.dispose();
+  }
+});
+
+/**
+ * A frame whose session replays the open document through the host and then hands its replace handler to
+ * the test instead of to the host. The frame typing does not say that a replace arrives only after
+ * `decode` ran for the same document, so a viewer cannot lean on that: this lets a test offer the handler
+ * a value the session never decoded.
+ */
+function frameWithTestHeldReplace(frame: OrcaFrameApi): { readonly frame: OrcaFrameApi; replaceWith(value: unknown): void } {
+  const documentApi = frame.document;
+  if (documentApi === undefined) throw new Error("the mock editor host must offer a document API");
+  let emit: ((value: unknown) => void) | undefined;
+  return {
+    frame: {
+      ...frame,
+      document: {
+        ...documentApi,
+        session: async <T,>(options?: EditorSessionOptions<T>): Promise<EditorSession<T>> => {
+          const opened = await documentApi.session(options);
+          const held = Object.create(opened) as EditorSession<T>;
+          Object.defineProperty(held, "onReplace", {
+            value: (handler: (value: unknown) => void) => {
+              emit = handler;
+              return { dispose: () => { emit = undefined; } };
+            },
+          });
+          return held;
+        },
+      },
+    },
+    replaceWith(value: unknown): void {
+      if (emit === undefined) throw new Error("the viewer has not registered its replace handler yet");
+      emit(value);
+    },
+  };
+}
+
+test("the value the session replaces with is the value shown, pinned by a session that never decoded it", async () => {
+  // What this pins is the handler's own `decoded = value`: the typing does not promise that `decode` ran
+  // for the document being replaced, so the viewer has to take what it is handed, and deleting that
+  // assignment fails here. What it does not pin is what Orca's own shell does on an outside change. There
+  // `rebase` decodes first and the replace carries that same value, so on the real path the two
+  // assignments cannot be told apart - which is why this session is synthetic, and why D54 says so.
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
+  const held = frameWithTestHeldReplace(editorHost.orca);
+  const viewer = createTeamViewer({ frame: held.frame });
+  const redraws: number[] = [];
+  try {
+    await viewer.ready();
+    const stop = viewer.onDidChange(() => redraws.push(redraws.length));
+    assert.deepEqual(viewer.value().members.map((each) => each.name), ["Engineer", "Reviewer"], "the team it opened with");
+
+    held.replaceWith(teamOf(["Engineer", "Translator"]));
+    assert.deepEqual(
+      viewer.value().members.map((each) => each.name),
+      ["Engineer", "Translator"],
+      "the value the session handed over is the value the viewer holds, though its decode never saw it",
+    );
+    assert.ok(redraws.length > 0, "and the view was told to redraw");
     stop();
   } finally {
     viewer.dispose();
@@ -901,6 +1034,22 @@ test("the frame Orca loads contains no write call at all", () => {
   for (const [name, pattern] of doors) {
     assert.doesNotMatch(html, pattern, `the shipped frame contains no ${name}`);
   }
+
+  // Durable writes are the other way a copy of the file survives the tab. The frame may persist its one
+  // declared display-state key through `storage` and nothing anywhere else: `settings` and `secrets` are
+  // never written at all, and every durable write names the declared key rather than something invented.
+  assert.doesNotMatch(html, /\b(?:settings|secrets)\s*\.\s*set\s*\(/, "the shipped frame writes no setting and no secret");
+  const durableCalls = [...html.matchAll(/\b(storage|settings|secrets)\s*\.\s*set\s*\(/g)];
+  assert.ok(durableCalls.length > 0, "the frame does persist its display state, so this scan is not about an artifact that writes nothing");
+  for (const call of durableCalls) {
+    const at = (call.index ?? 0) + call[0].length;
+    const argument = html.slice(at, at + 40);
+    assert.match(
+      argument,
+      new RegExp(`^(?:DISPLAY_STATE_KEY|"${DISPLAY_STATE_KEY}")`),
+      `the shipped frame's ${call[1]}.set writes something other than the declared display-state key: ${argument}`,
+    );
+  }
 });
 
 test("the manifest names the frame the build emits", () => {
@@ -1195,6 +1344,66 @@ function watching<T extends object>(original: T, surface: string, writes: string
     };
   }
   return wrapper as unknown as T;
+}
+
+/** Any frame, with the plugin's storage backed by a map. */
+type DurableSurface = "storage" | "settings" | "secrets";
+
+/** One write to a surface that outlives the tab. */
+type DurableWrite = { readonly surface: DurableSurface; readonly key: string; readonly value: unknown };
+
+/**
+ * A frame whose three durable surfaces - `storage`, `settings` and `secrets` - are watched in-memory
+ * stores, so a test can see what would outlive the tab rather than only that a call was made. The
+ * shipped host mock answers none of their setters (`unknown_method`), which is why a test that cares
+ * about durability brings its own stores rather than using the host's.
+ */
+function durableWatch(orca: OrcaFrameApi, writes: DurableWrite[]): OrcaFrameApi {
+  const cells: Record<DurableSurface, Map<string, unknown>> = {
+    storage: new Map(),
+    settings: new Map(),
+    secrets: new Map(),
+  };
+  const surface = (name: DurableSurface) => ({
+    get: async (key: string) => (cells[name].has(key) ? (cells[name].get(key) as never) : null),
+    set: async (key: string, value: unknown) => {
+      cells[name].set(key, value);
+      writes.push({ surface: name, key, value });
+      return null;
+    },
+    delete: async (key: string) => {
+      cells[name].delete(key);
+    },
+    keys: async () => [...cells[name].keys()],
+    onDidChange: () => ({ dispose: () => undefined }),
+  });
+  return {
+    ...orca,
+    storage: surface("storage") as unknown as OrcaFrameApi["storage"],
+    settings: surface("settings") as unknown as OrcaFrameApi["settings"],
+    secrets: surface("secrets") as unknown as OrcaFrameApi["secrets"],
+  };
+}
+
+/**
+ * What the viewer may persist: the keys the module declares, each holding what it declares. Anything
+ * else is the reviewer's `team-file-copy` - a copy of the team file kept somewhere durable - and this
+ * is where the suite says no.
+ */
+function assertOnlyDeclaredDurableWrites(writes: readonly DurableWrite[], documentText: string): void {
+  const offenders: string[] = [];
+  const bytes = documentText.replace(/\s+/g, "");
+  for (const write of writes) {
+    const declared = DURABLE_KEYS.find((entry) => entry.key === write.key);
+    if (declared === undefined || !declared.is(write.value)) {
+      offenders.push(`${write.surface}.set(${JSON.stringify(write.key)}) holds ${JSON.stringify(write.value)}, which no declared key may hold`);
+      continue;
+    }
+    if (JSON.stringify(write.value)?.replace(/\s+/g, "").includes(bytes)) {
+      offenders.push(`${write.surface}.set(${JSON.stringify(write.key)}) carries the document's own bytes`);
+    }
+  }
+  assert.deepEqual(offenders, [], "nothing the viewer persists is a key it has not declared, or the team file itself");
 }
 
 /** Any frame, with the plugin's storage backed by a map. */

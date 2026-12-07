@@ -109,7 +109,10 @@ build instead of being carried along by hand. Those two measure the shared modul
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
 deleted. What the host loads for the editor is measured separately, at 762,817 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
-test. The two shapes differ because the
+test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
+the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
+changes size whenever the frame's own code does while the shared modules do not. A figure that drifts
+further than that fails the suite. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
 1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
@@ -688,8 +691,12 @@ Status: accepted, amendment 41.
 A team file belongs to the agent that owns the team: that agent generates it, reviews it and repairs
 it, and the person reads it in Orca. So the custom editor for `*.team.json` renders the file - the
 lead, the members, the four slots the lead chooses on, the validator's problems, and what this host
-could not check - and has no write path at all: no box to type into, no save, no draft, no autosave,
-and no `applyEdit` anywhere in the code the host loads. Team edits come from the owner's agent
+could not check - and cannot write the team file: no box to type into, no save, no draft, no autosave,
+and no `applyEdit` anywhere in the code the host loads. The one thing it persists is a key of its own,
+`editor.display`, holding which members the person folded as a list of names. No other key, and no other
+durable surface - `storage`, `settings` or `secrets` - takes a write, and no team bytes reach any of
+them; the frame's test checks every durable write against the list the code itself declares. Team edits
+come from the owner's agent
 through a CLI that does not exist yet; until it does, the file changes only where the agent changes
 it. The person who wants a member renamed asks their agent; they do not type it into the page.
 
@@ -697,7 +704,12 @@ Because the agent is the only writer, an outside change is the only change the v
 makes refresh the main path rather than a race to win. `decode` holds the bytes Orca sends and both
 document paths redraw from them: the session's `onReplace` carries a value the session has accepted,
 and the document's `onDidChange` carries the bytes themselves, which is the only way a file no session
-accepted can arrive, so that is the path the viewer cannot lose. Each is proved with the other deaf.
+accepted can arrive, so that is the path the viewer cannot lose. Each is proved with the other deaf. The
+typing does not say a replace arrives only after `decode` ran for the same document, so the handler takes
+the value it is handed instead of trusting that it did. In Orca's own shell `rebase` decodes first and the
+replace carries that same value, so on the real refresh path the two assignments cannot be told apart: the
+handler's own assignment is pinned by a synthetic session that replaces with a value its decode never saw,
+not by an observation of the host.
 `decode` never throws
 at the host, because it runs inside Orca's own document dispatch and an exception there is thrown
 into the loop that hands the document to every handler in the frame; a file that does not decode
