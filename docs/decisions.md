@@ -786,12 +786,12 @@ file it was asked to touch, and each is held where it runs:
   called at `:806` and `:851`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
-  (`src/cli/team-cli.ts:602-605`, `src/shared/team-target.ts:179-215`): the file flag, then
-  `AGENT_PROFILES_TEAM`, then the file beside the running program, then the walk upward from the
-  working directory. It is the order the read-only MCP server resolves with as well, and the walk
-  itself (`nearestTeamFile`) is what the worker answers from, so one folder cannot be answered
-  differently by two surfaces. A directory holding two candidates and a directory the walk could not
-  list are both refusals, each naming the folder, and neither says the folder holds nothing.
+  (`src/cli/team-cli.ts:602-605`, `src/shared/team-target.ts:211-260`): the file flag, then a path a
+  person typed into the panel's Team file box, then `AGENT_PROFILES_TEAM`, then the file beside the
+  running program, then the walk upward from the working directory. It is the order the read-only
+  MCP server and the worker resolve with too, so one folder cannot be answered differently by two
+  surfaces. A directory holding two candidates and a directory the walk could not list are both
+  refusals, each naming the folder, and neither says the folder holds nothing.
 
 Rejected: `--force` past the stale read, which would make the lost edit a feature; host facts read by
 default, which would let a host the person never named decide an exit code; and a second walk beside
@@ -940,6 +940,68 @@ one directory. Both had been reaching `no problems` through an empty problem lis
 verdict about the owner's profiles on two states that forbid it and, for `ambiguous`, contradicted
 the next clause of its own tooltip.
 Status: accepted, the bar's tooltip sentence.
+
+## Aiming a surface at a team file
+
+**D58 - a panel is aimed by a path the person types, and that path travels with the request.**
+Orca hands a panel a focused workspace's id, branch and display name and no path of its own
+(`resources/orca-panel.d.ts`), and the plugin registers no custom editor, so there is no open
+document to read a file from, and `PanelContext` carries no file either. A text field is therefore
+the one way this surface can be pointed at a team file: the panel holds a Team file box and an Aim
+button, and the path goes out as `target` on every request the screen makes - the roster, the
+listing, the scrub, the readiness question and the one write - to be read once per request by
+`requestedTarget` and resolved by `targetFor` through `resolveTeamTarget` (D55). The worker keeps no
+target of its own, which is what stops one panel from silently retargeting another: two panels on
+two workspaces ask two questions and each gets the answer to the file it named. A path that
+travels with the request rather than settling in the worker is also what keeps the line in the bar
+honest, since only an unaided request repaints it (D59).
+Rejected: a plugin-wide current file, which would make the last panel to touch a box the author of
+every other screen's answer, and a remembered aim, which would have a panel reading, on its next
+opening, a file nobody chose today.
+`tests/panel.test.ts` types into the box and presses the button, and requires the path to arrive on
+each request and on the write and to be absent before the first press; `tests/worker.test.ts`
+drives an aimed check and requires the named file's bytes to move and the searched file's not to.
+Status: accepted, an aimable panel and bar.
+
+**D59 - asking the panel for status runs the check, so one screen cannot hold two answers about one file.**
+`STATUS_REQUEST` used to return the `WorkerStatus` the last full check had produced, while
+`TEAM_STATUS_REQUEST` re-read the file each time it was asked. A team file appearing while the
+worker was up therefore put the panel's own digit, its problem list and the bar's line on the old
+reading and the roster beneath them on the new one, over a file that had not moved and with nothing
+pushed to the worker to tell it otherwise. The status request now runs the check and answers from
+that, so the three claims the person reads side by side come from one reading taken now. `refresh`
+still returns the status to the caller and only updates the item in the bar when the request was
+unaided - an answer addressed to one panel is that panel's, and moving the line every other window
+is reading would let one screen retarget another without asking. A check that throws is still
+remembered, because a crash is a fact about this plugin and not about anybody's file, and it is
+remembered only for the unaided check, which is the only check whose failure the bar may report.
+Rejected: invalidating the cached status when the file's `mtime` changes, which adds a clock to
+agree two answers that agree already if the second one is taken when asked; and letting the panel
+ask for the file and the count at two different times, which is the drift in a different place.
+`tests/worker.test.ts` lays down no file, takes the bar's line, creates the file, asks the panel's
+status question, and requires the line, the digit and the roster to name the file that now exists.
+Status: accepted, one answer per screen per moment.
+
+**D60 - advice belongs to the surface that gives it, and only a search may say there is no team file.**
+The panel and the bar used to tell a person to set `AGENT_PROFILES_TEAM` or pass a file flag. Orca
+forks the trusted worker with a fixed allowlist of environment variables that does not include that
+one, and a panel passes no flags, so both sentences were instructions nobody standing there could
+follow. `resolveTeamTarget` now ends with `notFound`, which carries the directory the walk ran up
+from and an `advice` string its caller supplies, because only the calling surface knows the levers
+its own surface has: the CLI and the MCP server name their flags, the panel and the bar name the
+Team file box and the directory they really searched. The same split holds what a state may
+claim. A path a person typed is a path, and a path with nothing readable at it is `unreadable` and
+names itself; `none`, `unlistable` and `ambiguous` are endings a walk produces and `none` is the
+only state that may say there is no team file (D56). `TeamTargetOrigin` carries `panel` apart from
+`argument` for the same reason: that the command named this file and that a person named it on a
+screen are two facts a surface has to be able to tell apart, and the bar says which of the two it
+is answering for.
+Rejected: advice written in the resolver, which would have one sentence to serve four surfaces and
+served none of them truly; and answering a missing named path with `none`, which would have let an
+absence be claimed by a surface that had run no search.
+`tests/team-target.test.ts` holds the order and the endings, and `tests/panel.test.ts` fails if a
+screen offers a lever that surface cannot pull.
+Status: accepted, advice that fits the surface.
 
 ## Verification rule
 
