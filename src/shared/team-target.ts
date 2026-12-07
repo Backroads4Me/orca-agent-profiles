@@ -1,11 +1,13 @@
 // Which team file a surface reads, decided in one place.
 //
 // Three surfaces read a team file: the worker's status line, the read-only MCP server, and
-// the owner-side team CLI. They must answer "which team am I reading?" identically, because
-// an owner who sets `AGENT_PROFILES_TEAM` or drops a `team.json` beside an installed file
-// means all three at once. Two of them carried their own copy of the walk upward, so the
-// same folder could be answered differently by the panel and the server, and a CLI would
-// have been the third copy. One implementation lives here and the three import it.
+// Four surfaces read a team file: the worker's status line and its panel (both through the
+// worker), the read-only MCP server, and the owner-side team CLI. They must answer "which team
+// am I reading?" identically, because an owner who sets `AGENT_PROFILES_TEAM` or drops a
+// `team.json` beside an installed file means all of them at once. Several of them carried
+// their own copy of the walk upward, so the same folder could be answered differently by two
+// surfaces, and a CLI would have been one more copy. One implementation lives here and they
+// all import it.
 //
 // The read side of the filesystem lives here rather than only in `src/worker/teams.ts`
 // because the MCP server bundles this module and its own bundle is checked for the absence
@@ -15,9 +17,10 @@
 // The order is fixed and each step is reported by name:
 //
 //   1. the file the command named with its file flag,
-//   2. `AGENT_PROFILES_TEAM`,
-//   3. the file beside the running file itself,
-//   4. the nearest `*.team.json` at or above the working directory.
+//   2. the file a person typed into the panel's Team file box and pressed Aim on,
+//   3. `AGENT_PROFILES_TEAM`,
+//   4. the file beside the running file itself,
+//   5. the nearest `*.team.json` at or above the working directory.
 //
 // Step 4 refuses rather than guesses: a directory holding two team files has no ordering
 // between them, and picking one would let an agent act on a team nobody chose. That is the
@@ -143,7 +146,15 @@ export type LoadedTeamFile =
     };
 
 /** How a resolved team file was chosen, named so a report can say it. */
-export type TeamTargetOrigin = "argument" | "environment" | "beside" | "working directory";
+/**
+ * How a resolved team file was chosen, named so a report can say it.
+ *
+ * `panel` is the fifth and the only one a person supplies by hand: the path they typed into
+ * the panel's Team file box, carried with the request that reads it. It is its own member and
+ * never `argument`, because "the command named this file" and "the person named this file on
+ * a screen" are different facts and the bar's tooltip has to be able to tell them apart.
+ */
+export type TeamTargetOrigin = "argument" | "panel" | "environment" | "beside" | "working directory";
 
 /** What a resolution produced: one file, a directory holding a choice, or the reason not. */
 export type TeamTarget =
@@ -155,6 +166,17 @@ export type TeamTarget =
    * file" here would be a claim about the owner's disk that the walk never checked.
    */
   | { unlistable: { dir: string } }
+  /**
+   * Every step ran and none produced a file. This is its own ending rather than a flavour of
+   * `error`, because the two need different sentences: a surface must be able to say "the
+   * search ran and found nothing" without also saying "you passed a flag with no path", and a
+   * caller must be able to tell them apart by the tag and not by reading the prose.
+   *
+   * `searchedDir` is the directory step 5 walked up from, and `advice` names the levers the
+   * calling surface can actually pull: the resolver cannot know whether its caller has a file
+   * flag, so the surface says what to tell a person to do.
+   */
+  | { notFound: { searchedDir: string; advice: string } }
   | { error: string };
 
 /** The `<flag> <path>` or `<flag>=<path>` argument, for the flag this surface names. */
@@ -168,13 +190,23 @@ function fileArgument(argv: readonly string[], flag: string): { value: string } 
 }
 
 /**
+/**
  * The team file to read, in the one fixed order.
  *
  * `besideDir` is the running file's own directory, so an installed surface and the working
  * directory answer separately: a worker started in a linked worktree has a different working
- * directory from the agent that chose the team, which is why the environment variable outranks
- * steps 3 and 4. A path the command or the environment names is resolved against `cwd`, so a
- * relative name means the same thing to every surface.
+ * directory from the agent that chose the team, which is why the levers a person pulled by
+ * hand outrank steps 4 and 5. A path a command, a person or the environment names is resolved
+ * against `cwd`, so a relative name means the same thing to every surface.
+ *
+ * `panelPath` is the path a person typed into the panel's Team file box. It is a separate
+ * input from `argv` because a panel has no command line, and it resolves to the `panel` origin
+ * rather than to `argument` so a surface can say which of the two happened.
+ *
+ * `advice` is what the surface tells a person to do when nothing resolved. Only the caller
+ * knows which levers its own surface has: a CLI can name its file flag, a panel must not,
+ * because a flag no panel can pass is an instruction nobody can follow. The default is the
+ * command-line advice, which is the only sentence true of a surface that has argv.
  */
 export function resolveTeamTarget(options: {
   argv: readonly string[];
@@ -186,6 +218,10 @@ export function resolveTeamTarget(options: {
   fileFlag?: string;
   /** The file beside the running file; `team.json` unless a surface says otherwise. */
   besideFile?: string;
+  /** The path a person typed on a surface, carried with the request that reads it. */
+  panelPath?: string;
+  /** What to tell a person to do when nothing resolved, in this surface's own levers. */
+  advice?: string;
 }): TeamTarget {
   const flag = options.fileFlag ?? "--file";
   const besideFile = options.besideFile ?? BESIDE_TEAM_FILE;
@@ -196,6 +232,9 @@ export function resolveTeamTarget(options: {
     if (named.value === "") return { error: `${flag} was given no path` };
     return { path: resolve(options.cwd, named.value), origin: "argument" };
   }
+
+  const namedBySurface = (options.panelPath ?? "").trim();
+  if (namedBySurface !== "") return { path: resolve(options.cwd, namedBySurface), origin: "panel" };
 
   const fromEnv = (options.env[TEAM_FILE_ENVIRONMENT_VARIABLE] ?? "").trim();
   if (fromEnv !== "") return { path: resolve(options.cwd, fromEnv), origin: "environment" };
@@ -211,6 +250,11 @@ export function resolveTeamTarget(options: {
   }
 
   return {
-    error: `no team file: pass ${flag} <path>, set ${TEAM_FILE_ENVIRONMENT_VARIABLE}, or put a ${TEAM_FILE_SUFFIX} file at or above ${options.cwd}`,
+    notFound: {
+      searchedDir: options.cwd,
+      advice:
+        options.advice ??
+        `no team file: pass ${flag} <path>, set ${TEAM_FILE_ENVIRONMENT_VARIABLE}, or put a ${TEAM_FILE_SUFFIX} file at or above ${options.cwd}`,
+    },
   };
 }

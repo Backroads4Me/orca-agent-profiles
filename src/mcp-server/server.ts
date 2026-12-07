@@ -50,7 +50,10 @@ const JSONRPC_PARSE_ERROR = -32700;
 
 /** The team file to read, and how it was chosen. */
 export type TeamSource =
-  | { path: string; origin: "argument" | "environment" | "beside server" | "working directory" }
+  | {
+      path: string;
+      origin: "argument" | "panel" | "environment" | "beside server" | "working directory";
+    }
   | { error: string };
 
 /** One member as `list_profiles` shows it: the choosing fields, and nothing else. */
@@ -186,11 +189,11 @@ function parseMessage(line: string): RpcMessage | undefined {
  * Where the team file comes from.
  *
  * The order is not decided here: it comes from `resolveTeamTarget` in
- * `src/shared/team-target.ts`, which the team CLI resolves through the same four steps, so a
- * folder cannot answer differently to those two surfaces. The worker resolves fewer of them -
- * the environment variable, then the walk above the working directory - so the walk is what all
- * three share and this full order is what the file-naming surfaces share. Each step is reported
- * by name, because "which team am I reading?" is the first question an owner asks when the answer
+ * `src/shared/team-target.ts`, which the team CLI and the worker resolve through the same
+ * five steps, so a folder cannot answer differently to any of the three. The fifth step is
+ * the path a person typed into the panel, which this server has no way to be given and so
+ * never reports. Each step is reported by name, because "which team am I reading?" is the
+ * first question an owner asks when the answer
  * is not the one they expected.
  */
 export function resolveTeamSource(options: {
@@ -226,6 +229,7 @@ export function resolveTeamSource(options: {
       error: `the search for a team file could not list ${target.unlistable.dir}, and none was found above it. Name one with --team.`,
     };
   }
+  if ("notFound" in target) return { error: target.notFound.advice };
   return { error: target.error };
 }
 

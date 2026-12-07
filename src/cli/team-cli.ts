@@ -616,6 +616,7 @@ function targetOf(command: Command, deps: CliDeps): { path: string; origin: stri
       refusal: `the search for a team file could not list ${target.unlistable.dir}, and none was found above it. Name the file with --file; nothing was guessed and nothing was written.`,
     };
   }
+  if ("notFound" in target) return { refusal: `${target.notFound.advice}; nothing was written` };
   return { refusal: `${target.error}; nothing was written` };
 }
 
