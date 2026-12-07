@@ -50,19 +50,14 @@ import {
 } from "orca";
 import type { OrcaNode, PanelContext, TableColumn, Tone } from "orca";
 import {
-  MEMBER_SORT_KEY,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
-  SECTIONS_KEY,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
-  type MemberSort,
-  type MemberSortColumn,
-  type PanelSections,
   type Readiness,
   type ScrubAnswer,
   type SetMemberInput,
@@ -71,6 +66,13 @@ import {
   type TeamStatusIssue,
   type WorkerStatus,
 } from "../shared/protocol.ts";
+import {
+  MEMBER_SORT_KEY,
+  type MemberSort,
+  type MemberSortColumn,
+  type PanelSections,
+  SECTIONS_KEY,
+} from "./display-state.ts";
 import {
   acceptFinding,
   acceptPossible,

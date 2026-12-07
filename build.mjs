@@ -14,6 +14,26 @@ import { editorBrowserOptions, panelBrowserOptions, sharedCommon } from "./dev/b
 // with the same options: what the build does and what the guard checks cannot then differ.
 const common = sharedCommon;
 
+// The manifest names the file Orca loads, so the manifest names the file this build writes.
+// The panel's check fixture has to land beside that entry, because `orca plugin check` looks
+// for `<entry>.check.ts` there; a destination spelled a second time here would survive an entry
+// rename as a fixture beside nothing, and the check would report no scenarios at all.
+const manifest = JSON.parse(readFileSync("orca-plugin.json", "utf8"));
+const PANEL_ENTRY = manifest.contributes?.panels?.[0]?.entry;
+
+/**
+ * The file `orca plugin check` looks for beside a panel entry: the entry with its extension
+ * stripped and `.check.ts` appended, which is what the host does (`plugin-panel-check.js`
+ * takes `entry.replace(/\.[^./]+$/, '')`). Appending to the whole file name instead would put
+ * the scenarios where nothing looks, and the check would report no scenarios at all.
+ */
+function checkFixtureFor(entry) {
+  return `${entry.replace(/\.[^./]+$/, "")}.check.ts`;
+}
+if (typeof PANEL_ENTRY !== "string" || !PANEL_ENTRY.startsWith("dist/")) {
+  throw new Error("build: orca-plugin.json declares no panel entry under dist/");
+}
+
 const targets = [
   {
     ...common,
@@ -84,7 +104,7 @@ if (!existsSync(PANEL_CHECK_SOURCE)) {
   throw new Error(`build: ${PANEL_CHECK_SOURCE} is missing; plugin check renders the panel through it`);
 }
 mkdirSync("dist", { recursive: true });
-copyFileSync(PANEL_CHECK_SOURCE, "dist/panel.check.ts");
+copyFileSync(PANEL_CHECK_SOURCE, checkFixtureFor(PANEL_ENTRY));
 // The frame's script comes from the build result rather than from disk, so no
 // intermediate bundle is ever left in dist/ beside the four entries. An unexpected
 // second output means the entry grew a split, which the frame cannot inline.

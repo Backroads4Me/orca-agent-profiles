@@ -49,22 +49,6 @@ export const PANEL_REQUESTS = [
   READINESS_REQUEST,
 ] as const;
 
-// ---------------------------------------------------------------------------
-// Plugin-storage keys. Display-only state is not team data: it never goes in `~/.orca`
-// and never goes in the team file (brief 304-306), and each key holds one atom's value
-// under its own name. Acceptances are not here: they are never persisted (amendment 70).
-// ---------------------------------------------------------------------------
-
-/** The member table's sort, as Orca reported it. */
-export const MEMBER_SORT_KEY = "agent-profiles.memberSort";
-/** Which of the panel's collapsible sections were last open. */
-export const SECTIONS_KEY = "agent-profiles.sections";
-
-/** The member table's sort column; `member` is the order the file itself is in. */
-export type MemberSortColumn = "member" | "whenToUse" | "writes" | "selection";
-export type MemberSort = { column: MemberSortColumn; direction: "asc" | "desc" };
-/** The sections whose open state the panel remembers between openings. */
-export type PanelSections = { held: boolean; export: boolean };
 
 // ---------------------------------------------------------------------------
 // The status line's data. How it is built is the worker's business (`runCheck`);

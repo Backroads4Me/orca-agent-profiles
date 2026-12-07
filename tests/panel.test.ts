@@ -17,22 +17,20 @@
 // `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { buildSync } from "esbuild";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
-import { BROWSER_FILE_LIMIT_BYTES, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree } from "../dev/fixtures.ts";
 import { panelCheckScenarios } from "../src/panel/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
-  MEMBER_SORT_KEY,
-  type MemberSort,
   PANEL_REQUESTS,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
-  SECTIONS_KEY,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
@@ -45,11 +43,28 @@ import {
   type TeamStatus,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
+import {
+  MEMBER_SORT_KEY,
+  type MemberSort,
+  SECTIONS_KEY,
+} from "../src/panel/display-state.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
 import * as worker from "../src/worker/main.ts";
 import { validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+/** Every source file the built bundles are compiled from, for the freshness check below. */
+function sourceFiles(dir: string, into: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) sourceFiles(path, into);
+    else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) into.push(path);
+  }
+  return into;
+}
 
 const CLEAN_STATUS: WorkerStatus = {
   text: "Profiles: OK",
@@ -327,8 +342,35 @@ test("an acceptance made in the panel still resolves in the worker's context", a
   // what crosses is JSON. A second JavaScript context that holds the same report resolves it.
   const report = { findings: DIRTY_SCAN.findings, counts: DIRTY_SCAN.counts, clean: DIRTY_SCAN.clean, summary: () => DIRTY_SCAN.lines };
   assert.equal(unresolved(report, []).length, 2, "nothing accepted: both findings block");
-  const asPanelsSawThem = JSON.parse(JSON.stringify(DIRTY_SCAN.findings.map((f) => ({ path: f.path, rule: f.rule, digest: f.digest }))));
+  const asPanelsSawThem = structuredClone(DIRTY_SCAN.findings.map((finding) => ({ path: finding.path, rule: finding.rule, digest: finding.digest })));
   assert.deepEqual(unresolved(report, asPanelsSawThem), [], "accepted there, resolved here");
+});
+
+// The worker can answer the scan with findings and no sentences at all, and the panel then has
+// to say, in its own words, which of them are only a shape that is sometimes innocent. With the
+// worker's own lines on screen an assertion there is satisfied by the worker, so this scan
+// carries none: anything that reads `possible` below was written by the panel.
+test("the panel itself says which findings are only possible", async () => {
+  const noSentences: ScrubAnswer = { ...DIRTY_SCAN, lines: [] };
+  const view = await openPanel(answers({ [SCRUB_REQUEST]: noSentences }));
+  try {
+    await view.settled();
+    const drawnLines = drawn(view);
+    assert.ok(
+      drawnLines.some((text) => text.includes("members.0.whenToUse: 2 possible ipv4 address")),
+      "the row the worker said nothing about still names its tier, in the panel's own title",
+    );
+    assert.ok(
+      drawnLines.some((text) => text.includes("possible: a shape that is sometimes innocent")),
+      "and its description says what accepting a possible finding means",
+    );
+    assert.ok(
+      drawnLines.some((text) => text.includes("credential format or a fact about this machine")),
+      "the definite one reads differently, so the two tiers are not the same sentence",
+    );
+  } finally {
+    await view.unmount();
+  }
 });
 
 // The host's two size limits fail in two different ways, and only one of them is loud. A text
@@ -404,18 +446,55 @@ test("the check fixture answers the names the worker registers", () => {
   }
 });
 
-test("the panel bundle stays a panel's bundle", () => {
+// `orca plugin check` finds the scenarios by looking beside the entry the manifest names, so
+// that is where the build has to put them. A destination spelled independently of the manifest
+// survives an entry rename as a fixture nobody looks for, and the check then reports no
+// scenarios while still exiting 0.
+test("the check fixture sits beside the panel entry the manifest names", () => {
+  const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as { contributes?: { panels?: { entry?: string }[] } };
+  const entry = manifest.contributes?.panels?.[0]?.entry;
+  assert.equal(typeof entry, "string", "the manifest names a panel entry");
+  // The host's own rule: the entry's stem, plus `.check.ts`.
+  const fixture = join(repoRoot, `${String(entry).replace(/\.[^./]+$/, "")}.check.ts`);
+  assert.ok(existsSync(fixture), `plugin check looks for ${entry}.check.ts beside the entry it loads, and ${fixture} is not there`);
+  assert.equal(
+    readFileSync(fixture, "utf8"),
+    readFileSync(join(repoRoot, "src", "panel", "panel.check.ts"), "utf8"),
+    "and what sits there is the fixture this suite runs, not a copy the build left behind",
+  );
+});
+
+// The size that ships is the size in `dist/`, not the size of a rebuild this file performs:
+// a banner added to the panel target by the build would otherwise grow the shipped file with
+// every test still green. `npm run test` does not build, so the bytes are only worth measuring
+// once they are provably newer than the sources they came from, which is how the MCP server's
+// bundle is already pinned.
+test("the panel bundle that ships is a panel's bundle", () => {
   // 1 MiB is what one file may take in the browser sandbox (D37), and the way to blow it is to
   // import the schema into a panel: the validator and its zod are the worker's, and asking the
-  // worker is what keeps this file a tenth of the budget.
-  const outputs = buildSync({ ...sharedCommon, ...panelBrowserOptions, entryPoints: ["src/panel/panel.tsx"], absWorkingDir: process.cwd(), write: false }).outputFiles ?? [];
-  assert.equal(outputs.length, 1, "the panel bundles to one file");
-  const bundle = outputs[0]?.text ?? "";
-  const bytes = Buffer.byteLength(bundle, "utf8");
-  assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `the panel bundle is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
-  assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `the panel bundle should be a fraction of the budget, not all of it: ${bytes} bytes`);
-  assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");
+  // worker is what keeps this file a fraction of the budget.
+  const built = join(repoRoot, "dist", "panel.mjs");
+  assert.ok(existsSync(built), `build before testing: ${built} is missing`);
+  let newest = 0;
+  let newestFile = "";
+  for (const file of sourceFiles(join(repoRoot, "src"))) {
+    const at = statSync(file).mtimeMs;
+    if (at > newest) {
+      newest = at;
+      newestFile = file.slice(repoRoot.length);
+    }
+  }
+  assert.ok(
+    statSync(built).mtimeMs >= newest,
+    `dist/panel.mjs is older than ${newestFile}: run \`npm run build\` before \`npm run test\``,
+  );
+
+  const bytes = statSync(built).size;
+  assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `dist/panel.mjs is ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+  assert.ok(bytes < BROWSER_FILE_LIMIT_BYTES / 8, `dist/panel.mjs should be a fraction of the budget, not all of it: ${bytes} bytes`);
+  const bundle = readFileSync(built, "utf8");
   assert.match(bundle, /agent-profiles\.teamStatus/, "and it is really the panel that bundled");
+  assert.doesNotMatch(bundle, /unrecognized_keys/, "the schema rules stayed where the validator runs");
 });
 
 test("the panel and the worker agree on one host, through the real handlers", async () => {
