@@ -593,6 +593,11 @@ class FakeElement {
 
   readonly tag: string;
 
+  /** The DOM property the view reads; the tag is recorded lower-case. */
+  get tagName(): string {
+    return this.tag;
+  }
+
   constructor(tag: string) {
     this.tag = tag;
   }
@@ -628,7 +633,11 @@ class FakeElement {
   }
 
   insertBefore(node: FakeElement, reference: FakeElement | null): FakeElement {
-    node.parentNode?.removeChild(node);
+    // A move within the same parent keeps the keyboard where it is, as a DOM move does; only a
+    // node leaving this container altogether gives up its place in `children`.
+    const from = this.children.indexOf(node);
+    if (from >= 0) this.children.splice(from, 1);
+    else node.parentNode?.removeChild(node);
     const at = reference === null ? this.children.length : this.children.indexOf(reference);
     this.children.splice(at < 0 ? this.children.length : at, 0, node);
     node.parentNode = this;
@@ -767,6 +776,133 @@ test("folding a member stores display state and posts nothing to the file", asyn
   }
 });
 
+
+test("folding a member folds it when the click leaves the keyboard on the toggle", async () => {
+  // A real click focuses the button it lands on. If the redraw that follows mistakes that
+  // keyboard for work in progress it keeps the row, and a kept row never collapses: the fold
+  // looks broken until some unrelated redraw happens to fix it.
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamEditor(editorFrame(editorHost, stored), { mount: root as never, debounceMs: 60_000 });
+      await editor.controller.ready();
+      await settle();
+
+      const memberRows = () => root.every("section").filter((node) => node.className.startsWith("member "));
+      const toggle = memberRows()[0]?.every("button")[0];
+      assert.ok(toggle !== undefined, "each member row can be folded");
+      if (toggle === undefined) return;
+      toggle.focus(); // what a click does to the button it lands on
+      toggle.dispatch("click");
+      await settle();
+
+      const folded = memberRows().find((node) => node.getAttribute("data-member") === "Engineer");
+      assert.equal(folded?.every("button")[0]?.textContent, "Show", "the toggle flips to say the row is folded");
+      assert.equal(
+        folded?.every("div").find((node) => node.className === "member-body"),
+        undefined,
+        "the folded row's fields leave the page",
+      );
+      assert.deepEqual(stored.get(DISPLAY_STATE_KEY), { collapsedMembers: ["Engineer"] }, "and the fold is display state");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("two members with the same name still draw two rows while one is being typed in", async () => {
+  // Names identify rows and the schema keeps them apart, but the frame can be holding a
+  // duplicate while the person fixes it. The kept row is matched by name, so a second member
+  // with that name would otherwise be served the same element and vanish from the page.
+  const twins = teamOf(["Twin", "Twin"]);
+  const editorHost = mockEditorHost({ text: textOf(twins) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamEditor(editorFrame(editorHost, stored), { mount: root as never, debounceMs: 60_000 });
+      await editor.controller.ready();
+      await settle();
+
+      const memberRows = () => root.every("section").filter((node) => node.className.startsWith("member "));
+      assert.equal(memberRows().length, 2, "both members are drawn before anything happens");
+      const box = memberRows()[0]?.every("textarea")[0];
+      assert.ok(box !== undefined, "each row offers its fields");
+      if (box === undefined) return;
+      box.focus();
+      box.value = "typing into the first of two members that share a name";
+
+      const renamed = structuredClone(twins);
+      renamed.team.name = "Renamed on disk";
+      editorHost.replace(textOf(renamed));
+      await settle();
+
+      assert.equal(memberRows().length, 2, "the redraw draws both twins, not one row standing in for two");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a redraw while the team name is being typed leaves the box alone", async () => {
+  const disk = teamOf(["Engineer", "Reviewer"]);
+  const editorHost = mockEditorHost({ text: textOf(disk) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamEditor(editorFrame(editorHost, stored), { mount: root as never, debounceMs: 60_000 });
+      await editor.controller.ready();
+      await settle();
+
+      const nameBox = root.every("input")[0];
+      assert.ok(nameBox !== undefined && nameBox.className === "", "the first text box is the team's own name");
+      nameBox.focus();
+      const typed = "Typing the team name while the file is written under the frame";
+      nameBox.value = typed;
+
+      const onDisk = teamOf(["Engineer", "Reviewer"]);
+      find(onDisk, "Reviewer").whenToUse = "Rewritten by another writer at the same moment.";
+      editorHost.replace(textOf(onDisk));
+      await settle();
+
+      assert.equal(nameBox.value, typed, "the uncommitted name survives the redraw");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("a redraw while the team description is being typed leaves the box alone", async () => {
+  const disk = teamOf(["Engineer", "Reviewer"], { team: { name: "Test team", description: "On disk." } });
+  const editorHost = mockEditorHost({ text: textOf(disk) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamEditor(editorFrame(editorHost, stored), { mount: root as never, debounceMs: 60_000 });
+      await editor.controller.ready();
+      await settle();
+
+      const box = root.every("textarea")[0];
+      assert.ok(box !== undefined, "the team's description box is drawn before any member");
+      box.focus();
+      const typed = "Typing the description while the file is written under the frame";
+      box.value = typed;
+
+      const onDisk = structuredClone(disk);
+      onDisk.team.description = "Replaced on disk.";
+      editorHost.replace(textOf(onDisk));
+      await settle();
+
+      assert.equal(box.value, typed, "the uncommitted description survives the redraw");
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
 test("the enabled toggle is the only checkbox in the row head and writes the member", async () => {
   const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
   const stored = new Map<string, unknown>();
@@ -916,6 +1052,29 @@ test("a member renamed to a blank name keeps its place and its work through a me
   assert.deepEqual(merged.dropped, [], "nothing was silently given up");
 });
 
+test("a blank rename that touches nothing but the name keeps the disk's edit to that member", () => {
+  // The tab changed the name and nothing else, so every other field of that member is the
+  // disk's to keep. Once the name is blank there is no key to align on, which is exactly when
+  // the merge is tempted to carry the tab's stale copy across and report that nothing was lost.
+  const base = teamOf(["Engineer", "Reviewer"]);
+  find(base, "Reviewer").whenToUse = "base note";
+  const onDisk = structuredClone(base);
+  find(onDisk, "Reviewer").whenToUse = "note written on disk";
+  const inTab = structuredClone(base);
+  find(inTab, "Reviewer").name = "   ";
+
+  const merged = mergeTeam(base, onDisk, inTab);
+  assert.deepEqual(
+    merged.team.members.map((each) => [each.name, each.whenToUse]),
+    [
+      ["Engineer", base.members[0]?.whenToUse],
+      ["   ", "note written on disk"],
+    ],
+    "the name is the tab's edit and every other field stays the disk's",
+  );
+  assert.deepEqual(merged.dropped, [], "and nothing was given up to report");
+});
+
 test("a member renamed to a blank name mid-write survives with everything typed into it", async () => {
   const typed = "Typed into the member while its name box was being emptied.";
   const { editorHost, controller } = await openTeam(textOf(teamOf(["Engineer", "Reviewer"])));
@@ -976,6 +1135,8 @@ test("a write that lands mid-keystroke keeps the characters being typed", async 
       await settle();
 
       const row = memberRows().find((node) => node.getAttribute("data-member") === "Engineer");
+      // Load-bearing and first: a rebuilt row leaves the old element detached but holding its
+      // `.value`, so only identity can tell "kept" from "thrown away and read back".
       assert.equal(row?.every("textarea")[0], box, "the row still holds the very element being typed into");
       assert.equal(box.value, typed, "the uncommitted characters survive the redraw");
 
@@ -989,6 +1150,46 @@ test("a write that lands mid-keystroke keeps the characters being typed", async 
   } finally {
     editorHost.dispose();
   }
+});
+
+test("an outside write while a draft is held merges with the draft instead of replacing it", async () => {
+  // `post` parks a value the file cannot take and never touches the session, so the session is
+  // clean and an outside document does reach `onReplace`. That branch is the only thing between
+  // an agent's write and the loss of everything typed into the tab.
+  const { editorHost, controller } = await openTeam(textOf(teamOf(["Engineer", "Reviewer"])));
+  try {
+    assert.ok(controller.editMember("Engineer", { whenToUse: "" }), "the tab takes the edit that blocks Save");
+    assert.equal(controller.status().saveBlocked, true, "the team is unsavable, so a draft is held");
+    assert.deepEqual(editorHost.edits, [], "the session was never handed a value, so it is clean");
+
+    const onDisk = teamOf(["Engineer", "Reviewer"]);
+    find(onDisk, "Reviewer").whenToUse = "Written by an agent while the tab was blocked.";
+    editorHost.replace(textOf(onDisk));
+    await settle();
+
+    const held = controller.value();
+    assert.equal(
+      find(held, "Reviewer").whenToUse,
+      "Written by an agent while the tab was blocked.",
+      "the write that landed outside is now in the tab",
+    );
+    assert.equal(find(held, "Engineer").whenToUse, "", "and the edit the tab was holding is still there");
+    assert.deepEqual(controller.droppedEdits(), [], "nothing was given up");
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("the manifest names the frame the build emits", () => {
+  // `EDITOR_OUT` and the manifest's entry are the same name written twice. Left unchecked, one
+  // of them could be renamed and pass the build and every test here, because only the host's
+  // own editor check ever compares them.
+  const manifest = JSON.parse(readFileSync(`${repoRoot}/orca-plugin.json`, "utf8")) as {
+    contributes: { customEditors: { id: string; entry: string }[] };
+  };
+  const editor = manifest.contributes.customEditors.find((each) => each.id === "team");
+  assert.ok(editor !== undefined, "the manifest contributes the team editor");
+  assert.equal(editor?.entry, EDITOR_OUT, "the entry Orca is told to load is the file the build writes");
 });
 
 // ---------------------------------------------------------------------------

@@ -50,8 +50,10 @@ export const editorBrowserOptions: Pick<BuildOptions, "platform" | "format" | "t
 
 /**
  * The editor frame's own budget, deliberately tighter than what Orca allows. Orca 1.4.286's
- * artifact validation gives a panel or custom editor entry 10 MiB; the plugin holds this frame
- * to 1 MiB so the schema-and-zod payload is noticed the day it grows, not when it is huge.
+ * artifact validation measures a panel entry and a custom editor entry against `z = 10485760`,
+ * 10 MiB, in `out/main/chunks/plugin-artifact-validation-CYBqOn6y.js`; the plugin holds this frame
+ * to 1 MiB so the schema-and-zod payload is noticed the day it grows, not when it is huge. D37 in
+ * `docs/decisions.md` carries that citation with its call sites.
  */
 export const BROWSER_FILE_LIMIT_BYTES = 1024 * 1024;
 

@@ -132,11 +132,16 @@ test("the modules the panel and the editor reach build for the browser", () => {
     const bytes = Buffer.byteLength(bundle, "utf8");
     // The build did the work rather than returning an empty stub: the schema's zod is in there.
     assert.ok(bytes > 100_000, `${shape.label}: the bundle carries the schema and zod, not a stub (${bytes} bytes)`);
-    // The budget asserted rather than cited, in both shapes. Orca's artifact validation
-    // gives a panel or custom editor entry 10 MiB; this is the plugin's own tighter ceiling,
-    // and this schema with zod is the bulk of what a frame inlines.
-    assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte browser file limit (D37)`);
+    // The budget asserted rather than cited, in both shapes. Orca's artifact validation gives a
+    // panel entry and a custom editor entry 10 MiB; this 1 MiB is the plugin's own tighter
+    // ceiling, and this schema with zod is the bulk of what a frame inlines.
+    assert.ok(bytes <= BROWSER_FILE_LIMIT_BYTES, `${shape.label}: ${bytes} bytes is over the ${BROWSER_FILE_LIMIT_BYTES}-byte budget the plugin sets for a browser bundle (D37)`);
     assert.match(bundle, /unrecognized_keys/, `${shape.label}: the bundle really contains the shared schema`);
+    // D37 quotes these two figures. Printed rather than hand-copied, so the record can be
+    // checked against a run instead of trusted: `APS_SIZE_REPORT=1 npm test`.
+    if (process.env.APS_SIZE_REPORT !== undefined) {
+      console.log(`size ${shape.label}: ${bytes} bytes of the ${BROWSER_FILE_LIMIT_BYTES}-byte budget`);
+    }
   }
 
   // The Node half is excluded from the entry above, so the only thing stopping the

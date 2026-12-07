@@ -228,6 +228,12 @@ export type EditorParts = {
   members: HTMLElement;
 };
 
+/** Whether this element can hold characters typed and not yet committed: a box, not a button. */
+function isEditableField(node: Element | null): boolean {
+  const tag = node?.tagName.toLowerCase();
+  return tag === "input" || tag === "textarea";
+}
+
 /** Whether the keyboard is inside this node, which makes its content the person's, not the team's. */
 function holdsFocus(node: Node): boolean {
   const active = document.activeElement as Node | null;
@@ -271,6 +277,10 @@ export function renderTeamEditor(
  * typed. So the row holding the keyboard is kept in the document untouched and every other
  * row is rebuilt: removing a focused element also blurs it, which is why rows are removed
  * only when the keyboard is not inside them.
+ *
+ * Only a field the person types into can hold work, so only that case keeps its row. A control
+ * that commits the moment it is clicked, like the row's own Show/Hide button, has nothing
+ * pending: keeping it would freeze the row and the fold would never appear.
  */
 function renderMembers(
   container: HTMLElement,
@@ -282,17 +292,23 @@ function renderMembers(
 ): void {
   const active = document.activeElement as Element | null;
   let held: Element | null = null;
-  if (active !== null) {
+  if (isEditableField(active)) {
     let node: Element | null = active;
     while (node !== null && node.parentNode !== container) node = node.parentElement;
     held = node;
   }
 
-  const rows: Node[] = members.map((member, index) =>
-    held !== null && member.name === held.getAttribute("data-member")
-      ? held
-      : memberRow(member, status[index], state.collapsedMembers.includes(member.name), controller, onToggle),
-  );
+  // Names identify rows, and a team can hold two members with the same one, so the kept row is
+  // handed to the first of them only: a node placed twice would be moved, not duplicated.
+  let keepRow = true;
+  const rows: Node[] = members.map((member, index) => {
+    if (held !== null && keepRow && member.name === held.getAttribute("data-member")) {
+      keepRow = false;
+      return held;
+    }
+    return memberRow(member, status[index], state.collapsedMembers.includes(member.name), controller, onToggle);
+  });
+
   if (rows.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty";

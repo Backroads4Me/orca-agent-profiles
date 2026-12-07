@@ -159,6 +159,11 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
       accepted ??= opened.value;
       // A document from outside the tab is the content both sides start from next time. A
       // draft the file cannot take yet is merged with it rather than thrown away with it.
+      //
+      // What the tab does not do is re-read the file while it holds a draft. A member the tab
+      // never touched shows the value the tab last saw until the next save, when the merge
+      // reconciles it. A held draft extends that window, because `flush()` refuses and the
+      // merge waits, so the tab can show a stale member for as long as the draft stays invalid.
       onReplace = opened.onReplace((value) => {
         if (draft !== undefined) {
           const merged = mergeTeam(accepted ?? value, value, draft);
@@ -273,16 +278,18 @@ export function createTeamController(options: TeamControllerOptions): TeamContro
     async flush(): Promise<void> {
       const opened = await opening;
       if (opened === undefined) return;
-      const team = held();
-      if (team !== undefined) {
-        const blocking = teamStatus(team, options.host).saveIssues;
-        if (blocking.length > 0) {
-          throw new Error(
-            `${blocking.length} ${blocking.length === 1 ? "problem" : "problems"} block Save: ${blocking
-              .map((issue) => issue.path)
-              .join(", ")}; nothing was written`,
-          );
-        }
+      // A held draft is refused whether or not it is saveable now. The session only sends what
+      // `post` handed it, so a draft that had since become valid would "save" as a no-op and
+      // leave the file behind the tab.
+      if (draft !== undefined) {
+        const blocking = teamStatus(draft, options.host).saveIssues;
+        const why =
+          blocking.length === 0
+            ? "the tab holds an edit the file has not taken"
+            : `${blocking.length} ${blocking.length === 1 ? "problem" : "problems"} block Save: ${blocking
+                .map((issue) => issue.path)
+                .join(", ")}`;
+        throw new Error(`${why}; nothing was written`);
       }
       await opened.flush();
     },

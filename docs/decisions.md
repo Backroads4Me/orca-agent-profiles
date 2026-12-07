@@ -103,14 +103,22 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 733,885 bytes in the panel's shape and 773,937 in the editor's. Orca's own
-artifact validation gives a panel or custom editor entry 10 MiB; the plugin holds both shapes to a 1 MiB
-budget of its own, so the payload is noticed the day it grows. The two shapes differ because the
+for `platform: browser` measures 734,374 bytes in the panel's shape and 774,423 in the editor's, measured at
+this repository's `b29acf0`; `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so
+the figures come off the build instead of being carried along by hand. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
-imported `orca` would build for one and fail the other. Roughly 75% of the budget goes on one import, so
-S8 keeps each shipped file under the limit by minifying, by building against `zod/v4-mini`, or by keeping
-the schema out of the panel's bundle; `tests/paths.test.ts` asserts that ceiling in both shapes with the
-options the build really uses, so the size is measured by a gate and not by guesswork.
+imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
+1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
+`out/main/chunks/plugin-artifact-validation-CYBqOn6y.js`, `var z=10485760` is declared and both entries are
+measured against it, at `J(\`panel "${e.id}" entry\`, e.entry, z)` and at
+`J(\`custom editor "${e.id}" entry\`, e.entry, z)`. That chunk carries `1048576` twice as well, which is how
+the two figures get confused, but neither use is an entry limit: `f=1048576` guards
+`J(\`syntax "${e.id}" grammar\`, e.path, f)`, and `B=1048576` is passed to no asset check at all. The plugin
+holds both browser shapes to 1 MiB of its own, so the payload is noticed the day it grows rather than when
+it is huge. Roughly 75% of that budget goes on one import, so S8 keeps each shipped file under it by
+minifying, by building against `zod/v4-mini`, or by keeping the schema out of the panel's bundle;
+`tests/paths.test.ts` asserts that ceiling in both shapes with the options the build really uses, so the
+size is measured by a gate and not by guesswork.
 The relative path holds only under amendment 52's duty, and `tests/schema.test.ts` fails if any
 part of it changes: zod pinned exactly with no range, the committed lockfile pinning the same
 version, the installed package at that version, zod's own exports map resolving a bare import to
