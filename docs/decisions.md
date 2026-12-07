@@ -747,6 +747,34 @@ rule arrives unanswered, and calling that `missing` would state a fact about the
 nothing established (amendments 2 and 55).
 Status: accepted, S9 round-5 review.
 
+**D55 - the frame reads the document, the worker answers for status, and one test keeps them honest.**
+The custom editor's authority is the bytes of the open document. It draws what the file declares,
+`the file says it is blank` for a key the file filled with nothing, and `the file does not say` for a
+key the file never mentions. It never calls the worker. The worker is the authority for status: the
+panel and the status bar report what `teamAnswer` established, including what this host could not
+check. Putting the worker behind the same screen as the document would give one page two answers to
+compare, which is the drift the state table exists to prevent. What keeps the two surfaces agreeing
+is a test that reads one file through both: `the defaults the plugin prints are the ones the plugin
+applies` runs the same team through `teamAnswer` and through the frame, and requires the frame's
+sentences for `Selectable`, `Enabled`, `Dispatch skill` and `Project mode` to name the value the
+worker's answer settled on. A frame that printed a default of its own fails that test, and so does a
+worker that settled on a different one.
+
+The values have one home. `src/shared/defaults.ts` holds them, `src/shared/schema.ts` builds its
+enums from the same tuples and re-exports the constants, and every consumer reads them from there:
+the frame's renderer, the CLI's `--selection` flag, and the worker's own answer, which settles the
+`enabled` and `selection` of the members it reports. A test refuses any file under `src/editor/`,
+`src/cli/` or `src/worker/` that writes one of the five values as a literal of its own.
+
+A refused file gets a page of its own rather than an empty one. The frame names the key the strict
+rules refused, says who can fix it, and says that nothing is shown until the file can be read. Those
+three sentences are rows of `tests/state-table.ts` beside the field rows, so a viewer that cleared
+the page and said nothing fails its own rows instead of passing on a blank screen.
+`dev/check-scenarios.ts` holds the rows against the schema in both directions and `build.mjs` runs
+that check before anything bundles: a declared field with no row, or a row whose field has gone,
+stops the build and names the field.
+Status: accepted, S10.
+
 ## Lead, models and the converter
 
 **D21 - the lead's `model` is optional and always labelled intended; no mismatch warning.**
