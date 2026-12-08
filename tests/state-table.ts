@@ -22,6 +22,7 @@
 // panel, the worker's own sentences, the MCP server's refusal and the CLI's refusal to the one
 // `CLAIMS` list, so a claim is banned once rather than once per surface.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type {
   Readiness,
   ScrubAnswer,
@@ -165,10 +166,13 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // that never listed anything from reporting an empty disk.
   "no team file could be resolved": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none`, `unlistable` and `ambiguous` are endings a walk produces and `none` is the only state that may say there is no team file" } },
   "no *.team.json": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none` is the only state that may say there is no team file" } },
-  "agent missing": { spokenIn: "src/panel/panel.tsx" },
-  "model missing": { spokenIn: "src/panel/panel.tsx" },
-  "effort missing": { spokenIn: "src/panel/panel.tsx" },
+  "agent missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "`missing`, which is absence wording for a key the frame has seen, and not `not chosen`" } },
+  "model missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "a `model` or `effort` the file omits is not a finding at all" } },
+  "effort missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "having the label table answer for slots the validator never reports" } },
   "there is no readable file at": { spokenIn: "src/worker/teams.ts" },
+  "Nothing the rules reported": { spokenIn: "src/panel/panel.tsx" },
+  "This file holds no entry the rules had a word against": { spokenIn: "src/panel/panel.tsx" },
+  "the rules had nothing to report about this file": { spokenIn: "src/panel/panel.tsx" },
   // A row that declares this bar text is the list disagreeing with itself unless the row also exempts
   // it, which is exactly the disagreement the row's own vocabulary has to settle.
   "Profiles: OK": { screenedBy: "S7-team-spotless" },
@@ -179,20 +183,21 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
   // no opinion about.
   "Team OK": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a file whose lead had no agent chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading `Profiles: OK`, and a viewer headline reading `Team OK`" } },
-  // All four are refused by D71, which settles what each write surface can observe and therefore what its
-  // screen may say. The notes below gloss that decision rather than restating it: if D71 is ever amended
-  // and a note no longer matches it, the decision governs and the note changes.
+  // All four are refused by D73, which settles what each write surface can observe and therefore what its
+  // screen may say. The notes beneath gloss that decision rather than restating it, and a gloss is the
+  // kind of text that outlives what it glossed: where a note and D73 disagree, the decision governs and
+  // the note is what changes.
   //
   // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
   // `src/panel/panel.tsx`, so no screen draws it and this was always a ban rather than a live spelling.
-  "the lead will now see": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "no surface of this plugin may promise an outcome that depends on a person pressing a button later, or on an agent choosing to act afterwards" } },
+  "the lead will now see": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "no surface of this plugin may promise an outcome that depends on a person pressing a button later, or on an agent choosing to act afterwards" } },
   // The same claim in another tense: the lead's attention, where the save established bytes.
-  "the lead now sees": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
+  "the lead now sees": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
   // Nothing here queues, sends or notifies anybody, so a delivery after a save is an act nobody performed.
-  "will now receive": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
-  // The shape sits in two classes at once and D71 refuses it in both. The plugin may still say it installed
+  "will now receive": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
+  // The shape sits in two classes at once and D73 refuses it in both. The plugin may still say it installed
   // its own server copy, skill set and team CLI at activation, which is a different and provable claim.
-  "installed for the lead": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`installed for the lead` belongs to the `installation` class as well and is refused in both" } },
+  "installed for the lead": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`installed for the lead` belongs to the `installation` class as well and is refused in both" } },
 };
 
 /**
@@ -257,30 +262,6 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     forgives: ["there is no readable file at "],
     because: "the loader's own `unreadable` failure sentence. The panel, the status bar, the CLI and the MCP server each quote it and none of them holds a copy of its own, so the one file named is the one file that writes it",
     retiresWhen: "findings 10 and 11 make a named path name the cause it failed for instead of answering with an absence verdict",
-  },
-  {
-    phrase: "agent missing",
-    file: "src/panel/panel.tsx",
-    scope: "spelling",
-    forgives: ["agent missing"],
-    because: "the badge table's `incomplete` layer, the one layer the validator establishes, where what is missing is a value in the file rather than an agent on the host; the wording is the panel slice's to change and the owner's ruling is one phrase for a blank slot",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
-  },
-  {
-    phrase: "model missing",
-    file: "src/panel/panel.tsx",
-    scope: "spelling",
-    forgives: ["model missing"],
-    because: "the same badge table and the same `incomplete` layer as `agent missing`, one row over",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
-  },
-  {
-    phrase: "effort missing",
-    file: "src/panel/panel.tsx",
-    scope: "spelling",
-    forgives: ["effort missing"],
-    because: "the same badge table and the same `incomplete` layer as `agent missing`, two rows over",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
 ];
 
@@ -483,10 +464,45 @@ export const WORDING = {
  * while it does. So presence in the code is what earns a place here, the same standard the badges and
  * `CLAIMS` are held to.
  */
-export const BAR_ONLY: readonly string[] = [
-  "Open the Agent Profiles panel in the right sidebar",
-  "open the Agent Profiles panel in the right sidebar",
-];
+const PLUGIN_PREFIX = "Agent Profiles: ";
+
+/**
+ * The item's command sentence, read off the worker's source rather than retyped here.
+ * `tests/decisions.test.ts` holds the record's prose to those words by equality, so a transcription kept
+ * beside it would be free to drift from the thing it is compared with. The module is read as text rather
+ * than imported for the reason that guard gives: a table of expected wordings has no business dragging the
+ * worker's module graph - zod, the CLI layer, the Node halves - into a comparison that wants one string.
+ */
+function openTeamSentence(): string {
+  const source = readFileSync(new URL("../src/worker/main.ts", import.meta.url), "utf8");
+  const literal = /^export const OPEN_TEAM_SENTENCE = "([^"]+)";$/m.exec(source)?.[1];
+  if (literal === undefined) {
+    throw new Error(
+      'src/worker/main.ts no longer exports OPEN_TEAM_SENTENCE as a plain string literal, so the bar has no fixed wording to derive and this table would be forgiving a sentence nobody speaks',
+    );
+  }
+  return literal;
+}
+
+/**
+ * That sentence in every shape the bar can draw it: whole, without the plugin's own prefix, and cut at the
+ * clause naming the box, each in both cases. Derived rather than listed, so what this table forgives is
+ * always a rendering of the code's wording and the set is settled by the constant rather than by which
+ * spelling its author remembers. Which of these the bar actually needs is the earning check's question.
+ */
+function openTeamSpellings(): string[] {
+  const whole = openTeamSentence();
+  const bare = whole.startsWith(PLUGIN_PREFIX) ? whole.slice(PLUGIN_PREFIX.length) : whole;
+  const stem = bare.includes(";") ? bare.slice(0, bare.indexOf(";")) : bare;
+  const capital = (value: string) => `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+  // The order is a contract, not a detail: `tests/panel.test.ts` and `tests/worker.test.ts` both read
+  // BAR_ONLY[0] to build the navigation clause they expect a tooltip to carry, and the bar's own clause is
+  // the short form, capitalised and with no full stop of its own. So the set leads with that reading
+  // rather than leaving the first entry to fall out of the constant's shape.
+  return [...new Set([capital(stem), stem, whole, capital(whole), bare, capital(bare)])];
+}
+
+export const BAR_ONLY: readonly string[] = [...openTeamSpellings()];
 
 /**
  * Sentences the panel owns, forbidden in every bar tooltip for the same reason the other direction

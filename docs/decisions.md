@@ -1381,9 +1381,11 @@ and `tests/privacy.test.ts` asserts the harness stays inside its own directory. 
 every argument of a call, the tenth and later included; a bare answer repeats, while an array is a
 queue at any length and a call past its end exits 127; and rewriting a command's table restarts its
 queues. `tests/fake-cli.test.ts` pins each of these.
-Status: proposed.
+Status: accepted for the tense a write screen may use, which the panel's press-and-answer tests hold; the
+refusal reasons are held by the worker's source and by no assertion yet, so this ruling governs what a screen
+may promise rather than the wording a refusal answers with.
 
-**D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards.**
+**D73 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards.**
 Four surfaces touch a team file and each can prove a different amount, so what each may say follows from
 what it can observe rather than from how the sentence would read.
 
@@ -1398,6 +1400,10 @@ plugin reads, when the file does not parse, when no member holds that name, and 
 guard; D53 keeps it from rewriting a file carrying a key this version does not know. So what this save
 establishes is four things: the value asked for was the value written, the write landed, the file still
 parses, and the roster now on disk. A screen may show those and nothing beyond them.
+A refusal carries its reason in the worker's answer; a screen shows the reason it was given, and neither
+claims the other's wording. What the worker answers with for a request naming some other file, a file that
+does not parse, or a name no member holds is the worker's own claim, held by the worker's tests, and a
+screen quoting it is held only to having quoted what it was handed.
 
 Every other change to a team file goes through the owner's agent and the bundled team CLI, which proposes
 before it saves: an edit yields a proposed document and a reviewable diff, or the whole proposed file when
