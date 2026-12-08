@@ -12,15 +12,14 @@
 // slot nobody could ask about reads `not checked here`, and `missing` belongs only to a slot the
 // validator found empty. This is the same table the panel draws, for the same reason.
 //
-// Every slot comparison goes through the shared helper: `slotValue` for agent, model and effort
-// (amendment 75). A hand-written trim or fold here is how a viewer and a validator start
-// disagreeing about the same team.
+// The frame makes no slot comparisons of its own: the validator's entries arrive at the path that
+// names the field, and the row lists them. A hand-written trim or fold here is how a viewer and a
+// validator start disagreeing about the same team.
 //
 // Browser-safe: it imports no runtime code.
 
 import { entryGroup } from "../shared/protocol.ts";
 import { validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue, type TeamFile } from "../shared/schema.ts";
-import { slotValue } from "../shared/slots.ts";
 
 /** How one member reads in the member list. */
 export type MemberStatus = {
@@ -139,11 +138,12 @@ export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
     for (const entry of result.unverified) {
       if (belongsTo(entry.path, index)) lines.push(`${entry.path}: ${entry.message}`);
     }
-    // A slot the author left blank is a choice still to be made, not a wrong value, so it is
-    // read the way the validator reads it: through `slotValue`, which says a run of spaces is
-    // no choice at all.
-    if (slotValue("agent", member.agent) === undefined) lines.push(`members.${index}.agent: no agent chosen yet`);
-    if (slotValue("model", member.model) === undefined) lines.push(`members.${index}.model: no model set; the agent's own default runs`);
+    // The row's list is the validator's entries for this member and nothing else. A blank `agent`
+    // is already raised there, at its own path, in the validator's own words; a second line about
+    // the same slot in the frame's words gave one file two entries for one fact. And a file with no
+    // `model` raises nothing at all - the agent's own default runs, which is what an absent model
+    // means - so the frame inventing a line there was reporting a finding the rules never made. The
+    // field row is where an absent slot is reported, as the file's own silence.
     const hasProblem = result.issues.some((issue) => belongsTo(issue.path, index));
     const hasUnverified = result.unverified.some((entry) => belongsTo(entry.path, index));
     const name = typeof member.name === "string" ? member.name : "";

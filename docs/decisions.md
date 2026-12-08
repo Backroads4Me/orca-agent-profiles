@@ -1120,6 +1120,26 @@ token, the other's labelled default, and that the bare token appears nowhere. `t
 now asserts the answer carries silence for `selection`, and the default-ownership inventory dropped the
 worker's settle and the `protocol.ts` spelling exemption it no longer needs.
 Status: accepted, the owner's walkthrough finding 6.
+
+**D65 - the member row lists the validator's entries and nothing else.**
+`teamStatus` took the validator's entries for a member and then added two sentences of its own:
+`members.N.agent: no agent chosen yet` beside the validator's own entry at that same path, and
+`members.N.model: no model set; the agent's own default runs` for a slot the rules never raise an
+entry about at all. Over `sparse.team.json`, whose one member names no agent, the worker answered one
+entry at `members.0.agent` and nothing at `members.0.model`, while the frame drew three. One unchosen
+agent is one entry at its own path, with no companion entry for the model or the effort of the same
+member: an absent `model` is not a finding, because the agent's own default running is what an absent
+model means, and a second sentence about a slot the validator already spoke to is a second opinion
+rather than a second fact. The frame's row list is therefore the validator's entries for that member
+and nothing else, in the validator's words, and an absent slot is reported where the file's own
+silence is reported - in the field row, as `the file does not say`.
+Rejected: keeping the model line as advice, which puts a claim about the run in the list the person
+reads as findings; and having the frame re-derive slot emptiness with its own comparison, which is
+what let the two surfaces disagree about one file in the first place.
+The tie is now tested rather than assumed: one file is read by the worker's `teamAnswer` and by the
+frame, and the entries the frame lists have to be the worker's entries at the same paths in the same
+words, with the member's own list equal to the worker's entries belonging to that member.
+Status: accepted, the owner's walkthrough finding 14.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**

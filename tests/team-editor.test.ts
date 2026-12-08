@@ -815,9 +815,10 @@ test("a slot is compared by the shared helper, so spacing and case are not a mis
     "an agent that differs from the installed id by case and spaces is the same agent",
   );
   assert.equal(badgeFor("members.0", status.entries)?.label, undefined, "and it earns no badge for it");
-  assert.ok(
-    status.members[0]?.lines.some((line) => /no model set/.test(line)),
-    "while the slot that really is absent is still reported",
+  assert.deepEqual(
+    status.members[0]?.lines ?? [],
+    [],
+    "and the member carries no line of the frame's own: an absent `model` raises nothing, because the agent's own default running is what an absent model means",
   );
 });
 
@@ -987,14 +988,76 @@ test("an absent model is said as an absence, not as a value", async () => {
 
       const row = memberRows(root)[0] as FakeElement;
       assert.equal(fieldsOf(row)["Model"], NOT_SAID, "the file holds no model, and the row says the file does not say");
-      assert.ok(
-        row.every("li").some((line) => /no model set; the agent's own default runs/.test(line.textContent)),
-        "and the validator's line says what that absence means for the run",
+      assert.deepEqual(
+        row.every("li").map((line) => line.textContent).filter((line) => /model/.test(line ?? "")),
+        [],
+        "and the row raises no entry for it: a slot the rules say nothing about is not a finding the frame can make up",
       );
       editor.dispose();
     });
   } finally {
     editorHost.dispose();
+  }
+});
+
+test("the frame lists what the worker lists, for one file read by both", async () => {
+  // Both surfaces answer one question about one file: what did the rules raise about this member?
+  // The frame answered it twice - the validator's entries, and sentences of its own about the slots
+  // - so a file with one unchosen agent drew three entries for that member where the worker's own
+  // answer held one. One file now, read by the worker's `teamAnswer` and by the frame, and the two
+  // lists have to be the same entries at the same paths in the validator's own words. The frame has
+  // no host facts, so what the worker could answer and the frame could not is held by both and
+  // compared separately; what is compared here is what the rules raise, which no host can change.
+  const tree = tempTree("agent-profiles-editor-tie-");
+  try {
+    const text = textOf({
+      ...teamOf(["Engineer", "Verifier"]),
+      lead: { name: "Lead", bot: "lead-bot", agent: "" },
+      members: [member("Engineer", { agent: "", writes: true }), member("Verifier", { agent: "pi" })],
+    });
+    const path = tree.write("tie.team.json", text);
+    const answer = teamAnswer({
+      env: { [TEAM_FILE_ENVIRONMENT_VARIABLE]: path },
+      cwd: tree.dir,
+      selfDir: join(tree.dir, "plugin-self"),
+      readFs: nodeReadFs,
+    });
+    assert.equal(answer.state, "team", "the fixture is a team both surfaces can read");
+    if (answer.state !== "team") return;
+    const worker = answer.issues.filter((entry) => entry.layer !== "unverified").map((entry) => `${entry.path}: ${entry.message}`);
+    assert.ok(worker.length > 0, `the rules raise something to compare: ${worker.join(" | ")}`);
+
+    const editorHost = mockEditorHost({ text });
+    const stored = new Map<string, unknown>();
+    try {
+      await withDom(async (root) => {
+        const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+        await editor.viewer.ready();
+        await settle();
+        const status = editor.viewer.status();
+        const frame = [...status.problems, ...status.reported].map((entry) => `${entry.path}: ${entry.message}`);
+        assert.deepEqual(
+          [...frame].sort(),
+          [...worker].sort(),
+          `the frame lists the validator's entries and nothing else; the worker answered ${JSON.stringify(worker.sort())} and the frame drew ${JSON.stringify([...frame].sort())}`,
+        );
+
+        // The owner's case in particular: one member whose agent nobody chose is one entry at that
+        // member's own path, with no companion entry for the model or the effort of the same member.
+        const row = memberRows(root)[0] as FakeElement;
+        const lines = row.every("li").map((line) => line.textContent ?? "").filter((line) => line.startsWith("members.0."));
+        assert.deepEqual(
+          lines.filter((line) => !/could not check on this host/.test(line)),
+          worker.filter((line) => line.startsWith("members.0.")),
+          "and the member's own list is the worker's entries for that member, entry for entry",
+        );
+        editor.dispose();
+      });
+    } finally {
+      editorHost.dispose();
+    }
+  } finally {
+    tree.remove();
   }
 });
 
