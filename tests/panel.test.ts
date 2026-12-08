@@ -45,7 +45,7 @@ import {
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
 import { statusTone } from "../src/shared/protocol.ts";
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../src/shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, barTextFor, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
@@ -159,6 +159,15 @@ function statusForTeam(answer: TeamAnswer): WorkerStatus {
   return worker.statusFrom(answer, problems, []);
 }
 
+/**
+ * The entries the rules reported without refusing them, spelled out here rather than read from the
+ * module under test: the same rule `entryGroup` states, written independently so a screen and the
+ * helper cannot agree with each other and disagree with the validator.
+ */
+function reportedOf(answer: TeamAnswer): number {
+  return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "host" || entry.layer === "incomplete").length : 0;
+}
+
 /** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
   const chosen = overrides[TEAM_STATUS_REQUEST];
@@ -236,6 +245,36 @@ test("the panel draws the team the worker answers with", async () => {
   }
 });
 
+test("the roster's Selection column says whose value a member's selection is", async () => {
+  // `selection` is optional on disk and the schema decides what its absence means, so a file that
+  // never mentions the key holds no token to print. The column used to print the schema's answer as
+  // though the file had given it, which showed a member the author never classified as `auto`: the
+  // same word a decision produces, on a screen with nothing to tell the two files apart.
+  const oneSaid: TeamAnswer = {
+    ...CLEAN_TEAM,
+    members: [
+      { name: "Engineer", enabled: true, whenToUse: "Writes the change and pushes the branch.", notFor: "", writes: true },
+      { name: "Verifier", enabled: true, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
+    ],
+  };
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: oneSaid }));
+  try {
+    const words = drawn(view);
+    assert.ok(words.includes("named-only"), "a member the file classifies is drawn with what the file said");
+    assert.ok(
+      words.includes(`${SELECTION_DEFAULT} (the default: ${NOT_SAID})`),
+      `a member the file never classifies is drawn with the default and whose default it is: ${JSON.stringify(words.filter((word) => /auto|default/.test(word)))}`,
+    );
+    assert.equal(
+      words.filter((word) => word === SELECTION_DEFAULT).length,
+      0,
+      "the bare token is not drawn for a member the file says nothing about, because it is not a fact about that file",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("every problem the worker reported is on the screen, and one badge per member", async () => {
   const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
   try {
@@ -260,8 +299,8 @@ test("every problem the worker reported is on the screen, and one badge per memb
       "and the number the bar shows is that same count, not everything the validator had to say",
     );
     assert.ok(
-      drawn(view).some((text) => text === "Reported by the rules, not counted against a save."),
-      "what the rules reported without blocking a save keeps a heading of its own instead of being dropped or counted twice",
+      drawn(view).some((text) => text === "Reported by the rules, and refused by none of them."),
+      "what the rules reported without refusing it keeps a heading of its own instead of being dropped or counted twice",
     );
   } finally {
     await view.unmount();
@@ -1433,7 +1472,11 @@ for (const row of STATE_ROWS) {
           .findAll({ type: "Badge" })
           .map((element) => element.props["tone"])
           .filter((each: unknown) => each !== undefined)[0];
-        assert.equal(tone, row.bar.tone, `${row.id}: the panel's tone is the tone the ruling's table gives this state`);
+        assert.equal(
+          tone,
+          row.bar.tone,
+          `${row.id}: the panel's tone is the tone the ruling's table gives this state; badges=${JSON.stringify(run.view.findAll({ type: "Badge" }).map((e) => [e.text ?? "", String(e.props["tone"] ?? "")]))} errors=${JSON.stringify(run.view.errors.map((e) => String(e)))}`,
+        );
       }
       const toggle = row.write;
       if (toggle !== undefined) {
@@ -1531,12 +1574,36 @@ for (const row of STATE_ROWS) {
         // Every digit the panel prints about problems, wherever it prints it: the badge's "N
         // problems" and the card's "N counted" are two sentences about the one list, and a digit
         // that agrees with neither is a number the answer never established.
-        const digits = onScreen
-          .map((each) => /^(\d+) (?:problems?|counted)\b/.exec(each))
-          .filter((match): match is RegExpExecArray => match !== null)
-          .map((match) => Number(match[1]));
+        // Every digit the panel prints about the rules' entries, wherever it prints it: the
+        // badge's "N problems" and "N reported", the card's "N counted" and its "N reported by the
+        // rules". Each word describes its own list, and a digit that agrees with neither is a
+        // number the answer never established.
+        const digits = onScreen.flatMap((each) => {
+          const numbered = /^(\d+) (?:problems?|counted)\b/.exec(each);
+          if (numbered !== null) return [{ word: numbered[0] ?? "", value: Number(numbered[1] ?? "0"), expected: counted.problems.length }];
+          const reported = /^(\d+) reported\b/.exec(each);
+          if (reported !== null) {
+            return [{ word: reported[0] ?? "", value: Number(reported[1] ?? "0"), expected: reportedOf(counted.team) }];
+          }
+          return [];
+        });
         for (const digit of digits) {
-          assert.equal(digit, counted.problems.length, `${row.id}: the panel prints "${String(digit)} problems" where the worker counted ${String(counted.problems.length)}`);
+          assert.equal(
+            digit.value,
+            digit.expected,
+            `${row.id}: the panel prints "${digit.word}" where the worker's own list holds ${String(digit.expected)}; the digit and the list are one quantity`,
+          );
+        }
+        // The badge's words about a reported entry, on the same footing as the counted digit. A
+        // badge reading "no problems" over entries the rules reported is the defect itself, and it
+        // prints no disagreeing number for the loop above to catch.
+        if (counted.problems.length === 0 && reportedOf(counted.team) > 0) {
+          const worn = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
+          const said = `${String(reportedOf(counted.team))} reported`;
+          assert.ok(
+            worn.includes(said),
+            `${row.id}: the worker reported ${said} and the badge's own words have to carry that number; the badges it wore were ${JSON.stringify(worn)}`,
+          );
         }
         // The panel's own words about the count, not merely a number somewhere on the screen. The
         // badge it wears has to carry the worker's digit: a team that says "several problems" over

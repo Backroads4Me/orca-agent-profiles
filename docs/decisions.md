@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 740,498 bytes in the panel's shape and 780,083 in the editor's;
+for `platform: browser` measures 742,601 bytes in the panel's shape and 782,101 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 766,658 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,519 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
@@ -1070,6 +1070,223 @@ to the inventory the build enforces; the panel's own row gates and `dev/check-sc
 same `PAIR_REQUIREMENTS`.
 Status: accepted, coverage that walks the product.
 
+
+**D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count.**
+The validator answers with entries at three layers (`structure`, `host`, `incomplete`) plus the
+`unverified` entries this host could not answer. Before this ruling the surfaces counted only
+`structure` as a problem and printed nothing about the other two, so a file whose lead had no agent
+chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading
+`Profiles: OK`, and a viewer headline reading `Team OK` over `Nothing the validator reported` while
+the member rows carried entries of their own. The number and the list beneath it were two different
+quantities. `src/shared/protocol.ts` now states the grouping once - `COUNTED_LAYERS` is the layer
+that refuses the file, `REPORTED_LAYERS` the layers that report without refusing, and `unverified`
+is neither - and every surface reads its count from `reportedCount` or `reportedIssues` rather than
+filtering layers itself. A team with counted entries keeps the sentence about loading and the
+warning tone. A team with no counted entry but reported entries says how many are reported, on the
+badge, on the line in the bar, and in the viewer's headline, and wears the neutral tone: the
+check ran, it had something to say, and none of it refuses the file. Only a file with neither group
+is called clean, and `S7-team-clean` is the row that proves that reading is still reachable. The
+viewer's `What is wrong with this file` card is the counted layer and nothing else; the reported
+layer is drawn on its own card, so the digit over each list is the length of that list.
+Rejected: counting `incomplete` as a problem, which would refuse a file the loader loads and put a
+save the save gate allows under a headline that says it will not work; and leaving the reported
+entries unnumbered, which is what let a badge say `no problems` over them.
+`S7-team-reported` in `tests/state-table.ts` is the row: a blank lead `agent` on an otherwise
+well-formed file, with `cleanliness` among its forbidden claims. A panel that returns to the old
+badge fails the row's own rule that the badge carries the worker's number, and a worker that returns
+to `Profiles: OK` fails the line the bar is held to.
+Status: accepted, the owner's walkthrough finding 1.
+
+**D64 - the roster carries a member's `selection` as the file said it, and the column says whose value it is.**
+`TeamStatusMember.selection` was a required token and `teamAnswer` settled it with `SELECTION_DEFAULT`,
+so a member whose file never mentioned `selection` arrived in the panel's Selection column as `auto`
+- the same word a file that had classified the member produces - and nothing on the screen told the
+two files apart. The viewer had already settled this question for the same field the other way: the
+document is drawn as its author wrote it, and where a key is optional because the schema decides its
+meaning, the field prints the default *labelled*, in `defaulted`'s one sentence. The roster now reads
+the file the same way. `selection` is optional in the answer, the worker omits it when the file omits
+it, and the column prints `defaultedText(SELECTION_DEFAULT)`; sorting still runs on the value the
+lead actually gets, so the order a person chose does not move. `defaultedText` and `NOT_SAID` moved
+to `src/shared/defaults.ts` beside the constants they describe, so the panel, the viewer and the CLI
+cannot say the same silence three ways, and the panel's two hand-written copies of the sentence went
+away with it.
+Rejected: printing nothing for a silent member, which would leave a blank cell where a decision about
+the lead's choices is made; and settling the token in the worker and labelling it at the far end,
+which puts the invention in the answer and depends on every surface remembering to undo it. The MCP
+server keeps settling the value, because a tool answer is what an agent dispatches on and has to name
+one value rather than describe an absence.
+`tests/panel.test.ts` draws two members, one classified and one not, and requires the classified one's
+token, the other's labelled default, and that the bare token appears nowhere. `tests/team-editor.test.ts`
+now asserts the answer carries silence for `selection`, and the default-ownership inventory dropped the
+worker's settle and the `protocol.ts` spelling exemption it no longer needs.
+Status: accepted, the owner's walkthrough finding 6.
+
+**D65 - the member row lists the validator's entries and nothing else.**
+`teamStatus` took the validator's entries for a member and then added two sentences of its own:
+`members.N.agent: no agent chosen yet` beside the validator's own entry at that same path, and
+`members.N.model: no model set; the agent's own default runs` for a slot the rules never raise an
+entry about at all. Over `sparse.team.json`, whose one member names no agent, the worker answered one
+entry at `members.0.agent` and nothing at `members.0.model`, while the frame drew three. One unchosen
+agent is one entry at its own path, with no companion entry for the model or the effort of the same
+member: an absent `model` is not a finding, because the agent's own default running is what an absent
+model means, and a second sentence about a slot the validator already spoke to is a second opinion
+rather than a second fact. The frame's row list is therefore the validator's entries for that member
+and nothing else, in the validator's words, and an absent slot is reported where the file's own
+silence is reported - in the field row, as `the file does not say`.
+Rejected: keeping the model line as advice, which puts a claim about the run in the list the person
+reads as findings; and having the frame re-derive slot emptiness with its own comparison, which is
+what let the two surfaces disagree about one file in the first place.
+The tie is now tested rather than assumed: one file is read by the worker's `teamAnswer` and by the
+frame, and the entries the frame lists have to be the worker's entries at the same paths in the same
+words, with the member's own list equal to the worker's entries belonging to that member.
+Status: accepted, the owner's walkthrough finding 14.
+
+**D66 - a badge carries a word only for what the rules can raise.**
+`BADGE_LABEL` gave all four slots a word at all four layers. The rules do not work that way.
+`incomplete` is raised at `agent` alone: an `agent` the file omits altogether is refused by the shape
+rules, and a `model` or `effort` the file omits is not a finding at all, because the agent's own
+default and its own effort go with it. `whenToUse` is nobody's host rule, so it is raised at
+`structure` alone. A label for a combination nobody can raise is a word waiting for a row to wear, so
+each slot carries labels only at the layers its entries can arrive at, and an entry at a layer the
+table has no word for sends the person to the list rather than borrowing one.
+The one fact the incomplete layer raises is a key the file carries and leaves blank, and the frame's
+word for it is `left blank`, the word the field row already uses (`FILE_SAYS_BLANK`). It is not
+`missing`, which is absence wording for a key the frame has seen, and not `not chosen`, because
+choosing is what the lead does with a member and says nothing about what the author wrote.
+Rejected: keeping a label per layer for every slot "in case", which is what let three of the four
+`missing` labels sit in the file unnoticed; and having the label table answer for slots the validator
+never reports, which puts the frame back in the business of deciding what is a finding.
+The set is not asserted, it is derived: `tests/team-editor.test.ts` runs one file per slot and layer
+through `validateTeam`, requires the entry the case is for, and requires the table's labelled pairs to
+be exactly the pairs the rules raised. A label nothing can earn, or an entry with no word, fails it.
+Status: accepted, the owner's walkthrough finding 16.
+
+**D67 - nothing to report is no badge.**
+A badge is a thing the rules raised. An enabled member with no entries has had nothing raised about
+it, and the honest rendering of that is no badge: the name and the enable switch carry the row, so
+nothing is lost. The panel's own copy of the badge vocabulary draws `{ tone: "success", label: "OK" }`
+there, which is a cleanliness claim that no worker answer established, and the build's rule is that a
+surface states no cleanliness the answer did not establish; a green badge beside a member whose agent
+nobody chose is also precisely the mixed signal this round began with. `badgeFor` returns `undefined`
+for an empty list, and the shared vocabulary carries no word and no colour for a member being fine, so
+an `OK` badge cannot arrive through the shared path; `tests/badges.test.ts` pins the empty list, an
+entry belonging to another member, an entry belonging to the lead, and the absence of any
+cleanliness word or tone.
+The panel's copy is the file owner's edit to make: the two local constants go, the `hidden from the
+lead` case for a disabled member stays in the panel wrapped around the shared call because it is a
+panel state rather than a validator entry, Orca's `Tone` is mapped at the panel's own edge rather
+than in the shared table, and `tests/panel.test.ts:215-226` moves with that deletion since it pins
+the panel's own label list, `agent missing` among it. None of the five labels the rules cannot raise
+crosses into `src/shared/badges.ts`; a state that genuinely needs one of those words comes as a
+ruling first.
+Status: accepted, the coordinator's ruling on the fourth difference between the two copies.
+
+**D68 - the quiet file is described by its counts, not by a verdict.**
+The frame has no filesystem and no CLI, so every host rule arrives there unanswered: on this machine a
+team whose slots name an agent, a model and an effort is four values nobody checked. Its headline read
+`Team OK`, with the unchecked count tacked on as a qualifier, and a qualifier does not rescue a
+verdict. The answer established two things and no more: nothing was counted against the file and
+nothing was reported about it. The quiet reading now says those two things and names the held count
+beside them, and no word on the page concludes `OK`, `clean` or `no problems` from a check that could
+not be made. `tests/team-editor.test.ts` sweeps every page the frame can draw in every state for the
+verdict words and for a bare `OK` standing as a conclusion, and the rows carrying the unchecked count
+require the sentence with the digit in it, so the digit stays the held card's length (S8). The amber
+tone already waited on the held count, so the colour and the sentence now say the same thing.
+Rejected: keeping `Team OK` with its qualifier, which is the cleanliness claim in the first line the
+person reads; and dropping the held sentence, which would leave the amber colour with nothing to
+explain.
+Status: accepted, the reviewer's finding. Bringing `Team OK` under the forbidden cleanliness phrases in
+`tests/state-table.ts` is the manifest worker's edit, sequenced after this one so the guard never
+forgives wording that has already gone.
+
+**D69 - a headline is pinned by the words of its claim and by the numbers of its counts.**
+A headline carries two kinds of thing and each is held the way its own kind can be. The claim a
+reading makes about the file is a contract in words, so it is matched word for word against the
+sentence the frame writes: that the file will not load as a team and the person's agent is the party
+who can fix it (D61), that the file loads as a team with entries reported and each listed under the
+card it belongs to, that nothing was counted and nothing was reported. The numbers beside that claim
+are behaviour, so they are not written into an expectation: each digit in the sentence has to be one
+of the counts the answer carries, and the reported reading is drawn at two lengths so a digit cannot
+be a character in the test. Neither half covers the other. A pattern over a sentence's facts is no
+test of its claim, because a negation leaves the facts standing: with `The file never loads as a
+team, and none of them is listed under a card it belongs to` in place of the reported reading, every
+pattern still matched and the suite stayed green, which is the finding that brought the claim back
+into the test. And a literal pin of the whole sentence makes numbers into text, which is how a
+`1` came to sit in an expectation beside a list of any length. That a reading cannot be produced by
+negating it is tested both ways: by the opposite of each reading, named, and by a probe that drops a
+negation before every word of every sentence in turn, so catching the flip needs no reviewer's good
+wording. Comments belong to this decision too, because they are prose the suite reads: a header
+naming two lists over a status of three, or two cards over a frame that draws three, is a defect, and
+the sweep that catches a doc comment hanging over nothing covers `src/editor` and adjacency only, so
+the pin on a comment's *content* is the assertion the comment describes.
+Status: accepted, the reviewer's finding. The probe the review ran on the shipped frame reproduced
+on the drawn sentences; each one now fails, and D70 holds the rule that fails them.
+
+**D70 - what the frame may say is a closed set of its words, held against what the frame draws.**
+
+A rule about a screen's language cannot be a list of the words the rule's author
+thought of. Two such lists stood in `tests/team-editor.test.ts`: seven verdict
+phrases no drawn sentence was allowed to contain, and the same list read over the
+frame's string literals. The frame said `Nothing was counted and nothing was
+reported. 7 values were not checked on this host, so they are shown as
+unverified.` and a reviewer added `It is sound.` to that sentence; every test
+passed, because `sound` was not on the list, and `intact`, `as expected`, `in
+order`, `error-free` and `valid` were not on it either. A list of that shape is a
+record of past findings, not a rule. What the frame may say is now data: sixty-two
+words, each recorded with the source literal that writes it, with `#` where a
+count goes and `{a|b}` where the answer chooses a word form. Sixteen of them make
+a claim about the file - that it loads, that a value was checked, that a card has
+nothing in it - and each owes its opposite to a probe that also drops a negation
+before every word in turn, so catching a flip needs no reviewer's good wording.
+
+A closed set is worth nothing unless something says what it covers, and a set
+compared against the three kinds of node its author happened to name covers only
+those. `Not checked on this host, the file is fine` stood in the held card's `h2`
+and the suite stayed green, while the same clause in the problems card heading
+failed two tests - not because one heading is watched and the other is trusted,
+but because one of those two sentences happened to be asserted by hand elsewhere.
+The set is therefore derived from the drawing. Every leaf of every mounted page is
+walked and judged by whose voice speaks it: the file's own text, read off the
+fixture that page was mounted from; a rule's line, which has to carry the path the
+rule raised it at; or the frame. Everything the frame speaks has to be on the list,
+named by the element that shows it, and headings, field labels, badges, the fold's
+word, the member placeholder and the refused page are in that walk. A leaf of one
+of those shapes that gets classified as somebody else's voice fails as a broken
+classification, so a node type cannot be lost by being mislabelled. Field values
+are taken apart rather than waved through, because a value is built from three
+sources at once: the file's text, the file's bytes spelled as JSON, and the
+frame's own words for a key the file never carried. Those last words are the
+frame's sentences, and treating them as the file's silence was the second hole -
+`the file says it is blank` carried `and the file is fine` green until it was put
+on the list. Coverage runs the other way too: twelve words are marked `undrawn`
+with the reason nothing draws them and the test that watches them instead, an
+approved word nothing draws fails, and a word marked undrawn that a page does draw
+fails. `Nothing is shown until the file can be read as a team.` is among the drawn,
+which is what stopped an earlier text here from claiming otherwise.
+
+What the set cannot do is named here because a reader will otherwise assume it.
+Adding a word to the list is an approval, not a proof. A sentence that is false
+about the file, written into the frame's sources *and* onto the list, passes every
+test in this file: the set is checked against the frame's words, and a wrong word
+the frame agrees to is still a wrong word it agreed to. The set cannot tell whether
+a sentence is true, only whether a person agreed to it being said. What it buys is
+review visibility and a ratchet: new prose on a page cannot arrive without a name
+appearing in this file's diff, and the enumeration cannot be narrowed quietly,
+because it comes from the mounted page rather than from a list of node types
+somebody keeps. Whether a claim about a file is *established* is a different
+question and lives elsewhere - the answer establishes it (D63), the state table
+holds what each state may say (D62), and the frame states nothing the answer did
+not establish (D68). The rules' own messages are outside this set too: they are the
+rules' claim about the file, held by `tests/state-table.ts` and by `CLAIMS`, and a
+field's value is the file's text, held by the generated declared-field rows.
+Rejected: the vocabulary list, in either direction; a hole in an approved sentence
+that matches any text at all, which is how a negation slipped into a reading and
+left it approved; comparing the set against a chosen subset of the page, which is
+the hole this round fell into; and exempting the words the frame says for a silent
+key as though they were the file's.
+Status: accepted, the reviewer's finding. The reproductions from both rounds - the
+reported reading stated backwards, a verdict word no list contained, and a verdict
+word in a card's heading - all fail the suite now.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**

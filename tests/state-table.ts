@@ -249,6 +249,16 @@ export function blockingTeamText(): string {
   return `${JSON.stringify(document, null, 2)}\n`;
 }
 
+/**
+ * A team with every slot its author is asked to fill: the fixture that earns the success tone off
+ * a real disk. `validTeam()` leaves the lead's `agent` blank on purpose - a starter ships it that
+ * way (amendment 5) - and a blank agent is an entry the rules report without refusing, so a row
+ * that means "a team with nothing to say about it" has to fill the slot as well as set no defect.
+ */
+export function chosenTeamText(overrides: Record<string, unknown> = {}): string {
+  return validTeamText({ ...overrides, lead: { name: "Lead", bot: "lead-bot", agent: "pi" } });
+}
+
 /** What a row asks the panel to do to, and what the worker must then confirm. */
 export type WriteRow = {
   name: string;
@@ -461,8 +471,14 @@ export function barTextFor(team: TeamAnswer, problems: readonly string[]): strin
       return "Profiles: choose a team file";
     case "checkFailed":
       return "Profiles: the check failed";
-    case "team":
-      return problems.length === 0 ? "Profiles: OK" : `Profiles: ${count}`;
+    case "team": {
+      if (problems.length !== 0) return `Profiles: ${count}`;
+      // The bar's own number for a team the rules reported something about without refusing it:
+      // a slot left to choose, or a host rule this machine turned down. This function is the
+      // specification the worker is held to, so it states the reading rather than copying one.
+      const reported = team.issues.filter((issue) => issue.layer === "host" || issue.layer === "incomplete").length;
+      return reported === 0 ? "Profiles: OK" : `Profiles: ${reported} reported`;
+    }
   }
 }
 
@@ -589,14 +605,27 @@ export const STATE_ROWS: readonly StateRow[] = [
     id: "S7-team-clean",
     state: "team",
     drive: "worker",
-    note: "A file read as a team with nothing counted against it: the only state that earns the success tone.",
-    files: { "team.team.json": validTeamText() },
+    note: "A file the rules had nothing to say about at all: the only reading of a real file that earns the success tone and the words `no problems`.",
+    files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
     allowed: ["no problems"],
     forbidden: ["absence", "installation", "write"],
+  },
+  {
+    id: "S7-team-reported",
+    state: "team",
+    drive: "worker",
+    note: "A file read as a team whose rules reported an entry they do not refuse: the badge numbers that entry instead of calling the file clean.",
+    files: { "team.team.json": validTeamText() },
+    cwd: "root",
+    origin: "working directory",
+    bar: { text: "Profiles: 1 reported", tone: "neutral", says: "the check ran and reported 1 entry it does not refuse" },
+    answer: "team",
+    allowed: ["1 reported", "lead.agent", "Reported by the rules, and refused by none of them."],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
   },
   {
     id: "S7-team-spotless",
@@ -647,7 +676,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "mock",
     workerRow: true,
     note: "The toggle's write landed and the file was re-read, which is the whole of what a save confirms.",
-    files: { "team.team.json": validTeamText() },
+    files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
@@ -664,7 +693,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "mock",
     workerRow: true,
     note: "The toggle was already where it was pressed, so the write was a byte-equal no-op.",
-    files: { "team.team.json": validTeamText() },
+    files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
@@ -737,7 +766,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     checkScenario: false,
     note: "A file the person named in the panel is read as a team, in a directory where the search from the working directory finds none.",
     cwd: "empty",
-    files: { "sibling/named.team.json": validTeamText() },
+    files: { "sibling/named.team.json": chosenTeamText() },
     aim: "sibling/named.team.json",
     origin: "panel",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
@@ -796,7 +825,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     checkScenario: false,
     note: "The file beside the running file: the one step of the order a working directory cannot reach, and the only way a plugin installed with no team of its own answers for the team it ships with.",
     cwd: "empty",
-    files: { "plugin-self/team.json": validTeamText() },
+    files: { "plugin-self/team.json": chosenTeamText() },
     origin: "beside",
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     answer: "team",
@@ -847,7 +876,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     cwd: "root",
     files: {
       "searched.team.json": validTeamText(),
-      "chosen.team.json": validTeamText({ team: { name: "Named by the environment" } }),
+      "chosen.team.json": chosenTeamText({ team: { name: "Named by the environment" } }),
     },
     env: { AGENT_PROFILES_TEAM: "chosen.team.json" },
     origin: "environment",
@@ -1051,7 +1080,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     cwd: "root",
     files: {
       "searched.team.json": validTeamText(),
-      "elsewhere/aimed.team.json": validTeamText({ team: { name: "Aimed team" } }),
+      "elsewhere/aimed.team.json": chosenTeamText({ team: { name: "Aimed team" } }),
     },
     aim: "elsewhere/aimed.team.json",
     origin: "panel",
@@ -1149,9 +1178,10 @@ export const ROUTELESS_STATES: readonly { state: TeamAnswerState; why: string }[
  * gates, which compare states with states and origins with origins and so let eight rows share a
  * pair any one of which could disappear unnoticed.
  *
- * Two rows share a pair only where they say different things about it. The four `working
- * directory` team rows answer for different problem counts; the toggle rows answer for a press on
- * a switch rather than for a read; `A5` and `A2` are both an unreadable aim, one because nothing
+ * Two rows share a pair only where they say different things about it. The `working directory`
+ * team rows answer for the readings a read team can have - a counted problem, nothing to report,
+ * an entry the rules report without refusing, no entry at all, and a rule this host could not
+ * answer; the toggle rows answer for a press on a switch rather than for a read; `A5` and `A2`
  * is at the path and one because a directory is.
  */
 export const PAIR_REQUIREMENTS: readonly { state: FileNamingState; origin: TeamTargetOrigin; rows: readonly string[] }[] = [
@@ -1162,7 +1192,15 @@ export const PAIR_REQUIREMENTS: readonly { state: FileNamingState; origin: TeamT
   {
     state: "team",
     origin: "working directory",
-    rows: ["S7-team-problems", "S7-team-clean", "S7-team-spotless", "S7-team-held", "T1-toggle-saved", "T2-toggle-unchanged"],
+    rows: [
+      "S7-team-problems",
+      "S7-team-clean",
+      "S7-team-reported",
+      "S7-team-spotless",
+      "S7-team-held",
+      "T1-toggle-saved",
+      "T2-toggle-unchanged",
+    ],
   },
   { state: "unreadable", origin: "argument", rows: ["F1-unreadable-argument"] },
   { state: "unreadable", origin: "panel", rows: ["A2-aimed-unreadable", "A5-aimed-not-a-file"] },

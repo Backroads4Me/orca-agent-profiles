@@ -25,12 +25,18 @@
 import {
   DISPATCH_SKILL_DEFAULT,
   MEMBER_ENABLED_DEFAULT,
+  NOT_SAID,
   PROJECT_MODE_DEFAULT,
   SELECTION_DEFAULT,
+  defaultedText,
 } from "../shared/defaults.ts";
-
-/** What the page says for a key the file never mentions. */
-export const NOT_SAID = "the file does not say";
+/**
+ * What the page says for a key the file never mentions, and the sentence for a key whose meaning
+ * the schema decides. Both live in `defaults.ts` beside the constants they describe, so the panel,
+ * the viewer and the CLI cannot say the same silence three different ways; they are named here
+ * because this module is where a reader looks for how a field is printed.
+ */
+export { NOT_SAID } from "../shared/defaults.ts";
 
 /** What the page says for a key the file mentions and fills with nothing. */
 export const FILE_SAYS_BLANK = "the file says it is blank";
@@ -61,10 +67,7 @@ export type FieldSpec = {
 };
 
 /** The one sentence a defaulted field prints when the file is silent about it. */
-function defaulted(value: string | boolean): string {
-  const named = typeof value === "boolean" ? (value ? "enabled" : "disabled") : value;
-  return `${named} (the default: ${NOT_SAID})`;
-}
+const defaulted = defaultedText;
 
 /** The entry that holds a field's key: the entry itself, or the object its `parent` names. */
 function holder(entry: Record<string, unknown>, spec: FieldSpec): Record<string, unknown> {
@@ -92,7 +95,7 @@ function textValue(value: unknown): string {
 }
 
 /** The four sub-keys `memberFallbackSchema` declares, in the order the schema lists them. */
-const FALLBACK_KEYS = ["agent", "model", "effort", "when"] as const;
+export const FALLBACK_KEYS = ["agent", "model", "effort", "when"] as const;
 
 function fallbackValue(value: unknown): string {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return asBytes(value);

@@ -12,8 +12,9 @@
 //
 // What it does have to get right is what it says. A slot this host could not check is labelled
 // `not checked here` and never `missing`; a file the validator refuses is named by key and sent
-// to the person's agent, not described as fine; and the two lists - what is wrong and what could
-// not be checked - are drawn apart, because they mean different things.
+// to the person's agent, not described as fine; and the three lists - what is wrong, what the rules
+// reported without refusing it, and what could not be checked - are drawn apart, because they mean
+// different things.
 //
 // Collapsed sections are display state and live in the plugin's own storage, so opening a team and
 // folding a section leaves the file alone (brief 304-306). Storage is the plugin's own key-value
@@ -105,7 +106,7 @@ export function createDisplayStateStore(frame: { storage: FrameStorage }): Displ
 /** The heading's tone, so the stylesheet can colour it without reading the text. */
 export function headlineTone(status: TeamStatus): "problem" | "unverified" | "ok" {
   if (status.problems.length > 0) return "problem";
-  if (status.held.length > 0) return "unverified";
+  if (status.reported.length > 0 || status.held.length > 0) return "unverified";
   return "ok";
 }
 
@@ -231,8 +232,8 @@ function memberRow(
   return rowElement;
 }
 
-/** The two cards that answer two different questions: what is wrong, and what could not be asked. */
-function card(title: string, kind: "problems" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
+/** The three cards answer three questions: what is wrong with the file, what the rules reported without refusing it, and what this host could not check. */
+function card(title: string, kind: "problems" | "reported" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
   const section = document.createElement("section");
   section.className = `card card-${kind}`;
   const heading = document.createElement("h2");
@@ -280,7 +281,19 @@ export function renderTeamViewer(parts: EditorParts, viewer: TeamViewer, state: 
       "What is wrong with this file",
       "problems",
       status.problems.map((issue) => `${issue.path}: ${issue.message}`),
-      "Nothing the validator reported. It loads as a team.",
+      "Nothing the rules refused about this file; it loads as a team.",
+    ),
+  );
+  // The reported layer gets its own card rather than a line under "What is wrong with this file":
+  // these are entries the rules raised and do not refuse, so folding them into the first card
+  // would let the headline's problem digit claim a list it does not describe. The card's own
+  // heading carries their number, which is the list's length.
+  parts.cards.append(
+    card(
+      "Reported by the rules",
+      "reported",
+      status.reported.map((issue) => `${issue.path}: ${issue.message}`),
+      "Nothing the rules reported without refusing it.",
     ),
   );
   parts.cards.append(

@@ -52,3 +52,18 @@ export const SELECTION_DEFAULT: Selection = "auto";
  * silence as `false` would report the lead as unable to choose someone the team holds.
  */
 export const MEMBER_ENABLED_DEFAULT = true;
+
+
+/** What a surface says for a key the file never mentions. */
+export const NOT_SAID = "the file does not say";
+
+/**
+ * The one sentence a field prints when the file is silent about a key whose meaning the schema
+ * decides. Every surface that shows one of the defaults above says it this way, so a bare token on
+ * one screen is never another screen's labelled default: the value is printed with whose value it
+ * is, and a reader is never left to work out whether the file said it.
+ */
+export function defaultedText(value: string | boolean): string {
+  const named = typeof value === "boolean" ? (value ? "enabled" : "disabled") : value;
+  return `${named} (the default: ${NOT_SAID})`;
+}

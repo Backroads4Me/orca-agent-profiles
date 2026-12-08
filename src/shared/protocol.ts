@@ -13,7 +13,7 @@
 // open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
 // both printing one string - two surfaces that share a sentence can still disagree about where
 // a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
-import type { ProjectMode, ValidationLayer } from "./schema.ts";
+import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
 import type { TeamTargetOrigin } from "./team-target.ts";
@@ -67,11 +67,58 @@ export type StatusBarButton = { text: string; tone: StatusTone; tooltip: string 
  */
 export type TeamStatusIssue = { path: string; message: string; layer: ValidationLayer | "unverified" };
 
+/**
+ * The three groups a validation entry belongs to, decided once for every surface.
+ *
+ * `counted` is the list a number on a screen may be taken from: an entry the rules refuse, which
+ * the status line numbers and the panel lists. `reported` is an entry the rules raised and do not
+ * refuse - a slot the file left for somebody to choose (`incomplete`), and a host rule this machine
+ * answered with "not offered" - and `held` is a rule nobody here could ask at all (amendment 2).
+ *
+ * The distinction is not a matter of wording. A reported entry is printed on the page, so a badge
+ * that reads as a clean bill of health above it is a number that disagrees with the list beneath it,
+ * which is the defect ruling S8 refuses: a number on screen equals the list it describes. Whether an
+ * `incomplete` entry blocks a save is the validator's gate's answer (`gateIssues`), and it is no
+ * surface's to restate; what the surface may not do is call a file clean while its entries show.
+ *
+ * The three groups are exhaustive over `ValidationLayer | "unverified"`. A surface takes its
+ * grouping from here rather than naming layers itself, so the panel, the viewer and the bar cannot
+ * put the same entry in two groups.
+ */
+export const COUNTED_LAYERS: readonly ValidationLayer[] = ["structure"];
+export const REPORTED_LAYERS: readonly ValidationLayer[] = ["host", "incomplete"];
+
+/** Which of the three groups one entry's layer puts it in. */
+export function entryGroup(layer: ValidationLayer | "unverified"): "counted" | "reported" | "held" {
+  if (layer === "unverified") return "held";
+  return COUNTED_LAYERS.includes(layer) ? "counted" : "reported";
+}
+
+/** The entries the rules raised without refusing them: the list a "reported" number describes. */
+export function reportedIssues(issues: readonly TeamStatusIssue[]): TeamStatusIssue[] {
+  return issues.filter((issue) => entryGroup(issue.layer) === "reported");
+}
+
+/**
+ * How many entries this answer reports without refusing, which is the number a surface prints
+ * when it has nothing counted and the page is not empty. Read off the answer, so the bar's clause,
+ * the panel's badge and the viewer's headline all count the validator's own entries.
+ */
+export function reportedCount(answer: TeamAnswer): number {
+  return answer.state === "team" ? reportedIssues(answer.issues).length : 0;
+}
+
 /** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
 export type TeamStatusMember = {
   name: string;
   enabled: boolean;
-  selection: "auto" | "named-only";
+  /**
+   * How the file says this member may be chosen, carried as the file said it. Absent is its own
+   * fact: the file never mentions `selection`, and `SELECTION_DEFAULT` is what the lead may do with
+   * the member because the schema decides so, not because anybody wrote it. A surface prints an
+   * absent one with `defaultedText`, never as a bare token the author never chose.
+   */
+  selection?: Selection;
   whenToUse: string;
   notFor: string;
   writes: boolean;
@@ -154,12 +201,17 @@ export type TeamAnswerState = (typeof TEAM_ANSWER_STATES)[number];
 /**
  * The tone an answer earns, read by both surfaces so one answer cannot be coloured two ways.
  *
- * Success means exactly one thing: the check finished, the answer is a team, and nothing was
- * counted against it. Every other state names itself - a directory nobody could read, a file
- * nobody could parse, a directory holding candidates nobody chose - and none of them is green.
+ * Success means exactly one thing: the check finished, the answer is a team, and the rules had
+ * nothing to say about it at all. An entry they reported without refusing it - a slot the file
+ * left to be chosen - is on the page under it, so the answer is not green: a green light above a
+ * list of entries is the reading S8 refuses. It is not amber either, because nothing refuses.
+ * Every other state names itself - a directory nobody could read, a file nobody could parse, a
+ * directory holding candidates nobody chose - and none of them is green.
  */
 export function statusTone(answer: TeamAnswer, problems: readonly string[]): StatusTone {
-  if (answer.state === "team" && problems.length === 0) return "success";
+  if (answer.state === "team" && problems.length === 0) {
+    return answer.issues.some((issue) => entryGroup(issue.layer) !== "held") ? "neutral" : "success";
+  }
   if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
   return "warning";
 }

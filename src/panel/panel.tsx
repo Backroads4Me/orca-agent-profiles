@@ -69,6 +69,8 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  reportedCount,
+  reportedIssues,
   statusTone,
   type Readiness,
   type ScrubAnswer,
@@ -98,7 +100,7 @@ import {
 // The two defaults come from `defaults.ts`, not from the schema: importing the schema module here
 // would put zod in the bundle the renderer loads. The type is a type-only import, which leaves no
 // code behind.
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaultedText } from "../shared/defaults.ts";
 import type { ValidationLayer } from "../shared/schema.ts";
 
 // ---------------------------------------------------------------------------
@@ -379,7 +381,9 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
     member: (row) => row.name,
     whenToUse: (row) => row.whenToUse,
     writes: (row) => row.writes,
-    selection: (row) => row.selection,
+    // Sorted on the value the lead actually gets, so a file that never mentioned `selection` sorts
+    // with the members the schema puts in the same place, while the cell still says who decided it.
+    selection: (row) => row.selection ?? SELECTION_DEFAULT,
   };
   const read0 = by[column];
   const ranked = [...rows].sort((a, b) => {
@@ -394,7 +398,7 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
       member: clipProp(row.name),
       whenToUse: clipProp(row.whenToUse),
       writes: row.writes,
-      selection: clipProp(row.selection),
+      selection: clipProp(row.selection ?? defaultedText(SELECTION_DEFAULT)),
     },
   }));
 }
@@ -508,8 +512,16 @@ function panelWords(line: WorkerStatus): string {
       return "choose a team file";
     case "checkFailed":
       return "the check failed";
-    case "team":
-      return count === 0 ? "no problems" : counted;
+    case "team": {
+      if (count !== 0) return counted;
+      // Nothing is counted, so no digit may be printed as if something were; and "no problems"
+      // is a clean bill of health the answer has not earned while the rules' own entries are
+      // listed under it. The badge names those entries and numbers them, so the word above the
+      // list and the list are one quantity.
+      const reported = reportedCount(line.team);
+      if (reported !== 0) return `${String(reported)} reported`;
+      return "no problems";
+    }
   }
 }
 
@@ -721,7 +733,6 @@ function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly stri
 }
 
 function TeamBody({ team }: { team: TeamView }): OrcaNode {
-  const blocking = team.issues.filter((issue) => issue.layer !== "unverified");
   const held = team.issues.filter((issue) => issue.layer === "unverified");
   const enabled = team.members.filter((member) => member.enabled).length;
   return (
@@ -733,7 +744,7 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
       </Stack>
       <LeadCard team={team} />
       <MembersCard team={team} enabled={enabled} />
-      <ProblemCard blocking={blocking} />
+      <ProblemCard entries={team.issues} />
       <HeldCard held={held} />
       <PrivacyCard />
     </Stack>
@@ -752,8 +763,8 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
  */
 function LeadCard({ team }: { team: TeamView }): OrcaNode {
   const lead = team.leadProfile;
-  const skill = lead.dispatchSkill === undefined ? `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: the file does not say)` : lead.dispatchSkill ? "enabled" : "disabled";
-  const mode = lead.projectMode === undefined ? `${PROJECT_MODE_DEFAULT} (the default: the file does not say)` : lead.projectMode;
+  const skill = lead.dispatchSkill === undefined ? defaultedText(DISPATCH_SKILL_DEFAULT) : lead.dispatchSkill ? "enabled" : "disabled";
+  const mode = lead.projectMode === undefined ? defaultedText(PROJECT_MODE_DEFAULT) : lead.projectMode;
   return (
     <Card title="Lead" description={clipProp(lead.name)}>
       <KeyValue
@@ -845,39 +856,38 @@ function countedLines(): string[] {
  * layer badges come from the validator's entries for the same paths, which is what keeps the card
  * from grading a problem the validator did not grade.
  */
-function ProblemCard({ blocking }: { blocking: readonly TeamStatusIssue[] }): OrcaNode {
+function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): OrcaNode {
   const lines = read(status)?.problems ?? [];
   const counted = new Set(lines);
   const count = lines.length;
-  // The validator's entries that the bar does not number: a host rule this machine could not
-  // answer, or a value the team left blank, is reported and is not a reason to refuse a save. They
-  // keep a heading of their own because they are not counted, and they stay on the card because a
-  // screen that dropped them would be quieter about the file than the file is.
-  const reported = blocking.filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
-  const layerOf = new Map(lines.map((line) => [line, blocking.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
+  // The validator's entries the bar does not number: a host rule this machine could not answer,
+  // and a slot the file left for somebody to choose. They are reported, and the rules refuse
+  // nothing on their account. They keep a heading of their own because they are not counted, and
+  // they stay on the card because a screen that dropped them would be quieter about the file than
+  // the file is. The card's digit is their length, so the word above this list and the list are
+  // one quantity, exactly as the counted lines and their digit are.
+  const reported = reportedIssues(entries).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
+  const layerOf = new Map(lines.map((line) => [line, entries.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
   return (
     <Card
       title="Problems"
       description={
-        count === 0
-          ? "nothing blocking a save"
-          : `${String(count)} counted, the same lines the status line numbers`
+        count !== 0
+          ? `${String(count)} counted, the same lines the status line numbers`
+          : reported.length === 0
+            ? "the rules had nothing to report about this file"
+            : `${String(reported.length)} reported by the rules, none of them refused`
       }
     >
-      {count === 0 ? (
-        <Callout tone="success" title="No problems" icon="check">
-          <Text>
-            {reported.length === 0
-              ? "The structure rules found nothing in this file."
-              : "Nothing the rules reported stops a save; what they reported is listed below."}
-          </Text>
+      {count === 0 && reported.length === 0 ? (
+        <Callout tone="success" title="Nothing the rules reported" icon="check">
+          <Text>This file holds no entry the rules had a word against.</Text>
         </Callout>
-      ) : (
-        <CountedLines lines={lines} layers={layerOf} />
-      )}
+      ) : null}
+      <CountedLines lines={lines} layers={layerOf} />
       {reported.length === 0 ? null : (
         <Stack gap="xs">
-          <Text muted>Reported by the rules, not counted against a save.</Text>
+          <Text muted>Reported by the rules, and refused by none of them.</Text>
           {reported.map((issue, index) => (
             <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
               <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
