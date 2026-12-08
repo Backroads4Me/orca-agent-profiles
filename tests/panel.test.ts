@@ -184,7 +184,25 @@ function heldOf(answer: TeamAnswer): number {
  * The words a problem row can carry, derived from the table that decides what each one means, so this
  * list cannot fall behind the validator's vocabulary.
  */
-const LAYER_NAMES = Object.keys(BADGE_TONE) as BadgeLayer[];
+/**
+ * What a badge's words mean, taken from the table that chose them: a layer name means its own layer, and
+ * a member label means the layer the entry behind it carried. Read this way the colour a badge wears is
+ * checked against the meaning behind its words whichever kind of badge it is, which matters because the
+ * `neutral` arm of the panel's map is reached almost entirely by member badges - the Problems card never
+ * lists an entry nobody could check, so no layer badge ever says `unverified`.
+ */
+const BADGE_MEANING = new Map<string, BadgeTone>();
+for (const [layer, tone] of Object.entries(BADGE_TONE) as [BadgeLayer, BadgeTone][]) {
+  BADGE_MEANING.set(layer, tone);
+}
+for (const labels of Object.values(BADGE_LABEL)) {
+  for (const [layer, label] of Object.entries(labels) as [BadgeLayer, BadgeTone][]) {
+    BADGE_MEANING.set(label, BADGE_TONE[layer]);
+  }
+}
+
+/** Which of the three meanings the assertions below have actually seen a badge wear. */
+const meaningsWorn = new Set<BadgeTone>();
 
 /**
  * The colour each meaning wears, written out here rather than read from the panel, because the map at
@@ -1908,52 +1926,6 @@ for (const row of STATE_ROWS) {
           held,
           `${row.id}: the held list holds ${String(listed("held."))} row(s) while the answer carries ${String(held)} unverified entries; the list and its heading are one quantity`,
         );
-        // The word a held entry is introduced with, read off the screen rather than taken on trust.
-        // Nothing named this badge before, which is how `held` and `not verified` both passed over the
-        // same entry: the bar, the tooltip, the card's description and the list itself are now one
-        // word, and a row has to put that word in front of every entry it holds back.
-        if (carried.state === "team") {
-          // The word each held entry is introduced with, read off the badges the screen wore. Nothing
-          // named this badge before, which is how `held` and `not verified` both passed over the same
-          // entry. The bar, the tooltip, the card's description and the list are one word now, so every
-          // entry the row holds back has to be introduced by it, in the tone that says nobody could
-          // check it, and no other entry may borrow the word.
-          const worn = run.view
-            .findAll({ type: "Badge" })
-            .map((element) => ({ tone: String(element.props["tone"] ?? ""), words: element.text ?? "" }));
-          const named = worn.filter((each) => each.words === UNVERIFIED_WORD);
-          assert.equal(
-            named.length,
-            held,
-            `${row.id}: ${String(named.length)} badge(s) name an entry as ${JSON.stringify(UNVERIFIED_WORD)} while the answer carries ${String(held)}; every entry this host could not check is introduced by that word, and no entry the rules did read borrows it`,
-          );
-          assert.ok(
-            named.every((each) => each.tone === "neutral"),
-            `${row.id}: an entry nobody could check is neither a problem nor an all-clear, and the badges naming it wore ${JSON.stringify(named)}`,
-          );
-          for (const synonym of ["held", "not verified", "unchecked"]) {
-            assert.ok(
-              !worn.some((each) => each.words === synonym),
-              `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
-            );
-          }
-          // A badge's colour is the panel's own choice, made by the map at its edge, so the map is read
-          // off the screen instead of trusted: a layer the validator names wears the colour its meaning
-          // earns, and neither a reported entry nor an entry nobody could check turns green.
-          for (const badge of worn) {
-            const meaning = (LAYER_NAMES as readonly string[]).includes(badge.words)
-              ? BADGE_TONE[badge.words as BadgeLayer]
-              : badge.words === UNVERIFIED_WORD
-                ? "neutral"
-                : undefined;
-            if (meaning === undefined) continue;
-            assert.equal(
-              badge.tone,
-              EXPECTED_ORCA_TONE[meaning],
-              `${row.id}: a badge naming ${JSON.stringify(badge.words)} wore ${JSON.stringify(badge.tone)}, where that meaning wears ${JSON.stringify(EXPECTED_ORCA_TONE[meaning])}`,
-            );
-          }
-        }
         assert.equal(
           listed("reported."),
           reported,
@@ -1996,6 +1968,49 @@ for (const row of STATE_ROWS) {
           );
         }
       }
+      // The word each held entry is introduced with, and the colour every badge wears, read off the
+      // screen from whichever answer it is drawn from: a mock row's declared answer, or a worker row's
+      // own. The live answer is the only place a real validator layer ever appears, and the colour a
+      // badge wears comes from the panel's own map - a claim no test read until this block existed.
+      const wornAnswer = carried ?? run.said()?.team;
+      if (wornAnswer !== undefined && wornAnswer.state === "team") {
+        const worn = run.view
+          .findAll({ type: "Badge" })
+          .map((element) => ({ tone: String(element.props["tone"] ?? ""), words: element.text ?? "" }));
+        const listRows = run.view
+          .findAll({ type: "Row" })
+          .filter((element) => (element.key ?? "").startsWith("held.")).length;
+        const named = worn.filter((each) => each.words === UNVERIFIED_WORD);
+        // One word per entry of the list, and no badge anywhere on the screen borrowing it for an entry
+        // the rules did read. How many entries belong on that list is the row's own claim, made above
+        // against the answer it carries; what this holds is the list's own rows.
+        assert.equal(
+          named.length,
+          listRows,
+          `${row.id}: the unverified list draws ${String(listRows)} row(s) while ${String(named.length)} badge(s) name an entry as ${JSON.stringify(UNVERIFIED_WORD)}; an entry on that list is introduced by that word and nothing else`,
+        );
+        assert.ok(
+          named.every((each) => each.tone === "neutral"),
+          `${row.id}: an entry nobody could check is neither a problem nor an all-clear, and the badges naming it wore ${JSON.stringify(named)}`,
+        );
+        for (const synonym of ["held", "not verified", "unchecked"]) {
+          assert.ok(
+            !worn.some((each) => each.words === synonym),
+            `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
+          );
+        }
+        for (const badge of worn) {
+          const meaning = BADGE_MEANING.get(badge.words);
+          if (meaning === undefined) continue;
+          meaningsWorn.add(meaning);
+          assert.equal(
+            badge.tone,
+            EXPECTED_ORCA_TONE[meaning],
+            `${row.id}: a badge naming ${JSON.stringify(badge.words)} wore ${JSON.stringify(badge.tone)}, where that meaning wears ${JSON.stringify(EXPECTED_ORCA_TONE[meaning])}`,
+          );
+        }
+      }
+
       assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
       assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
     } finally {
@@ -2003,3 +2018,17 @@ for (const row of STATE_ROWS) {
     }
   });
 }
+
+/**
+ * Every colour the panel's map can produce has to have been worn by something the assertions above
+ * actually read. A meaning no badge on any row wears is a meaning the map at the panel's edge can set to
+ * anything and no test can tell, which is how `neutral` sat unexamined while it decided what an entry
+ * nobody could check looked like.
+ */
+test("every colour the badge map can produce is worn by something the suite reads", () => {
+  assert.deepEqual(
+    [...meaningsWorn].sort(),
+    ["neutral", "problem", "warning"],
+    `the badge colour assertions only ever saw ${JSON.stringify([...meaningsWorn].sort())} worn; a meaning no row ever wears is a meaning the panel's map can set to anything`,
+  );
+});
