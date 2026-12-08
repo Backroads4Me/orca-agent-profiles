@@ -86,7 +86,7 @@ import {
   type ReadFs,
 } from "../shared/team-target.ts";
 import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
-import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
+import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
 export const EXIT_OK = 0;
@@ -1008,10 +1008,13 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   printDiff(deps, path, text, true);
   if (!command.yes) return dryRunStop(deps, path);
 
-  deps.writeFs.mkdir(dirname(path));
-  const outcome = saveTeamFile(path, text, deps.writeFs);
-  if (outcome.status !== "saved") {
-    return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
+  // The create is exclusive, so the absence that matters is established by the write itself
+  // rather than by the look above: a file that appeared in between is refused here instead of
+  // renamed over. The earlier check stays because it is the sentence a person needs before the
+  // command builds a document at all, but it is not what protects the file.
+  const created = createTeamFile(path, text, deps.writeFs);
+  if (created.status !== "created") {
+    return refuse(deps, `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`);
   }
   deps.out(`${MESSAGE_PREFIX} created ${path}`);
   // Where the file went, said at the one moment a first-time person is asking it: the file is
