@@ -720,10 +720,10 @@ test("the held card lists what this host could not check, and never calls it a p
 });
 
 test("the reported card carries what the rules raised without refusing, and the headline numbers it", async () => {
-  // A file whose lead has no agent chosen used to read `Team OK` over `Nothing the validator
-  // reported` while the cards beneath it said otherwise. The digit in the headline is now the
-  // length of the list the reported card draws, and only a file with nothing to report reads
-  // `Team OK` at all.
+  // The digit in the headline is the length of the list the reported card draws, so a file the
+  // rules raised something about is numbered where it is described (ruling S8). No state of the
+  // frame ends its headline with a verdict: the quiet reading names the two counts in its place
+  // (D63, D68), and the sweep at the end of this file is what holds that.
   const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer"], { lead: { name: "Lead", bot: "lead-bot", agent: "" } })) });
   const stored = new Map<string, unknown>();
   try {
