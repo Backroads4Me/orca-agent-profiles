@@ -136,16 +136,18 @@ test("the size figures D37 quotes are the ones this build produces", () => {
   const framePath = join(repoRoot, EDITOR_OUT);
   assert.ok(existsSync(framePath), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);
 
-  // The two shape figures are pinned exactly: they measure `src/shared`, which is what D37 is about,
-  // and they only move when that does. The frame figure carries a tolerance, because the artifact
-  // changes size whenever the frame's own code does and a record that goes stale on every editor
-  // commit is a record nobody updates. The tolerance is far tighter than the confusion it exists to
-  // catch, which was the frame's figure being the other measurement's.
-  const TOLERANCE = 2048;
+  // All three figures are pinned exactly. The two shapes measure `src/shared`, which is what D37 is
+  // about, and they only move when that does. The frame is the shipped artifact, and it is esbuild
+  // output with nothing host-specific in it: three clean rebuilds of the same commit returned the same
+  // sha256 and the same 767,680 bytes. A tolerance on a deterministic artifact is not tolerance but a
+  // licence to drift, and the 2,048 this line used to carry is exactly how the record came to say
+  // 767,519 while the build printed 767,680 with its own gate vouching for the pair. The cost is that
+  // an editor change moves the prose figure in the same commit, which is the discipline the two shape
+  // figures already carry, and the direction of proof stays build to figure, never figure to gate.
   const claims: readonly { readonly what: string; readonly pattern: RegExp; readonly bytes: number; readonly slack: number }[] = [
     { what: "the shared modules in the panel's shape", pattern: /measures ([\d,]+) bytes in the panel's shape/, bytes: measure(PANEL_SHAPE), slack: 0 },
     { what: "the shared modules in the editor's shape", pattern: /and ([\d,]+) in the editor's/, bytes: measure(EDITOR_SHAPE), slack: 0 },
-    { what: "the frame Orca loads", pattern: /measured separately, at ([\d,]+) bytes/, bytes: Buffer.byteLength(readFileSync(framePath, "utf8"), "utf8"), slack: TOLERANCE },
+    { what: "the frame Orca loads", pattern: /measured separately, at ([\d,]+) bytes/, bytes: Buffer.byteLength(readFileSync(framePath, "utf8"), "utf8"), slack: 0 },
   ];
   for (const claim of claims) {
     const quoted = claim.pattern.exec(record)?.[1];

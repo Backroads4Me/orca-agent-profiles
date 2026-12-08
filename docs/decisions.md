@@ -117,9 +117,11 @@ not a shipped file: they move when `src/shared` moves and stand still when a fra
 deleted. What the host loads for the editor is measured separately, at 767,680 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
-the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
-changes size whenever the frame's own code does while the shared modules do not. A figure that drifts
-further than that fails the suite. The two shapes differ because the
+the three figures exactly, because none of them measures something that jitters. The two shapes are the
+shared modules bundled from the sources, and the frame is esbuild output with nothing host-specific in
+it, which is why `dist/team-editor.html` came back with the same sha256 and the same 767,680 bytes
+across three clean rebuilds of one commit. A figure that differs by a single byte fails the suite, so an
+editor change moves the prose figure in the same commit. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
 1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
