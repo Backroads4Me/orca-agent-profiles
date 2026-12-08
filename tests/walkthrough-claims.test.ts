@@ -955,6 +955,14 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         [],
         `${JSON.stringify(phrase)} quotes ${decision} in the same words as ${sameWords.join(" and ")}, so one of the two entries carries a quote it did not choose`,
       );
+      // The limit, stated here rather than left for the next reader to discover: these three read
+      // the quote against the phrase, so they prove the quote speaks of this wording. They cannot
+      // prove it is the sentence that refuses it. Another sentence of the right decision that
+      // happens to name the same word - D66 has two sentences about `missing`, and either would
+      // answer for `agent missing` here - passes, and is caught only by reading the decision. The
+      // copy attack on the frame's approved sentences is open for the same reason: `src/editor/
+      // frame-sentences.ts` says at its top, and D70 records, that a false sentence written into
+      // the frame's sources and onto the approved list together passes every test here.
     } else {
       assert.ok(
         authority.refusedShape.length > 60,
