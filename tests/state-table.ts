@@ -32,8 +32,8 @@ import type {
   TeamStatusIssue,
   WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { barDir, statusFrom } from "../src/worker/main.ts";
-import type { TeamTargetOrigin } from "../src/shared/team-target.ts";
+import { statusFrom, teamAnswer } from "../src/worker/main.ts";
+import type { ReadFs, TeamTargetOrigin } from "../src/shared/team-target.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 /** How a row is produced: the real worker over a real tree, or an answer no real file yields. */
@@ -401,6 +401,55 @@ export const UNVERIFIED_ISSUE: TeamStatusIssue = {
 };
 
 /**
+ * The answer the worker's own reader produces for a file, so a mock row's screen answers for the
+ * bytes its own fixture lays down.
+ *
+ * A mock row hands the panel an answer instead of a disk. While that answer was copied out by hand,
+ * one row declared no entries at all for a file whose read reports ten slots this host could not
+ * answer for: the screen drew `no problems` and the green badge, the worker's row over the same
+ * directory drew ten, and only the ruling that made held entries count somewhere let anyone see the
+ * two had never been the same answer. Asking `teamAnswer` the question the worker row asks it - the
+ * same text, the same search, beside the running file - leaves the screen and the line one set of
+ * bytes to answer for. The paths are fixed rather than a temp directory because the screen prints
+ * the path it is handed, and a row that cannot say what it will draw cannot be read either.
+ */
+function answerFromFiles(files: ReadonlyMap<string, string>, cwd: string, selfDir: string): TeamAnswer {
+  const parent = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+  const dirs = new Set<string>([cwd, selfDir]);
+  const entries = new Map<string, string[]>();
+  for (const path of files.keys()) {
+    const dir = parent(path);
+    entries.set(dir, [...(entries.get(dir) ?? []), path.slice(dir.length + 1)]);
+    for (let up = dir; up.length > 0; up = parent(up)) dirs.add(up);
+  }
+  const readFs: ReadFs = {
+    exists: (path) => files.has(path) || dirs.has(path),
+    read: (path) => files.get(path),
+    // An empty directory answers with an empty list, which is a different fact from a path that is
+    // no directory at all: the search is allowed to look and find nothing.
+    list: (dir) => (dirs.has(dir) ? [...(entries.get(dir) ?? []), ...[...dirs].filter((d) => parent(d) === dir).map((d) => d.slice(dir.length + 1))] : undefined),
+    cause: (path) => (dirs.has(path) ? "a directory" : "no file at this path"),
+  };
+  const answer = teamAnswer({ env: {}, cwd, selfDir, readFs });
+  if (answer.state !== "team") {
+    throw new Error(`a row whose file is written as a team has to read as one, and the worker's reader answered ${answer.state}`);
+  }
+  return answer;
+}
+
+/**
+ * The file `S9-beside-team` lays down beside the running plugin, and the answer read off those exact
+ * bytes. The row's `files` and its `mock` both come from here, so neither can be revised alone.
+ */
+const BESIDE_TEAM_TEXT = chosenTeamText();
+const BESIDE_ROOT = "/agent-profiles-beside";
+const BESIDE_TEAM = answerFromFiles(
+  new Map([[`${BESIDE_ROOT}/plugin-self/team.json`, BESIDE_TEAM_TEXT]]),
+  `${BESIDE_ROOT}/empty`,
+  `${BESIDE_ROOT}/plugin-self`,
+);
+
+/**
  * The status a mock row pairs with an answer, produced by the worker's own renderer rather than
  * typed beside it. A mock that wrote its own tooltip could say "no problems" about a check that
  * never finished, which is the sentence this whole table exists to keep off a screen.
@@ -447,40 +496,6 @@ export const FLAGGED_UNREADABLE: TeamAnswer = { state: "unreadable", path: FLAGG
 export const FLAGGED_INVALID: TeamAnswer = { state: "invalid", path: FLAGGED, origin: "argument", failure: `${FLAGGED} is not valid JSON: ${NOT_JSON_SENTENCE}` };
 export const FLAGGED_REFUSED: TeamAnswer = { state: "refused", path: FLAGGED, origin: "argument", failure: REFUSED_SENTENCE };
 
-/**
- * The bar text a row expects, from the ruling's table.
- *
- * Hand-written on purpose - it is the specification the worker is held to - but it is the only
- * hand-written fact in a worker row, and `tests/worker.test.ts` fails when the worker's own
- * rendering disagrees with it. That is what makes a row able to fix claims without fixing facts.
- */
-export function barTextFor(team: TeamAnswer, problems: readonly string[]): string {
-  const count = String(problems.length);
-  switch (team.state) {
-    case "unchecked":
-      return "Profiles: checking";
-    case "none":
-      return "Profiles: no team file";
-    case "unlistable":
-      return barDir(team.dir);
-    case "unreadable":
-    case "invalid":
-    case "refused":
-      return `Profiles: ${count}`;
-    case "ambiguous":
-      return "Profiles: choose a team file";
-    case "checkFailed":
-      return "Profiles: the check failed";
-    case "team": {
-      if (problems.length !== 0) return `Profiles: ${count}`;
-      // The bar's own number for a team the rules reported something about without refusing it:
-      // a slot left to choose, or a host rule this machine turned down. This function is the
-      // specification the worker is held to, so it states the reading rather than copying one.
-      const reported = team.issues.filter((issue) => issue.layer === "host" || issue.layer === "incomplete").length;
-      return reported === 0 ? "Profiles: OK" : `Profiles: ${reported} reported`;
-    }
-  }
-}
 
 const EVERY_CLAIM: readonly ClaimClass[] = ["absence", "cleanliness", "installation", "count", "write"];
 
@@ -825,16 +840,16 @@ export const STATE_ROWS: readonly StateRow[] = [
     checkScenario: false,
     note: "The file beside the running file: the one step of the order a working directory cannot reach, and the only way a plugin installed with no team of its own answers for the team it ships with.",
     cwd: "empty",
-    files: { "plugin-self/team.json": chosenTeamText() },
+    files: { "plugin-self/team.json": BESIDE_TEAM_TEXT },
     origin: "beside",
     bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
     allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
     mock: {
-      detail: { ...CLEAN_ANSWER, origin: "beside" },
-      listing: listingFor({ ...CLEAN_ANSWER, origin: "beside" }),
-      status: mockStatus({ ...CLEAN_ANSWER, origin: "beside" }),
+      detail: BESIDE_TEAM,
+      listing: listingFor(BESIDE_TEAM),
+      status: mockStatus(BESIDE_TEAM),
     },
   },
   {

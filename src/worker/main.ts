@@ -64,6 +64,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  barTextFor,
   heldCount,
   reportedCount,
   statusTone,
@@ -238,7 +239,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
     problems: [...problems],
     hostFactsUnavailable: [...hostFactsUnavailable],
     bar: {
-      text: barText(answer, count),
+      text: barTextFor(answer, problems),
       tone: statusTone(answer, problems),
       tooltip: `Agent Profiles: ${said}.${open} Team file: ${barOrigin(answer)}${barNames(answer)}`,
     },
@@ -290,60 +291,6 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
   }
 }
 
-/**
- * The longest string Orca takes for the item's text. The host refuses a longer one outright with
- * `invalid_params`, which is what the state table's `unlistable` row caught: the sentence the
- * ruling gives that state names the directory, and a directory path is not bounded by anything
- * this plugin controls.
- */
-export const BAR_TEXT_LIMIT = 64;
-
-/**
- * `Profiles: could not read <dir>`, shortened only as far as the item's own limit forces.
- *
- * The ruling's sentence for an unlistable directory names the directory, and a temp or mounted
- * path can outgrow the 64 characters the item accepts. The tail survives rather than the head
- * because the tail is the part that distinguishes one directory from another; the whole path stays
- * in the tooltip, where a person reading the line goes to find out which directory it meant.
- */
-export function barDir(dir: string): string {
-  const whole = `Profiles: could not read ${dir}`;
-  if (whole.length <= BAR_TEXT_LIMIT) return whole;
-  const marker = "Profiles: could not read …/";
-  return `${marker}${dir.slice(-(BAR_TEXT_LIMIT - marker.length))}`;
-}
-
-/** The bar's number, or the state's own name where a digit would claim more than the answer did. */
-function barText(answer: TeamAnswer, count: number): string {
-  switch (answer.state) {
-    case "unchecked":
-      return "Profiles: checking";
-    case "none":
-      return "Profiles: no team file";
-    case "unlistable":
-      return barDir(answer.dir);
-    case "unreadable":
-    case "invalid":
-    case "refused":
-      return `Profiles: ${String(count)}`;
-    case "ambiguous":
-      return "Profiles: choose a team file";
-    case "checkFailed":
-      return "Profiles: the check failed";
-    case "team": {
-      if (count !== 0) return `Profiles: ${String(count)}`;
-      // `Profiles: OK` is reserved for a team the rules had nothing to say about. Entries they
-      // reported without refusing are listed on the panel, so the line numbers them instead.
-      const reported = reportedCount(answer);
-      if (reported !== 0) return `Profiles: ${String(reported)} reported`;
-      // `unverified` is the validator's layer name and the card's word, so the line and the card
-      // say the same thing at two lengths; the entries themselves are listed under the line.
-      const held = heldCount(answer);
-      if (held !== 0) return `Profiles: ${String(held)} unverified`;
-      return "Profiles: OK";
-    }
-  }
-}
 
 
 /**

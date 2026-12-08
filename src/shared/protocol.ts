@@ -24,7 +24,7 @@ import type { TeamTargetOrigin } from "./team-target.ts";
  * them; the filesystem's `cause` does, and only the filesystem may say which one it is.
  *
  * The list lives here, with the field that carries it, because both sides of the boundary need the
- * same five words: a screen that kept its own copy could name a cause the worker never gave.
+ * same four words: a screen that kept its own copy could name a cause the worker never gave.
  */
 export const READ_CAUSES = ["no file at this path", "not readable", "a directory", "not a file"] as const;
 
@@ -155,6 +155,70 @@ export function reportedCount(answer: TeamAnswer): number {
  */
 export function heldCount(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((issue) => entryGroup(issue.layer) === "held").length : 0;
+}
+
+/**
+ * The bar's own text limit, and the two rules that read it.
+ *
+ * The item's text is the one string in this plugin that a person reads without asking for it, and
+ * three things decide it: the state's fixed phrase, how many entries the rules counted against the
+ * answer, and - when nothing was counted - how many the rules reported without refusing and how many
+ * this host could not answer for. It lives here, beside `statusTone` and the two counts, because the
+ * line is the ruling, not the worker's opinion of it: the worker prints what these functions return
+ * and the state table holds the printed line to the same reading, so a second copy of the rule could
+ * only ever be a copy that stopped reading.
+ */
+export const BAR_TEXT_LIMIT = 64;
+
+/**
+ * An unlistable directory in the bar's text, shortened from the front when the whole path cannot be
+ * shown. The name of the directory is the part a person can act on, so the tail stays and the head
+ * becomes the ellipsis.
+ */
+export function barDir(dir: string): string {
+  const whole = `Profiles: could not read ${dir}`;
+  if (whole.length <= BAR_TEXT_LIMIT) return whole;
+  const marker = "Profiles: could not read …/";
+  return `${marker}${dir.slice(-(BAR_TEXT_LIMIT - marker.length))}`;
+}
+
+/**
+ * The item's text for this answer, and the only place that sentence is written.
+ *
+ * The count is the number of entries the rules *counted* against the answer, which the worker
+ * measured; the two numbers below it are read off the answer itself, so no surface can print a total
+ * the validator did not raise. `Profiles: OK` is the last arm and the narrowest: a team the rules had
+ * nothing to say about at all. Entries reported without being refused are listed on the panel, so the
+ * line numbers them instead of calling the file clean, and entries this host could not check are
+ * `unverified`, the validator's own layer name and the card's word, so the line and the card say one
+ * thing at two lengths.
+ */
+export function barTextFor(answer: TeamAnswer, problems: readonly string[]): string {
+  const count = String(problems.length);
+  switch (answer.state) {
+    case "unchecked":
+      return "Profiles: checking";
+    case "none":
+      return "Profiles: no team file";
+    case "unlistable":
+      return barDir(answer.dir);
+    case "unreadable":
+    case "invalid":
+    case "refused":
+      return `Profiles: ${count}`;
+    case "ambiguous":
+      return "Profiles: choose a team file";
+    case "checkFailed":
+      return "Profiles: the check failed";
+    case "team": {
+      if (problems.length !== 0) return `Profiles: ${count}`;
+      const reported = reportedCount(answer);
+      if (reported !== 0) return `Profiles: ${String(reported)} reported`;
+      const held = heldCount(answer);
+      if (held !== 0) return `Profiles: ${String(held)} unverified`;
+      return "Profiles: OK";
+    }
+  }
 }
 
 /** A member row, as the roster shows it. The toggle's checked state is `enabled`. */

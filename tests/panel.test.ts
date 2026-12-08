@@ -44,9 +44,8 @@ import {
   type TeamAnswer,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { statusTone } from "../src/shared/protocol.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
-import { BAR_ONLY, barTextFor, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
+import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -620,8 +619,10 @@ test("the check fixture answers the names the worker registers", async () => {
 
 /**
  * The bar each scenario carries, measured against the ruling's table rather than against the
- * fixture. The text is the sentence the state owns, the tone is the one `statusTone` gives that
- * answer and that count, and the instruction to open the panel appears where a person standing at
+ * fixture. The text is the sentence the state owns and the tone is the one the row declares for
+ * it, both written by hand in the table rather than re-derived from the rule the worker prints:
+ * a comparison against that rule could only show a function agreeing with itself. The instruction
+ * to open the panel appears where a person standing at
  * the bar needs it. This is the half that catches a wrong *rule*; the half that catches a fixture
  * drifting from the worker is the byte comparison against `dist/panel.check.ts` below.
  */
@@ -639,8 +640,24 @@ test("every check scenario's status line obeys the ruling's table", async () => 
       continue;
     }
     const problems = said.problems;
-    assert.equal(said.bar.text, barTextFor(said.team, problems), `${scenario}: the bar's text is the ruling's sentence for this answer, not the fixture's`);
-    assert.equal(said.bar.tone, statusTone(said.team, problems), `${scenario}: the tone is the ruling's, not the fixture's mood`);
+    // The bar's text and tone come from one rule - `barTextFor` and `statusTone` in
+    // `src/shared/protocol.ts` - which the worker prints. Holding the fixture to that rule would
+    // only show a function agreeing with itself, so what the fixture is held to is the row's
+    // hand-written reading: the fact a row can get wrong, which is what lets a row fix a claim
+    // without fixing the code beside it.
+    const declared = row.bar;
+    assert.ok(declared !== undefined, `${scenario}: a row whose scenario answers with a bar has to declare the reading it expects`);
+    if (declared.text.includes("<dir>")) {
+      // The one sentence the ruling spells out with a path in it, held to the same three things the
+      // worker row holds it to: the sentence, the directory's own name, and the item's limit.
+      const sentence = declared.text.slice(0, declared.text.indexOf("<dir>"));
+      assert.ok(said.bar.text.startsWith(sentence), `${scenario}: the line the fixture carries opens as the ruling writes it (${said.bar.text})`);
+      assert.ok(said.bar.text.endsWith(row.unlistable ?? "unlistable"), `${scenario}: and names the directory it could not read (${said.bar.text})`);
+      assert.ok(said.bar.text.length <= 64, `${scenario}: and stays inside what the item accepts (${String(said.bar.text.length)} characters)`);
+    } else {
+      assert.equal(said.bar.text, declared.text, `${scenario}: the line the fixture carries is not the reading the table gives this state`);
+    }
+    assert.equal(said.bar.tone, declared.tone, `${scenario}: the tone the fixture carries is not the tone the table gives this state`);
     assert.equal(
       said.checked,
       said.team.state !== "unchecked" && said.team.state !== "checkFailed",
