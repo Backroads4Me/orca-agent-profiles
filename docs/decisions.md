@@ -1403,10 +1403,9 @@ the panel draws the answer it gets back" (`:421`), mounts the roster, presses th
 `Verifier`, and keeps the redrawn screen to the answer the worker sent back - one request naming the
 member and the value it should become, and the toggle showing what the file now holds rather than what
 was clicked.
-A refusal carries its reason in the worker's answer; a screen shows the reason it was given, and neither
-claims the other's wording. What the worker answers with for a request naming some other file, a file that
-does not parse, or a name no member holds is the worker's own claim, held by the worker's tests, and a
-screen quoting it is held only to having quoted what it was handed.
+A refusal carries its reason in the worker's answer, which is where a reason for a refusal belongs.
+Whether a screen renders that reason is a separate matter, held by no test, so no sentence of this
+decision depends on it, and none of them describes the words a refusal answers with.
 
 Every other change to a team file goes through the owner's agent and the bundled team CLI, which proposes
 before it saves: an edit yields a proposed document and a reviewable diff, or the whole proposed file when
