@@ -14,7 +14,7 @@
 // the other is the test this file exists to prevent.
 
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -734,10 +734,10 @@ type CitedClaim = {
 const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:788-791`", file: "src/cli/team-cli.ts", from: 788, to: 791, holds: "nothing was written; re-run with --yes" },
   { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at ", citation: "`:1038`", file: "src/cli/team-cli.ts", from: 1038, to: 1038, holds: "dryRunStop(deps, path)" },
-  { claim: "reached at `:1038` and ", citation: "`:1105`", file: "src/cli/team-cli.ts", from: 1105, to: 1105, holds: "dryRunStop(deps, path)" },
-  { claim: "refused with or without `--yes` (", citation: "`:1081-1088`", file: "src/cli/team-cli.ts", from: 1081, to: 1088, holds: 'gateIssues(answer, "save")' },
-  { claim: "refused with or without `--yes` (`:1081-1088` and ", citation: "`:1022-1027`", file: "src/cli/team-cli.ts", from: 1022, to: 1027, holds: 'gateIssues(answer, "save")' },
-  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1114-1116`", file: "src/cli/team-cli.ts", from: 1114, to: 1116, holds: "changed since it was read" },
+  { claim: "reached at `:1038` and ", citation: "`:1111`", file: "src/cli/team-cli.ts", from: 1111, to: 1111, holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`:1087-1094`", file: "src/cli/team-cli.ts", from: 1087, to: 1094, holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`:1087-1094` and ", citation: "`:1022-1027`", file: "src/cli/team-cli.ts", from: 1022, to: 1027, holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1120-1122`", file: "src/cli/team-cli.ts", from: 1120, to: 1122, holds: "changed since it was read" },
   { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
   { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
   { claim: "`validate` gathers them only when `--host` is given (", citation: "`:891-895`", file: "src/cli/team-cli.ts", from: 891, to: 895, holds: "if (command.host)" },
@@ -745,7 +745,7 @@ const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
   { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:723-738`", file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
   { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1028`", file: "src/cli/team-cli.ts", from: 1028, to: 1028, holds: "scanProposal(built.proposed" },
-  { claim: "called at `:1028` and ", citation: "`:1090`", file: "src/cli/team-cli.ts", from: 1090, to: 1090, holds: "scanProposal(edit.proposed" },
+  { claim: "called at `:1028` and ", citation: "`:1096`", file: "src/cli/team-cli.ts", from: 1096, to: 1096, holds: "scanProposal(edit.proposed" },
   { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:678-681`", file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
   { claim: "(`src/cli/team-cli.ts:678-681`, ", citation: "`src/shared/team-target.ts:351-400`", file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
 ];
@@ -1240,6 +1240,43 @@ test("every answer that leaves a file behind names the path, says what to do, an
     assert.doesNotMatch(said, /the file this (worker|command) opened|its own file|the file it made/, `${each.name}: the answer claimed a file is the create's own: ${said}`);
     assert.doesNotMatch(said, /incomplete/, `${each.name}: the answer called bytes it never promised incomplete: ${said}`);
   }
+});
+
+test("a create whose name is swapped between the write and the read answers a failed read-back, not a save", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const rival = join(h.dir, "someone-elses.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  // The same swap the command line is tested against, so one disk state cannot be answered as a
+  // save by one surface and as a failed read-back by the other. The rival holds its own name
+  // throughout, and the worker has no business with either of its names.
+  writeFileSync(rival, "not the team this worker wrote\n", { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === path) {
+        unlinkSync(p);
+        linkSync(rival, p);
+      }
+    },
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.outcome, "written-but-readback-failed", `a create whose name was swapped was answered as ${answer.outcome}: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, true, "the name went in, so the answer may not claim nothing was written");
+  assert.equal(
+    answer.reason ?? "",
+    `${path} was created and does not hold the bytes this worker wrote. This worker does not delete a file by name, so whatever stands at the path is still there. Remove ${path}, or create the team under another name, and run create again`,
+  );
+  assert.equal(realReadFs.read(rival), "not the team this worker wrote\n", "the worker changed the file under its own name");
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && (record.path === path || record.path === rival)),
+    `the worker removed one of the rival's names: ${JSON.stringify(writer.records)}`,
+  );
 });
 
 test("a team file the worker creates gets the mode the command line gives one", async () => {

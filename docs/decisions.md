@@ -794,12 +794,12 @@ or before Orca is open. Because this surface writes, four rules decide whether a
 file it was asked to touch, and each is held where it runs:
 
 - Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
-  stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at `:1038` and `:1105`) saying so, so a
+  stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at `:1038` and `:1111`) saying so, so a
   person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
-  validator's save layer refuses is refused with or without `--yes` (`:1081-1088` and `:1022-1027`).
+  validator's save layer refuses is refused with or without `--yes` (`:1087-1094` and `:1022-1027`).
 - The stale read is the last moment at which a write can be refused. Immediately before the write the
   command reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:1114-1116`), so a save that landed from the panel while the command was deciding
+  (`src/cli/team-cli.ts:1120-1122`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
   file that went away in the meantime is refused the same way. Each of those sentences is true of the
   refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
@@ -816,7 +816,7 @@ file it was asked to touch, and each is held where it runs:
   (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:539-542`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
   proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:723-738`,
-  called at `:1028` and `:1090`) and a definite match refuses it, while a class that could not be read
+  called at `:1028` and `:1096`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
   (`src/cli/team-cli.ts:678-681`, `src/shared/team-target.ts:351-400`): the file flag, then a path a
