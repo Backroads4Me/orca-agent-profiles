@@ -12,7 +12,8 @@
 //     default". `.team.json` is such a longer suffix, so a `default` here is what makes the
 //     plugin decide, in every repository, that a team file is read in the plugin's frame rather
 //     than in Source. `option` is the owner's ruling: the toggle offers Team, Source stays the
-//     way the file opens, and the cost is one click per file.
+//     way the file opens, and the cost is one click per file. `D74` is that ruling on the record, and the
+//     assertion below is its pin: the register, not this comment, holds why the code and the brief differ.
 //   - `out/shared/plugins/contributions/plugin-file-match.js` is the one matcher the host's
 //     file-openers and custom editors share: `filenames` are exact base names compared
 //     case-insensitively and beat any extension; `extensions` are case-insensitive suffixes of

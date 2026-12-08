@@ -1451,3 +1451,39 @@ asserted by no test, and the panel's one refusal render hands the screen a synth
 (`panel.test.ts:445`) rather than any of these. So this ruling governs what a screen may promise about the
 file, not the sentence a refusal carries, and those three unasserted reasons stand as a named debt against
 the worker's suite.
+
+**D74 - a team file opens in Source, and the Team view is opt-in from the tab's toggle.**
+The plugin contributes one custom editor, for the `*.team.json` suffix, and its `priority` settles a
+question the plugin would otherwise answer for everybody: whether a team file arrives in the plugin's own
+frame or in Source. The owner's ruling, as this slice's brief records it, is that the team editor is "an
+opt-in view, not the way a team file opens", so `orca-plugin.json` carries `priority: "option"`: a
+`*.team.json` file opens in Source like any other file, and the tab's view toggle offers `Team` beside
+`Source`, where the entry's `title` is the word the toggle and the tab show.
+`tests/walkthrough-manifest.test.ts:93` pins the value and that file's remaining tests pin the selector
+beside it.
+
+**Who decides, under each value.** `default` means matching files open in this editor, and Orca 1.4.286's
+`out/shared/plugins/contributions/plugin-custom-editor-contribution.js` holds the rule that makes the
+choice a real one rather than a label: files the host opens itself (`.json`, `.ts`, `.md`, `.csv`,
+`.yaml`, lockfiles, `.env`) always behave as `option`, while "a longer suffix such as `.sketch.json` is
+not one of them and opens by default". `.team.json` is exactly such a longer suffix, so under `default`
+this plugin decides, in every repository on the machine, that a person's team file is read in its frame.
+Under `option` the host opens Source and the person decides, one file at a time, from the toggle. The cost
+is measured at the tab: reaching the Team view spends one click that opening Source does not, and reaching
+Source spends nothing it did not spend before. That one click per file is the cost the owner accepted, and
+what it buys is that the plugin no longer decides how a file in somebody else's repository is read.
+
+brief 128 states the naming rule (`<team>.team.json`, brief 122) and says that registering the editor for
+the suffix means "opening the file in Orca opens the team editor". That line is superseded on that point
+by this ruling: the registration is what makes the view exist, and `priority` is what decides when a
+person sees it. The line itself belongs to the spec's owner, and the spec says the opt-in truth beside
+this decision.
+
+Rejected: `default`, which reaches into every repository's file openings to put this plugin's frame in
+front of a team file; a `filenames` entry to narrow the selector, which the host's shared matcher ranks
+above every suffix match host-wide while its schema refuses `* ? / \ < > : " |`, so it can state only a
+wider selector than the naming rule and never a narrower one; and dropping the selector altogether, which
+the `CustomEditorContribution` schema refuses, since an editor "must list at least one extension or file
+name", and which `dev/browser-targets.ts` and `tests/team-editor.test.ts` both resolve the editor by.
+Status: accepted, the owner's ruling on how a team file opens, landed by `57a101a` and pinned by
+`tests/walkthrough-manifest.test.ts`.
