@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 741,125 bytes in the panel's shape and 780,652 in the editor's;
+for `platform: browser` measures 741,361 bytes in the panel's shape and 780,869 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 767,626 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,663 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
@@ -1096,6 +1096,30 @@ well-formed file, with `cleanliness` among its forbidden claims. A panel that re
 badge fails the row's own rule that the badge carries the worker's number, and a worker that returns
 to `Profiles: OK` fails the line the bar is held to.
 Status: accepted, the owner's walkthrough finding 1.
+
+**D64 - the roster carries a member's `selection` as the file said it, and the column says whose value it is.**
+`TeamStatusMember.selection` was a required token and `teamAnswer` settled it with `SELECTION_DEFAULT`,
+so a member whose file never mentioned `selection` arrived in the panel's Selection column as `auto`
+- the same word a file that had classified the member produces - and nothing on the screen told the
+two files apart. The viewer had already settled this question for the same field the other way: the
+document is drawn as its author wrote it, and where a key is optional because the schema decides its
+meaning, the field prints the default *labelled*, in `defaulted`'s one sentence. The roster now reads
+the file the same way. `selection` is optional in the answer, the worker omits it when the file omits
+it, and the column prints `defaultedText(SELECTION_DEFAULT)`; sorting still runs on the value the
+lead actually gets, so the order a person chose does not move. `defaultedText` and `NOT_SAID` moved
+to `src/shared/defaults.ts` beside the constants they describe, so the panel, the viewer and the CLI
+cannot say the same silence three ways, and the panel's two hand-written copies of the sentence went
+away with it.
+Rejected: printing nothing for a silent member, which would leave a blank cell where a decision about
+the lead's choices is made; and settling the token in the worker and labelling it at the far end,
+which puts the invention in the answer and depends on every surface remembering to undo it. The MCP
+server keeps settling the value, because a tool answer is what an agent dispatches on and has to name
+one value rather than describe an absence.
+`tests/panel.test.ts` draws two members, one classified and one not, and requires the classified one's
+token, the other's labelled default, and that the bare token appears nowhere. `tests/team-editor.test.ts`
+now asserts the answer carries silence for `selection`, and the default-ownership inventory dropped the
+worker's settle and the `protocol.ts` spelling exemption it no longer needs.
+Status: accepted, the owner's walkthrough finding 6.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**

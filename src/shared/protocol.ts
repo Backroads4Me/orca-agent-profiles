@@ -13,7 +13,7 @@
 // open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
 // both printing one string - two surfaces that share a sentence can still disagree about where
 // a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
-import type { ProjectMode, ValidationLayer } from "./schema.ts";
+import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
 import type { TeamTargetOrigin } from "./team-target.ts";
@@ -112,7 +112,13 @@ export function reportedCount(answer: TeamAnswer): number {
 export type TeamStatusMember = {
   name: string;
   enabled: boolean;
-  selection: "auto" | "named-only";
+  /**
+   * How the file says this member may be chosen, carried as the file said it. Absent is its own
+   * fact: the file never mentions `selection`, and `SELECTION_DEFAULT` is what the lead may do with
+   * the member because the schema decides so, not because anybody wrote it. A surface prints an
+   * absent one with `defaultedText`, never as a bare token the author never chose.
+   */
+  selection?: Selection;
   whenToUse: string;
   notFor: string;
   writes: boolean;

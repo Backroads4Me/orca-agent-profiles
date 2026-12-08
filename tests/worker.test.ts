@@ -535,11 +535,14 @@ test("the panel can read the status and the team, and the team it reads is the v
     assert.deepEqual(team.members[0], {
       name: "Engineer",
       enabled: true,
-      selection: "auto",
       whenToUse: "Writes the change, runs the tests and pushes the branch.",
       notFor: "",
       writes: true,
     });
+    // The file never mentions `selection`, so the roster carries no token for it. Filling the
+    // schema's default in here is what let a member the author never classified arrive in the
+    // panel's Selection column as `auto`, the word a choosing decision would have produced.
+    assert.equal(Object.hasOwn(team.members[0] ?? {}, "selection"), false, "an absent selection is not answered with a chosen value");
     // The roster carries no agent or model column, and the answer carries no second problem list:
     // the validator's entries are `issues`, each with the layer that produced it, and the counted
     // problems live on the status, where the bar's number comes from too.

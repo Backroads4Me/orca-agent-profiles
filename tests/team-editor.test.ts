@@ -1819,16 +1819,17 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
     const leadFields = await drawGroup("lead", "default", (root) => drawnEntry(root, "lead"));
     assert.equal(
       profileFields.fields.Selectable,
-      `${member?.selection ?? SELECTION_DEFAULT} (the default: ${NOT_SAID})`,
-      "the frame names the selection the worker's answer settled on, and labels it the default",
+      // Read off the constant and the sentence, not off the answer: a fixture that let the answer
+      // invent `auto` would let a frame print an invented word back and call the two agreed.
+      `${SELECTION_DEFAULT} (the default: ${NOT_SAID})`,
+      "the frame names the schema's own constant and says the file never chose it",
     );
     assert.equal(
       profileFields.fields.Enabled,
       `${member?.enabled === true ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
       "and the enabled bit the worker's answer settled on",
     );
-    assert.equal(member?.selection, SELECTION_DEFAULT, "one source for the selection default");
-    assert.equal(answer.leadProfile.dispatchSkill, undefined, "the answer carries silence, not a value");
+    assert.equal(member?.selection, undefined, "the answer carries the file's silence about `selection`, which is the fact the frame turns into the labelled default");
     assert.equal(
       leadFields.fields["Dispatch skill"],
       `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
@@ -1984,7 +1985,11 @@ const DEFAULT_SCANNED_DIRS: readonly string[] = [
  * so deleting the settle is not an escape either.
  */
 const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: readonly string[] }[] = [
-  { file: "src/worker/main.ts", fields: ["selection", "enabled"] },
+  // The worker settles `enabled` because the roster's toggle needs a boolean. It does not settle
+  // `selection`: the answer carries the file's silence and the surface prints the labelled default,
+  // so there is no settle here for this inventory to hold. The MCP server does settle it, because a
+  // tool answer is what an agent dispatches on and has to name one value.
+  { file: "src/worker/main.ts", fields: ["enabled"] },
   { file: "src/mcp-server/server.ts", fields: ["selection"] },
 ];
 
@@ -2007,11 +2012,6 @@ const SHARED_SPELLING_EXEMPTIONS: readonly {
     file: "src/shared/presets.ts",
     positions: "any",
     because: "a starter team's author chose it, so it is a value and not a default",
-  },
-  {
-    file: "src/shared/protocol.ts",
-    positions: "type",
-    because: "the answer's type names the vocabulary, and a type is erased at run time",
   },
 ];
 

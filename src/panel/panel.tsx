@@ -100,7 +100,7 @@ import {
 // The two defaults come from `defaults.ts`, not from the schema: importing the schema module here
 // would put zod in the bundle the renderer loads. The type is a type-only import, which leaves no
 // code behind.
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaultedText } from "../shared/defaults.ts";
 import type { ValidationLayer } from "../shared/schema.ts";
 
 // ---------------------------------------------------------------------------
@@ -381,7 +381,9 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
     member: (row) => row.name,
     whenToUse: (row) => row.whenToUse,
     writes: (row) => row.writes,
-    selection: (row) => row.selection,
+    // Sorted on the value the lead actually gets, so a file that never mentioned `selection` sorts
+    // with the members the schema puts in the same place, while the cell still says who decided it.
+    selection: (row) => row.selection ?? SELECTION_DEFAULT,
   };
   const read0 = by[column];
   const ranked = [...rows].sort((a, b) => {
@@ -396,7 +398,7 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
       member: clipProp(row.name),
       whenToUse: clipProp(row.whenToUse),
       writes: row.writes,
-      selection: clipProp(row.selection),
+      selection: clipProp(row.selection ?? defaultedText(SELECTION_DEFAULT)),
     },
   }));
 }
@@ -761,8 +763,8 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
  */
 function LeadCard({ team }: { team: TeamView }): OrcaNode {
   const lead = team.leadProfile;
-  const skill = lead.dispatchSkill === undefined ? `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: the file does not say)` : lead.dispatchSkill ? "enabled" : "disabled";
-  const mode = lead.projectMode === undefined ? `${PROJECT_MODE_DEFAULT} (the default: the file does not say)` : lead.projectMode;
+  const skill = lead.dispatchSkill === undefined ? defaultedText(DISPATCH_SKILL_DEFAULT) : lead.dispatchSkill ? "enabled" : "disabled";
+  const mode = lead.projectMode === undefined ? defaultedText(PROJECT_MODE_DEFAULT) : lead.projectMode;
   return (
     <Card title="Lead" description={clipProp(lead.name)}>
       <KeyValue

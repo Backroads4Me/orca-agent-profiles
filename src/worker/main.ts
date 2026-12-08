@@ -664,10 +664,11 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
     },
     members: team.members.map((member) => ({
       name: member.name,
-      // The two fields the schema decides for a silent file, settled here from the same constants
-      // the schema's enum and the frame's default sentences read.
+      // `enabled` is settled here because the roster's toggle needs a boolean to draw. `selection`
+      // is not: the file's silence is the fact the panel has to print, and a token filled in here
+      // would be a choice the author never made arriving as one they did (D64).
       enabled: member.enabled ?? MEMBER_ENABLED_DEFAULT,
-      selection: member.selection ?? SELECTION_DEFAULT,
+      ...(member.selection === undefined ? {} : { selection: member.selection }),
       whenToUse: member.whenToUse ?? "",
       notFor: member.notFor ?? "",
       writes: member.writes === true,

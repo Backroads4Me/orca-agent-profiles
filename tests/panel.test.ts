@@ -45,7 +45,7 @@ import {
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
 import { statusTone } from "../src/shared/protocol.ts";
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT } from "../src/shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, barTextFor, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
@@ -240,6 +240,36 @@ test("the panel draws the team the worker answers with", async () => {
     assert.ok(drawn(view).some((text) => text.includes("1 of 2 shown to the lead")), "how many members the lead may pick is said");
     assert.ok(drawn(view).includes(CHECKED_TEAM), "the file on screen is named, not implied");
     assert.deepEqual(view.errors, [], "and nothing threw on the way there");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the roster's Selection column says whose value a member's selection is", async () => {
+  // `selection` is optional on disk and the schema decides what its absence means, so a file that
+  // never mentions the key holds no token to print. The column used to print the schema's answer as
+  // though the file had given it, which showed a member the author never classified as `auto`: the
+  // same word a decision produces, on a screen with nothing to tell the two files apart.
+  const oneSaid: TeamAnswer = {
+    ...CLEAN_TEAM,
+    members: [
+      { name: "Engineer", enabled: true, whenToUse: "Writes the change and pushes the branch.", notFor: "", writes: true },
+      { name: "Verifier", enabled: true, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
+    ],
+  };
+  const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: oneSaid }));
+  try {
+    const words = drawn(view);
+    assert.ok(words.includes("named-only"), "a member the file classifies is drawn with what the file said");
+    assert.ok(
+      words.includes(`${SELECTION_DEFAULT} (the default: ${NOT_SAID})`),
+      `a member the file never classifies is drawn with the default and whose default it is: ${JSON.stringify(words.filter((word) => /auto|default/.test(word)))}`,
+    );
+    assert.equal(
+      words.filter((word) => word === SELECTION_DEFAULT).length,
+      0,
+      "the bare token is not drawn for a member the file says nothing about, because it is not a fact about that file",
+    );
   } finally {
     await view.unmount();
   }
@@ -1442,7 +1472,11 @@ for (const row of STATE_ROWS) {
           .findAll({ type: "Badge" })
           .map((element) => element.props["tone"])
           .filter((each: unknown) => each !== undefined)[0];
-        assert.equal(tone, row.bar.tone, `${row.id}: the panel's tone is the tone the ruling's table gives this state`);
+        assert.equal(
+          tone,
+          row.bar.tone,
+          `${row.id}: the panel's tone is the tone the ruling's table gives this state; badges=${JSON.stringify(run.view.findAll({ type: "Badge" }).map((e) => [e.text ?? "", String(e.props["tone"] ?? "")]))} errors=${JSON.stringify(run.view.errors.map((e) => String(e)))}`,
+        );
       }
       const toggle = row.write;
       if (toggle !== undefined) {
