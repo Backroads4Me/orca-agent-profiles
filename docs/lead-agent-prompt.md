@@ -8,7 +8,7 @@ Close the gap between the brief and the implementation without adding more layer
 
 The claim that Orca plugins cannot write team files is not supported by this repository. Team files are plugin-owned JSON, not native Orca agent-profile records. The trusted worker already writes through the shared filesystem writer. Preserve that boundary and add safe UI operations through the worker; do not make renderer code write files.
 
-The plan's "Open owner decisions" are yours to raise, not to settle.
+The plan's "Owner decisions" are answered; build to them and do not reopen them. Any other decision the plan does not cover goes in `questions.md`.
 
 ## Records, notes and questions
 
