@@ -910,16 +910,19 @@ test("every forbidden phrase names what makes it a word that matters", () => {
       // number is right and whose sentence is wrong is what this branch exists to refuse, so the
       // words are tied to the phrase three ways.
       //
-      //   - one sentence: a full stop followed by the start of another sentence inside the quote
-      //     means two clauses were glued together to say what neither of them says alone.
-      //   - it names what it refuses: a word of the phrase has to appear in it. "having the label
-      //     table answer for slots the validator never reports" is a true sentence of D66 and says
-      //     nothing about `effort`, so an entry holding it was leaning on the number, not the quote.
+      //   - one sentence: the quote has to lie inside a single sentence of the body, read from the
+      //     body's own segmentation. A quote taken across a full stop glues two clauses into a
+      //     statement neither makes alone, and the segmentation has to come from the body because a
+      //     sentence starts with an ordinary word, which a test for "full stop, space, something
+      //     that is not a letter" never sees once the quote is folded the way the comparison folds.
+      //   - it names what it refuses: a word of the phrase has to appear in it as a word, not as
+      //     letters inside a longer one. `resolved` inside `unresolved` is the accident this
+      //     refuses: the quote then says nothing about the team file the phrase is about.
       //   - one quote per pair: two phrases never carry the same words, because where one sentence
       //     refuses two claims each entry owes the words that carry its own.
-      const stitched = key(because).match(/(?<=[.!?])\s+(?=[^a-z0-9])/);
+      const sentences = key(entry.body).split(/(?<=[.!?])\s+/);
       assert.ok(
-        stitched === null,
+        sentences.some((sentence) => sentence.includes(spoken)),
         `${JSON.stringify(phrase)} quotes ${decision} across a sentence boundary, which stitches two clauses into a quote neither of them says: ${JSON.stringify(because)}`,
       );
       const SUBJECT_STOPS = new Set([
@@ -938,8 +941,8 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         `${JSON.stringify(phrase)} carries no word a quote could point at, so no decision can be named as the thing that retired it`,
       );
       assert.ok(
-        refusedWords.some((word) => spoken.includes(word)),
-        `${JSON.stringify(phrase)} quotes ${decision} as ${JSON.stringify(because)}, which says none of the words that make this phrase the claim it is (${refusedWords.join(", ")}); the right decision with the wrong sentence is still the wrong citation`,
+        refusedWords.some((word) => new RegExp(`(^|[^a-z0-9])${word}(?:'s|es|ed|s|ing|d)?([^a-z0-9]|$)`).test(spoken)),
+        `${JSON.stringify(phrase)} quotes ${decision} as ${JSON.stringify(because)}, which says none of the words that make this phrase the claim it is (${refusedWords.join(", ")}), as words in their own right rather than as letters inside a longer one; the right decision with the wrong sentence is still the wrong citation`,
       );
       const sameWords = Object.entries(CLAIM_AUTHORITIES)
         .filter(
