@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 754,834 bytes in the panel's shape and 794,412 in the editor's;
+for `platform: browser` measures 754,896 bytes in the panel's shape and 794,474 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -794,12 +794,12 @@ or before Orca is open. Because this surface writes, four rules decide whether a
 file it was asked to touch, and each is held where it runs:
 
 - Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
-  stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at `:1035` and `:1102`) saying so, so a
+  stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at `:1036` and `:1103`) saying so, so a
   person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
-  validator's save layer refuses is refused with or without `--yes` (`:1078-1085` and `:1019-1024`).
+  validator's save layer refuses is refused with or without `--yes` (`:1079-1086` and `:1020-1025`).
 - The stale read is the last moment at which a write can be refused. Immediately before the write the
   command reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:1107-1113`), so a save that landed from the panel while the command was deciding
+  (`src/cli/team-cli.ts:1108-1114`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
   file that went away in the meantime is refused the same way. Each of those sentences is true of the
   refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
@@ -816,7 +816,7 @@ file it was asked to touch, and each is held where it runs:
   (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:539-542`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
   proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:723-738`,
-  called at `:1025` and `:1087`) and a definite match refuses it, while a class that could not be read
+  called at `:1026` and `:1088`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
   (`src/cli/team-cli.ts:678-681`, `src/shared/team-target.ts:351-400`): the file flag, then a path a
@@ -1441,7 +1441,11 @@ proposal and that backup; `--approve` is Orca's plugin-install flag and belongs 
 no screen should describe a save as approved in the sense that flag carries.
 
 The plugin also writes three of its own artefacts at activation, the stable server copy, the skill set and
-the team CLI (`src/worker/main.ts`), each ownership-guarded so a hand-edited file is not overwritten. Those
+the team CLI (`src/worker/main.ts`). Each is guarded by the ownership header D35 describes: a file with no
+such header, one naming a different plugin, and a copy of this plugin carrying a newer version are all left
+alone. A file already carrying this plugin's header at a version not newer than the running one is the
+plugin's own stable copy, and the running plugin's bytes replace what stands there, a hand edit included;
+those three paths hold plugin-owned artefacts, never a person's team file. Those artefacts
 are named here because "the agent is the only writer" is true of team files, which is what D54 and D36
 govern, and false as a general statement, and a rule with a false premise in it gets broken the first time
 somebody checks. The MCP server's two tools are read-only: it never starts a worker and never writes a

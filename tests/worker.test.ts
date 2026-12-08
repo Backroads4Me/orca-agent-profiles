@@ -714,6 +714,10 @@ test("the member toggle edits the member it names, and writes the file back whol
     const workerSource = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "src/worker/main.ts"), "utf8");
     const handlerStart = workerSource.indexOf("export function setMemberEnabled(");
     assert.ok(handlerStart >= 0, "the member toggle's handler is no longer in the worker to be held to the contract");
+    // This is a source-text pin, not a behaviour proof: it reads how the handler is written, so a
+    // toggle that reached the disk by some other spelling would slip past. What the toggle actually
+    // does to a file is held by the tests that drive the request and read the bytes back; this one
+    // holds the route, which is where an unvalidated save once came from.
     const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
     assert.match(handler, /buildProposal\(/, "the toggle no longer builds its change through the contract's proposal stage");
     assert.match(handler, /writeProposal\(/, "the toggle no longer writes through the contract's save stage");
