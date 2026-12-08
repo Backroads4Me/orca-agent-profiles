@@ -781,10 +781,11 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * Four things, and together they are the whole of what a save confirms. The value written is the
  * one that was asked for, edited into the file as its own text rather than as the validator's
  * normalised team, so the keys the person wrote and the order they wrote them in come back out and
- * no default the validator invented is written in. The write landed: `saveTeamFile` writes
- * atomically and reports `unchanged` when the file already held exactly those bytes, so a repeated
- * press is a no-op rather than a rewrite. The file still parses: the team this returns is the file
- * re-read and re-validated from disk, so a write whose bytes did not land cannot come back wearing
+ * no default the validator invented is written in. The write landed: the change goes through the
+ * save contract's write stage (`writeProposal`), which validates the whole document and hands the
+ * bytes to `src/worker/fs-writer.ts`, and reports `unchanged` when the file already held exactly
+ * those bytes, so a repeated press is a no-op rather than a rewrite. The file still parses: the
+ * team this returns is the file re-read and re-validated from disk, so a write whose bytes did not
  * a roster. And what each surface may claim stops there: the panel may show the roster that came
  * back and the switch its value, and nothing about what the lead will now see or whether a bot
  * folder exists, which is `WORDING.writeSays` in `tests/state-table.ts` and `CLAIMS.write` in

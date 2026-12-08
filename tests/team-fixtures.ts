@@ -55,9 +55,11 @@ export function recordingWriteFs(): RecordingWriteFs {
       records.push({ op: "mkdir", path: dir });
       nodeWriteFs.mkdir(dir);
     },
-    createExclusive(path, bytes) {
+    createExclusive(path, bytes, onOpened) {
       records.push({ op: "createExclusive", path, bytes: bytes.length });
-      nodeWriteFs.createExclusive(path, bytes);
+      // The identity passes through, so a test driving this writer exercises the real decision
+      // about what stands at the path rather than a mock's inability to say.
+      return nodeWriteFs.createExclusive(path, bytes, onOpened);
     },
     rename(from, to) {
       records.push({ op: "rename", path: to });
@@ -72,6 +74,9 @@ export function recordingWriteFs(): RecordingWriteFs {
       nodeWriteFs.remove(path);
     },
     entry: (path) => nodeWriteFs.entry(path),
+    // Watched, not replaced: a test that drives this writer has to face the same identity answer
+    // the real one gives, or it is testing a mock's inability to say which file is which.
+    identityOf: (path) => nodeWriteFs.identityOf?.(path),
     symlink(target, path) {
       records.push({ op: "symlink", path });
       nodeWriteFs.symlink(target, path);
@@ -90,7 +95,7 @@ export function recordingWriteFs(): RecordingWriteFs {
  */
 export type CreateFault =
   | { at: "open"; message: string; code?: string }
-  | { at: "write"; keep: "partial" | "all"; message: string; code?: string }
+  | { at: "write"; keep: "partial" | "all"; message: string; code?: string; after?: (path: string, intended: Uint8Array) => void }
   | { at: "chmod"; message: string; code?: string };
 
 /**
@@ -107,7 +112,7 @@ export function faultedCreateFs(target: string, fault: CreateFault): RecordingWr
   let armed = true;
   return {
     ...inner,
-    createExclusive(path, bytes) {
+    createExclusive(path, bytes, onOpened) {
       if (armed && path === target && fault.at === "open") {
         armed = false;
         inner.records.push({ op: "createExclusive", path, bytes: 0 });
@@ -117,10 +122,14 @@ export function faultedCreateFs(target: string, fault: CreateFault): RecordingWr
         armed = false;
         const kept = fault.keep === "partial" ? bytes.slice(0, Math.max(1, Math.floor(bytes.length / 3))) : bytes;
         inner.records.push({ op: "createExclusive", path, bytes: kept.length });
-        nodeWriteFs.createExclusive(path, kept);
+        // The identity of the file this call opened is handed over before the failure, because a
+        // create that dies halfway is the case it exists for. `after` runs at the moment another
+        // process would: bytes on the disk, the create not yet returned.
+        nodeWriteFs.createExclusive(path, kept, onOpened);
+        fault.after?.(path, bytes);
         throw boom(fault.message, fault.code);
       }
-      inner.createExclusive(path, bytes);
+      return inner.createExclusive(path, bytes, onOpened);
     },
     chmod(path, mode) {
       if (armed && path === target && fault.at === "chmod") {
