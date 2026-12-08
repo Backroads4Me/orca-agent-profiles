@@ -16,7 +16,7 @@
 import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
-import type { TeamTargetOrigin } from "./team-target.ts";
+import type { AimedPathRefusal, ReadCause, TeamTargetOrigin } from "./team-target.ts";
 
 /** Requests the panel makes to the worker. Names are protocol: Orca routes by them. */
 export const STATUS_REQUEST = "agent-profiles.status" as const;
@@ -165,7 +165,17 @@ export type TeamAnswer =
       searchedFrom: string;
     }
   | { state: "unlistable"; dir: string }
-  | { state: "unreadable"; path: string; origin: TeamTargetOrigin; failure: string }
+  | {
+      state: "unreadable";
+      path: string;
+      origin: TeamTargetOrigin;
+      failure: string;
+      /**
+       * Which of the four things a filesystem can say about a path this is, as the filesystem said
+       * it. Absent when nothing would say, which is the one case a surface may not name a cause in.
+       */
+      cause?: ReadCause;
+    }
   | { state: "invalid"; path: string; origin: TeamTargetOrigin; failure: string }
   | { state: "refused"; path: string; origin: TeamTargetOrigin; failure: string }
   | { state: "ambiguous"; dir: string; names: string[] }
@@ -215,6 +225,16 @@ export function statusTone(answer: TeamAnswer, problems: readonly string[]): Sta
   if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
   return "warning";
 }
+
+/**
+ * The one sentence that says what a refusal did to the person's file.
+ *
+ * It is shared because it is a claim about what the plugin *did*, and two surfaces worded two ways
+ * are two claims about one act. Every refusal naming a file carries it, and a refusal that carries
+ * it wrote nothing: the write path is the worker's single writer, and every refusal returns before
+ * a byte is asked for.
+ */
+export const FILE_LEFT_AS_IT_IS = "The file is left exactly as it is";
 
 /** What the worker knows, and what both surfaces render in their own words. */
 export type WorkerStatus = {
@@ -314,6 +334,16 @@ export type TeamList = {
   origin?: TeamTargetOrigin;
   /** The directory an unaided search walked up from, which its advice has to name. */
   searchedFrom?: string;
+  /**
+   * The path a person aimed at, and what the worker established about it. Only the worker reads
+   * the disk, so only the worker may say which of these happened; a card that guessed a cause
+   * would be making the claim about the owner's disk that the walk never checked.
+   *
+   * `listed` says whether that path is among `files`. When it is not, `reason` names what was
+   * measured - one of `AIMED_PATH_REFUSALS`, or absent when nothing would say - and the card says
+   * that instead of the search's sentence about finding nothing.
+   */
+  aimed?: { path: string; listed: boolean; reason?: AimedPathRefusal };
 };
 
 // The two declarations below are the whole reason this module is shared rather than one file

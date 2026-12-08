@@ -53,7 +53,9 @@ import { MEMBER_ENABLED_DEFAULT, SELECTION_DEFAULT } from "../shared/defaults.ts
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
+import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
+  FILE_LEFT_AS_IT_IS,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -475,7 +477,7 @@ function targetFor(deps: WorkerTargetDeps, target: ReadTarget): TeamTarget {
     // did search.
     advice:
       `no team file: type the path of a .team.json file into the Team file box in the ` +
-      `Agent Profiles panel and press Aim, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
+      `Agent Profiles panel and press Open, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
   });
 }
 
@@ -594,9 +596,35 @@ export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): { a
 function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
   const loaded = loadTeamFile(path, deps.readFs);
   if (loaded.ok) return { answer: teamAnswerOf(loaded, origin), loaded };
+  if (loaded.kind === "unreadable") {
+    // The cause travels with the answer because the answer is what every surface renders: a
+    // surface that had to go and ask the disk again would be settling the question itself.
+    return {
+      answer: {
+        state: "unreadable",
+        path: loaded.path,
+        origin,
+        failure: loaded.failure,
+        ...(loaded.cause === undefined ? {} : { cause: loaded.cause }),
+      },
+      loaded: undefined,
+    };
+  }
   return { answer: { state: loaded.kind, path: loaded.path, origin, failure: loaded.failure }, loaded: undefined };
 }
 
+
+/**
+ * The one line a failed read contributes: the path, then what was found, once each.
+ *
+ * `loadTeamFile` writes its sentences with the path inside them (`<path> is not valid JSON: ...`)
+ * because the CLI and the MCP server print those sentences alone, and the CLI's tests pin that
+ * shape. Prefixing the path again drew it twice, with the decoder's words trailing behind a second
+ * copy of it.
+ */
+function failureLine(path: string, failure: string): string {
+  return failure.includes(path) ? failure : `${path}: ${failure}`;
+}
 
 /**
  * The lines a team-file state contributes to the count - and to the panel's problem list, which
@@ -613,9 +641,14 @@ function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, 
 function readFailureLines(answer: TeamAnswer): string[] {
   switch (answer.state) {
     case "unreadable":
+      // A read that never established what is at the path has not earned a line: what it found is
+      // unknown, and an unknown is not a defect to count. Every answer this plugin produces
+      // carries a cause, because `loadTeamFile` asks the filesystem before it reports one.
+      if (answer.cause === undefined) return [];
+      return [failureLine(answer.path, answer.failure)];
     case "invalid":
     case "refused":
-      return [`${answer.path}: ${answer.failure}`];
+      return [failureLine(answer.path, answer.failure)];
     case "unlistable":
       return [`could not read ${answer.dir} while looking for the team file`];
     case "unchecked":
@@ -686,6 +719,25 @@ function sortedPaths(paths: readonly string[]): string[] {
 }
 
 /**
+ * Why the path a person aimed at is not a team file among those listed, or `undefined` when it is
+ * one.
+ *
+ * The filesystem's own answer comes first: a directory, a barred file and an absent path are three
+ * different facts and the person's next step differs for each. The naming rule is asked last, so a
+ * mistyped name is reported as the path that is not there rather than as a complaint about a name
+ * nobody meant to get wrong.
+ *
+ * Only what the filesystem itself says counts here. An fs that will not say gets no cause and the
+ * listing is left with the naming rule alone, because guessing a cause from `exists` is how a
+ * screen came to state a fact about the owner's disk that nothing had checked.
+ */
+function aimedRefusal(path: string, fs: ReadFs): AimedPathRefusal | undefined {
+  const said = fs.cause?.(path);
+  if (said !== undefined && isReadCause(said)) return said;
+  return isTeamFileName(path) ? undefined : "not a team file name";
+}
+
+/**
  * The team files the plugin knows of, and the one its surfaces show.
  *
  * The list is the directory the one resolution rule reached (D15), filtered the way
@@ -697,11 +749,27 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
   const resolved = targetFor(deps, target);
   if ("path" in resolved) {
     const dir = dirname(resolved.path);
+    // The list is the directory's own team files, filtered the way every surface filters them.
+    // What a person typed is not put in front of that list whatever it points at: a mistype, a
+    // directory and a file whose name ends the wrong way all used to arrive as selectable team
+    // files, and the aimed path is reported by `aimed` instead, with what was measured about it.
+    const files = listTeamFiles(dir, deps.readFs).map((name) => join(dir, name));
+    const refusal = aimedRefusal(resolved.path, deps.readFs);
+    // A path that is not a readable file at all refuses the listing with it: what the directory
+    // above holds is not an answer about the path somebody named, and drawing those files beside
+    // it reads as though the aim itself had been read.
+    if (refusal !== undefined && refusal !== "not a team file name") {
+      return { current: resolved.path, dir, files: [], origin: resolved.origin, aimed: { path: resolved.path, listed: false, reason: refusal } };
+    }
+    // A readable file whose name is not a team file's name is still a file in this directory, so
+    // the directory's own team files stay listed and the card says why the aimed one is not among
+    // them.
     return {
       current: resolved.path,
       dir,
-      files: sortedPaths([resolved.path, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]),
+      files: sortedPaths(refusal === undefined ? [...files, resolved.path] : files),
       origin: resolved.origin,
+      aimed: { path: resolved.path, listed: refusal === undefined, ...(refusal === undefined ? {} : { reason: refusal }) },
     };
   }
   if ("unlistable" in resolved) return { dir: resolved.unlistable.dir, files: [], unreadableDir: resolved.unlistable.dir };
@@ -713,6 +781,9 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
   // See `readTeamAnswer`: a resolution this surface cannot produce is a bug, not a listing.
   throw new Error(resolved.error);
 }
+
+/** The routes on which a person, rather than the plugin, named the file. */
+const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "environment"];
 
 /**
  * Show one member to the lead, or hide it: the only change a panel may make.
@@ -737,9 +808,27 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const target = requestedTarget(input);
-  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
+  /**
+   * A refusal is the plugin declining to touch a file, and whoever read it has just been told
+   * their team file is unusable. Whether anything was done to it is their next question, and only
+   * the worker can answer it: the write path is this module's, and every return below runs before
+   * it. The sentence is therefore the worker's, not a screen's reassurance.
+   */
+  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: teamAnswer(deps, target) });
+  /** The refusals that resolved to no file at all, which have no file to say anything about. */
+  const noFile = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
   const located = resolveTeamFile(deps, target);
-  if (located === undefined) return refused(refusalFor(teamAnswer(deps, target)));
+  if (located === undefined) return noFile(refusalFor(teamAnswer(deps, target)));
+  // A path a person named is written to only if its name is a team file's name, the rule the
+  // owner-side team CLI applies to `--file` as well. Reading such a path stays allowed: a person
+  // who typed it is entitled to see what is in it, and refusing to look would hide it. Writing to
+  // a name no team tool will open would leave them holding a file nothing can check, so the
+  // refusal names the rule that refused it rather than just refusing. The plugin's own two routes
+  // - the file beside the running file, and the `*.team.json` the search reaches - are exempt:
+  // one is the plugin's own name for its own file and the other is filtered by this rule already.
+  if (NAMED_ORIGINS.includes(located.origin) && !isTeamFileName(located.path)) {
+    return refused(`${located.path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}`);
+  }
   // The switch and the roster have to describe one file. A request that named a path is
   // answered against that path by every other surface, so a write that landed anywhere else
   // would be editing a file the person on screen is not looking at, and the refusal is the
