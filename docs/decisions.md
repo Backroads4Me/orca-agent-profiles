@@ -960,8 +960,9 @@ Status: accepted, amendments 17 and 18.
 The item carries three claims about the owner's disk and all three belong to the row:
 `bar: { text, tone, says }` in `tests/state-table.ts`. `text` is the line, `tone` the light, and
 `says` the clause the tooltip opens with - the sentence about the check itself - and the one thing the
-`openTeam` command does not carry: that command answers with `OPEN_TEAM_SENTENCE` of its own, holding no
-state clause and no count (D27). The worker chooses each:
+`openTeam` command does not carry: that command answers with `OPEN_TEAM_SENTENCE` of its own, whose words
+are exactly "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team file box names the
+file.", holding no state clause and no count (D27, D72). The worker chooses each:
 `barTextFor` and `statusTone` in `src/shared/protocol.ts` switch on the state, the team arm reading the
 answer's own counts as well (D71), and `barSays` in `src/worker/main.ts` reaches `no problems` only under
 `team`, where a file the worker read with nothing left to count against it is the only way in.
@@ -995,6 +996,30 @@ be taken, and a branch nobody can reach is a branch nobody has tested. Adding on
 rule needing approval, not a proof of the rule as written. `barDir` is where the limit does real work,
 because a directory name is the thing long enough to need it.
 Status: accepted, the reviewer's finding that the bar hid one quantity behind the other.
+
+**D72 - what the record says the command says is compared with the constant, and equality is where that check stops.**
+
+The passages that speak for the item's command - D27 and D56 here, and the comment above `StateRow.bar` in
+`tests/state-table.ts` - carry its sentence word for word, and `tests/decisions.test.ts` reads the constant out
+of `src/worker/main.ts`'s syntax tree and requires each of them to contain exactly those words, a line wrap
+being the only difference whitespace may account for. Before this the passages were held by *prohibition*: a
+pattern forbade `opens the current team file`, `repeats ... in brackets`, and `naming the panel and the problem
+count`. The re-review of `3851493` walked through that at 670/670 by saying the same false thing as "repeating
+the row's clause in brackets as a navigation hint" - the pattern asked for the word `repeats`. A check that
+recognises the phrasings somebody thought to ban catches last week's mistakes, which is the failure the
+row-literal check met one layer down; the fix has the same shape, equality rather than a longer list. Under
+equality a paraphrase is not a near miss, it is not the truth, and it fails by name.
+
+The limit is written here so a green suite is not read as more than it is. Equality proves that the words a
+passage *quotes* are the words the code speaks; it cannot reach the rest of the paragraph, which stays free to
+assert anything beside a perfect quote. Three things follow from this entry passing: the quoted sentence is the
+worker's own, every one of the passages names `OPEN_TEAM_SENTENCE`, and the command reaches no host method at
+all (D27, with `tests/worker.test.ts` holding the absence of `editor.open` and of any second method). What does
+not follow is that the remaining sentences of those passages are machine-checked - they are read by a reviewer.
+The forbidden patterns stay because they are load-bearing for the phrasings they name: a passage carrying the
+brackets claim *and* the exact quote still fails, which is the `B1d` mutation recorded in
+`review-round-552879b.md`. They are a second net, not the closure.
+Status: accepted, the reviewer's finding that a paraphrase of the forbidden reading passed the suite.
 
 ## Aiming a surface at a team file
 

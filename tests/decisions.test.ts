@@ -145,12 +145,19 @@ test("what the record says the item's command does is what the command does", ()
   // the CLI layer, the Node halves - into a test that wants one string. The record quotes it, so
   // rewriting either side and leaving the other behind fails here rather than in a review, which is how
   // a paragraph about behaviour stays a description of the code rather than a story about it.
+  // What the command actually answers with, read once off the module's syntax tree. Every passage below is
+  // held to *these* words, which is the difference between equality and prohibition. The guard used to forbid
+  // the readings somebody thought to ban, and the re-review of `3851493` walked through that at 670/670 by
+  // saying the same false thing as `repeating the row's clause in brackets as a navigation hint` - the pattern
+  // asked for the word `repeats`. A paraphrase is not a near miss under equality: it is not the truth, and it
+  // fails by name. D72 records the rule and the limit stated below.
+  const spoken = exportedString("OPEN_TEAM_SENTENCE");
   const [, d27] = entries[0]!;
   const quoted = /"([^"]+)"/.exec(d27)?.[1];
   assert.equal(
     quoted,
-    exportedString("OPEN_TEAM_SENTENCE"),
-    `the record's sentence for the item's command is not the sentence the worker answers with: the record says ${JSON.stringify(quoted)} and src/worker/main.ts exports ${JSON.stringify(exportedString("OPEN_TEAM_SENTENCE"))}`,
+    spoken,
+    `the record's sentence for the item's command is not the sentence the worker answers with: the record says ${JSON.stringify(quoted)} and src/worker/main.ts exports ${JSON.stringify(spoken)}`,
   );
   for (const [name, text] of entries) {
     assert.match(
@@ -158,9 +165,15 @@ test("what the record says the item's command does is what the command does", ()
       /OPEN_TEAM_SENTENCE/,
       `${name} has stopped naming the constant the command answers with, so its account of the command can no longer be checked against the code`,
     );
-    // Both readings below are behaviour the suite forbids: `tests/worker.test.ts` requires the command to
-    // make no opening call and to carry no count and no state clause, so a record that says either is a
-    // record that sends the next reader into a red test.
+    // Carrying the words is what closes the hole a list of forbidden phrases cannot: there is no paraphrasing
+    // the command's sentence here, because the sentence has to be present as the code speaks it.
+    assert.ok(
+      text.includes(spoken),
+      `${name} no longer carries the command's sentence word for word, so its account of the command has become a paraphrase somebody wrote rather than the words src/worker/main.ts speaks`,
+    );
+    // These patterns are the second net, not the closure: each names a reading `tests/worker.test.ts` already
+    // forbids, so a record that says one of them sends the next reader into a red test. A passage can hold the
+    // exact quote above and still assert one of these beside it, and only the pattern catches that.
     assert.doesNotMatch(
       text,
       /opens the current team file|repeats [^.;]*in brackets|naming the panel and the problem count/,
@@ -168,25 +181,38 @@ test("what the record says the item's command does is what the command does", ()
     );
   }
 
-  // The row type's own doc comment is what the next author of the table reads, so it is held to the same
-  // two things as the record: it names the constant the command answers with, and it does not claim the
-  // command repeats a clause or opens a file. A rule that lives only in a comment is a rule somebody
-  // improves away, and this one was: the comment carried the old behaviour after the code left it.
+  // The row type's own doc comment is what the next author of the table reads, so it is held to the same three
+  // things as the record: it names the constant, it carries the constant's words, and it does not claim the
+  // command repeats a clause or opens a file. A rule that lives only in a comment is a rule somebody improves
+  // away, and this one was: the comment carried the old behaviour after the code left it.
   const tableSource = readFileSync(join(repoRoot, "tests/state-table.ts"), "utf8");
   const barAt = tableSource.indexOf("bar?: { text: string");
   assert.notEqual(barAt, -1, "StateRow's bar field has been renamed or removed, so the comment that teaches its rules hangs over nothing");
   const opened = tableSource.lastIndexOf("/**", barAt);
   const closed = tableSource.lastIndexOf("*/", barAt);
   assert.ok(opened !== -1 && closed > opened, "no doc comment sits above StateRow's bar, so the rules it taught have gone unwritten");
-  const barDoc = tableSource.slice(opened + 3, closed).replace(/\s+/g, " ");
+  // The comment wraps, so both sides are compared with their runs of whitespace folded: a line break inside the
+  // quoted sentence is a wrap, not a different sentence. A doc comment also carries a `*` down each line, and
+  // those bullets are decoration rather than text: left in, they sit inside a quoted sentence and turn the
+  // code's own words into something the code never said - which is the first thing this check caught, on the
+  // comment it was written for.
+  const fold = (text: string) => text.replace(/^[ \t]*\*[ \t]?/gm, "").replace(/\s+/g, " ").trim();
+  const barDoc = fold(tableSource.slice(opened + 3, closed));
   assert.match(
     barDoc,
     /OPEN_TEAM_SENTENCE/,
     "the comment above StateRow's bar no longer names the constant the item's command answers with, so whoever edits a row's `says` next has nothing to check it against",
+  );
+  assert.ok(
+    barDoc.includes(fold(spoken)),
+    "the comment above StateRow's bar no longer carries the command's sentence word for word, so the next author of a row's `says` is being handed somebody's paraphrase of it",
   );
   assert.doesNotMatch(
     barDoc,
     /in brackets|opens the current team file/,
     "the comment above StateRow's bar says the item's command repeats the row's clause in brackets or opens a file, and it does neither",
   );
+  // The limit, stated beside the check rather than left to be discovered: equality proves the words these
+  // passages quote are the words the code speaks. It says nothing about anything else those passages assert,
+  // and a paragraph can quote perfectly and be wrong beside the quote. See D72.
 });

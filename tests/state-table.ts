@@ -331,7 +331,9 @@ export type StateRow = {
    *
    * `says` is the tooltip's clause about the check itself - the sentence between `Agent Profiles: `
    * and the `Team file:` clause. It is also the one thing `openTeam` does not repeat: that command
-   * answers with `OPEN_TEAM_SENTENCE` of its own, which holds no state clause and no count. It
+   * answers with `OPEN_TEAM_SENTENCE`, whose words are exactly "Agent Profiles: open the Agent Profiles
+   * panel in the right sidebar; its Team file box names the file.", holding no state clause and no count
+   * (D27, D72). It
    * belongs to the row rather than to the worker's count because it is a claim: `no problems` is a
    * verdict about the owner's profiles, and only a team the worker read and found nothing to count
    * against earns it. A state that forbids `cleanliness` therefore has to bring its own sentence,
