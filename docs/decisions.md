@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 767,519 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,680 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact

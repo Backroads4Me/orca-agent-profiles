@@ -670,6 +670,47 @@ test("every check scenario's status line obeys the ruling's table", async () => 
 });
 
 /**
+ * The rows' declared bars have to stay hand-written, and this is the check that keeps them so.
+ *
+ * What keeps the item honest is a live worker's line against a sentence somebody wrote in the table:
+ * a person can write the wrong sentence and be contradicted. Ask the table to compute that sentence
+ * from `barTextFor` - the function the worker prints, and the only home the rule has - and the
+ * comparison passes for every possible input while proving nothing at all. So each declared value
+ * must appear in `tests/state-table.ts` as a string literal, and the table may not call the rule by
+ * name, which is the shape the improvement would take. A comment says the fields are hand-written;
+ * this says it again in a form that fails.
+ */
+test("a row states its bar in its own words rather than asking the rule for them", () => {
+  const source = readFileSync(new URL("./state-table.ts", import.meta.url), "utf8");
+  const declared = STATE_ROWS.filter((row) => row.bar !== undefined);
+  assert.ok(declared.length > 0, "no row declares a bar at all, which would make this the vacuous check it exists to catch");
+  // Searched row by row, never across the whole file: three rows declare the same line, so a value
+  // found somewhere in the table proves only that somebody wrote it down for a different row.
+  const starts = STATE_ROWS.map((row) => source.indexOf(`id: ${JSON.stringify(row.id)},`));
+  starts.forEach((at, index) => assert.ok(at >= 0, `${STATE_ROWS[index]!.id}: the table no longer names its rows the way the suites find them`));
+  for (const row of declared) {
+    const from = starts[STATE_ROWS.indexOf(row)]!;
+    const next = starts.slice(STATE_ROWS.indexOf(row) + 1).find((at) => at > from);
+    const body = source.slice(from, next ?? source.length);
+    assert.ok(body.includes("bar:"), `${row.id}: the row's own text carries no bar, so its reading was declared somewhere it cannot be attributed to it`);
+    const bar = row.bar!;
+    for (const [field, value] of [["text", bar.text], ["tone", bar.tone], ["says", bar.says]] as const) {
+      assert.ok(
+        body.includes(`${field}: ${JSON.stringify(value)}`),
+        `${row.id}: its ${field} is not written out as a string in its own declaration, so the worker would be held to a reading nobody wrote down for it (${value})`,
+      );
+    }
+  }
+  for (const rule of ["barTextFor", "statusTone", "barDir"]) {
+    assert.equal(
+      new RegExp(`${rule}\\s*\\(`).test(source),
+      false,
+      `the table calls ${rule}, so a row's reading is computed from the function the worker prints and can no longer contradict it`,
+    );
+  }
+});
+
+/**
  * The file `plugin check` renders from is the one the generator produces, byte for byte. Without
  * this, the scenarios above could be the current truth while `dist/panel.check.ts` still showed a
  * screen the worker stopped answering: the check would pass on a stale picture of the plugin.

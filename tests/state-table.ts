@@ -324,6 +324,14 @@ export type StateRow = {
    *
    * It carries no `(host facts unavailable: ...)` suffix and no leading `Agent Profiles: `; the
    * worker adds the suffix from the classes it could not test, and the row keeps the claim.
+   *
+   * `text` and `tone` are written by hand and have to stay that way. The rule that produces them is
+   * `barTextFor` and `statusTone` in `src/shared/protocol.ts`, and the worker prints it, so a row
+   * that filled these fields by calling that rule would be comparing the worker with the function
+   * that produced it: nothing can fail, and the row would still read as coverage. What keeps the row
+   * honest is that somebody wrote down what this state's line says and can be contradicted by it.
+   * `tests/panel.test.ts` fails the table when a declared bar stops being a literal, because a rule
+   * that lives only in this comment is a rule the next author improves away.
    */
   bar?: { text: string; tone: StatusTone; says: string };
   /** The answer the worker must produce. */
