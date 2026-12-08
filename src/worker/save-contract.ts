@@ -617,10 +617,9 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
       case "not-created":
         return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not created (${created.reason}). Nothing stands at the path.`);
       case "written-and-left":
-      case "written-but-unfinished":
-        // Bytes reached the path, so `wrote` says they did. The words are the writer's, the same
+        // Bytes reached the file, so `wrote` says they did. The words are the writer's, the same
         // ones the command line prints, because one failed create cannot be given two stories:
-        // which file stands there, whether this worker made it, and what a person does next.
+        // what the path holds, and what a person does next about it.
         return reported(
           "written-but-unfinished",
           true,

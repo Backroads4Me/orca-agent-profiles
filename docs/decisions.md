@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 754,896 bytes in the panel's shape and 794,474 in the editor's;
+for `platform: browser` measures 754,914 bytes in the panel's shape and 794,492 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -794,12 +794,12 @@ or before Orca is open. Because this surface writes, four rules decide whether a
 file it was asked to touch, and each is held where it runs:
 
 - Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
-  stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at `:1036` and `:1103`) saying so, so a
+  stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at `:1038` and `:1105`) saying so, so a
   person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
-  validator's save layer refuses is refused with or without `--yes` (`:1079-1086` and `:1020-1025`).
+  validator's save layer refuses is refused with or without `--yes` (`:1081-1088` and `:1022-1027`).
 - The stale read is the last moment at which a write can be refused. Immediately before the write the
   command reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:1108-1114`), so a save that landed from the panel while the command was deciding
+  (`src/cli/team-cli.ts:1114-1116`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
   file that went away in the meantime is refused the same way. Each of those sentences is true of the
   refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
@@ -811,12 +811,12 @@ file it was asked to touch, and each is held where it runs:
   (`src/worker/teams.ts:137-139`) instead, which creates the file with `O_EXCL` so a file
   that appeared after the command looked is refused rather than replaced. The module
   imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
-- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:889-893`), and only then
-  does a host-layer issue join `blocking` (`:894`); a write is gated by the structure layer alone
+- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:891-895`), and only then
+  does a host-layer issue join `blocking` (`:896`); a write is gated by the structure layer alone
   (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:539-542`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
   proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:723-738`,
-  called at `:1026` and `:1088`) and a definite match refuses it, while a class that could not be read
+  called at `:1028` and `:1090`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
   (`src/cli/team-cli.ts:678-681`, `src/shared/team-target.ts:351-400`): the file flag, then a path a

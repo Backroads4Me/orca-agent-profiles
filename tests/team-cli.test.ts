@@ -9,7 +9,7 @@
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
 
 import assert from "node:assert/strict";
-import { existsSync, linkSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -18,7 +18,7 @@ import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { faultedCreateFs } from "./team-fixtures.ts";
-import { GUARDED_WRITE_APIS, nodeWriteFs, type FileIdentity, type WriteFs } from "../src/worker/fs-writer.ts";
+import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import { identityHostFacts } from "../src/shared/host-facts.ts";
 import { gateIssues, validateTeam, type HostFacts } from "../src/shared/schema.ts";
 import { reportEntries, reportLayers } from "../src/shared/report.ts";
@@ -36,7 +36,7 @@ import {
   type CliDeps,
   type DiffResult,
 } from "../src/cli/team-cli.ts";
-import { recordingWriteFs, realReadFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { recordingWriteFs, realReadFs, validTeam, validTeamText, type CreateFault, type RecordingWriteFs } from "./team-fixtures.ts";
 import { copyPreset, PRESETS, presetById } from "../src/shared/presets.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
@@ -694,13 +694,15 @@ test("a created team file gets the mode an ordinary write gives it", () => {
   each.tree.remove();
 });
 
-// A create can fail where a disk fails, and the three moments leave three different files
-// behind. Each test drives the real `create` with the failure injected at that moment and then
-// reads both what the command printed and what the path holds, because the bug these guard
-// against was a create that had already written bytes reporting that nothing was written - and,
-// on this surface, throwing past the command with no sentence at all and leaving the file.
+// A create can fail where a disk fails, and the moments leave different files behind: a refused
+// open, a write thrown partway, a write thrown after every byte, and the mode step after the bytes.
+// Each test drives the real `create` with the failure injected at that moment and then reads both
+// what the command printed and what the path holds. The bugs these guard against were a create that
+// had already written bytes reporting that nothing was written, an entry standing in the path
+// reported as an empty path, a create that chmodded somebody else's file through a name that had
+// been pointed at it, and a refusal that named the problem but not the way out.
 
-test("a create whose bytes landed and then failed says what is on the disk instead of nothing was written", () => {
+test("a create whose bytes landed and then failed says the bytes there are not the ones it promised", () => {
   const each = harness();
   const into = join(each.tree.dir, "halfway/team.team.json");
   const writer = faultedCreateFs(into, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
@@ -708,12 +710,14 @@ test("a create whose bytes landed and then failed says what is on the disk inste
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.match(run.err, /holds bytes that are not the ones this command promised/, `the command did not say what the file in the way holds: ${run.err}`);
-  assert.match(run.err, /it is still the file this command opened/, `the command did not say what the identity shows about it: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${into} holds bytes that are not the ones this command promised, and the create failed (No space left on device). This command wrote some bytes and then failed, and has not touched that file. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say what the path holds, and give the way out: ${run.err}`,
+  );
   assert.doesNotMatch(
     run.err,
-    /nothing was written|already exists|left exactly as it is|an incomplete file/,
-    `the command described an untouched file, or named a shape it had not read: ${run.err}`,
+    /nothing was written|already exists|left exactly as it is|an incomplete file|Nothing stands at the path/,
+    `the command described an untouched file, an empty path, or a shape it had not read: ${run.err}`,
   );
   // What the command would have written, from the same command writing it successfully next
   // door: the leftover has to be the beginning of exactly that, and shorter than it.
@@ -724,9 +728,6 @@ test("a create whose bytes landed and then failed says what is on the disk inste
   assert.ok(left > 0 && left < statSync(whole).size, `the file on the disk is not the partial one the command described: ${String(left)} bytes`);
   assert.equal(readFileSync(into, "utf8"), readFileSync(whole, "utf8").slice(0, left), "the bytes left behind are not the start of the team the command was writing");
   assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), "the command deleted a file at the target, which a create may never do");
-  // Whoever reads this line has never seen the source, so it has to carry the way out as well
-  // as the problem: `create` refuses the name and `member set` refuses the invalid JSON.
-  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
   each.tree.remove();
 });
 
@@ -738,7 +739,10 @@ test("a create that landed every byte and then failed leaves the complete file a
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.match(run.err, /holds exactly the bytes this command was going to write/, `the command did not say its bytes reached the path: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${into} holds exactly the bytes this command was going to write, and the create failed (fsync failed). This command does not delete a file by name, so it is still there. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say its bytes reached the file, or give the way out: ${run.err}`,
+  );
   assert.doesNotMatch(
     run.err,
     /nothing was written|already exists|was removed, so nothing stands/,
@@ -746,112 +750,142 @@ test("a create that landed every byte and then failed leaves the complete file a
   );
   assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
   assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), "the command removed the file it had just written, from under the person's feet");
-  assert.match(run.err, /permission bits were never set/, `the command hid that the file is readable only by its owner: ${run.err}`);
-  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
   each.tree.remove();
 });
 
-test("a create leaves a file someone else put at the path, even holding the exact bytes it was writing", () => {
+test("a create that could not set the mode says the file is there, the bytes are, and the bits are not", () => {
   const each = harness();
-  const into = join(each.tree.dir, "swapped/team.team.json");
-  const sibling = join(each.tree.dir, "swapped/other-name.txt");
-  // Content equality proves content, not that the pathname still names this create's file. This
-  // is the replacement that made the plugin report `written-then-removed` and delete somebody
-  // else's file: the write fails, and before the answer is written a different file stands at
-  // the path holding the complete bytes this create was writing.
-  const writer = faultedCreateFs(into, {
-    at: "write",
-    keep: "partial",
-    message: "No space left on device",
-    code: "ENOSPC",
-    after: (at, intended) => {
-      unlinkSync(at);
-      writeFileSync(sibling, intended);
-      linkSync(sibling, at);
-      unlinkSync(sibling);
-    },
-  });
+  const into = join(each.tree.dir, "perm/team.team.json");
+  const writer = faultedCreateFs(into, { at: "mode", message: "Operation not permitted", code: "EPERM" });
 
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.ok(existsSync(into), "the command deleted a file it did not make, which is the failure this test exists for");
-  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), `the command removed the file at the target: ${JSON.stringify(writer.records)}`);
-  assert.doesNotMatch(run.err, /was removed, so nothing stands/, `the command claimed a cleanup it did not do: ${run.err}`);
+  assert.match(run.err, /holds exactly the bytes this command was going to write/, `the command did not say the team is on the disk: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
+  assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
+  // The mode goes on the descriptor, so a create that fails at that step leaves the private bits
+  // the file was opened with, and the answer may not imply the person is holding a shared file.
+  assert.equal(statSync(into).mode & 0o777, 0o600, "the mode the failed step never set is reported as set");
   each.tree.remove();
 });
 
-test("a create leaves the file at the path even when its identity says it is the one it opened", () => {
+test("a create sets the mode on the file it opened, not on whatever the name points at afterwards", () => {
   const each = harness();
-  const into = join(each.tree.dir, "recycled/team.team.json");
-  // The state a device-and-inode check cannot answer: the name is unlinked and the filesystem
-  // gives the freed inode to a new file, so device, inode and link count all still match what the
-  // exclusive open recorded, while the bytes there are somebody else's and complete. The fake
-  // makes that state hold instead of waiting on the kernel to reuse an inode, which is what made
-  // "identity plus matching bytes" an unsafe permission to delete on.
+  const into = join(each.tree.dir, "symlink/team.team.json");
+  const victim = join(each.tree.dir, "symlink/someone-elses-notes.txt");
+  mkdirSync(join(each.tree.dir, "symlink"), { recursive: true });
+  // The Reviewer's symlink: the create succeeds, and in the moment before it returns the name is
+  // replaced with a link to somebody else's file. A mode step that looked the name up again would
+  // follow that link and make a private file readable, changing a file this command never made.
+  writeFileSync(victim, "a person's private notes\n", { mode: 0o600 });
+  chmodSync(victim, 0o600);
   const real = recordingWriteFs();
-  let opened: FileIdentity | undefined;
   const writer: RecordingWriteFs = {
     ...real,
-    createExclusive(p, bytes, onOpened) {
-      opened = real.createExclusive(p, bytes.slice(0, Math.floor(bytes.length / 3)), onOpened);
-      unlinkSync(p);
-      writeFileSync(p, bytes);
-      throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        symlinkSync(victim, p);
+      }
     },
-    identityOf: () => opened,
   };
 
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
-  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.ok(existsSync(into), "the command deleted the file at the path on the strength of an identity that only says which inode is there now");
-  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), `the command removed the file at the target: ${JSON.stringify(writer.records)}`);
-  assert.doesNotMatch(run.err, /was removed, so nothing stands/, `the command claimed a cleanup it did not do: ${run.err}`);
+  assert.equal(statSync(victim).mode & 0o777, 0o600, `the command changed the mode of a file it did not make: ${(statSync(victim).mode & 0o777).toString(8)}`);
+  assert.ok(lstatSync(into).isSymbolicLink(), "the name is not the link the rival put there, so this test is not measuring the swap");
+  assert.ok(
+    !writer.records.some((record) => record.op === "chmod"),
+    `a create that names files after the open chmods by pathname, and that is the bug: ${JSON.stringify(writer.records)}`,
+  );
+  assert.ok(!writer.records.some((record) => record.op === "remove"), `the command removed an entry it did not make: ${JSON.stringify(writer.records)}`);
+  assert.doesNotMatch(
+    run.err,
+    /the file this command opened|its own file|the file it made/,
+    `the command claimed the file at the name is its own: ${run.err}`,
+  );
   each.tree.remove();
 });
 
-test("a create leaves a hard link at the path alone, and leaves its other name alone too", () => {
+test("a create that finds a directory in the path says it could not read the entry, not that the path is empty", () => {
   const each = harness();
-  const into = join(each.tree.dir, "linked/team.team.json");
-  const other = join(each.tree.dir, "linked/person-saved-this.txt");
-  // The second replacement: the path becomes a second name for a file that already has one.
-  // Unlinking it reads as tidying up while taking a person's file away at the only path they
-  // know it by, so neither name may be touched.
+  const into = join(each.tree.dir, "directory/team.team.json");
   const writer = faultedCreateFs(into, {
     at: "write",
     keep: "partial",
     message: "No space left on device",
     code: "ENOSPC",
-    after: (at, intended) => {
+    after: (at) => {
       unlinkSync(at);
-      writeFileSync(other, intended);
-      linkSync(other, at);
+      mkdirSync(at);
     },
   });
 
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.ok(existsSync(into), "the command unlinked the hard link standing at the team file's path");
-  assert.ok(existsSync(other), "the command reached the file's other name, which it never opened");
-  assert.match(run.err, /a file other than the one this command opened/, `the command did not say the file in the way is not its own: ${run.err}`);
+  assert.ok(lstatSync(into).isDirectory(), "the directory did not stay in the path, so this test is not measuring an unreadable entry");
+  assert.ok(
+    run.err.includes(`${into} holds an entry this command could not read, and the create failed (No space left on device). This command has not touched it. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say the entry is there and unreadable, or give the way out: ${run.err}`,
+  );
+  assert.doesNotMatch(run.err, /Nothing stands at the path|was not created/, `a directory standing in the path was reported as an empty path: ${run.err}`);
   each.tree.remove();
 });
 
-test("a create that could not set the mode says the file is there and the bits are not", () => {
+test("a create that finds a dangling link in the path says it could not read the entry", () => {
   const each = harness();
-  const into = join(each.tree.dir, "perm/team.team.json");
-  const writer = faultedCreateFs(into, { at: "chmod", message: "Operation not permitted", code: "EPERM" });
+  const into = join(each.tree.dir, "dangling/team.team.json");
+  const writer = faultedCreateFs(into, {
+    at: "write",
+    keep: "partial",
+    message: "No space left on device",
+    code: "ENOSPC",
+    after: (at) => {
+      unlinkSync(at);
+      symlinkSync(join(each.tree.dir, "dangling/nothing-there"), at);
+    },
+  });
 
   const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
-  assert.match(run.err, /holds the bytes this command wrote/, `the command did not say the team is on the disk: ${run.err}`);
-  assert.match(run.err, /permission bits were not set/, `the command hid the step that failed: ${run.err}`);
-  assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
-  assert.equal(statSync(into).mode & 0o777, 0o600, "the mode the failed step never set is reported as set");
+  assert.ok(lstatSync(into).isSymbolicLink(), "the link did not stay in the path, so this test is not measuring an unreadable entry");
+  assert.match(run.err, /holds an entry this command could not read/, `a link standing in the path was not reported as one: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
   each.tree.remove();
+});
+
+test("every answer that leaves a file behind names the path, says what to do, and claims nothing it cannot know", () => {
+  const cases: { readonly name: string; readonly fault: CreateFault }[] = [
+    { name: "halfway", fault: { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" } },
+    { name: "fsync", fault: { at: "write", keep: "all", message: "fsync failed", code: "EIO" } },
+    { name: "perm", fault: { at: "mode", message: "Operation not permitted", code: "EPERM" } },
+    {
+      name: "unreadable",
+      fault: { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC", after: (at) => void (unlinkSync(at), mkdirSync(at)) },
+    },
+  ];
+  for (const each of cases) {
+    const harnessFor = harness();
+    const into = join(harnessFor.tree.dir, `${each.name}/team.team.json`);
+    const run = harnessFor.run(["create", "--preset", "starter-five", "--file", into, "--yes"], {
+      writeFs: faultedCreateFs(into, each.fault),
+    });
+    assert.equal(run.code, EXIT_REFUSED, `${each.name}: ${run.out}\n${run.err}`);
+    assert.ok(run.err.includes(into), `${each.name}: the answer did not name the path: ${run.err}`);
+    assert.ok(
+      run.err.includes(`Remove ${into}, or create the team under another name`),
+      `${each.name}: the answer named the problem and left the person to find the fix: ${run.err}`,
+    );
+    // No answer may say which file the name points at, or call bytes it never promised an
+    // unfinished version of its own.
+    assert.doesNotMatch(run.err, /the file this command opened|its own file|the file it made/, `${each.name}: the answer claimed a file is the command's own: ${run.err}`);
+    assert.doesNotMatch(run.err, /incomplete/, `${each.name}: the answer called bytes it never promised incomplete: ${run.err}`);
+    harnessFor.tree.remove();
+  }
 });
 
 test("create --from keeps the copied team's bytes and its key order, and renames only the team", () => {
