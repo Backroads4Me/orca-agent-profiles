@@ -1768,6 +1768,27 @@ test("the frame prints no verdict word, in any state", async () => {
   }
 });
 
+test("no comment in the editor's sources is left hanging over nothing", () => {
+  // A doc comment is a promise about the declaration under it. When a move takes the declaration and
+  // leaves the comment behind, the next reader is told about a thing that is not in the file, and it
+  // reads as documentation rather than as litter: the badge table's move to `src/shared/badges.ts`
+  // left the slots' comment over an empty line exactly this way. Two comments over one declaration is
+  // the same defect with one of them stale, so the line after a block is required to be a declaration.
+  const sources = readdirSync(join(repoRoot, "src/editor")).filter((name) => /\.(?:ts|tsx)$/.test(name)).sort();
+  assert.ok(sources.length > 0, "the editor directory has sources to read");
+  for (const name of sources) {
+    const lines = readFileSync(join(repoRoot, "src/editor", name), "utf8").split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (!/^\s*\/\*\*/.test(line)) return;
+      let end = index;
+      while (end < lines.length && !lines[end]?.includes("*/")) end += 1;
+      const next = (lines[end + 1] ?? "").trim();
+      assert.notEqual(next, "", `${name}:${String(index + 1)}: a doc comment with nothing under it`);
+      assert.doesNotMatch(next, /^\/\//, `${name}:${String(index + 1)}: a doc comment describing a comment`);
+      assert.doesNotMatch(next, /^\/\*/, `${name}:${String(index + 1)}: two doc comments over one declaration`);
+    });
+  }
+});
 
 
 test("the frame never speaks of a save, in any state", async () => {

@@ -39,8 +39,7 @@ export type MemberStatus = {
 
 /** The team as the viewer draws it. */
 export type TeamStatus = {
-  /** The structure layer: what keeps this file from loading as a team. */
-  /** The counted layer: the entries the rules refuse, which the headline numbers. */
+  /** The counted layer: the entries the rules refuse, which is what keeps this file from loading as a team, and what the headline numbers. */
   problems: ValidationIssue[];
   /** The entries the rules raised and do not refuse: a slot left to choose, a rule turned down. */
   reported: ValidationIssue[];
@@ -52,11 +51,6 @@ export type TeamStatus = {
   /** The one line the viewer's header shows. */
   headline: string;
 };
-
-/**
- * The slots a badge reports, most consequential first: no agent means nothing runs, and a member
- * with no `whenToUse` can never be chosen by the lead.
- */
 
 /** Every validator entry for the team, with the layer each one was raised at. */
 function slotEntries(result: { issues: ValidationIssue[]; unverified: UnverifiedEntry[] }): SlotEntry[] {
