@@ -39,7 +39,7 @@
         "title": "Team",
         "extensions": [".team.json"],
         "entry": "dist/team-editor.html",
-        "priority": "default"
+        "priority": "option"
       }
     ],
     "statusBarItems": [
