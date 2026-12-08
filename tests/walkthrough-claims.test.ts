@@ -820,6 +820,13 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         key(entry.body).includes(spoken),
         `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, and that decision's own body does not say it`,
       );
+      // What the checks here supply, and what nothing else in the build does. The repository-wide
+      // citation sweep proves a cited number *exists*; it cannot tell whether the citation points at the
+      // right decision, so a citation naming a real-but-wrong number passes it clean. That is exactly what
+      // a prose line does after a decision is renumbered and its number is left behind: the number it still
+      // names belongs to somebody else's real decision by then. Rightness lives here, in the quoted words
+      // and in their being unique to that decision - and only for these fields. A citation in prose is
+      // checked by no test at all, so re-authoring prose rather than renumbering it is the only net there.
       // And the words have to belong to the decision named. A quote that also sits inside a different
       // decision's body identifies nothing, so the citation would pass while pointing nowhere in
       // particular - the failure mode a long decision file grows into as authors paraphrase each other.
