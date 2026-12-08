@@ -2004,7 +2004,7 @@ function answerEcho(text: string): boolean {
  * The prose in `src/editor` that is not the frame speaking to a person, each with the reason it is
  * exempt. The list is short on purpose and every entry is checked against the sources below, so a
  * sentence cannot be quietly added here to dodge the set: a decoder's throw reaches the decoder's
- * caller, which draws its own reason (D62), and never reaches a page.
+ * caller, which draws its own reason (D57), and never reaches a page.
  */
 const NOT_THE_FRAME_SPEAKING: readonly { readonly from: string; readonly because: string }[] = [
   { from: "the team viewer needs a custom editor frame: orca.document is absent", because: "thrown at construction, and the page shows its own reason" },
