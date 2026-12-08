@@ -160,6 +160,10 @@ test("an aimed path the worker refused is answered with the reason the worker me
           break;
         case "not a team file name":
           assert.match(onScreen, /does not end in \.team\.json/, "the naming rule was not named");
+          // The other half of the sentence: a readable file under the wrong name has been read, and
+          // a card that says only "not a team file" leaves a person unable to tell that from a path
+          // with nothing usable at it.
+          assert.match(onScreen, /read and shown below/, "the card did not say the file's own contents were read");
           break;
       }
     } finally {
@@ -194,6 +198,24 @@ test("with no reason measured the card says the worker did not say", async () =>
     await view.unmount();
   }
 });
+test("a reason outside the worker's union is said to be unknown, not passed off as silence", async () => {
+  // A worker this panel was not built beside, or a field that arrived from somewhere else, can
+  // carry a reason the union does not hold. The card may not draw it as a cause it does not know
+  // and may not call it silence either: the worker said something, and what it said is not ours.
+  const alien = "written in crayon" as AimedPathRefusal;
+  const view = await screen(unreadable("not readable"), refusedList(alien));
+  try {
+    const onScreen = drawn(view).join("\n");
+    assert.match(onScreen, /is not one this screen knows/, "an unrecognised reason went by unremarked");
+    assert.ok(!/did not say why/.test(onScreen), "the card called a given reason silence");
+    for (const sentence of [/is a directory/, /does not end in/, /is not a file/]) {
+      assert.ok(!sentence.test(onScreen), `the card drew ${sentence} for a reason it does not know`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
 
 test("a listing with no aim keeps saying the search's own sentence", async () => {
   const none: TeamAnswer = { state: "none", searchedFrom: DIRECTORY };

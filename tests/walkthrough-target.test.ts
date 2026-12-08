@@ -17,7 +17,7 @@
 // never written, with the rule named in the refusal and the bytes shown not to have moved.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -34,7 +34,8 @@ import {
 } from "../src/shared/team-target.ts";
 import { FILE_LEFT_AS_IT_IS, STATUS_REQUEST, type SetMemberResult, type WorkerStatus } from "../src/shared/protocol.ts";
 import { readFailureLines, setMemberEnabled, teamAnswer, teamList, type WorkerDeps } from "../src/worker/main.ts";
-import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { EXIT_OK, EXIT_REFUSED, main, type CliDeps } from "../src/cli/team-cli.ts";
 
 /**
  * The disk, with the answer `read` could not give. The shared test fs is a faithful reader and no
@@ -357,4 +358,83 @@ test("the naming rule is one rule with one sentence, and reads are not its busin
     notATeamFileName("/tmp/plain.json"),
     "/tmp/plain.json is not a team file name: a change is written only to a file whose name ends in .team.json",
   );
+});
+
+/**
+ * The command line's write verbs, driven the way `tools/check-teams.ts` is driven: a temp tree for
+ * the files, a recording writer for the bytes, no home directory and no Orca install.
+ */
+function cliHarness(): {
+  tree: TempTree;
+  writes: RecordingWriteFs;
+  run(argv: string[]): { code: number; out: string; err: string };
+} {
+  const tree = tempTree("agent-profiles-walkthrough-cli-");
+  const writes = recordingWriteFs();
+
+  const deps: CliDeps = {
+    env: {},
+    cwd: tree.dir,
+    selfDir: join(tree.dir, "stable"),
+    readFs: realReadFs,
+    writeFs: writes,
+    out: (line) => void out.push(line),
+    err: (line) => void err.push(line),
+    identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
+    hostFacts: () => ({ reason: "this test asked no host" }),
+    diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
+    now: () => new Date("2026-12-07T05:00:00.000Z"),
+  };
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    tree,
+    writes,
+    run(argv) {
+      out.length = 0;
+      err.length = 0;
+      return { code: main(argv, deps), out: out.join("\n"), err: err.join("\n") };
+    },
+  };
+}
+
+test("the command line refuses to write a name no team tool will open, and writes nothing", () => {
+  const teamText = validTeamText();
+  const member = "Engineer";
+  const harness = cliHarness();
+  const wrong = harness.tree.write("plain.json", teamText);
+  const right = harness.tree.write("good.team.json", teamText);
+  const before = readFileSync(wrong, "utf8");
+
+  // Every verb that puts bytes down refuses the mis-named target, in the shared words, and the
+  // refusal goes down the CLI's existing refusal path: exit 2, the `agent-profiles:` prefix.
+  const verbs: { argv: string[]; what: string }[] = [
+    { argv: ["create", "--file", join(harness.tree.dir, "brand-new.json"), "--from", join(harness.tree.dir, "seed.json"), "--yes"], what: "create" },
+    { argv: ["member", "disable", member, "--file", wrong, "--yes"], what: "member" },
+    { argv: ["lead", "set", "--agent", "pi", "--file", wrong, "--yes"], what: "lead" },
+  ];
+  for (const verb of verbs) {
+    const run = harness.run(verb.argv);
+    assert.equal(run.code, EXIT_REFUSED, `${verb.what} accepted a name the rules refuse: ${run.out}`);
+    assert.match(run.err, /^agent-profiles: /, `${verb.what} did not refuse the way the CLI refuses`);
+    assert.match(
+      run.err,
+      /is not a team file name: a change is written only to a file whose name ends in \.team\.json; nothing was written/,
+      `${verb.what} refused in other words: ${run.err}`,
+    );
+  }
+
+  // Nothing was written, to the named file or anywhere else.
+  assert.equal(readFileSync(wrong, "utf8"), before, "a refused write changed the file's bytes");
+  assert.deepEqual(harness.writes.records, [], `a refused write reached the write path: ${JSON.stringify(harness.writes.records)}`);
+  assert.equal(existsSync(join(harness.tree.dir, "brand-new.json")), false, "create built the file it had refused");
+
+  // The same verb at a correctly named file still writes: the guard is the name, not the verb.
+  const saved = harness.run(["member", "set", member, "--model", "another-model", "--file", right, "--yes"]);
+  assert.equal(saved.code, EXIT_OK, `a team file under the right name was refused: ${saved.err}`);
+  assert.equal(harness.writes.records.length > 0, true, "the write that was allowed never reached the writer");
+
+  // And a read at the mis-named path is no one's business but the reader's.
+  const read = harness.run(["validate", "--file", wrong]);
+  assert.equal(read.code, EXIT_OK, `a read refused the file: ${read.err}`);
 });

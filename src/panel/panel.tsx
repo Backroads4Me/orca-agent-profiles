@@ -583,7 +583,8 @@ function aimedSentence(aimed: { path: string; listed: boolean; reason?: AimedPat
   // measured values - from a worker this panel was not built beside, or a field that arrived from
   // somewhere else - is refused here rather than drawn, and the card falls back to saying the
   // worker did not say.
-  const reason = aimed.reason !== undefined && isAimedPathRefusal(aimed.reason) ? aimed.reason : undefined;
+  const said = aimed.reason;
+  const reason = said !== undefined && isAimedPathRefusal(said) ? said : undefined;
   switch (reason) {
     case "a directory":
       return `${aimed.path} is a directory. A team file is a file whose name ends in ${TEAM_FILE_SUFFIX}, so it was not read and nothing here is listed.`;
@@ -596,7 +597,12 @@ function aimedSentence(aimed: { path: string; listed: boolean; reason?: AimedPat
     case "not a team file name":
       return `${aimed.path} does not end in ${TEAM_FILE_SUFFIX}, so it is not listed as a team file. What it holds is read and shown below.`;
     default:
-      return `${aimed.path} is not listed as a team file, and the worker did not say why.`;
+      // Two different facts, and the card says which one it is holding: nothing was measured, or
+      // what was measured is not a reason this screen knows how to say. Neither is answered with a
+      // cause chosen here.
+      return said === undefined
+        ? `${aimed.path} is not listed as a team file, and the worker did not say why.`
+        : `${aimed.path} is not listed as a team file, and the reason the worker gave is not one this screen knows.`;
   }
 }
 
