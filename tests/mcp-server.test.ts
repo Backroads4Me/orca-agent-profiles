@@ -734,7 +734,8 @@ test("there is no bulk read: get_profile takes one exact name", async () => {
   // all: a client that could ask for the roster in one call would leave no trace to check.
   const arrayed = toolAnswer(answers[1] ?? {});
   assert.equal(arrayed.isError, true, "a call naming several members is refused, not answered in bulk");
-  assert.match(arrayed.text, /name/, "and the refusal says which argument it refused: " + arrayed.text);
+  assert.match(arrayed.text, /invalid arguments|needs a name/, `the refusal is about the argument's shape, not a lookup that happened to miss: ${arrayed.text}`);
+  assert.doesNotMatch(arrayed.text, /no enabled member named/, `the server looked a list up as if it were a name: ${arrayed.text}`);
   const extra = toolAnswer(answers[2] ?? {});
   assert.equal(extra.isError, true, "a second name smuggled in under another key is refused too");
   assert.match(extra.text, /also/, `the refusal names the key it did not accept: ${extra.text}`);
