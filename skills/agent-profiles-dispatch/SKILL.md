@@ -69,10 +69,13 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
 
 ## When the MCP server is not reachable
 
-The installed team file answers the same two questions, and it is always there. Read it as the two
-stages, with the same rules: first the members' `name`, `whenToUse`, `notFor`, `writes` and
+The installed team file answers the same two questions when the server is not reachable, and it may
+not be there either: it exists only where someone has created or installed a team, so check that it
+is there before you read it, and treat its absence as an answer rather than a surprise. Read it as
+the two stages, with the same rules: first the members' `name`, `whenToUse`, `notFor`, `writes` and
 `selection` for everyone enabled, then `agent`, `model`, `effort` and `instructions` for the one you
-chose. The file is at the path the plugin installed, or wherever `AGENT_PROFILES_TEAM` points.
+chose. The team command prints the file it chose and why, which is the honest way to find the path,
+and `AGENT_PROFILES_TEAM` points at the one the host was told to use.
 
 Never invent a setting the file does not hold, and never read a member's launch fields to help you
 choose between members. If the file is missing, say it is missing and ask the owner where the team
