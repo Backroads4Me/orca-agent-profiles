@@ -78,7 +78,6 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
     phrases: [
       "No team file",
       "no team file was found",
-      "No team file was found",
       "no team file could be resolved",
       "no *.team.json",
       "agent missing",
@@ -99,7 +98,6 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
     phrases: [
       "Profiles: OK",
       "no problems",
-      "No problems",
       "nothing the validator reported",
       "The structure rules found nothing",
       // The panel's own Problems card, written out because a class that forbids a neighbour of the
@@ -130,6 +128,62 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Only a `saved` or `unchanged` write establishes anything about a write, and then only that the
   // file holds the value. No surface may promise what the lead will see.
   write: { phrases: ["the lead will now see", "the lead now sees", "will now receive", "installed for the lead"] },
+};
+
+/**
+ * What makes a forbidden phrase a word that matters, rather than a word kept on faith.
+ *
+ * A phrase in `CLAIMS` is either spoken by something real or is a ban on a wording that is gone or
+ * refused. Both are legitimate; neither may be unnamed, because the difference between them is only
+ * visible when it is written down, and a list nobody can account for is edited by memory. Four shapes,
+ * and `tests/walkthrough-claims.test.ts` checks each against the tree rather than trusting the text:
+ *
+ * - `spokenIn` - a file under `src/` spells the phrase, so the list is refusing live text.
+ * - `screenedBy` - a row's own declared strings contain it, so the list and that row disagree about a
+ *   screen the row approves, which is the case a render-derived guard cannot see.
+ * - `retiredBy` - a decision retired the wording, given as its D-number and the file holding it. A
+ *   phrase in this shape is usually spelled by nothing anywhere, and it exists to keep the wording from
+ *   coming back: `Team OK` is refused today by this list and by nothing else.
+ * - `refusedShape` - no decision names the wording, and what is refused is a shape of sentence. This is
+ *   the weakest shape and is marked as such, so it is the first place to look when a phrase needs a
+ *   decision rather than a description.
+ */
+export type ClaimAuthority =
+  | { readonly spokenIn: string }
+  | { readonly screenedBy: string }
+  | { readonly retiredBy: string }
+  | { readonly refusedShape: string };
+
+/** Keyed by the phrase exactly as `CLAIMS` lists it. Both directions are checked; an orphan fails. */
+export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
+  "No team file": { spokenIn: "src/worker/main.ts" },
+  "no team file was found": { spokenIn: "src/worker/main.ts" },
+  // D61 gives the absence sentence to the search surface alone, so these two are what keeps a check
+  // that never listed anything from reporting an empty disk.
+  "no team file could be resolved": { retiredBy: "D61 - advice belongs to the surface that gives it, and only a search may say there is no team file, in docs/decisions.md" },
+  "no *.team.json": { retiredBy: "D61 - advice belongs to the surface that gives it, and only a search may say there is no team file, in docs/decisions.md" },
+  "agent missing": { spokenIn: "src/panel/panel.tsx" },
+  "model missing": { spokenIn: "src/panel/panel.tsx" },
+  "effort missing": { spokenIn: "src/panel/panel.tsx" },
+  "there is no readable file at": { spokenIn: "src/worker/teams.ts" },
+  // A row that declares this bar text is the list disagreeing with itself unless the row also exempts
+  // it, which is exactly the disagreement the row's own vocabulary has to settle.
+  "Profiles: OK": { screenedBy: "S7-team-spotless" },
+  "no problems": { spokenIn: "src/worker/main.ts" },
+  "nothing the validator reported": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  "The structure rules found nothing": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  // Spelled by nothing under src/ since the viewer's replacement headline landed. This entry is the
+  // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
+  // no opinion about.
+  "Team OK": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
+  // `src/panel/panel.tsx`. No screen draws it, so this is a ban and is written as one.
+  "the lead will now see": { refusedShape: "a write screen confirming what the lead takes away from a saved file: the plugin writes bytes and gets no acknowledgement back, so neither the lead's attention nor its copy of the member is something a screen here can confirm" },
+  "the lead now sees": { refusedShape: "a write screen speaking for the lead's attention: the plugin writes bytes and cannot observe what any agent reads afterwards, so no surface may state that the lead has taken notice of a saved file" },
+  "will now receive": { refusedShape: "a write screen promising a delivery that follows a save: nothing here queues, sends or notifies anybody, so a write may be reported only as the bytes the file now holds" },
+  // The shape sits in two classes at once, and saying so here is what keeps the next author from
+  // wondering which of the two lists is the live one.
+  "installed for the lead": { refusedShape: "a write screen describing a save as something installed for a person; the plugin has no server and installs nothing, so this shape is the installation class arriving inside the write class, and it is named in both rather than silently belonging to one" },
 };
 
 /**
