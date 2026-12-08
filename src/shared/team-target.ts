@@ -29,7 +29,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { TEAM_FILE_SUFFIX } from "./paths.ts";
-import type { TeamFile, ValidationResult } from "./schema.ts";
+import type { TeamFile, ValidationIssue, ValidationResult } from "./schema.ts";
+import { isReadCause } from "./protocol.ts";
+import type { AimedPathRefusal, ReadCause } from "./protocol.ts";
 
 /** The file an installed surface reads when its own folder holds a team. */
 export const BESIDE_TEAM_FILE = "team.json";
@@ -53,20 +55,10 @@ export type ReadFs = {
   cause?(path: string): ReadCause | undefined;
 };
 
-/**
- * The four answers a filesystem gives when reading a path fails, named once so every surface
- * that reports a failed read names the same four facts. `read` returning undefined does not
- * distinguish them; `cause` does, and only the filesystem may say which one it is.
- */
-export const READ_CAUSES = ["no file at this path", "not readable", "a directory", "not a file"] as const;
-
-/** One of the four things the filesystem can say about a path it was asked to read. */
-export type ReadCause = (typeof READ_CAUSES)[number];
-
-/** Whether a value is one of the causes. Data arriving over a boundary is checked, not trusted. */
-export function isReadCause(value: unknown): value is ReadCause {
-  return (READ_CAUSES as readonly unknown[]).includes(value);
-}
+// The causes and their guard are the wire's vocabulary, so they live in `protocol.ts`: this module
+// is the node side, with `node:fs` in it, and a screen that only needs to check a reason must not
+// pull a filesystem into the browser bundle.
+export { isReadCause, READ_CAUSES, type ReadCause } from "./protocol.ts";
 
 
 /** The real filesystem, read-only. Reads are not guarded; only the write APIs are. */
@@ -138,6 +130,18 @@ export function readCause(path: string, fs: ReadFs = nodeReadFs): ReadCause | un
  */
 export function isTeamFileName(path: string): boolean {
   return path.endsWith(TEAM_FILE_SUFFIX);
+}
+
+/**
+ * The refusal a surface gives when a write was asked for on a path that is not a team file's name.
+ *
+ * One sentence, because the rule is one rule: a surface that worded it another way would leave a
+ * person with two descriptions of one refusal and no way to tell they were the same thing. Each
+ * surface adds only its own tail - the worker that the file is left exactly as it is, the command
+ * line that nothing was written - and neither one re-decides the rule.
+ */
+export function notATeamFileName(path: string): string {
+  return `${path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}`;
 }
 
 /**
@@ -230,25 +234,17 @@ export type LoadedTeamFile =
        * here: `invalid` and `refused` are reached from bytes that were read, so they carry none.
        */
       cause?: ReadCause;
+      /**
+       * Every entry the shape rules raised, for the `refused` kind only. The reader keeps them
+       * because a file with three things wrong has three of them: `failure` is one line for the
+       * surfaces that print one line, and this is the list for the surfaces that count.
+       */
+      issues?: ValidationIssue[];
     };
-/**
- * Why the path a person aimed at is not one of the team files being listed. The first four are
- * what the filesystem said about it (`READ_CAUSES`, verbatim); the fifth is the plugin's own
- * naming rule, which is a fact about the name rather than about the disk.
- *
- * The list is written once, off `READ_CAUSES`, so the sentence a screen gives for a directory is
- * about the same observation the read side reports for a directory. Values are enumerable, which
- * is what lets a test hold a row against each one and refuse an unknown one.
- */
-export const AIMED_PATH_REFUSALS = [...READ_CAUSES, "not a team file name"] as const;
-
-/** One of the reasons the worker may give for not listing the path a person aimed at. */
-export type AimedPathRefusal = (typeof AIMED_PATH_REFUSALS)[number];
-
-/** Whether a value is one of the reasons. A reason crossing a boundary is checked, not trusted. */
-export function isAimedPathRefusal(value: unknown): value is AimedPathRefusal {
-  return (AIMED_PATH_REFUSALS as readonly unknown[]).includes(value);
-}
+// The reasons are wire values, so the union and its guard live in `protocol.ts` beside the field
+// that carries them, and `READ_CAUSES` is re-exported above for the same reason: this module holds
+// `node:fs`, and a screen that only needs to check a reason must not bundle a filesystem.
+export { AIMED_PATH_REFUSALS, isAimedPathRefusal, type AimedPathRefusal } from "./protocol.ts";
 
 /**
  * How a resolved team file was chosen, named so a report can say it.

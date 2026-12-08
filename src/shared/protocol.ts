@@ -16,7 +16,44 @@
 import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
-import type { AimedPathRefusal, ReadCause, TeamTargetOrigin } from "./team-target.ts";
+import type { TeamTargetOrigin } from "./team-target.ts";
+
+/**
+ * The four answers a filesystem gives when reading a path fails, named once so every surface that
+ * reports a failed read reports one of these four. `read` returning undefined does not distinguish
+ * them; the filesystem's `cause` does, and only the filesystem may say which one it is.
+ *
+ * The list lives here, with the field that carries it, because both sides of the boundary need the
+ * same five words: a screen that kept its own copy could name a cause the worker never gave.
+ */
+export const READ_CAUSES = ["no file at this path", "not readable", "a directory", "not a file"] as const;
+
+/** One of the four things the filesystem can say about a path it was asked to read. */
+export type ReadCause = (typeof READ_CAUSES)[number];
+
+/** Whether a value is one of the causes. Data arriving over a boundary is checked, not trusted. */
+export function isReadCause(value: unknown): value is ReadCause {
+  return (READ_CAUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Why the path a person aimed at is not one of the team files being listed. The first four are what
+ * the filesystem said about it (`READ_CAUSES`, verbatim); the fifth is the plugin's own naming rule,
+ * which is a fact about the name rather than about the disk.
+ *
+ * The list is written once, off `READ_CAUSES`, so the sentence a screen gives for a directory is
+ * about the same observation the read side reports for a directory. Values are enumerable, which is
+ * what lets a test hold a row against each one and refuse an unknown one.
+ */
+export const AIMED_PATH_REFUSALS = [...READ_CAUSES, "not a team file name"] as const;
+
+/** One of the reasons the worker may give for not listing the path a person aimed at. */
+export type AimedPathRefusal = (typeof AIMED_PATH_REFUSALS)[number];
+
+/** Whether a value is one of the reasons. A reason crossing a boundary is checked, not trusted. */
+export function isAimedPathRefusal(value: unknown): value is AimedPathRefusal {
+  return (AIMED_PATH_REFUSALS as readonly unknown[]).includes(value);
+}
 
 /** Requests the panel makes to the worker. Names are protocol: Orca routes by them. */
 export const STATUS_REQUEST = "agent-profiles.status" as const;
@@ -177,7 +214,19 @@ export type TeamAnswer =
       cause?: ReadCause;
     }
   | { state: "invalid"; path: string; origin: TeamTargetOrigin; failure: string }
-  | { state: "refused"; path: string; origin: TeamTargetOrigin; failure: string }
+  | {
+      state: "refused";
+      path: string;
+      origin: TeamTargetOrigin;
+      failure: string;
+      /**
+       * Every entry the shape rules raised, in the validator's own paths, for the `refused` state
+       * only. `failure` quotes the first of them for the surfaces that print one line; a surface
+       * that counts what is wrong with the file counts this list, so a file with three things wrong
+       * has three of them everywhere rather than one here and three there.
+       */
+      issues?: TeamStatusIssue[];
+    }
   | { state: "ambiguous"; dir: string; names: string[] }
   | { state: "checkFailed"; failure: string }
   | {

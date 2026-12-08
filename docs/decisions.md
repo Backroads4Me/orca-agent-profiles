@@ -107,6 +107,8 @@ for `platform: browser` measures 742,601 bytes in the panel's shape and 782,101 
 ||||||| parent of 652e021 (panel: an aimed path is answered for what it is, and once)
 for `platform: browser` measures 740,498 bytes in the panel's shape and 780,083 in the editor's;
 >>>>>>> 652e021 (panel: an aimed path is answered for what it is, and once)
+||||||| parent of 4ad4543 (worker, cli and panel: one naming rule, and every entry the rules raised)
+for `platform: browser` measures 740,582 bytes in the panel's shape and 780,147 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and

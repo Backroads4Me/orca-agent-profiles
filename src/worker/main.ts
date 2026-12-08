@@ -610,7 +610,18 @@ function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, 
       loaded: undefined,
     };
   }
-  return { answer: { state: loaded.kind, path: loaded.path, origin, failure: loaded.failure }, loaded: undefined };
+  return {
+    answer: {
+      state: loaded.kind,
+      path: loaded.path,
+      origin,
+      failure: loaded.failure,
+      // The lines are carried, not paraphrased: the count on the bar, the list on the panel and the
+      // viewer's own count have to be the same entries the validator raised.
+      ...(loaded.kind === "refused" && loaded.issues !== undefined ? { issues: loaded.issues } : {}),
+    },
+    loaded: undefined,
+  };
 }
 
 
@@ -638,7 +649,7 @@ function failureLine(path: string, failure: string): string {
  * search could not list contributes one, because "nothing is wrong" is not claimable about a
  * search that could not look.
  */
-function readFailureLines(answer: TeamAnswer): string[] {
+export function readFailureLines(answer: TeamAnswer): string[] {
   switch (answer.state) {
     case "unreadable":
       // A read that never established what is at the path has not earned a line: what it found is
@@ -647,8 +658,12 @@ function readFailureLines(answer: TeamAnswer): string[] {
       if (answer.cause === undefined) return [];
       return [failureLine(answer.path, answer.failure)];
     case "invalid":
-    case "refused":
       return [failureLine(answer.path, answer.failure)];
+    case "refused":
+      // The rules raised every one of these over the same bytes, and a person with three things
+      // wrong sees three: the bar's digit, the panel's list and the viewer's count are the entries
+      // the validator produced, not the first of them.
+      return answer.issues?.map((issue) => `${issue.path}: ${issue.message}`) ?? [failureLine(answer.path, answer.failure)];
     case "unlistable":
       return [`could not read ${answer.dir} while looking for the team file`];
     case "unchecked":
@@ -837,7 +852,9 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
     return refused(`the change named ${target}, which is not the file the plugin reads (${located.path})`);
   }
   const loaded = loadTeamFile(located.path, deps.readFs);
-  if (!loaded.ok) return refused(loaded.failure);
+  // A path `stat` answered nothing about has no file to leave alone, so that refusal is the plain
+  // one; every other failure is about bytes that are there and were not touched.
+  if (!loaded.ok) return loaded.cause === "no file at this path" ? noFile(loaded.failure) : refused(loaded.failure);
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };

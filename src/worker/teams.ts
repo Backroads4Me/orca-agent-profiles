@@ -50,7 +50,7 @@ function unreadableFailure(path: string, cause: ReadCause | undefined): string {
     case "a directory":
       return `${path} is a directory, not a file`;
     case "not a file":
-      return `${path} could not be read, because it is not a file`;
+      return `${path} is not a file, and a team file has to be a file`;
     case "not readable":
       return `${path} is there and could not be read: the filesystem refused to open it`;
     case undefined:
@@ -84,11 +84,14 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
   }
   const validation = validateTeam(parsed);
   if (validation.data === undefined) {
-    // The shape did not parse, so there is no team to hand out. The structure issues say
-    // what is wrong; nothing here guesses a team from the text.
-    const first = validation.issues.find((issue) => issue.layer === "structure");
+    // The shape did not parse, so there is no team to hand out. Every entry the rules raised is
+    // kept: one line is what a surface that prints one line shows, and the count a person sees is
+    // the count of what is wrong with their file, not of the first thing noticed. Nothing here
+    // guesses a team from the text.
+    const issues = validation.issues.filter((issue) => issue.layer === "structure");
+    const first = issues[0];
     const failure = first === undefined ? "the team file's shape did not parse" : `${first.path}: ${first.message}`;
-    return { ok: false, path, kind: "refused", failure };
+    return { ok: false, path, kind: "refused", failure, issues };
   }
   return { ok: true, path, text, team: validation.data, validation };
 }

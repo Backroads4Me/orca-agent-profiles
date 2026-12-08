@@ -61,7 +61,7 @@ import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
 import { nameKey } from "../shared/slots.ts";
-import { nodeReadFs, resolveTeamTarget, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
+import { isTeamFileName, nodeReadFs, notATeamFileName, resolveTeamTarget, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
 import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
 import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
 
@@ -784,11 +784,31 @@ function runShow(command: Extract<Command, { verb: "show" }>, deps: CliDeps): nu
   return EXIT_OK;
 }
 
+/**
+ * The write verbs' guard on a file name a person gave with `--file`.
+ *
+ * A team saved under a name that does not end `.team.json` is a file no team tool will open: the
+ * search will never reach it, the bar will never name it, and the person holding it has nothing
+ * that can check it. The rule is `isTeamFileName` and the sentence is `notATeamFileName`, both in
+ * `src/shared/team-target.ts`, so the command line and the panel refuse one name in one way. The
+ * read verbs are not guarded, and neither is a file the resolution found on its own, which is a
+ * name the plugin chose rather than one it was handed.
+ */
+function writeNameRefusal(command: Command, path: string): string | undefined {
+  return "file" in command && command.file !== undefined && !isTeamFileName(path) ? notATeamFileName(path) : undefined;
+}
+
 function runCreate(command: Extract<Command, { verb: "create" }>, deps: CliDeps): number {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
   }
   const path = resolveAgainst(deps.cwd, command.file);
+  // The name a person gave is judged before the file is looked at or built: a team created under a
+  // name no team tool will open is a file nothing can check, and `create` is how such a file gets
+  // made. The rule is the shared one, so the command line and the panel refuse the same name in the
+  // same words.
+  const name = writeNameRefusal(command, path);
+  if (name !== undefined) return refuse(deps, `${name}; nothing was written`);
   if (deps.writeFs.exists(path)) {
     return refuse(deps, `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`);
   }
@@ -828,6 +848,11 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
   const target = targetOf(command, deps);
   if ("refusal" in target) return refuse(deps, target.refusal);
   const path = target.path;
+  // Only a name the person gave is judged, and only here, where the verb writes. `validate` and
+  // `show` read the same path freely - looking at a file to see what is wrong with it is not the
+  // dangerous half - and a file the plugin resolved for itself is a file the plugin chose.
+  const name = writeNameRefusal(command, path);
+  if (name !== undefined) return refuse(deps, `${name}; nothing was written`);
 
   const loaded = loadTeamFile(path, deps.readFs);
   if (!loaded.ok) return refuse(deps, readRefusal(loaded));

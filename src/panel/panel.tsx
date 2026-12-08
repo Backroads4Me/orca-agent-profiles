@@ -62,6 +62,7 @@ import {
 import type { OrcaNode, PanelContext, TableColumn, Tone } from "orca";
 import {
   FILE_LEFT_AS_IT_IS,
+  isAimedPathRefusal,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -73,6 +74,7 @@ import {
   reportedCount,
   reportedIssues,
   statusTone,
+  type AimedPathRefusal,
   type Readiness,
   type ScrubAnswer,
   type SetMemberInput,
@@ -85,7 +87,7 @@ import {
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
-import type { AimedPathRefusal } from "../shared/team-target.ts";
+
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -577,7 +579,12 @@ function notices(): OrcaNode {
  * say, rather than choosing a cause.
  */
 function aimedSentence(aimed: { path: string; listed: boolean; reason?: AimedPathRefusal }): string {
-  switch (aimed.reason) {
+  // The union is the worker's and the check is this screen's: a reason that is not one of the
+  // measured values - from a worker this panel was not built beside, or a field that arrived from
+  // somewhere else - is refused here rather than drawn, and the card falls back to saying the
+  // worker did not say.
+  const reason = aimed.reason !== undefined && isAimedPathRefusal(aimed.reason) ? aimed.reason : undefined;
+  switch (reason) {
     case "a directory":
       return `${aimed.path} is a directory. A team file is a file whose name ends in ${TEAM_FILE_SUFFIX}, so it was not read and nothing here is listed.`;
     case "not readable":
@@ -610,7 +617,8 @@ function teamList(): OrcaNode {
     );
   }
   const aimed = known.aimed;
-  if (aimed !== undefined && !aimed.listed) {
+  const refused = aimed !== undefined && !aimed.listed;
+  if (refused && known.files.length === 0) {
     // The path a person typed was not a team file the worker could list, and the reason is the
     // worker's, never this screen's. The listing is withheld with it: what the directory above a
     // path holds is not an answer about that path, and drawing those files here reads as though
@@ -630,18 +638,22 @@ function teamList(): OrcaNode {
       // would dress their own file in the plugin's authority.
       description={clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}
     >
-      {known.files.length === 0 ? (
-        // The one screen allowed to say there is no team file, and it says where it looked.
-        // Naming the directory is the difference between advice and a dead end: an environment
-        // variable and a command flag are both levers this surface cannot pull, so the two
-        // things a person standing here can actually do are name a path above, or put a file
-        // in the one directory named below.
-        <Text muted>
-          {known.searchedFrom === undefined
-            ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
-            : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
-        </Text>
-      ) : (
+      <Stack gap="xs">
+        {/* A readable file under the wrong name is still a file in this directory, so its reason
+            is said above the directory's own team files rather than instead of them. */}
+        {refused ? <Text muted>{clip(aimedSentence(aimed))}</Text> : null}
+        {known.files.length === 0 ? (
+          // The one screen allowed to say there is no team file, and it says where it looked.
+          // Naming the directory is the difference between advice and a dead end: an environment
+          // variable and a command flag are both levers this surface cannot pull, so the two
+          // things a person standing here can actually do are name a path above, or put a file
+          // in the one directory named below.
+          <Text muted>
+            {known.searchedFrom === undefined
+              ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
+              : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
+          </Text>
+        ) : (
         <List label="Team files">
           {known.files.map((path, index) => (
             <ListItem
@@ -653,6 +665,7 @@ function teamList(): OrcaNode {
           ))}
         </List>
       )}
+      </Stack>
     </Card>
   );
 }
