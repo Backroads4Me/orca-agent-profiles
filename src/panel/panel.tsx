@@ -63,6 +63,7 @@ import type { OrcaNode, PanelContext, TableColumn, Tone } from "orca";
 import {
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
+  UNVERIFIED_WORD,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -524,7 +525,7 @@ function panelWords(line: WorkerStatus): string {
       // check refusing nothing is not the slots having passed, and the entries behind them were
       // never examined.
       const held = heldCount(line.team);
-      if (held !== 0) return `The check ran and refused nothing; ${String(held)} ${held === 1 ? "entry" : "entries"} ${held === 1 ? "is" : "are"} unverified, for a host that could not be asked.`;
+      if (held !== 0) return `The check ran and refused nothing; ${String(held)} ${held === 1 ? "entry" : "entries"} ${held === 1 ? "is" : "are"} ${UNVERIFIED_WORD}, for a host that could not be asked.`;
       return "no problems";
     }
   }
@@ -968,7 +969,7 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
           : reported.length !== 0
             ? `${String(reported.length)} reported by the rules, none of them refused`
             : held.length !== 0
-              ? `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} unverified, and nothing was counted against the file`
+              ? `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}, and nothing was counted against the file`
               : "the rules had nothing to report about this file"
       }
     >
@@ -1007,7 +1008,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
         <Stack gap="xs">
           {held.map((issue, index) => (
             <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
-              <Badge tone="neutral">unverified</Badge>
+              <Badge tone="neutral">{UNVERIFIED_WORD}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}

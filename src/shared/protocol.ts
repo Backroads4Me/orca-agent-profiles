@@ -215,11 +215,21 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
       const reported = reportedCount(answer);
       if (reported !== 0) return `Profiles: ${String(reported)} reported`;
       const held = heldCount(answer);
-      if (held !== 0) return `Profiles: ${String(held)} unverified`;
+      if (held !== 0) return `Profiles: ${String(held)} ${UNVERIFIED_WORD}`;
       return "Profiles: OK";
     }
   }
 }
+
+/**
+ * The one word a person meets for an entry this host could not check, whether it is the bar, the
+ * status tooltip, the card's description, the Problems card, or a row in the unverified list. The
+ * layer is named `unverified` and the internal group is `held`; those are the vocabulary surfaces
+ * read from, and this is the sentence they put in front of a person. Kept beside the groups it
+ * describes so a surface cannot quietly pick a synonym of its own, which is how `held` and
+ * `not verified` both used to pass the suite over the same entry.
+ */
+export const UNVERIFIED_WORD = "unverified";
 
 /** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
 export type TeamStatusMember = {

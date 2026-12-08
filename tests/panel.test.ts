@@ -45,6 +45,7 @@ import {
   type TeamList,
   type TeamAnswer,
   type WorkerStatus,
+  UNVERIFIED_WORD,
 } from "../src/shared/protocol.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
@@ -177,6 +178,7 @@ function reportedOf(answer: TeamAnswer): number {
 function heldOf(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
 }
+
 
 /**
  * The callouts mounted inside the card with this title, read out of the tree rather than matched by
@@ -1875,6 +1877,36 @@ for (const row of STATE_ROWS) {
           held,
           `${row.id}: the held list holds ${String(listed("held."))} row(s) while the answer carries ${String(held)} unverified entries; the list and its heading are one quantity`,
         );
+        // The word a held entry is introduced with, read off the screen rather than taken on trust.
+        // Nothing named this badge before, which is how `held` and `not verified` both passed over the
+        // same entry: the bar, the tooltip, the card's description and the list itself are now one
+        // word, and a row has to put that word in front of every entry it holds back.
+        if (carried.state === "team") {
+          // The word each held entry is introduced with, read off the badges the screen wore. Nothing
+          // named this badge before, which is how `held` and `not verified` both passed over the same
+          // entry. The bar, the tooltip, the card's description and the list are one word now, so every
+          // entry the row holds back has to be introduced by it, in the tone that says nobody could
+          // check it, and no other entry may borrow the word.
+          const worn = run.view
+            .findAll({ type: "Badge" })
+            .map((element) => ({ tone: String(element.props["tone"] ?? ""), words: element.text ?? "" }));
+          const named = worn.filter((each) => each.words === UNVERIFIED_WORD);
+          assert.equal(
+            named.length,
+            held,
+            `${row.id}: ${String(named.length)} badge(s) name an entry as ${JSON.stringify(UNVERIFIED_WORD)} while the answer carries ${String(held)}; every entry this host could not check is introduced by that word, and no entry the rules did read borrows it`,
+          );
+          assert.ok(
+            named.every((each) => each.tone === "neutral"),
+            `${row.id}: an entry nobody could check is neither a problem nor an all-clear, and the badges naming it wore ${JSON.stringify(named)}`,
+          );
+          for (const synonym of ["held", "not verified", "unchecked"]) {
+            assert.ok(
+              !worn.some((each) => each.words === synonym),
+              `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
+            );
+          }
+        }
         assert.equal(
           listed("reported."),
           reported,

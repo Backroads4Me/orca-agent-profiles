@@ -68,6 +68,7 @@ import {
   heldCount,
   reportedCount,
   statusTone,
+  UNVERIFIED_WORD,
   type Readiness,
   type ReadinessInput,
   type ScrubAnswer,
@@ -285,7 +286,7 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
       // the slots nobody could answer for: those entries are named as unverified, which is the
       // validator's own layer name, so the bar's short string and the card's sentence use one term.
       const held = heldCount(answer);
-      if (held !== 0) return `the check ran and refused nothing; ${String(held)} ${held === 1 ? "entry is" : "entries are"} unverified, for a host that could not be asked${named}`;
+      if (held !== 0) return `the check ran and refused nothing; ${String(held)} ${held === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}, for a host that could not be asked${named}`;
       return `no problems${named}`;
     }
   }
