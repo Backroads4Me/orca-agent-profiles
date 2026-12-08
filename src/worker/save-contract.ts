@@ -645,8 +645,9 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     try {
       writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs);
     } catch (error) {
-      // The temp file is this call's own and it removes itself on the way out, so the target is
-      // the file it was before the call: the one case left where saying so is true.
+      // The rename is what failed, so the target never changed hands and the answer may say the
+      // file is as it was. The error names the temp file this call left beside it, which the call
+      // does not remove: resolving that name to clean up could delete a file it never made.
       const reason = error instanceof Error ? error.message : String(error);
       return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not written (${reason}). ${FILE_LEFT_AS_IT_IS}`);
     }
@@ -655,14 +656,19 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // The read-back. Everything above could still be refused; from here a refusal would be a
   // lie, because a rename has already happened. So the answer reports the bytes that are
   // actually there under a name that says they were not verified.
-  const disk = deps.readFs.read(proposal.path);
   const wanted = new TextEncoder().encode(proposal.intended);
-  // The entry question goes to the writer, which asks the path itself rather than whatever a link
-  // at that name leads to; the bytes come from the reader, which is the surface every other read
-  // of this file goes through.
+  // Two questions, and neither may borrow the other's answer. The entry question goes to the
+  // writer, which asks the path itself rather than whatever a link at that name leads to. The
+  // bytes are read only after that question, by this same probe, through the reader every other
+  // read of this file goes through. Nothing here may hold a value taken before the write: a
+  // read-back that compares cached bytes reports `saved` for a file somebody else put at the name.
+  let seen: string | undefined;
   const back = readBack(proposal.path, wanted, {
     entry: (at) => deps.writeFs.entry(at),
-    read: () => (disk === undefined ? undefined : new TextEncoder().encode(disk)),
+    read: (at) => {
+      seen = deps.readFs.read(at);
+      return seen === undefined ? undefined : new TextEncoder().encode(seen);
+    },
   });
   if (back !== "holds-these-bytes") {
     let reason: string;
@@ -675,11 +681,11 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     } else {
       reason = `${proposal.path} does not hold the bytes that were written to it`;
     }
-    return reported("written-but-readback-failed", true, disk, reason);
+    return reported("written-but-readback-failed", true, seen, reason);
   }
 
   const unchanged = equalBytes(new TextEncoder().encode(proposal.current), wanted);
-  return reported(unchanged ? "unchanged" : "saved", !unchanged, disk, unchanged ? "the file already holds these bytes" : undefined);
+  return reported(unchanged ? "unchanged" : "saved", !unchanged, seen, unchanged ? "the file already holds these bytes" : undefined);
 }
 
 /**

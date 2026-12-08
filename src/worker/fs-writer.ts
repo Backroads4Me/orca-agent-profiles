@@ -61,7 +61,7 @@ export const GUARDED_WRITE_APIS = [
  * answer all three with "directory", so this states which one it is and where a link goes.
  */
 export type FsEntry = {
-  kind: "absent" | "symlink" | "directory" | "file" | "other";
+  kind: "absent" | "symlink" | "directory" | "file" | "other" | "unreadable";
   /** A link's own target text, unresolved; absent for every other kind. */
   target?: string;
 };
@@ -163,8 +163,8 @@ export const nodeWriteFs: WriteFs = {
         return { kind: "symlink", ...(target === undefined ? {} : { target }) };
       }
       return { kind: stats.isDirectory() ? "directory" : stats.isFile() ? "file" : "other" };
-    } catch {
-      return { kind: "absent" };
+    } catch (error) {
+      return { kind: entryKindOfLstatError(error) };
     }
   },
   symlink(target, path) {
@@ -213,9 +213,14 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
     fs.createExclusive(temp, data, mode);
     fs.rename(temp, path);
   } catch (error) {
-    // The temp file is this call's own, so removing it on the way out is always safe.
-    fs.remove(temp);
-    throw error;
+    // Nothing here removes `temp`. The name was this call's to choose, but a process that can
+    // write the directory can put its own file there at any moment, and no observation available
+    // afterwards tells this call's file from one that arrived later: an unlinked name's inode goes
+    // to the next file, which measurement shows happens every time on this filesystem. A cleanup
+    // that resolved the name could therefore delete someone else's file, the round-4 finding
+    // standing one function over from where it was removed. The cost is one stray file beside the
+    // person's team file per failed write, and the error says so and names it.
+    throw new WriteFailure(temp, path, error);
   }
   return { path, wrote: true, temp };
 }
@@ -301,7 +306,7 @@ export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs:
   } catch (error) {
     // The name being taken at open is the only create failure that proves the disk is untouched,
     // so it is the only one reported as a refusal to create.
-    if (isExists(error)) return { status: "exists", path };
+    if (isExistsError(error)) return { status: "exists", path };
     return explainFailedCreate(path, data, describeError(error), fs);
   }
   return { status: "created", path };
@@ -405,8 +410,58 @@ export function describeCreateReadBack(path: string, back: Exclude<ReadBack, "ho
   return `${path} was created and does not hold the bytes ${who} wrote. ${Capital} does not delete a file by name, so whatever stands at the path is still there. ${remedy}`;
 }
 
-/** Whether an error is the filesystem refusing because the name is taken. */
-function isExists(error: unknown): boolean {
+/**
+ * The one place that decides what "this call cannot tell" means about a path.
+ *
+ * Only the filesystem's own no-such-name answers say a name is free. Every other `lstat` refusal -
+ * a parent nobody can open, an I/O error, a name too long - is this call being unable to look, and
+ * reporting that as an empty path is how a directory that arrived in the path came to be described
+ * to a person as nothing standing there. Callers ask `entry` for the kind instead of mapping
+ * errors themselves, so the three places that once each read an `lstat` failure their own way now
+ * get the same answer.
+ */
+export function entryKindOfLstatError(error: unknown): FsEntry["kind"] {
+  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
+}
+
+/** What a write says about the temp name it left on the disk. */
+export function describeTempLeft(temp: string): string {
+  return `This call's temp file was ${temp}; nothing was removed, so whatever stands at that name is still there. Remove it if it is in the way.`;
+}
+
+/**
+ * A write that failed, keeping the temp name it left behind.
+ *
+ * The filesystem's own words come first, because they are the part a person acts on, and the temp
+ * name follows so the residue is never silent. Nothing here deletes that name: the write is
+ * temp-plus-rename, and a cleanup that resolves a name this call does not own is how a rival's file
+ * gets deleted. Whether the name still holds this call's bytes is a question the caller answers with
+ * `readBack`, which looks and describes rather than claims.
+ */
+export class WriteFailure extends Error {
+  /** The file this call was replacing, which a rename that never landed left untouched. */
+  readonly target: string;
+  /** The name this call used for its temp file, which it did not remove. */
+  readonly temp: string;
+
+  constructor(temp: string, target: string, cause: unknown) {
+    super(`${describeError(cause)}. ${describeTempLeft(temp)}`, { cause });
+    this.name = "WriteFailure";
+    this.target = target;
+    this.temp = temp;
+  }
+}
+
+/**
+ * Whether an error is the filesystem refusing because the name was already taken at the open.
+ *
+ * The one place that reads that answer, so a caller sorting a failure into a kind asks here rather
+ * than matching the filesystem's words for itself. A refusal at open is the only failure that proves
+ * this call never touched the name, which is why the create reports it alone as a refusal to create
+ * and the backup reports it alone as "already exists".
+ */
+export function isExistsError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "EEXIST";
 }
 
