@@ -510,7 +510,7 @@ export const BAR_ONLY: readonly string[] = [...openTeamSpellings()];
  * section title `Held back from Import and Install` from tripping an installation probe.
  */
 export const PANEL_ONLY: readonly string[] = [
-  "Point the plugin at a .team.json file and the team, its lead and its members appear here.",
+  "No agent team file yet. Ask your agent about Agent Profiles - say: \"create my first agent team.\"",
   "The panel has asked which team file the plugin resolves. What the worker answers appears here.",
   "The panel asked which team file the plugin resolves, and that request did not answer.",
   "The worker has not yet said which team file the plugin resolves",

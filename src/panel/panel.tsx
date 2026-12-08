@@ -767,14 +767,30 @@ function NotCheckedYet(): OrcaNode {
 }
 
 /**
+ * The one sentence this panel says when there is no team file, exported so the test can hold the
+ * rendered description to it by string equality instead of forbidding the readings somebody
+ * thought to ban: equality is where that check stops (main:docs/decisions.md:1000, D72), and one
+ * constant per owned sentence is the shape the bar's `OPEN_TEAM_SENTENCE` set (main:docs/decisions.md:941,
+ * D27). It states an absence and names an action; it is not a status and claims nothing about a
+ * file, a count or a check. The owner approved these words as written.
+ */
+export const NO_TEAM_FILE_SENTENCE = "No agent team file yet. Ask your agent about Agent Profiles - say: \"create my first agent team.\"";
+
+/**
  * The only screen allowed to say there is no team file. The worker reached it by walking from the
  * working directory up to the root, listing every directory it could, and finding no
  * `.team.json` in any of them. Any other state - a directory it could not open, a file it could
  * not read, two files it would not choose between - says something else, and this EmptyState must
  * not appear there.
+ *
+ * `none` is the only state that may say there is no team file (main:docs/decisions.md:958, D56), and
+ * advice here belongs to this surface because this surface is the one that searched
+ * (main:docs/decisions.md:1082, D61). The Team files card beside this body keeps its own sentence
+ * naming the directory the walk ran up from; the body's sentence is the owner's, and it names the
+ * agent as the thing to ask, which a person standing at this panel can do.
  */
 function NoTeamFile(): OrcaNode {
-  return <EmptyState title="No team file" description="Point the plugin at a .team.json file and the team, its lead and its members appear here." icon="bot" />;
+  return <EmptyState title="No team file" description={NO_TEAM_FILE_SENTENCE} icon="bot" />;
 }
 
 /**

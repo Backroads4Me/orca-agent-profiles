@@ -21,7 +21,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
+import { mockHost, mount, mountWorker, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 import type { Tone } from "orca";
 import ts from "typescript";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
@@ -1189,6 +1189,95 @@ test("the panel never tells a person to pull a lever this surface does not have"
     assert.ok(onScreen.includes("/project/work"), `and it names the directory the search actually walked up from; it drew ${onScreen}`);
   } finally {
     await none.unmount();
+  }
+});
+
+/**
+ * The owner's approved words for the page with no team file, carried here as the record they are.
+ *
+ * `src/panel/panel.tsx` exports the one copy the screen renders; this is the copy the owner signed
+ * off, and the test below requires the two to be the same string. That is the shape D72
+ * (main:docs/decisions.md:1000) set for `OPEN_TEAM_SENTENCE`, where the register carries the
+ * sentence and is held to the constant by equality: a rewording then fails by name instead of
+ * passing a pattern nobody thought to ban.
+ */
+const APPROVED_NO_TEAM_FILE = 'No agent team file yet. Ask your agent about Agent Profiles - say: "create my first agent team."';
+
+/** The empty states on the screen that carry this sentence as their description. */
+function noTeamFileStates(view: TestPanel): TestElement[] {
+  return view.findAll({ type: "EmptyState" }).filter((element) => element.props["description"] === panel.NO_TEAM_FILE_SENTENCE);
+}
+
+test("no team file: the screen says the approved sentence, held to the constant by equality", async () => {
+  // The silence this exists to end. The worker walked the directory tree, found no `.team.json` in
+  // any directory it could list, and answered `none` - the one state that may say there is no team
+  // file (main:docs/decisions.md:958, D56) - and until now the page offered nothing to do about it.
+  const view = await openPanel(
+    answers({
+      [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" },
+      [TEAM_LIST_REQUEST]: { files: [], searchedFrom: "/project/work" },
+    }),
+  );
+  try {
+    assert.equal(
+      panel.NO_TEAM_FILE_SENTENCE,
+      APPROVED_NO_TEAM_FILE,
+      "the sentence the panel renders is not the one the owner approved as written",
+    );
+    const stated = noTeamFileStates(view);
+    assert.equal(stated.length, 1, `the absent team draws the sentence exactly once; the screen drew ${JSON.stringify(drawn(view))}`);
+    // The heading is the state's own name and stays the state's own claim; the sentence below it
+    // states an absence and names an action, and is not dressed up as a status.
+    assert.equal(stated[0]?.label, "No team file", "the heading above the sentence names the state that earned it");
+    assert.equal(
+      stated[0]?.props["description"],
+      panel.NO_TEAM_FILE_SENTENCE,
+      "the rendered description is the constant, character for character",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a team file present never draws the no-team-file sentence", async () => {
+  // The other half of the claim, and the half the old silence hid: this is the absence case alone,
+  // not a catch-all. A screen holding a team the worker read is not a screen missing one, and an
+  // empty state that rendered here would tell a person their team is not there.
+  const view = await openPanel(answers());
+  try {
+    assert.ok(drawn(view).includes("Delivery"), "the fixture team is what drew, so this really is the file-present case");
+    assert.equal(noTeamFileStates(view).length, 0, `the no-team-file sentence speaks on a screen holding a team; it drew ${JSON.stringify(drawn(view))}`);
+    assert.ok(
+      !drawn(view).includes(panel.NO_TEAM_FILE_SENTENCE),
+      `the sentence is nowhere on a screen with a team; it drew ${JSON.stringify(drawn(view))}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("every state that is not absence keeps its own message, and none of them says this one", async () => {
+  // The refusal paths are the ones a reader would confuse with absence: a directory the walk could
+  // not open, a file that is not JSON, a file the shape rules refuse. Each keeps the sentence the
+  // state established, and `none`'s sentence must not leak into any of them.
+  const notAbsence: [string, TeamAnswer][] = [
+    ["unlistable", { state: "unlistable", dir: "/project/work" }],
+    ["unreadable", { state: "unreadable", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file could not be read", cause: "not readable" }],
+    ["invalid", { state: "invalid", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file is not valid JSON" }],
+    ["refused", { state: "refused", path: "/project/work/broken.team.json", origin: "working directory", failure: "the shape rules refused this file" }],
+    ["ambiguous", { state: "ambiguous", dir: "/project/work", names: ["one.team.json", "two.team.json"] }],
+  ];
+  for (const [state, answer] of notAbsence) {
+    const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: answer }));
+    try {
+      assert.equal(
+        noTeamFileStates(view).length,
+        0,
+        `"${state}" is not absence and may not draw the no-team-file sentence; it drew ${JSON.stringify(drawn(view))}`,
+      );
+    } finally {
+      await view.unmount();
+    }
   }
 });
 
