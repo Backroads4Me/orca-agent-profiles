@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
 import ts from "typescript";
@@ -36,6 +36,12 @@ import {
   type FrameStorage,
 } from "../src/editor/team-editor.ts";
 import { FALLBACK_KEYS, PROFILE_FIELDS } from "../src/editor/declared-fields.ts";
+import {
+  approvedPattern,
+  concreteSentence,
+  FRAME_SENTENCES,
+  type FrameSentence,
+} from "../src/editor/frame-sentences.ts";
 import {
   CLAIMS,
   FILE_SAYS_BLANK,
@@ -1786,210 +1792,14 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// The frame's own sentences: one closed set, checked in both directions.
+// The frame's approved sentences live in `src/editor/frame-sentences.ts`.
+//
+// The data moved out so the manifest suite can hold the frame's words against the shared claim
+// vocabulary without parsing this file. The enforcement stays here, because the set's authority is
+// that it equals what the mounted page draws: the walk below is what makes it a closed set, and the
+// probe after it is what keeps an entry from becoming its own opposite. What the set is, what it is
+// not, and what it cannot prove are written beside the data.
 // ---------------------------------------------------------------------------
-
-/**
- * The prose the frame authors, as a closed set. A word is approved by being this text, with holes
- * only where the answer and not the frame supplies the characters: `#` is a count, which the test
- * compares with the length of the list it numbers, and `{a|b}` is a form the answer enumerates.
- * Nothing else is the frame speaking. An unlisted verdict word then fails on the structure of the
- * words it lives in, not on somebody remembering to forbid the word - the same enforcement the state
- * table gets from being a closed set derived from the data rather than a list of things not to say.
- *
- * The set is held against what the frame draws, not against what its author remembers writing: the
- * test walks the mounted page and judges every word a person can read - the headline, the card
- * headings, the line a card shows when it has nothing to list, the field labels, the badges, the
- * fold's word, and the refused page. A heading is where a claim hid for a whole round:
- * `Not checked on this host, so the file is fine` sat in a card's `h2` and the suite stayed green,
- * because the set was compared only against the three kinds of node somebody had thought to name.
- *
- * `undrawn` is what the drawings owe the set: an approved word must be drawn by at least one page
- * unless it is marked here with the reason nothing draws it and the test that watches it instead.
- * The mark is checked both ways, because one of these sentences was declared unreachable by a
- * decision while the `profile/absent` page was drawing it, and a mechanism justified by a reason
- * that is false is one edit away from being deleted on the strength of that reason.
- *
- * What this list cannot do, stated where it is kept: putting a word on it is an approval, not a
- * proof. A sentence false about the file, written into the frame's sources *and* onto this list,
- * passes every test here - the list is held against the frame's words, and a wrong word the frame
- * agrees to is still a wrong word it agrees to. So the list answers "may the frame say this", never
- * "is this true": whether a claim about a file is established belongs to the worker's answer and to
- * `tests/state-table.ts` (D63, D68), and the rules' own messages belong to `CLAIMS`, not here. What
- * the list does buy is that new prose on a page cannot arrive unannounced, and that the enumeration
- * cannot be narrowed quietly, because it comes off the mounted page rather than from a list of node
- * types somebody keeps. D70 holds the whole rule.
- */
-type FrameSentence = {
-  /** The words exactly as a source the frame reads writes them, so the readings over sources are exact. */
-  readonly from: string;
-  /** The words as a page must show them: `#` is a count, `{a|b}` is a form the answer enumerates. */
-  readonly text: string;
-  /** Why no page draws this, and what watches it instead. Checked: a marked word that is drawn fails. */
-  readonly undrawn?: string;
-  /** The claim turned inside out, for the entries that make a claim about the file. */
-  readonly negations?: readonly string[];
-};
-
-const FRAME_SENTENCES: readonly FrameSentence[] = [
-  // What the frame calls its own parts of the page. A heading is the largest text on the screen and
-  // the first thing a person reads, which is exactly why it carries a claim if any word does.
-  { from: "Team", text: "Team" },
-  { from: "What is wrong with this file", text: "What is wrong with this file", negations: ["Nothing is wrong with this file"] },
-  { from: "Reported by the rules", text: "Reported by the rules", negations: ["Nothing was reported by the rules"] },
-  { from: "Not checked on this host", text: "Not checked on this host", negations: ["Checked on this host"] },
-  { from: "(no name)", text: "(no name)" },
-  { from: "Hide", text: "Hide" },
-  {
-    from: "Show",
-    text: "Show",
-    undrawn: "the states the table mounts are all unfolded; the fold rows above read this word off the button they fold",
-  },
-
-  // The label beside each declared field: the words that tell a person which key of the file they
-  // are reading, so a label that drifts from the key it names is itself a wrong claim.
-  { from: "Name", text: "Name" },
-  { from: "Description", text: "Description" },
-  { from: "When to use", text: "When to use" },
-  { from: "Not for", text: "Not for" },
-  { from: "Agent", text: "Agent" },
-  { from: "Model", text: "Model" },
-  { from: "Model (intended)", text: "Model (intended)" },
-  { from: "Effort", text: "Effort" },
-  { from: "Instructions", text: "Instructions" },
-  { from: "Writes", text: "Writes" },
-  { from: "Folders", text: "Folders" },
-  { from: "Selectable", text: "Selectable" },
-  { from: "Fallback", text: "Fallback" },
-  { from: "Enabled", text: "Enabled" },
-  { from: "Icon", text: "Icon" },
-  { from: "Color", text: "Color" },
-  { from: "Bot", text: "Bot" },
-  { from: "Dispatch skill", text: "Dispatch skill" },
-  { from: "Project mode", text: "Project mode" },
-
-  // What the frame says when the file said nothing. These are the frame's sentences, not the file's
-  // silence: a value the file carries is the file's text, and a value the schema would have refused is
-  // the file's bytes, but a key that is missing is answered with words the frame chose. The words that
-  // introduce a fallback line belong here too - the file wrote `fallback`, never `when`.
-  { from: "the file does not say", text: "the file does not say", negations: ["the file says it"] },
-  { from: "the file says it is blank", text: "the file says it is blank", negations: ["the file says it is not blank"] },
-  { from: "enabled", text: "enabled" },
-  { from: "disabled", text: "disabled" },
-  { from: "agent", text: "agent" },
-  { from: "model", text: "model" },
-  { from: "effort", text: "effort" },
-  { from: "when", text: "when" },
-  { from: "${named} (the default: ${NOT_SAID})", text: "auto (the default: the file does not say)" },
-  { from: "${named} (the default: ${NOT_SAID})", text: "enabled (the default: the file does not say)" },
-  { from: "${named} (the default: ${NOT_SAID})", text: "pr-only (the default: the file does not say)" },
-
-  // The words a badge wears. A badge is a thing the rules raised (D67), so each word names an entry
-  // the validator can raise. The ones no state here raises carry the reason and are left to the table
-  // of pairs in `tests/badges.test.ts`, which earns them from `validateTeam`.
-  { from: "agent unusable", text: "agent unusable" },
-  { from: "agent left blank", text: "agent left blank", undrawn: "no mounted state carries an `agent` the file filled with nothing; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "agent not offered", text: "agent not offered", undrawn: "the frame has no host facts, so no host entry is ever raised; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "agent not checked here", text: "agent not checked here" },
-  { from: "whenToUse empty", text: "whenToUse empty" },
-  { from: "model unusable", text: "model unusable", undrawn: "no mounted state refuses a model at the structure layer; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "model not offered", text: "model not offered", undrawn: "the frame has no host facts, so no host entry is ever raised; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "model not checked here", text: "model not checked here", undrawn: "no mounted state holds a model on its own; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "effort unusable", text: "effort unusable", undrawn: "no mounted state refuses an effort at the structure layer; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "effort refused", text: "effort refused", undrawn: "the frame has no host facts, so no host entry is ever raised; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "effort not checked here", text: "effort not checked here", undrawn: "no mounted state holds an effort on its own; tests/badges.test.ts earns this pair from validateTeam" },
-  { from: "read the list", text: "read the list" },
-  { from: "hidden from the lead", text: "hidden from the lead" },
-  { from: "may write", text: "may write" },
-
-  // The sentences. Each says something about the file, so each is held to its words and to the
-  // opposite that must never be acceptable.
-  {
-    from: "Nothing the rules refused about this file; it loads as a team.",
-    text: "Nothing the rules refused about this file; it loads as a team.",
-    negations: ["Something the rules refused about this file; it does not load as a team."],
-  },
-  {
-    from: "Nothing the rules reported without refusing it.",
-    text: "Nothing the rules reported without refusing it.",
-    negations: ["Something the rules reported without refusing it."],
-  },
-  { from: "Nothing was left unchecked.", text: "Nothing was left unchecked.", negations: ["Much was left unchecked."] },
-  {
-    from: "Nothing is shown until the file can be read as a team.",
-    text: "Nothing is shown until the file can be read as a team.",
-    negations: ["Everything is shown although the file cannot be read as a team."],
-  },
-  {
-    from: "This team has no members yet.",
-    text: "This team has no members yet.",
-    undrawn: "no state in the table mounts a team whose `members` array is empty; the reading over the sources is what watches this word",
-    negations: ["This team has many members already."],
-  },
-  {
-    from: "Waiting for Orca to send this file. Nothing has been read yet.",
-    text: "Waiting for Orca to send this file. Nothing has been read yet.",
-    undrawn: "every state in the table hands the frame a document; the reading over the sources is what watches this first screen",
-    negations: ["Waiting for Orca to send this file. Everything has been read already."],
-  },
-  {
-    from: '${String(problemCount)} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.',
-    text: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
-    negations: ["# {problem|problems}: this file will load as a team. Ask your agent to fix {it|them}; this view can."],
-  },
-  {
-    from: '${String(reportedCount)} ${reportedCount === 1 ? "entry" : "entries"} reported. The file loads as a team, and each one is listed under the card it belongs to.',
-    text: "# {entry|entries} reported. The file loads as a team, and each one is listed under the card it belongs to.",
-    negations: [
-      "# {entry|entries} reported. The file never loads as a team, and none of them is listed under a card it belongs to.",
-      "# {entry|entries} reported. The file does not load as a team, and each one is listed under the card it belongs to.",
-    ],
-  },
-  {
-    from: 'Nothing was counted and nothing was reported. ${String(heldCount)} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.',
-    text: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
-    negations: ["Everything was counted and everything was reported. # {value was|values were} checked on this host, so they are shown as verified."],
-  },
-  {
-    from: "Nothing was counted and nothing was reported.",
-    text: "Nothing was counted and nothing was reported.",
-    undrawn: "needs a file with nothing counted, nothing reported and nothing held, and the frame has no filesystem and no CLI to answer a host rule; the reading over the sources is what watches it",
-    negations: ["Something was counted and something was reported."],
-  },
-  {
-    from: "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.",
-    text: "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.",
-    negations: ["This file is shown as a team. Ask your agent to fix the file; it is not left as it is."],
-  },
-];
-
-/**
- * The sentence turned into a matcher. `#` is a count, and `{a|b}` is one of the word forms the answer
- * enumerates in its own source - both are the answer's text, so everywhere the frame chose the words
- * the matcher is exact. A hole that matched "anything at all" was the leak: a clause slipped into it
- * and the sentence still matched, which is how a negation passed for the reading it denies.
- */
-function approvedPattern(text: string): RegExp {
-  const escape = (chunk: string): string => chunk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let body = "";
-  for (const part of text.split(/(#|\{[^}]*\})/)) {
-    if (part === "#") body += "\\d+";
-    else if (part.startsWith("{") && part.endsWith("}")) body += `(?:${part.slice(1, -1).split("|").map(escape).join("|")})`;
-    else body += escape(part);
-  }
-  return new RegExp(`^${body}$`);
-}
-
-/** The sentence with the answer's choices made, so a synthetic probe reads as a real one would. */
-function concreteSentence(text: string): string {
-  return text
-    .split(/(#|\{[^}]*\})/)
-    .map((part) =>
-      part === "#" ? "1" : part.startsWith("{") && part.endsWith("}") ? part.slice(1, -1).split("|")[0]! : part,
-    )
-    .join("");
-}
-
 
 /**
  * Words the frame is quoting rather than saying: a validator's line at the path that names the field,
@@ -2225,20 +2035,26 @@ test("every word the frame draws is one of the words the frame owns", async () =
   // while a page does draw it is a mark that has gone stale - which is how a decision came to justify
   // the sources with a reason that was not true. Words a test above asserts, rather than a page draws,
   // are recorded by that assertion and count as drawn.
-  const unseen: string[] = [];
+  // Both readings come from the same two predicates the fabrication probe below runs against a set it
+  // built itself, so neither can be weakened for one caller and still pass the other.
   const staleMarks: string[] = [];
   for (const sentence of FRAME_SENTENCES) {
     const seen = DRAWN.get(sentence.text) ?? [];
-    if (sentence.undrawn !== undefined) {
-      assert.ok(sentence.undrawn.length > 20, `${sentence.text} is marked undrawn with no reason given`);
-      if (seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
-    } else if (seen.length === 0) {
-      unseen.push(sentence.text);
-    }
+    assert.ok(sentence.undrawn === undefined || sentence.undrawn.length > 20, `${sentence.text} is marked undrawn with no reason given`);
+    if (sentence.undrawn !== undefined && seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
   }
-  assert.deepEqual(unseen, [], "approved words nothing draws (mark them undrawn and name what watches them):");
+  assert.deepEqual(wordsNothingDraws(FRAME_SENTENCES, DRAWN), [], "approved words nothing draws (mark them undrawn and name what watches them):");
   assert.deepEqual(staleMarks, [], "words marked undrawn that something does draw (unmark them):");
 });
+
+/**
+ * The approved set lives beside the frame and is not part of it: it is a claim *about* the frame's
+ * words, held by the walk above. Its own literals - the counter-sentences in `negations` and the
+ * reasons in `undrawn` - are data, not prose a page shows, so reading them as sources would demand
+ * that every counter-sentence be an approved sentence of its own. Both suites import the module, so
+ * renaming it stops the build rather than quietly widening the set of files these readings sweep.
+ */
+const FRAME_CLAIMS_MODULE = "src/editor/frame-sentences.ts";
 
 /** Every source the frame is built from, read off the tree instead of from a list someone keeps. */
 function frameSourceFiles(): string[] {
@@ -2250,9 +2066,49 @@ function frameSourceFiles(): string[] {
           ? [`${dir}/${entry.name}`]
           : [],
     );
-  const listed = under("src/editor");
-  assert.ok(listed.length > 0, "the frame's own directory yielded no sources to read");
+  const listed = under("src/editor").filter((file) => file !== FRAME_CLAIMS_MODULE);
+  assert.ok(existsSync(join(repoRoot, FRAME_CLAIMS_MODULE)), `the approved set has left ${FRAME_CLAIMS_MODULE}`);
   return listed.sort();
+}
+
+
+/**
+ * The string literals a group of files holds, comments stripped: the frame's words read where they are
+ * written rather than remembered. Both readings over the sources go through here, so the sweep that
+ * holds the set to the frame cannot drift from the sweep the fabrication probe runs.
+ */
+function stringLiteralsIn(files: readonly string[]): Set<string> {
+  const found = new Set<string>();
+  for (const file of files) {
+    const code = readFileSync(join(repoRoot, file), "utf8")
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
+      .map((line) => line.replace(/\/\/.*$/, ""))
+      .join("\n");
+    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
+      found.add(literal.slice(1, -1));
+    }
+  }
+  return found;
+}
+
+/**
+ * Approved words no file the frame reads writes any more. This is what a sentence invented in the data
+ * file trips over: the set is excluded from the sweep as data, so a word nobody wrote in the frame has
+ * nowhere to be found, and it comes back named rather than as an aborted run.
+ */
+function wordsNoSourceWrites(sentences: readonly FrameSentence[], readLiterals: ReadonlySet<string>): string[] {
+  return sentences.filter((sentence) => !readLiterals.has(sentence.from)).map((sentence) => sentence.from);
+}
+
+/**
+ * Approved words that carry no `undrawn` reason and that no page drew: the direction that stops the set
+ * being narrowed quietly, and the second name a fabricated entry comes back under.
+ */
+function wordsNothingDraws(sentences: readonly FrameSentence[], drawn: ReadonlyMap<string, string[]>): string[] {
+  return sentences
+    .filter((sentence) => sentence.undrawn === undefined && (drawn.get(sentence.text) ?? []).length === 0)
+    .map((sentence) => sentence.text);
 }
 
 test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
@@ -2261,19 +2117,8 @@ test("every sentence in the frame's sources is in the closed set, and every sent
   // state this suite can mount, and this test is the only thing that watches them. The set and the
   // sources have to account for each other, so a sentence added to a source, or dropped from one,
   // has to be said for out loud.
-  const literals = new Set<string>();
-  for (const file of frameSourceFiles()) {
-    const code = readFileSync(join(repoRoot, file), "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .join("\n");
-    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      const spoken = literal.slice(1, -1);
-      if (/[.!?]/.test(spoken) && /\s/.test(spoken)) literals.add(spoken);
-    }
-  }
-  const frameProseInSources = [...literals].filter((spoken) => !answerEcho(spoken));
+  const sourceLiterals = stringLiteralsIn(frameSourceFiles());
+  const frameProseInSources = [...sourceLiterals].filter((spoken) => /[.!?]/.test(spoken) && /\s/.test(spoken) && !answerEcho(spoken));
   assert.ok(frameProseInSources.length >= 14, `the sources yielded ${String(frameProseInSources.length)} sentences, too few to mean they were read`);
   const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
   for (const spoken of frameProseInSources) {
@@ -2285,20 +2130,19 @@ test("every sentence in the frame's sources is in the closed set, and every sent
   // pages that wear the word and by `tests/badges.test.ts`, not by the sweep above; but an approved
   // word that has stopped being a literal anywhere the frame reads is an approval of a sentence that
   // no longer exists, so it is checked against everything the frame imports.
-  const readLiterals = new Set<string>();
-  for (const file of frameReadFiles()) {
-    const code = readFileSync(join(repoRoot, file), "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .join("\n");
-    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      readLiterals.add(literal.slice(1, -1));
-    }
-  }
-  for (const sentence of FRAME_SENTENCES) {
-    assert.ok(readLiterals.has(sentence.from), `an approved word is not a word in the sources any more: ${sentence.from}`);
-  }
+  // The reading below is only worth having because the frame does not carry its own approval list: a
+  // frame that imported the set would have every approved word in its sources by construction, and the
+  // check would be approving itself.
+  assert.ok(
+    !frameReadFiles().includes(FRAME_CLAIMS_MODULE),
+    "the frame reads the module that holds its own approved sentences, so the reading over the sources approves itself",
+  );
+  const readLiterals = stringLiteralsIn(frameReadFiles());
+  assert.deepEqual(
+    wordsNoSourceWrites(FRAME_SENTENCES, readLiterals),
+    [],
+    "an approved word is not a word in the sources any more:",
+  );
   // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
   // is deleted rather than left standing to cover whatever sentence arrives next under its name.
   for (const entry of NOT_THE_FRAME_SPEAKING) {
@@ -2314,6 +2158,51 @@ test("every sentence in the frame's sources is in the closed set, and every sent
     16,
     "sixteen of them claim something - that a file loads, that a value was checked, that a card has nothing in it - and each owes its opposite to the probe below",
   );
+});
+
+test("a sentence invented in the data file is refused by name, and the run still finishes", async () => {
+  // A data file that can approve its own sentences turns the whole guard into a list, and the sentence
+  // that matters is the one nobody notices. So the fabrication is written into a copy of the module the
+  // way a person would write it, loaded, and held to the same two readings that hold the real set. It
+  // has to come back *named*, both ways: a guard that reports itself by taking the suite down tells a
+  // reader nothing about what to fix, which is how a probe like this one can look like a pass.
+  const fabricated = { from: "The file is sound.", text: "The file is sound." };
+  const claimsSource = readFileSync(join(repoRoot, FRAME_CLAIMS_MODULE), "utf8");
+  const anchor = '  { from: "Team", text: "Team" },';
+  assert.ok(
+    claimsSource.includes(anchor),
+    `${FRAME_CLAIMS_MODULE} no longer holds the entry this probe writes after, so it would fabricate nothing and pass for the wrong reason`,
+  );
+  // The sentence has to be one the frame does *not* own, or the copy would hold it twice and the probe
+  // would be counting its own fabrication.
+  assert.ok(
+    !FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from || sentence.text === fabricated.text),
+    `${fabricated.text} is in the shipped set, so this probe no longer fabricates a sentence the frame does not own`,
+  );
+  const entry = `  { from: ${JSON.stringify(fabricated.from)}, text: ${JSON.stringify(fabricated.text)} },`;
+  const tree = tempTree("frame-claims-probe-");
+  try {
+    const file = tree.write("frame-sentences.ts", claimsSource.replace(anchor, `${anchor}\n${entry}`));
+    // Read the way the shipped module is read: an entry written into the file arrives in the set, so the
+    // copy below is the same kind of object the two suites import.
+    const loaded = (await import(pathToFileURL(file).href)) as { FRAME_SENTENCES: readonly FrameSentence[] };
+    assert.ok(
+      loaded.FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from && sentence.text === fabricated.text),
+      "the fabricated entry never reached the loaded set, so the assertions below compared a set that was never changed",
+    );
+    assert.deepEqual(
+      wordsNoSourceWrites(loaded.FRAME_SENTENCES, stringLiteralsIn(frameReadFiles())),
+      [fabricated.from],
+      "a word invented in the data file is not named by the reading over the sources",
+    );
+    assert.deepEqual(
+      wordsNothingDraws(loaded.FRAME_SENTENCES, DRAWN),
+      [fabricated.text],
+      "a word invented in the data file is not named by the reading over the drawings",
+    );
+  } finally {
+    tree.remove();
+  }
 });
 test("no sentence becomes the frame's by negating or reassuring its way in", () => {
   // The two probes that were green, made permanent and applied to all eleven instead of to whichever
