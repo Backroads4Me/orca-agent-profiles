@@ -66,6 +66,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  WORKER_REQUESTS,
   barTextFor,
   heldCount,
   reportedCount,
@@ -87,7 +88,7 @@ import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "..
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
-import { buildProposal, saveTeamWrite, previewTeamWrite, writeProposal, type SaveContractDeps } from "./save-contract.ts";
+import { buildProposal, newTokenKey, saveTeamWrite, previewTeamWrite, writeProposal, type SaveContractDeps } from "./save-contract.ts";
 import {
   loadTeamFile,
   listTeamFiles,
@@ -347,7 +348,6 @@ function barNames(answer: TeamAnswer): string {
 }
 
 /** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
-/** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
 export type WorkerDeps = {
   env: Env;
   cwd: string;
@@ -366,6 +366,12 @@ export type WorkerDeps = {
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
+  /**
+   * The signing key for the save contract's read tokens. Left out in production,
+   * where the worker draws one for the process; supplied by a test that wants a
+   * preview and a save to be issued by the same instance.
+   */
+  tokenKey?: Uint8Array;
 };
 
 /**
@@ -874,9 +880,33 @@ function contractReason(answer: WriteAnswer): string {
   return lines.length === 0 ? head : `${head}: ${lines.join("; ")}`;
 }
 
+/**
+ * The read-token key for this worker process. Drawn once, at module load: a restart
+ * draws another, which retires every token issued before it rather than honouring
+ * them again, and a caller cannot derive one from anything it can send.
+ */
+const workerTokenKey = newTokenKey();
+
+/**
+ * The request names this worker answers, enforced where a name is registered.
+ *
+ * `WORKER_REQUESTS` is the whole vocabulary: the panel reads and the two team writes.
+ * A name outside it gets no handler, so it cannot be asked, which is what keeps the
+ * list from becoming a description of the worker that drifts from the worker. A new
+ * request is added to the list first and given a handler second; the reverse order
+ * throws here rather than shipping a reachable write the contract never named.
+ *
+ * Exported so a test can strike it rather than only observe that it passes.
+ */
+export function assertAnswerable(name: string): void {
+  if (!(WORKER_REQUESTS as readonly string[]).includes(name)) {
+    throw new Error(`${name} is not a request the worker answers`);
+  }
+}
+
 /** The worker's deps as the save contract asks for them, guard included. */
 function saveDeps(deps: WorkerDeps): SaveContractDeps {
-  return { ...deps, writesForbidden: underPluginCheck };
+  return { ...deps, tokenKey: deps.tokenKey ?? workerTokenKey, writesForbidden: underPluginCheck };
 }
 
 /**
@@ -1036,19 +1066,38 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // drawn. Asking the screen's question now, on the screen that asks it, is what makes the two
   // agree; `answerForPanels` reports the crashed check for the unaided request only, since a
   // crash in the plugin's own check is not evidence about a file somebody else named.
-  orca.panels.handle(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  // What this worker answers is decided by the protocol's list, here, at runtime -
+  // not by a test that compares a list nobody consults. A name outside the list gets
+  // no handler, so it cannot be asked; a name inside the list with no handler is an
+  // activation error rather than a screen that silently never gets an answer. Both
+  // write requests are in the list, so a save is reachable by name and then refused
+  // `assertAnswerable` is the check, exported so a test can strike it: a name the
+  // protocol does not list is refused here, at the moment someone tries to reach it,
+  // rather than being quietly answerable because a handler happens to exist.
+  // unless it carries a read token this worker issued for those bytes.
+  const answered: string[] = [];
+  const registerRequest = (name: string, handler: (input: never) => unknown): void => {
+    assertAnswerable(name);
+    answered.push(name);
+    // SAFETY: each handler reads one field set of the request named above, and the
+    // host hands a handler exactly the input sent with that name. `WORKER_REQUESTS`
+    // is what pairs the two, and the pairing is checked here rather than assumed.
+    orca.panels.handle(name, handler as (input: unknown) => unknown);
+  };
+
+  registerRequest(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
     const target = requestedTarget(input);
     return target === undefined ? handle.refresh() : checked(target);
   });
-  orca.panels.handle(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
-  orca.panels.handle(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
+  registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
     const target = requestedTarget(input);
     return target === undefined ? answerForPanels() : teamAnswer(deps, target);
   });
-  orca.panels.handle(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
-  orca.panels.handle(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
-  orca.panels.handle(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
-  orca.panels.handle(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
+  registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
+  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
+  registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
+  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
       // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
@@ -1076,8 +1125,8 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // under it because a surface that edits more than one member's field sends a change the
   // switch cannot express, and both go through the same preview-then-save pair so no
   // surface grows a write path of its own.
-  orca.panels.handle(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined) => previewTeamWrite(saveDeps(deps), input ?? {}));
-  orca.panels.handle(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined) => {
+  registerRequest(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined) => previewTeamWrite(saveDeps(deps), input ?? {}));
+  registerRequest(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined) => {
     const answer = saveTeamWrite(saveDeps(deps), input ?? {});
     // The same rule as the switch: only a write that landed on a readable file is a change
     // to announce, so the event can never name a file the worker did not read back.
@@ -1086,6 +1135,15 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     }
     return answer;
   });
+
+  // The other half of the boundary: the list is not allowed to drift from what is
+  // registered in either direction. A request the protocol names and the worker does
+  // not answer is a screen waiting forever; one the worker answers and the protocol
+  // does not name is a write path with no entry in the contract.
+  const unanswered = WORKER_REQUESTS.filter((name) => !answered.includes(name));
+  if (unanswered.length > 0) {
+    throw new Error(`the worker registers no handler for ${unanswered.join(", ")}`);
+  }
 
   orca.log(
     underPluginCheck(deps.env)

@@ -505,10 +505,13 @@ export type TeamList = {
 // ---------------------------------------------------------------------------
 // The proposal and save contract.
 //
-// Every team-file write in this plugin goes through one pair of worker
-// operations: `previewTeamWrite`, then `saveTeamWrite`. A caller never sends
-// whole file bytes and never resolves a path of its own; it names a target and
-// a change, and the worker reads, applies, validates, writes and reads back.
+// Every team-file write a surface asks the worker to make goes through one pair
+// of worker operations: `previewTeamWrite`, then `saveTeamWrite`. A caller never
+// sends whole file bytes and never resolves a path of its own; it names a target
+// and a change, and the worker reads, applies, validates, writes and reads back.
+// The command line writes team files as well, from a process with no worker in
+// it: it shares the proposal logic, the validator and the privacy scan named
+// here, and states the guarantee it gives in `docs/worker-save-contract.md`.
 // The types below are that boundary, and `docs/worker-save-contract.md` is the
 // prose a caller builds against.
 // ---------------------------------------------------------------------------
@@ -525,16 +528,30 @@ export const TEAM_WRITE_REQUESTS: readonly (typeof PROPOSAL_PREVIEW_REQUEST | ty
 ];
 
 /**
- * What the caller holds about the bytes it read, echoed back unchanged.
- *
- * It is an opaque token, not a version number the caller computes: a save is
- * refused when the file no longer holds the bytes the token names, which is how
- * a file edited in another window or by a git checkout is caught before a byte
- * is written. `absent` is the token for a file the caller read and found not
- * there, and it is what makes a create refuse to overwrite a file that appeared
- * in the meantime.
+ * Every request name the worker answers, and the only names it answers. Handler
+ * registration is driven from this list, so a name outside it reaches no handler
+ * at runtime: the list is the boundary, not a description of one. A save asks more
+ * than a name, too - see `ProposalBase` for the token a save cannot do without.
  */
-export type ProposalBase = { kind: "bytes"; token: string } | { kind: "absent" };
+export const WORKER_REQUESTS: readonly (PanelRequestName | typeof PROPOSAL_PREVIEW_REQUEST | typeof PROPOSAL_SAVE_REQUEST)[] = [
+  ...PANEL_REQUESTS,
+  ...TEAM_WRITE_REQUESTS,
+];
+
+/**
+ * What the caller holds about the bytes it read, echoed back on the save.
+ *
+ * The token is issued by the worker that answers the save and is not computed by
+ * the caller: it is what a preview hands back as `readToken`, and a save
+ * without one is refused. That is what makes "this was previewed" a fact the worker
+ * checks instead of a claim a caller makes, so a caller cannot write a file it never
+ * previewed, because it cannot produce a token for it. A token naming bytes the file
+ * no longer holds is refused as `stale`; one this worker did not issue, or issued
+ * before it was restarted, is refused by name. `absent` is the token for a file the
+ * preview read and found not there, and it is what makes a create refuse to
+ * overwrite a file that appeared in the meantime.
+ */
+export type ProposalBase = { kind: "bytes"; token: string } | { kind: "absent"; token: string };
 
 /** The file a write is aimed at, named by the caller. The worker never picks one. */
 export type ProposalTarget = { path: string };
@@ -600,6 +617,8 @@ export const SAVE_REFUSAL_NAMES = [
   "no document",
   "nothing to change",
   "not a team object",
+  "no read token",
+  "unknown read token",
 ] as const;
 
 export type SaveRefusalName = (typeof SAVE_REFUSAL_NAMES)[number];
@@ -648,6 +667,19 @@ export type WriteAnswer = {
   hostFindings?: ValidationIssue[];
   /** Host rules the host could not answer, so a surface says unverified rather than clean. */
   unverified?: UnverifiedEntry[];
+  /**
+   * The `incomplete` findings, which say a field is still unset rather than wrong.
+   * They travel beside the save, exactly as host findings do, because the save gate
+   * is structure only and a half-filled team stays savable.
+   */
+  incompleteFindings?: ValidationIssue[];
+  /**
+   * The credential a preview issues and its save has to carry back as `base.token`.
+   * Signed by the worker that answered, over the file, the bytes it read and the
+   * bytes it would write, so it is something only that worker could have produced
+   * and something a caller cannot compute for a file it never previewed.
+   */
+  readToken?: string;
   /** Possible privacy findings: reported beside the save, decided by a person. */
   warnings?: ScrubFinding[];
   /** The classes the scrubber could not check here, named on both surfaces. */
