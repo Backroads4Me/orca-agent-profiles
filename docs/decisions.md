@@ -938,20 +938,30 @@ implemented, not dropped.
 
 ## Status bar
 
-**D27 - the status bar item's command opens the current team file, or answers with text.**
+**D27 - the status bar item's command opens nothing and answers with one sentence.**
 No plugin-callable host method reveals a plugin's own sidebar panel, and no built-in command action
-does either. So the item opens the current team file with `editor.open` when that file lies inside
-an Orca workspace, and otherwise the worker command returns a string naming the panel and the
-problem count, with the item's tooltip saying where the panel is. `commands.run` with the sidebar
-toggle is never used: it toggles state the plugin cannot read and can close the sidebar.
+does either: `commands.run` accepts the renderer's own fifteen alias actions and nothing else, and
+`editor.open` takes a workspace and a path but no view, so a person sent that way arrives in plain
+text. So the command opens nothing. It answers with one constant, `OPEN_TEAM_SENTENCE` in
+`src/worker/main.ts`: "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team
+file box names the file." It carries no count and no state clause, because the bar and the card carry
+the count, and a navigation hint that repeats it can be wrong in two places at once.
+`tests/worker.test.ts` holds the command to that one sentence for a file inside a workspace, outside
+one, and a broken one; requires it to ask the host for nothing at all - `editor.open`, `workspace.list`
+and `commands.run` are never called, the sidebar toggle among them, which would move state the plugin
+cannot read and could close the sidebar. A host that refuses every call therefore cannot stop the
+command answering, and it borrows no state's clause, not even the row's own. The one method the worker
+reaches is
+the item's own `statusBar.update`.
 Status: accepted, amendments 17 and 18.
 
 **D56 - the state table gives the bar its sentence about the check, so no state borrows another's.**
 
 The item carries three claims about the owner's disk and all three belong to the row:
 `bar: { text, tone, says }` in `tests/state-table.ts`. `text` is the line, `tone` the light, and
-`says` the clause the tooltip opens with - the sentence about the check itself, and the one the
-`openTeam` command repeats in brackets when there is no file to open (D27). The worker chooses each:
+`says` the clause the tooltip opens with - the sentence about the check itself - and the one thing the
+`openTeam` command does not carry: that command answers with `OPEN_TEAM_SENTENCE` of its own, holding no
+state clause and no count (D27). The worker chooses each:
 `barTextFor` and `statusTone` in `src/shared/protocol.ts` switch on the state, the team arm reading the
 answer's own counts as well (D71), and `barSays` in `src/worker/main.ts` reaches `no problems` only under
 `team`, where a file the worker read with nothing left to count against it is the only way in.
