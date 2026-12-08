@@ -7,13 +7,14 @@
 // nothing else notices until a panel build breaks in a later slice.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
-import { BROWSER_FILE_LIMIT_BYTES, EDITOR_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
 
 import { tempTree } from "../dev/fixtures.ts";
 import {
@@ -125,6 +126,11 @@ function shapeBundleText(shape: BrowserShape): string {
   return outputs[0]?.text ?? "";
 }
 
+/** The sha256 of built bytes, which is what a build's output is compared by. */
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 test("the size figures D37 quotes are the ones this build produces", () => {
   // D37 promises its figures come off the build rather than being carried along by hand, and a number
   // copied into prose is exactly the kind that goes stale while the gate stays green. Each figure is
@@ -136,16 +142,18 @@ test("the size figures D37 quotes are the ones this build produces", () => {
   const framePath = join(repoRoot, EDITOR_OUT);
   assert.ok(existsSync(framePath), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);
 
-  // The two shape figures are pinned exactly: they measure `src/shared`, which is what D37 is about,
-  // and they only move when that does. The frame figure carries a tolerance, because the artifact
-  // changes size whenever the frame's own code does and a record that goes stale on every editor
-  // commit is a record nobody updates. The tolerance is far tighter than the confusion it exists to
-  // catch, which was the frame's figure being the other measurement's.
-  const TOLERANCE = 2048;
+  // All three figures are pinned exactly. The two shapes measure `src/shared`, which is what D37 is
+  // about, and they only move when that does. The frame is the shipped artifact, and it is esbuild
+  // output with nothing host-specific in it: three clean rebuilds of the same commit returned the same
+  // sha256 and the same 767,680 bytes. A tolerance on a deterministic artifact is not tolerance but a
+  // licence to drift, and the 2,048 this line used to carry is exactly how the record came to say
+  // 767,519 while the build printed 767,680 with its own gate vouching for the pair. The cost is that
+  // an editor change moves the prose figure in the same commit, which is the discipline the two shape
+  // figures already carry, and the direction of proof stays build to figure, never figure to gate.
   const claims: readonly { readonly what: string; readonly pattern: RegExp; readonly bytes: number; readonly slack: number }[] = [
     { what: "the shared modules in the panel's shape", pattern: /measures ([\d,]+) bytes in the panel's shape/, bytes: measure(PANEL_SHAPE), slack: 0 },
     { what: "the shared modules in the editor's shape", pattern: /and ([\d,]+) in the editor's/, bytes: measure(EDITOR_SHAPE), slack: 0 },
-    { what: "the frame Orca loads", pattern: /measured separately, at ([\d,]+) bytes/, bytes: Buffer.byteLength(readFileSync(framePath, "utf8"), "utf8"), slack: TOLERANCE },
+    { what: "the frame Orca loads", pattern: /measured separately, at ([\d,]+) bytes/, bytes: Buffer.byteLength(readFileSync(framePath, "utf8"), "utf8"), slack: 0 },
   ];
   for (const claim of claims) {
     const quoted = claim.pattern.exec(record)?.[1];
@@ -156,6 +164,36 @@ test("the size figures D37 quotes are the ones this build produces", () => {
       `D37 says ${claim.what} measures ${stated} bytes, and the build says ${claim.bytes} (a figure has to stay within ${claim.slack} of it): fix the record or fix the build`,
     );
   }
+
+  // The claim that the build repeats itself names a digest, so the digest is read back out of the
+  // record exactly as the figures are and compared with the artifact on disk. Until now that number
+  // lived only in the conversation that measured it, which made the sentence a reader cannot check:
+  // nothing in the repository could tell a stale digest from a true one.
+  const recorded = /same sha256 \(`([0-9a-f]{64})`\)/.exec(record)?.[1];
+  assert.notEqual(recorded, undefined, "D37 no longer names the digest the frame came back with, so the reproducibility claim has lost the number it can be checked against");
+  const digest = createHash("sha256").update(readFileSync(framePath)).digest("hex");
+  assert.equal(
+    digest,
+    recorded,
+    `the artifact D37 says repeats itself is not the artifact this build made: the record names ${recorded ?? "no digest"} and ${EDITOR_OUT} hashes to ${digest}`,
+  );
+  // And that esbuild repeats itself is measured here rather than remembered from a run somebody did
+  // elsewhere: the frame's own script, built twice in memory with the build's own options, has to come
+  // out byte for byte the same, or nothing about a shipped artifact can be called reproducible.
+  const frameScript = (): string =>
+    buildSync({
+      ...editorBrowserOptions,
+      bundle: true,
+      write: false,
+      logLevel: "silent",
+      absWorkingDir: repoRoot,
+      entryPoints: [join(repoRoot, EDITOR_ENTRY)],
+    }).outputFiles[0]?.text ?? "";
+  assert.equal(
+    digestOf(frameScript()),
+    digestOf(frameScript()),
+    "esbuild returned different bytes for the frame's own sources on two runs, so no figure or digest quoted for this artifact is stable",
+  );
 
   // The two shapes are measured over `src/shared`, so a label that drops those words invites exactly
   // the misreading this record had: a reader taking the editor shape's figure for the artifact's. The

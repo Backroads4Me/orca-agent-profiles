@@ -1,6 +1,5 @@
 // Which team file a surface reads, decided in one place.
 //
-// Three surfaces read a team file: the worker's status line, the read-only MCP server, and
 // Four surfaces read a team file: the worker's status line and its panel (both through the
 // worker), the read-only MCP server, and the owner-side team CLI. They must answer "which team
 // am I reading?" identically, because an owner who sets `AGENT_PROFILES_TEAM` or drops a
@@ -17,7 +16,7 @@
 // The order is fixed and each step is reported by name:
 //
 //   1. the file the command named with its file flag,
-//   2. the file a person typed into the panel's Team file box and pressed Aim on,
+//   2. the file a person typed into the panel's Team file box and pressed Open on,
 //   3. `AGENT_PROFILES_TEAM`,
 //   4. the file beside the running file itself,
 //   5. the nearest `*.team.json` at or above the working directory.
@@ -26,11 +25,13 @@
 // between them, and picking one would let an agent act on a team nobody chose. That is the
 // same hazard the panel's team list is gated on, so it is refused once here rather than
 // re-decided by each caller.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { TEAM_FILE_SUFFIX } from "./paths.ts";
-import type { TeamFile, ValidationResult } from "./schema.ts";
+import type { TeamFile, ValidationIssue, ValidationResult } from "./schema.ts";
+import { isReadCause } from "./protocol.ts";
+import type { AimedPathRefusal, ReadCause } from "./protocol.ts";
 
 /** The file an installed surface reads when its own folder holds a team. */
 export const BESIDE_TEAM_FILE = "team.json";
@@ -44,7 +45,21 @@ export type ReadFs = {
   read(path: string): string | undefined;
   /** Directory entries, or `undefined` when `dir` is not a directory. */
   list(dir: string): string[] | undefined;
+  /**
+   * What the filesystem says is at `path`, asked after `read` came back undefined. The four
+   * things a filesystem can answer are members of `READ_CAUSES`, and they are different facts:
+   * a path that holds nothing, a path whose bytes are barred, a directory, and something that is
+   * neither file nor directory. An fs that cannot say leaves the method out and the caller is
+   * then limited to what it measured itself.
+   */
+  cause?(path: string): ReadCause | undefined;
 };
+
+// The causes and their guard are the wire's vocabulary, so they live in `protocol.ts`: this module
+// is the node side, with `node:fs` in it, and a screen that only needs to check a reason must not
+// pull a filesystem into the browser bundle.
+export { isReadCause, READ_CAUSES, type ReadCause } from "./protocol.ts";
+
 
 /** The real filesystem, read-only. Reads are not guarded; only the write APIs are. */
 export const nodeReadFs: ReadFs = {
@@ -63,6 +78,26 @@ export const nodeReadFs: ReadFs = {
       return undefined;
     }
   },
+  cause(path) {
+    // `stat` first, because it asks nothing of the path itself beyond a traversable parent: a
+    // directory nobody can open still says plainly that it is a directory, and a dangling link
+    // answers with the truth stat gave. The read is asked only of a file, because a fifo or a
+    // socket would answer a read with something other than a reason.
+    let status;
+    try {
+      status = statSync(path);
+    } catch {
+      return "no file at this path";
+    }
+    if (status.isDirectory()) return "a directory";
+    if (!status.isFile()) return "not a file";
+    try {
+      readFileSync(path, "utf8");
+      return undefined;
+    } catch {
+      return "not readable";
+    }
+  },
 };
 
 function byName(a: string, b: string): number {
@@ -70,11 +105,60 @@ function byName(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-/** The team files in one directory, by name, sorted, `.team.json` only. */
+/**
+ * What the filesystem says about a path it could not read.
+ *
+ * `read` alone cannot tell an absent path from a barred one, and reporting the wrong one of those
+ * two is the error this answers: a person who named a file was told it did not exist when the
+ * truth was that the plugin was not allowed to open it. The filesystem is asked, in order of what
+ * it knows best, and only what it answers is claimable.
+ */
+export function readCause(path: string, fs: ReadFs = nodeReadFs): ReadCause | undefined {
+  const said = fs.cause?.(path);
+  if (said !== undefined && isReadCause(said)) return said;
+  // An fs that will not say can still answer two questions, and the two together separate a path
+  // that holds nothing from one that holds something it will not open.
+  if (fs.list(path) !== undefined) return "a directory";
+  return fs.exists(path) ? "not readable" : "no file at this path";
+}
+
+/**
+ * Whether a path names a team file the way the plugin names them: `<name>.team.json` (brief 122).
+ *
+ * The rule lives here because the surfaces that filter a listing of team files and the surface that
+ * refuses to *write* one are answering the same question, and two spellings of it drift.
+ */
+export function isTeamFileName(path: string): boolean {
+  return path.endsWith(TEAM_FILE_SUFFIX);
+}
+
+/**
+ * The refusal a surface gives when a write was asked for on a path that is not a team file's name.
+ *
+ * One sentence, because the rule is one rule: a surface that worded it another way would leave a
+ * person with two descriptions of one refusal and no way to tell they were the same thing. Each
+ * surface adds only its own tail - the worker that the file is left exactly as it is, the command
+ * line that nothing was written - and neither one re-decides the rule.
+ */
+export function notATeamFileName(path: string): string {
+  return `${path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}`;
+}
+
+/**
+ * The team files in one directory, by name, sorted, `.team.json` only.
+ *
+ * Only files: a directory whose name happens to end the way a team file's does is not one, and it
+ * used to be offered as a selectable entry beside the real files. An fs that cannot tell the two
+ * apart keeps its entries as they are, because guessing which is which is what this rule exists to
+ * stop.
+ */
 export function listTeamFiles(dir: string, fs: ReadFs = nodeReadFs): string[] {
   const entries = fs.list(dir);
   if (entries === undefined) return [];
-  return entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
+  return entries
+    .filter((name) => isTeamFileName(name))
+    .filter((name) => readCause(join(dir, name), fs) !== "a directory")
+    .sort(byName);
 }
 
 /**
@@ -105,7 +189,7 @@ export function nearestTeamFile(start: string, fs: ReadFs = nodeReadFs, stopAt?:
     if (entries === undefined) {
       unlistable ??= dir;
     } else {
-      const names = entries.filter((name) => name.endsWith(TEAM_FILE_SUFFIX)).sort(byName);
+      const names = entries.filter((name) => isTeamFileName(name)).sort(byName);
       if (names.length === 1) return { path: join(dir, names[0] ?? "") };
       if (names.length > 1) return { dir, names };
     }
@@ -143,7 +227,24 @@ export type LoadedTeamFile =
        */
       kind: "unreadable" | "invalid" | "refused";
       failure: string;
+      /**
+       * What the filesystem said about a path whose read came back empty, for the `unreadable`
+       * kind only. It is what turns "I could not get bytes" into one of the four facts a
+       * filesystem can be asked about, and a surface may report it as a fact only when it is
+       * here: `invalid` and `refused` are reached from bytes that were read, so they carry none.
+       */
+      cause?: ReadCause;
+      /**
+       * Every entry the shape rules raised, for the `refused` kind only. The reader keeps them
+       * because a file with three things wrong has three of them: `failure` is one line for the
+       * surfaces that print one line, and this is the list for the surfaces that count.
+       */
+      issues?: ValidationIssue[];
     };
+// The reasons are wire values, so the union and its guard live in `protocol.ts` beside the field
+// that carries them, and `READ_CAUSES` is re-exported above for the same reason: this module holds
+// `node:fs`, and a screen that only needs to check a reason must not bundle a filesystem.
+export { AIMED_PATH_REFUSALS, isAimedPathRefusal, type AimedPathRefusal } from "./protocol.ts";
 
 /**
  * How a resolved team file was chosen, named so a report can say it.

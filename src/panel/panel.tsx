@@ -61,6 +61,9 @@ import {
 } from "orca";
 import type { OrcaNode, PanelContext, TableColumn, Tone } from "orca";
 import {
+  FILE_LEFT_AS_IT_IS,
+  isAimedPathRefusal,
+  UNVERIFIED_WORD,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -69,9 +72,12 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  entryGroup,
+  heldCount,
   reportedCount,
   reportedIssues,
   statusTone,
+  type AimedPathRefusal,
   type Readiness,
   type ScrubAnswer,
   type SetMemberInput,
@@ -83,6 +89,8 @@ import {
   type TeamStatusIssue,
   type WorkerStatus,
 } from "../shared/protocol.ts";
+import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -129,7 +137,7 @@ const memberSort = atom<MemberSort>(MEMBER_SORT_KEY, { column: "member", directi
 const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true }, { persist: "storage" });
 // The path the person typed and the path actually in force are kept apart on purpose.
 // `targetDraft` is what the box shows, which changes under every keystroke; `target` is what the
-// last press of Aim settled on, and it is the only one requests carry. A screen that asked
+// last press of Open settled on, and it is the only one requests carry. A screen that asked
 // after the draft would answer a question half-typed, and a person editing the box would watch
 // the roster change under their cursor with no way to tell which file the lines described.
 //
@@ -311,39 +319,32 @@ function reportOf(answer: ScrubAnswer): ScrubReport {
 // Member badges. Each is the validator's own entry for the member's slot, so this panel
 // adds no rules of its own and shows one line per slot (amendment 55).
 // ---------------------------------------------------------------------------
+import { BADGE_TONE, badgeFor, type BadgeTone, type SlotEntry } from "../shared/badges.ts";
 
-/** The slot a badge reports, most consequential first: no agent means nothing runs. */
-const BADGE_SLOTS = ["agent", "whenToUse", "model", "effort"] as const;
 /**
- * A badge says what the validator's entry for that slot established, and the layer is half of
- * that fact. `incomplete` is a slot nobody filled, `host` is a value this machine turned down,
- * `unverified` is nobody having been able to ask at all, and `structure` is a value too malformed
- * to use. Labelling from the slot alone let an agent nobody could check read as a missing one,
- * which is a claim about the owner's machine that no worker ever made: amendment 55 keeps this
- * panel from adding rules of its own, and this table is what keeps it from adding facts.
+ * The badge vocabulary is the shared table in `src/shared/badges.ts`, which the viewer's frame reads
+ * as well, so one validator entry cannot be called one thing on this screen and another thing on
+ * that one. The panel adds no rules and no facts of its own. The two things it does supply are the
+ * reading the shared table has no room for - a member the lead is never shown - and the colour
+ * Orca's `Badge` wears for a tone the table names, which is a mapping at the panel's edge rather
+ * than a second table of what each layer means.
  */
-const BADGE_LABEL: Record<(typeof BADGE_SLOTS)[number], Record<ValidationLayer | "unverified", string>> = {
-  agent: { structure: "agent unusable", host: "agent not offered", incomplete: "agent missing", unverified: "agent not checked here" },
-  whenToUse: { structure: "whenToUse empty", host: "whenToUse refused", incomplete: "whenToUse empty", unverified: "whenToUse not checked here" },
-  model: { structure: "model unusable", host: "model not offered", incomplete: "model missing", unverified: "model not checked here" },
-  effort: { structure: "effort unusable", host: "effort refused", incomplete: "effort missing", unverified: "effort not checked here" },
-};
-const LAYER_TONE: Record<ValidationLayer | "unverified", Tone> = {
-  structure: "danger",
-  host: "warning",
-  incomplete: "warning",
-  unverified: "neutral",
-};
+const ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
 
-type Badge_ = { tone: Tone; label: string };
+/** The colour a layer's own name wears in a problem row, read from the same table. */
+function layerTone(layer: ValidationLayer | "unverified"): Tone {
+  return ORCA_TONE[BADGE_TONE[layer]];
+}
 
-function memberBadge(path: string, enabled: boolean): Badge_ {
-  const entries = (teamOf(read(detail))?.issues ?? []).filter((issue) => issue.path.startsWith(`${path}.`));
-  for (const slot of BADGE_SLOTS) {
-    const entry = entries.find((issue) => issue.path === `${path}.${slot}`);
-    if (entry !== undefined) return { tone: LAYER_TONE[entry.layer], label: BADGE_LABEL[slot][entry.layer] };
-  }
-  if (entries.length > 0) return { tone: LAYER_TONE[entries[0]!.layer], label: "read the list" };
+type PanelBadge = { tone: Tone; label: string };
+
+function memberBadge(path: string, enabled: boolean): PanelBadge {
+  const entries: SlotEntry[] = (teamOf(read(detail))?.issues ?? []).map((issue) => ({ path: issue.path, layer: issue.layer }));
+  const badge = badgeFor(path, entries);
+  if (badge !== undefined) return { tone: ORCA_TONE[badge.tone], label: badge.label };
+  // A member the lead is not shown is the one case the shared table cannot speak for: nothing is
+  // wrong with the profile, and it is not a profile that does anything either, so it is neither the
+  // green of a profile that was checked and passed nor the amber of one that did not.
   if (!enabled) return { tone: "neutral", label: "hidden from the lead" };
   return { tone: "success", label: "OK" };
 }
@@ -354,8 +355,8 @@ function memberBadge(path: string, enabled: boolean): Badge_ {
 const MEMBER_COLUMNS: readonly TableColumn[] = [
   { key: "member", label: "Member", minWidth: "sm", sortable: true },
   { key: "whenToUse", label: "Chooses it when", hideBelow: "sm", sortable: true },
-  { key: "writes", label: "Writes", width: "xs", align: "center", sortable: true },
-  { key: "selection", label: "Selection", width: "xs", align: "center", hideBelow: "sm", sortable: true },
+  { key: "writes", label: "Writes", width: "sm", align: "center", sortable: true },
+  { key: "selection", label: "Selection", width: "md", align: "center", hideBelow: "sm", sortable: true },
 ];
 
 const SORT_COLUMNS: readonly MemberSortColumn[] = ["member", "whenToUse", "writes", "selection"];
@@ -443,7 +444,7 @@ export default function Panel(): OrcaNode {
             void load();
           }}
         >
-          Aim
+          Open
         </Button>
         <Button icon="refresh" variant="ghost" disabled={read(busy)} onPress={() => void load()}>
           Refresh
@@ -520,6 +521,11 @@ function panelWords(line: WorkerStatus): string {
       // list and the list are one quantity.
       const reported = reportedCount(line.team);
       if (reported !== 0) return `${String(reported)} reported`;
+      // The bar's sentence at the card's length, with the validator's own word for the entries: the
+      // check refusing nothing is not the slots having passed, and the entries behind them were
+      // never examined.
+      const held = heldCount(line.team);
+      if (held !== 0) return `The check ran and refused nothing; ${String(held)} ${held === 1 ? "entry" : "entries"} ${held === 1 ? "is" : "are"} ${UNVERIFIED_WORD}, for a host that could not be asked.`;
       return "no problems";
     }
   }
@@ -564,6 +570,43 @@ function notices(): OrcaNode {
   );
 }
 
+/**
+ * The card's sentence for the reason the worker gave for not listing the path a person aimed at.
+ *
+ * The worker owns the reason and this screen owns the sentence: a panel that guessed why would be
+ * stating a fact about the owner's disk that nothing had checked, which is the failure these cards
+ * were rebuilt to stop. Each branch is one thing that was measured, and no branch borrows the
+ * search's sentence about finding nothing. With no reason given the card says the worker did not
+ * say, rather than choosing a cause.
+ */
+function aimedSentence(aimed: { path: string; listed: boolean; reason?: AimedPathRefusal }): string {
+  // The union is the worker's and the check is this screen's: a reason that is not one of the
+  // measured values - from a worker this panel was not built beside, or a field that arrived from
+  // somewhere else - is refused here rather than drawn, and the card falls back to saying the
+  // worker did not say.
+  const said = aimed.reason;
+  const reason = said !== undefined && isAimedPathRefusal(said) ? said : undefined;
+  switch (reason) {
+    case "a directory":
+      return `${aimed.path} is a directory. A team file is a file whose name ends in ${TEAM_FILE_SUFFIX}, so it was not read and nothing here is listed.`;
+    case "not readable":
+      return `${aimed.path} is there and could not be read. Nothing was opened, so the worker cannot say what it holds.`;
+    case "no file at this path":
+      return `Nothing is at ${aimed.path}. Check the name in the Team file box and press Open.`;
+    case "not a file":
+      return `${aimed.path} could not be read, because it is not a file.`;
+    case "not a team file name":
+      return `${aimed.path} does not end in ${TEAM_FILE_SUFFIX}, so it is not listed as a team file. What it holds is read and shown below.`;
+    default:
+      // Two different facts, and the card says which one it is holding: nothing was measured, or
+      // what was measured is not a reason this screen knows how to say. Neither is answered with a
+      // cause chosen here.
+      return said === undefined
+        ? `${aimed.path} is not listed as a team file, and the worker did not say why.`
+        : `${aimed.path} is not listed as a team file, and the reason the worker gave is not one this screen knows.`;
+  }
+}
+
 function teamList(): OrcaNode {
   const known = read(listing);
   if (known === null) return <Text muted>Asking the worker which team files it knows of.</Text>;
@@ -580,6 +623,20 @@ function teamList(): OrcaNode {
       </Card>
     );
   }
+  const aimed = known.aimed;
+  const refused = aimed !== undefined && !aimed.listed;
+  if (refused && known.files.length === 0) {
+    // The path a person typed was not a team file the worker could list, and the reason is the
+    // worker's, never this screen's. The listing is withheld with it: what the directory above a
+    // path holds is not an answer about that path, and drawing those files here reads as though
+    // the aimed path itself had been read. The search's sentence about finding nothing belongs to
+    // a search, and no search ran.
+    return (
+      <Card title="Team files" description={clipProp("the path you typed in the Team file box")}>
+        <Text muted>{clip(aimedSentence(aimed))}</Text>
+      </Card>
+    );
+  }
   return (
     <Card
       title="Team files"
@@ -588,18 +645,22 @@ function teamList(): OrcaNode {
       // would dress their own file in the plugin's authority.
       description={clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}
     >
-      {known.files.length === 0 ? (
-        // The one screen allowed to say there is no team file, and it says where it looked.
-        // Naming the directory is the difference between advice and a dead end: an environment
-        // variable and a command flag are both levers this surface cannot pull, so the two
-        // things a person standing here can actually do are name a path above, or put a file
-        // in the one directory named below.
-        <Text muted>
-          {known.searchedFrom === undefined
-            ? "No team file was found. Type the path of a .team.json file into the Team file box and press Aim."
-            : `No team file was found at or above ${known.searchedFrom}. Type the path of a .team.json file into the Team file box and press Aim, or keep one there.`}
-        </Text>
-      ) : (
+      <Stack gap="xs">
+        {/* A readable file under the wrong name is still a file in this directory, so its reason
+            is said above the directory's own team files rather than instead of them. */}
+        {refused ? <Text muted>{clip(aimedSentence(aimed))}</Text> : null}
+        {known.files.length === 0 ? (
+          // The one screen allowed to say there is no team file, and it says where it looked.
+          // Naming the directory is the difference between advice and a dead end: an environment
+          // variable and a command flag are both levers this surface cannot pull, so the two
+          // things a person standing here can actually do are name a path above, or put a file
+          // in the one directory named below.
+          <Text muted>
+            {known.searchedFrom === undefined
+              ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
+              : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
+          </Text>
+        ) : (
         <List label="Team files">
           {known.files.map((path, index) => (
             <ListItem
@@ -611,6 +672,7 @@ function teamList(): OrcaNode {
           ))}
         </List>
       )}
+      </Stack>
     </Card>
   );
 }
@@ -645,13 +707,19 @@ function bodySlot(): OrcaNode {
     case "unreadable":
       return (
         <Callout tone="danger" title="The team file could not be read" icon="error">
-          <CountedLines lines={countedLines()} />
+          <Stack gap="xs">
+            <CountedLines lines={countedLines()} />
+            <LeftAsItIs />
+          </Stack>
         </Callout>
       );
     case "invalid":
       return (
         <Callout tone="danger" title="The team file is not valid JSON" icon="error">
-          <CountedLines lines={countedLines()} />
+          <Stack gap="xs">
+            <CountedLines lines={countedLines()} />
+            <LeftAsItIs />
+          </Stack>
         </Callout>
       );
     case "refused":
@@ -660,6 +728,7 @@ function bodySlot(): OrcaNode {
           <Stack gap="xs">
             <CountedLines lines={countedLines()} />
             <Text muted>Nothing from this file is drawn, because nothing in it has been read as a team.</Text>
+            <LeftAsItIs />
           </Stack>
         </Callout>
       );
@@ -725,7 +794,7 @@ function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly stri
         </List>
         <Text muted>
           The plugin will not choose between these. Keep one `.team.json` file in this directory, or type the path of the one you
-          mean into the Team file box and press Aim.
+          mean into the Team file box and press Open.
         </Text>
       </Stack>
     </Card>
@@ -806,7 +875,9 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
                 onChange={(checked) => void setMember(member.name, checked)}
               />
               <Badge tone={badge.tone}>{badge.label}</Badge>
-              <Text muted truncate>
+              {/* The member's own line, wrapped and whole. The column above ellipsises it because a
+                  column is one line wide; this is where a person reads what the member is for. */}
+              <Text muted>
                 {member.whenToUse === "" ? "no whenToUse yet" : clip(member.whenToUse)}
               </Text>
             </Row>
@@ -832,15 +903,29 @@ function CountedLines({ lines, layers }: { lines: readonly string[]; layers?: Ma
     <Stack gap="xs">
       {lines.map((line, index) => {
         const layer = layers?.get(line);
+        // No `wrap` on the row: a wrapping row puts the layer badge on a line of its own, away
+        // from the message it grades. The badge keeps its place and the line wraps beside it.
         return (
-          <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
-            {layer === undefined ? null : <Badge tone={LAYER_TONE[layer]}>{layer}</Badge>}
+          <Row key={positionKey("blocking", index)} gap="sm" align="start">
+            {layer === undefined ? null : <Badge tone={layerTone(layer)}>{layer}</Badge>}
             <Text>{clip(line)}</Text>
           </Row>
         );
       })}
     </Stack>
   );
+}
+
+/**
+ * What a refusal did to the person's file.
+ *
+ * The sentence is the worker's (`FILE_LEFT_AS_IT_IS`) rather than this screen's, because only the
+ * worker holds the write path: a panel that promised nothing had changed would be claiming an act
+ * it cannot see. Every card that refuses a file carries it, and no refusal in this plugin writes -
+ * the three read paths only ever read, and the one write returns before a byte is asked for.
+ */
+function LeftAsItIs(): OrcaNode {
+  return <Text muted>{`${FILE_LEFT_AS_IT_IS}.`}</Text>;
 }
 
 /** What the worker counted, as it worded it. Empty until a check has said there is anything. */
@@ -868,18 +953,27 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
   // one quantity, exactly as the counted lines and their digit are.
   const reported = reportedIssues(entries).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
   const layerOf = new Map(lines.map((line) => [line, entries.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
+  // The entries this host could not answer. They are counted by neither of the two lists above, and
+  // they are drawn on this screen as a list of their own, so a card with nothing to count can still
+  // sit above entries the answer carries. A green tick there is a verdict of clean on a check that
+  // did not finish, which is the claim this branch exists to take away; the tone is the claim, so the
+  // tone is what waits for the list to be empty, and not only the words beside it.
+  const held = entries.filter((issue) => entryGroup(issue.layer) === "held");
+  const clean = count === 0 && reported.length === 0 && held.length === 0;
   return (
     <Card
       title="Problems"
       description={
         count !== 0
           ? `${String(count)} counted, the same lines the status line numbers`
-          : reported.length === 0
-            ? "the rules had nothing to report about this file"
-            : `${String(reported.length)} reported by the rules, none of them refused`
+          : reported.length !== 0
+            ? `${String(reported.length)} reported by the rules, none of them refused`
+            : held.length !== 0
+              ? `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}, and nothing was counted against the file`
+              : "the rules had nothing to report about this file"
       }
     >
-      {count === 0 && reported.length === 0 ? (
+      {clean ? (
         <Callout tone="success" title="Nothing the rules reported" icon="check">
           <Text>This file holds no entry the rules had a word against.</Text>
         </Callout>
@@ -890,7 +984,7 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
           <Text muted>Reported by the rules, and refused by none of them.</Text>
           {reported.map((issue, index) => (
             <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
-              <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
+              <Badge tone={layerTone(issue.layer)}>{issue.layer}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
@@ -914,7 +1008,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
         <Stack gap="xs">
           {held.map((issue, index) => (
             <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
-              <Badge tone="neutral">unverified</Badge>
+              <Badge tone="neutral">{UNVERIFIED_WORD}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}

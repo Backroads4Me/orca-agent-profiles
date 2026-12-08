@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 742,601 bytes in the panel's shape and 782,101 in the editor's;
+for `platform: browser` measures 744,619 bytes in the panel's shape and 784,054 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,12 +114,14 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 767,519 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,680 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
-the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
-changes size whenever the frame's own code does while the shared modules do not. A figure that drifts
-further than that fails the suite. The two shapes differ because the
+the three figures exactly, because none of them measures something that jitters. The two shapes are the
+shared modules bundled from the sources, and the frame is esbuild output with nothing host-specific in
+it, which is why `dist/team-editor.html` came back with the same sha256 (`9f04b156eccd8ce5a64ea37c09f7386f301f16ad3995e42effb64a82c57c7ec9`) and the same 767,680 bytes
+across three clean rebuilds of one commit. A figure that differs by a single byte fails the suite, so an
+editor change moves the prose figure in the same commit. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
 imported `orca` would build for one and fail the other. The host is not what binds either shape. Orca
 1.4.286's artifact validation gives a panel entry and a custom editor entry 10 MiB each: in
@@ -936,23 +938,35 @@ implemented, not dropped.
 
 ## Status bar
 
-**D27 - the status bar item's command opens the current team file, or answers with text.**
+**D27 - the status bar item's command opens nothing and answers with one sentence.**
 No plugin-callable host method reveals a plugin's own sidebar panel, and no built-in command action
-does either. So the item opens the current team file with `editor.open` when that file lies inside
-an Orca workspace, and otherwise the worker command returns a string naming the panel and the
-problem count, with the item's tooltip saying where the panel is. `commands.run` with the sidebar
-toggle is never used: it toggles state the plugin cannot read and can close the sidebar.
+does either: `commands.run` accepts the renderer's own fifteen alias actions and nothing else, and
+`editor.open` takes a workspace and a path but no view, so a person sent that way arrives in plain
+text. So the command opens nothing. It answers with one constant, `OPEN_TEAM_SENTENCE` in
+`src/worker/main.ts`: "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team
+file box names the file." It carries no count and no state clause, because the bar and the card carry
+the count, and a navigation hint that repeats it can be wrong in two places at once.
+`tests/worker.test.ts` holds the command to that one sentence for a file inside a workspace, outside
+one, and a broken one; requires it to ask the host for nothing at all - `editor.open`, `workspace.list`
+and `commands.run` are never called, the sidebar toggle among them, which would move state the plugin
+cannot read and could close the sidebar. A host that refuses every call therefore cannot stop the
+command answering, and it borrows no state's clause, not even the row's own. The one method the worker
+reaches is
+the item's own `statusBar.update`.
 Status: accepted, amendments 17 and 18.
 
 **D56 - the state table gives the bar its sentence about the check, so no state borrows another's.**
 
 The item carries three claims about the owner's disk and all three belong to the row:
 `bar: { text, tone, says }` in `tests/state-table.ts`. `text` is the line, `tone` the light, and
-`says` the clause the tooltip opens with - the sentence about the check itself, and the one the
-`openTeam` command repeats in brackets when there is no file to open (D27). The worker chooses each
-from `answer.state` alone: `barText`, `statusTone` and `barSays` in `src/worker/main.ts` switch on
-the state, and `barSays` reaches `no problems` only under `team`, where a file the worker read with
-nothing left to count against it is the only way in. `tests/worker.test.ts` requires all three to be
+`says` the clause the tooltip opens with - the sentence about the check itself - and the one thing the
+`openTeam` command does not carry: that command answers with `OPEN_TEAM_SENTENCE` of its own, whose words
+are exactly "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team file box names the
+file.", holding no state clause and no count (D27, D72). The worker chooses each:
+`barTextFor` and `statusTone` in `src/shared/protocol.ts` switch on the state, the team arm reading the
+answer's own counts as well (D71), and `barSays` in `src/worker/main.ts` reaches `no problems` only under
+`team`, where a file the worker read with nothing left to count against it is the only way in.
+`tests/worker.test.ts` requires all three to be
 what the row pins, for every row the worker can be driven into, and holds the whole tooltip to the
 row's claim vocabulary, so a state that forbids a class cannot produce a sentence that makes it and
 no state can drift into another state's sentence. `none` says the check ran, the search listed every
@@ -962,6 +976,50 @@ one directory. Both had been reaching `no problems` through an empty problem lis
 verdict about the owner's profiles on two states that forbid it and, for `ambiguous`, contradicted
 the next clause of its own tooltip.
 Status: accepted, the bar's tooltip sentence.
+
+**D71 - the bar names both quantities when it can hold both, and the unverified one leads.**
+
+A team can carry entries the rules reported without refusing and entries this host could not check at the
+same time, and the line named one of them. With 1 reported and 9 unverified it said `Profiles: 1
+reported`, which left a person reading a file they were never told was partly unread, and the figure that
+survived was the one still recoverable from the panel while the one that vanished was the one recoverable
+from nowhere. So the team arm of `barTextFor` states both figures, `Profiles: 9 unverified, 1 reported`,
+and the order is the rule that was decided: the unverified figure leads, because that is the claim with no
+second source. `tests/state-table.ts` pins the line as a hand-written sentence per row under D56, so the
+moment the code reorders the figures a row contradicts it, and the worker's own test holds the printed line
+to the same sentence.
+
+The item's width belongs beside that ranking, which is where it is recorded rather than where it is
+enforced. `BAR_TEXT_LIMIT` is 64, and it is not enforced on this arm because it cannot bind: the prefix and
+two counts reach 64 characters only when the counts run into the trillions, so a length branch would never
+be taken, and a branch nobody can reach is a branch nobody has tested. Adding one would be a change to this
+rule needing approval, not a proof of the rule as written. `barDir` is where the limit does real work,
+because a directory name is the thing long enough to need it.
+Status: accepted, the reviewer's finding that the bar hid one quantity behind the other.
+
+**D72 - what the record says the command says is compared with the constant, and equality is where that check stops.**
+
+The passages that speak for the item's command - D27 and D56 here, and the comment above `StateRow.bar` in
+`tests/state-table.ts` - carry its sentence word for word, and `tests/decisions.test.ts` reads the constant out
+of `src/worker/main.ts`'s syntax tree and requires each of them to contain exactly those words, a line wrap
+being the only difference whitespace may account for. Before this the passages were held by *prohibition*: a
+pattern forbade `opens the current team file`, `repeats ... in brackets`, and `naming the panel and the problem
+count`. The re-review of `3851493` walked through that at 670/670 by saying the same false thing as "repeating
+the row's clause in brackets as a navigation hint" - the pattern asked for the word `repeats`. A check that
+recognises the phrasings somebody thought to ban catches last week's mistakes, which is the failure the
+row-literal check met one layer down; the fix has the same shape, equality rather than a longer list. Under
+equality a paraphrase is not a near miss, it is not the truth, and it fails by name.
+
+The limit is written here so a green suite is not read as more than it is. Equality proves that the words a
+passage *quotes* are the words the code speaks; it cannot reach the rest of the paragraph, which stays free to
+assert anything beside a perfect quote. Three things follow from this entry passing: the quoted sentence is the
+worker's own, every one of the passages names `OPEN_TEAM_SENTENCE`, and the command reaches no host method at
+all (D27, with `tests/worker.test.ts` holding the absence of `editor.open` and of any second method). What does
+not follow is that the remaining sentences of those passages are machine-checked - they are read by a reviewer.
+The forbidden patterns stay because they are load-bearing for the phrasings they name: a passage carrying the
+brackets claim *and* the exact quote still fails, which is the `B1d` mutation recorded in
+`review-round-552879b.md`. They are a second net, not the closure.
+Status: accepted, the reviewer's finding that a paraphrase of the forbidden reading passed the suite.
 
 ## Aiming a surface at a team file
 

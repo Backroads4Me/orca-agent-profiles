@@ -22,6 +22,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
+import type { Tone } from "orca";
+import ts from "typescript";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { assertPairCoverage, checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
@@ -43,10 +45,11 @@ import {
   type TeamList,
   type TeamAnswer,
   type WorkerStatus,
+  UNVERIFIED_WORD,
 } from "../src/shared/protocol.ts";
-import { statusTone } from "../src/shared/protocol.ts";
+import { BADGE_LABEL, BADGE_TONE, type BadgeTone, type BadgeLayer } from "../src/shared/badges.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
-import { BAR_ONLY, barTextFor, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
+import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
   MEMBER_SORT_KEY,
   type MemberSort,
@@ -168,6 +171,82 @@ function reportedOf(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "host" || entry.layer === "incomplete").length : 0;
 }
 
+/**
+ * The entries this host could not answer, spelled out here for the same reason `reportedOf` is: a
+ * screen and a helper must not be able to agree with each other and disagree with the validator. The
+ * held count decides what a callout may claim, so the test needs its own reading of it.
+ */
+function heldOf(answer: TeamAnswer): number {
+  return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
+}
+
+/**
+ * The words a problem row can carry, derived from the table that decides what each one means, so this
+ * list cannot fall behind the validator's vocabulary.
+ */
+/**
+ * What a badge's words mean, taken from the table that chose them: a layer name means its own layer, and
+ * a member label means the layer the entry behind it carried. Read this way the colour a badge wears is
+ * checked against the meaning behind its words whichever kind of badge it is, which matters because the
+ * `neutral` arm of the panel's map is reached almost entirely by member badges - the Problems card never
+ * lists an entry nobody could check, so no layer badge ever says `unverified`.
+ */
+const BADGE_MEANING = new Map<string, BadgeTone>();
+for (const [layer, tone] of Object.entries(BADGE_TONE) as [BadgeLayer, BadgeTone][]) {
+  BADGE_MEANING.set(layer, tone);
+}
+for (const labels of Object.values(BADGE_LABEL)) {
+  for (const [layer, label] of Object.entries(labels) as [BadgeLayer, BadgeTone][]) {
+    BADGE_MEANING.set(label, BADGE_TONE[layer]);
+  }
+}
+
+/** Which of the three meanings the assertions below have actually seen a badge wear. */
+const meaningsWorn = new Set<BadgeTone>();
+
+/**
+ * The colour each meaning wears, written out here rather than read from the panel, because the map at
+ * the panel's edge is the thing being held to. An entry the rules refused is `danger`; one they
+ * reported without refusing is a `warning`; an entry nobody could check, and a slot whose rule this
+ * host does not carry, are `neutral`. None of them is green: nothing the validator returns
+ * establishes that a file is right, and the map used to be a table no test read.
+ */
+const EXPECTED_ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
+
+
+/**
+ * The callouts mounted inside the card with this title, read out of the tree rather than matched by
+ * title. A card's colour is a claim about the one quantity it draws, so an assertion about that claim
+ * has to know which card wore it; scanning every callout on the screen would hold the Problems card's
+ * green tick to the privacy scan's facts.
+ */
+function calloutsInCard(view: TestPanel, title: string): { tone: string; title: string }[] {
+  const found: { tone: string; title: string }[] = [];
+  const walk = (node: unknown, inside: boolean): void => {
+    if (node === null || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    const props = record["props"];
+    const named = props !== null && typeof props === "object" ? (props as Record<string, unknown>) : {};
+    if (record["type"] === "Callout" && inside) {
+      found.push({ tone: String(named["tone"] ?? ""), title: String(named["title"] ?? "") });
+    }
+    const within = inside || (record["type"] === "Card" && named["title"] === title);
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) value.forEach((each) => walk(each, within));
+      else walk(value, within);
+    }
+  };
+  walk(view.tree(), false);
+  return found;
+}
+
+/**
+ * The tones a callout may wear. Typed against Orca's own `Tone`, so a name that is not a tone is a
+ * compile error rather than a test that never matches, and a tone drawn outside this list is a tone
+ * the panel picked for itself.
+ */
+const CALLOUT_TONES = ["success", "warning", "danger", "neutral"] as const satisfies readonly Tone[];
+
 /** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
   const chosen = overrides[TEAM_STATUS_REQUEST];
@@ -203,29 +282,44 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-// Every label the panel's (slot, layer) badge table can produce, plus the two the roster adds.
-// A label added to that table and missed here stops being counted, which fails the badge tests
-// rather than quietly ignoring the new word.
+// Every label the shared badge table can put on a member badge, plus the three the roster adds. The
+// test below compares this list with the table, because a word the sweep does not name is a word no
+// forbidden claim is ever checked against.
 const MEMBER_BADGES = [
   "OK",
   "hidden from the lead",
   "read the list",
   "agent unusable",
   "agent not offered",
-  "agent missing",
+  "agent left blank",
   "agent not checked here",
   "whenToUse empty",
-  "whenToUse refused",
-  "whenToUse not checked here",
   "model unusable",
   "model not offered",
-  "model missing",
   "model not checked here",
   "effort unusable",
   "effort refused",
-  "effort missing",
   "effort not checked here",
 ];
+
+/**
+ * `MEMBER_BADGES` is the list the vocabulary sweep filters by: a badge whose words are not in it is
+ * never read against a row's forbidden words, so a label missing from the list is a label no forbidden
+ * claim can ever be caught on. It used to be a hand copy of the panel's badge table and had drifted -
+ * five labels it named that the shared table never produced, and `agent left blank`, which the table
+ * does produce, missing from it. The list stays written out, because a claim somebody can read is the
+ * point; the equality below is what stops it drifting again.
+ */
+test("the badge words the sweep filters by are the words the table can produce", () => {
+  // The table's values are complete labels ("agent left blank"), chosen by slot and layer.
+  const produced = Object.values(BADGE_LABEL).flatMap((slot) => Object.values(slot));
+  const panelOwns = ["OK", "read the list", "hidden from the lead"];
+  assert.deepEqual(
+    [...MEMBER_BADGES].sort(),
+    [...produced, ...panelOwns].sort(),
+    `the sweep's list and the labels the shared table can put on a member badge (${produced.length} from the table, plus ${panelOwns.length} the roster adds) have come apart; the sweep cannot see a word it does not name`,
+  );
+});
 
 test("the panel draws the team the worker answers with", async () => {
   const view = await openPanel(answers());
@@ -620,8 +714,10 @@ test("the check fixture answers the names the worker registers", async () => {
 
 /**
  * The bar each scenario carries, measured against the ruling's table rather than against the
- * fixture. The text is the sentence the state owns, the tone is the one `statusTone` gives that
- * answer and that count, and the instruction to open the panel appears where a person standing at
+ * fixture. The text is the sentence the state owns and the tone is the one the row declares for
+ * it, both written by hand in the table rather than re-derived from the rule the worker prints:
+ * a comparison against that rule could only show a function agreeing with itself. The instruction
+ * to open the panel appears where a person standing at
  * the bar needs it. This is the half that catches a wrong *rule*; the half that catches a fixture
  * drifting from the worker is the byte comparison against `dist/panel.check.ts` below.
  */
@@ -639,8 +735,24 @@ test("every check scenario's status line obeys the ruling's table", async () => 
       continue;
     }
     const problems = said.problems;
-    assert.equal(said.bar.text, barTextFor(said.team, problems), `${scenario}: the bar's text is the ruling's sentence for this answer, not the fixture's`);
-    assert.equal(said.bar.tone, statusTone(said.team, problems), `${scenario}: the tone is the ruling's, not the fixture's mood`);
+    // The bar's text and tone come from one rule - `barTextFor` and `statusTone` in
+    // `src/shared/protocol.ts` - which the worker prints. Holding the fixture to that rule would
+    // only show a function agreeing with itself, so what the fixture is held to is the row's
+    // hand-written reading: the fact a row can get wrong, which is what lets a row fix a claim
+    // without fixing the code beside it.
+    const declared = row.bar;
+    assert.ok(declared !== undefined, `${scenario}: a row whose scenario answers with a bar has to declare the reading it expects`);
+    if (declared.text.includes("<dir>")) {
+      // The one sentence the ruling spells out with a path in it, held to the same three things the
+      // worker row holds it to: the sentence, the directory's own name, and the item's limit.
+      const sentence = declared.text.slice(0, declared.text.indexOf("<dir>"));
+      assert.ok(said.bar.text.startsWith(sentence), `${scenario}: the line the fixture carries opens as the ruling writes it (${said.bar.text})`);
+      assert.ok(said.bar.text.endsWith(row.unlistable ?? "unlistable"), `${scenario}: and names the directory it could not read (${said.bar.text})`);
+      assert.ok(said.bar.text.length <= 64, `${scenario}: and stays inside what the item accepts (${String(said.bar.text.length)} characters)`);
+    } else {
+      assert.equal(said.bar.text, declared.text, `${scenario}: the line the fixture carries is not the reading the table gives this state`);
+    }
+    assert.equal(said.bar.tone, declared.tone, `${scenario}: the tone the fixture carries is not the tone the table gives this state`);
     assert.equal(
       said.checked,
       said.team.state !== "unchecked" && said.team.state !== "checkFailed",
@@ -650,6 +762,157 @@ test("every check scenario's status line obeys the ruling's table", async () => 
       assert.ok(said.bar.tooltip.includes(BAR_ONLY[0]!), `${scenario}: a counted problem tells a person where to go read it`);
     }
   }
+});
+
+/**
+ * The rows' declared bars have to stay hand-written, and this is the check that keeps them so.
+ *
+ * What keeps the item honest is a live worker's line against a sentence somebody wrote in the table:
+ * a person can write the wrong sentence and be contradicted. Ask the table to compute that sentence
+ * from `barTextFor` - the function the worker prints, and the only home the rule has - and the
+ * comparison passes for every possible input while proving nothing at all.
+ *
+ * So this reads the table with the TypeScript parser rather than as text. A scan was tried, and two
+ * ordinary edits walked straight past it: a comment left inside the row's span satisfied the "is a
+ * literal" half, because a scan cannot tell a comment from code, and `import { barTextFor as ruleText }`
+ * walked past the ban, because a ban written against a name never sees the referent behind an alias.
+ * The parser is told neither. The value node of each property has to be a string literal, in the
+ * object that is that row's bar, and an import has to answer for what it refers to rather than for
+ * what it happens to be called. Reading with the parser is how the ban on a forged default in the
+ * editor's tests was settled too, for the same reason: deciding it from text means writing a parser,
+ * and a hand-written one drifts quietly.
+ *
+ * Its limit, which a reader who relies on this should know. The check parses a file it names, so it can be
+ * pointed at a byte copy of that file: the copy holds the very literals the live module computed, every
+ * value assertion still passes, and the check certifies a table nobody edits. Nothing inside the check can
+ * see that, because the name it was given is all it has to go on. What stands in the way is the pair of
+ * lines below that name what it reads twice - through the resolver the import goes through, and off this
+ * file's own location - so the attack has to delete a binding rather than redirect a read, which puts it
+ * in a diff somebody reads. Those two lines are the load-bearing part of this check. They deserve the
+ * scrutiny the check itself never gets, and a change to them is not a refactor.
+ */
+test("a row states its bar in its own words, and the table cannot reach the rule under another name", () => {
+  // The bytes parsed have to be the bytes of the module this suite imported, or the check holds a
+  // copy while the assertions below are made against the live rows.
+  const resolved = import.meta.resolve("./state-table.ts");
+  // Two independent ways of naming the same module: the resolver the import goes through, and the
+  // specifier read off this file's own location. A check that reads a byte copy of the table while the
+  // rows it asserts come from the live module passes every value test, because the copy holds the very
+  // literals the live module computed - so the two names have to be made to agree.
+  assert.equal(resolved, new URL("./state-table.ts", import.meta.url).href, "the table this suite imports and the table this check reads are two different files, so the check can be pointed at a copy while the rows come from elsewhere");
+  const tablePath = fileURLToPath(resolved);
+  const source = readFileSync(tablePath, "utf8");
+  const file = ts.createSourceFile(tablePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  // The parser's own syntactic diagnostics, which are not on the public `SourceFile` type, read
+  // through the shape the parser leaves behind. A table that stopped parsing would otherwise come
+  // back below as "no such row", which blames the table for what is a syntax failure.
+  const diagnostics = (file as unknown as { parseDiagnostics?: readonly { messageText: string }[] }).parseDiagnostics ?? [];
+  assert.equal(diagnostics.length, 0, `the table does not parse, so nothing below can tell a literal from a call: ${JSON.stringify(diagnostics.map((each: { messageText: string }) => each.messageText))}`);
+
+  const declared = STATE_ROWS.filter((row) => row.bar !== undefined);
+  assert.ok(declared.length > 0, "no row declares a bar at all, which would make this the vacuous check it exists to catch");
+
+  /** The value a named property of this object literal holds, as a node. */
+  const propertyOf = (object: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined => {
+    for (const property of object.properties) {
+      if (!ts.isPropertyAssignment(property)) continue;
+      const key = property.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === name) return property.initializer;
+    }
+    return undefined;
+  };
+
+  // A row is an object literal with an `id`, and its bar is a property of that same object. A scan
+  // could be satisfied by a value that merely sat near the id; three rows declare the same bar, and a
+  // comment could sit anywhere inside the span. An object literal cannot be fooled that way.
+  const rowsById = new Map<string, ts.ObjectLiteralExpression>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const id = propertyOf(node, "id");
+      if (id !== undefined && ts.isStringLiteral(id) && !rowsById.has(id.text)) rowsById.set(id.text, node);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+
+  const shape = (node: ts.Expression): string => {
+    if (ts.isNoSubstitutionTemplateLiteral(node)) return "a template literal";
+    if (ts.isTemplateExpression(node)) return "a template with a substitution in it";
+    if (ts.isBinaryExpression(node)) return "built by concatenation";
+    if (ts.isCallExpression(node)) return "the result of a call";
+    if (ts.isIdentifier(node)) return `the identifier ${node.text}`;
+    if (ts.isConditionalExpression(node)) return "chosen by a condition";
+    return `a node the table has no business putting here (${ts.SyntaxKind[node.kind]})`;
+  };
+
+  for (const row of declared) {
+    const object = rowsById.get(row.id);
+    assert.ok(object !== undefined, `${row.id}: the table has no row object carrying this id, so its reading belongs to no row`);
+    const bar = propertyOf(object!, "bar");
+    assert.ok(
+      bar !== undefined && ts.isObjectLiteralExpression(bar),
+      `${row.id}: its bar is not an object written out in the row, so its reading was computed, borrowed or spread rather than stated`,
+    );
+    for (const [field, value] of [["text", row.bar!.text], ["tone", row.bar!.tone], ["says", row.bar!.says]] as const) {
+      const node = propertyOf(bar!, field);
+      assert.ok(node !== undefined, `${row.id}: its bar carries no ${field}, and the row owes one in its own words`);
+      assert.ok(
+        ts.isStringLiteral(node!),
+        `${row.id}: its ${field} is ${shape(node!)}, not a sentence somebody wrote, so the worker would be held to a reading nobody stated (${value})`,
+      );
+      assert.equal(
+        (node as ts.StringLiteral).text,
+        value,
+        `${row.id}: the ${field} the suite holds it to and the string in its own declaration are different values`,
+      );
+    }
+  }
+
+  // The rule cannot come in under another name. `import { barTextFor as ruleText }` refers to the
+  // function the worker prints, and a ban written against the alias never sees it, so each import is
+  // asked what it refers to, which is the thing that decides whether a row can still contradict the
+  // build.
+  const RULES = ["barTextFor", "statusTone", "barDir"];
+  const checkImports = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const bindings = node.importClause?.namedBindings;
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const spec of bindings.elements) {
+          const referent = (spec.propertyName ?? spec.name).text;
+          if (!RULES.includes(referent)) continue;
+          const alias = spec.propertyName === undefined ? "" : ` as ${spec.name.text}`;
+          assert.fail(`the table imports ${referent}${alias}, so a row's reading can come from the function the worker prints and can no longer contradict it`);
+        }
+      }
+    }
+    ts.forEachChild(node, checkImports);
+  };
+  checkImports(file);
+});
+
+/**
+ * A row is required to declare the line it expects only if some other test happens to compare one,
+ * which is how a row could stop declaring a bar and lose the checks along with it: deleting
+ * `S9-beside-team`'s bar took `the worker itself reaches S9-beside-team` out of the suite with it and
+ * left 665 tests passing. A declaration that removes its own scrutiny is not a declaration. This test
+ * exists whether or not any row declares anything, and it is the reason a bar cannot quietly go away.
+ */
+test("every row that renders a status line declares a reading for it", () => {
+  // Two states draw no status line at all, and both are exempt for a reason the table already gives:
+  // the panel before an answer arrives, and the request that never answered. Nothing else is exempt.
+  const noStatusLine = ["asking", "unanswered"];
+  const silent = STATE_ROWS.filter((row) => !noStatusLine.includes(row.state));
+  for (const row of silent) {
+    assert.ok(
+      row.bar !== undefined,
+      `${row.id}: its state draws a status line and the row declares no reading for it, so no sentence holds the bar and the comparisons that would have used it are skipped rather than failed`,
+    );
+  }
+  assert.deepEqual(
+    STATE_ROWS.filter((row) => noStatusLine.includes(row.state)).map((row) => row.id),
+    ["P1-asking", "P2-unanswered"],
+    "the two exempt rows are the panel's pre-answer states; a row joining them has to say why it draws no status line",
+  );
 });
 
 /**
@@ -825,7 +1088,7 @@ test("the path in the Team file box travels with every request the screen makes"
   try {
     const path = "/project/chosen/my.team.json";
     await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
 
     const lastAsked = (name: string): { target?: { path: string } } | undefined => (seen.get(name) ?? []).at(-1) as { target?: { path: string } } | undefined;
@@ -854,7 +1117,7 @@ test("the path in the Team file box travels with every request the screen makes"
   }
 });
 
-test("clearing the Team file box and pressing Aim asks the plugin's own search again", async () => {
+test("clearing the Team file box and pressing Open asks the plugin's own search again", async () => {
   const base: Record<string, unknown> = { ...answers() };
   const asked: unknown[] = [];
   const recording: Record<string, unknown> = {
@@ -867,7 +1130,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
   const view = await openPanel(recording as MockRequests);
   try {
     await view.type({ type: "Input", label: "Team file" }, "/project/chosen/my.team.json", { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
     assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, "/project/chosen/my.team.json", "the aim is in force");
 
@@ -875,7 +1138,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
     // kept the last aim it was ever given would leave a person unable to get the search back
     // without closing the sidebar.
     await view.type({ type: "Input", label: "Team file" }, "   ", { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
     assert.equal((asked.at(-1) as { target?: unknown })?.target, undefined, "blank text is no aim, and the next request is the unaided search");
 
@@ -884,7 +1147,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
     const before = asked.length;
     await view.type({ type: "Input", label: "Team file" }, "/project/half-typed.team.json", { replace: true });
     await view.settled();
-    assert.equal(asked.length, before, "and editing the box asks nothing until Aim is pressed");
+    assert.equal(asked.length, before, "and editing the box asks nothing until Open is pressed");
   } finally {
     await view.unmount();
   }
@@ -1304,7 +1567,7 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       // control. A declared row that was never aimed would draw the unaimed screen and still pass,
       // which is the hole this closes.
       await shown.type({ type: "Input", label: "Team file" }, aimed.path, { replace: true });
-      await shown.press({ type: "Button", text: "Aim" });
+      await shown.press({ type: "Button", text: "Open" });
       await shown.settled();
     }
     return {
@@ -1619,6 +1882,144 @@ for (const row of STATE_ROWS) {
           );
         }
       }
+      // A callout's tone is a claim, and the answer decides who may make it. `success` says this file
+      // has nothing against it, so every list the answer carries - counted, reported, and held back
+      // by a host that could not be asked - has to be empty. This card drew a green tick with the
+      // third list full, and the tone no test reads is a tone the panel is free to choose, so every
+      // row reads the tones off the screen rather than trusting the words beside them.
+      for (const callout of run.view.findAll({ type: "Callout" })) {
+        const tone = String(callout.props["tone"] ?? "");
+        const titles = run.view.findAll({ type: "Callout" }).map((each) => String(each.props["title"] ?? ""));
+        assert.ok(
+          (CALLOUT_TONES as readonly string[]).includes(tone),
+          `a callout wore tone "${tone}", which is not one this screen is allowed to choose; its callouts were ${JSON.stringify(titles)}`,
+        );
+      }
+      // Each card's green belongs to its own quantity. The Problems card's tick is a claim about the
+      // rules' reading of this file, so the answer decides whether it may be drawn; the privacy card's
+      // tick is a claim about the scan, which is why this reads the callouts out of the one card whose
+      // claim is in question rather than every green thing on the screen.
+      const cardAnswer = row.mock?.detail ?? run.said()?.team;
+      if (cardAnswer !== undefined) {
+        const countedLines = run.said()?.problems ?? [];
+        const earned = countedLines.length === 0 && reportedOf(cardAnswer) === 0 && heldOf(cardAnswer) === 0;
+        const problems = calloutsInCard(run.view, "Problems");
+        const green = problems.filter((each) => each.tone === "success").map((each) => each.title);
+        if (!earned) {
+          assert.deepEqual(
+            green,
+            [],
+            `${row.id}: the Problems card drew a success callout (${JSON.stringify(green)}) over an answer carrying ${String(countedLines.length)} counted, ${String(reportedOf(cardAnswer))} reported and ${String(heldOf(cardAnswer))} unverified entries; no check that stopped short of those entries earns a green tick`,
+          );
+        }
+        if (earned && cardAnswer.state === "team") {
+          assert.ok(
+            green.includes("Nothing the rules reported"),
+            `${row.id}: the answer carries nothing at all, so the one reading that does earn the green tick has to be drawn; the Problems card drew ${JSON.stringify(problems)}`,
+          );
+        }
+      }
+      // A row's screen and a row's status line are two renderings of one answer, and until now
+      // nothing compared them: slicing one copy of an answer from ten entries to nine left all 666
+      // tests green while the bar said ten and the list held nine. Every quantity below has exactly
+      // one source - the answer the row carries - and every mock row is held to it, including rows
+      // written after this sentence was.
+      const carried = row.mock?.detail;
+      if (carried !== undefined && row.mock?.status !== undefined) {
+        const held = heldOf(carried);
+        const reported = reportedOf(carried);
+        const listed = (prefix: string): number =>
+          run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith(prefix)).length;
+        assert.equal(
+          listed("held."),
+          held,
+          `${row.id}: the held list holds ${String(listed("held."))} row(s) while the answer carries ${String(held)} unverified entries; the list and its heading are one quantity`,
+        );
+        assert.equal(
+          listed("reported."),
+          reported,
+          `${row.id}: the reported list holds ${String(listed("reported."))} row(s) while the answer carries ${String(reported)} entries the rules reported without refusing; the list and its heading are one quantity`,
+        );
+        const quantities = onScreen.flatMap((each) => {
+          const entries = /^(\d+) (?:entry|entries) (?:is|are) unverified\b/.exec(each);
+          if (entries !== null) return [{ word: entries[0] ?? "", value: Number(entries[1] ?? "0") }];
+          const host = /^(\d+) this host could not answer\b/.exec(each);
+          if (host !== null) return [{ word: host[0] ?? "", value: Number(host[1] ?? "0") }];
+          return [];
+        });
+        for (const digit of quantities) {
+          assert.equal(
+            digit.value,
+            held,
+            `${row.id}: the screen prints "${digit.word}" while the answer it is drawn from carries ${String(held)} unverified entries; a screen and a bar line are not allowed two quantities`,
+          );
+        }
+        // The status line is the same reading at the other end of the screen, so its digit is held to
+        // the same answer rather than to a number somebody typed beside it.
+        const tooltip = run.said()?.bar.tooltip ?? "";
+        const numbered = /(\d+) (?:entry|entries) (?:is|are) unverified/.exec(tooltip)?.[1];
+        if (numbered !== undefined) {
+          assert.equal(
+            Number(numbered),
+            held,
+            `${row.id}: the status line says "${numbered} unverified" while the answer the screen draws carries ${String(held)}; one of the two is wrong about the same file`,
+          );
+        }
+        // And the two renderings have to be the same object, not two objects that happen to agree:
+        // that is what lets a row revise one of them alone. A row that names a different answer for
+        // its status - the roster from before the file went bad - is exempt by shape, not by list.
+        const statusTeam = run.said()?.team;
+        if (carried.state === "team" && statusTeam?.state === "team") {
+          assert.equal(
+            statusTeam,
+            carried,
+            `${row.id}: its screen and its status line were built from two answers that merely look alike, so either can be revised alone; use mockFor so they are one value`,
+          );
+        }
+      }
+      // The word each held entry is introduced with, and the colour every badge wears, read off the
+      // screen from whichever answer it is drawn from: a mock row's declared answer, or a worker row's
+      // own. The live answer is the only place a real validator layer ever appears, and the colour a
+      // badge wears comes from the panel's own map - a claim no test read until this block existed.
+      const wornAnswer = carried ?? run.said()?.team;
+      if (wornAnswer !== undefined && wornAnswer.state === "team") {
+        const worn = run.view
+          .findAll({ type: "Badge" })
+          .map((element) => ({ tone: String(element.props["tone"] ?? ""), words: element.text ?? "" }));
+        const listRows = run.view
+          .findAll({ type: "Row" })
+          .filter((element) => (element.key ?? "").startsWith("held.")).length;
+        const named = worn.filter((each) => each.words === UNVERIFIED_WORD);
+        // One word per entry of the list, and no badge anywhere on the screen borrowing it for an entry
+        // the rules did read. How many entries belong on that list is the row's own claim, made above
+        // against the answer it carries; what this holds is the list's own rows.
+        assert.equal(
+          named.length,
+          listRows,
+          `${row.id}: the unverified list draws ${String(listRows)} row(s) while ${String(named.length)} badge(s) name an entry as ${JSON.stringify(UNVERIFIED_WORD)}; an entry on that list is introduced by that word and nothing else`,
+        );
+        assert.ok(
+          named.every((each) => each.tone === "neutral"),
+          `${row.id}: an entry nobody could check is neither a problem nor an all-clear, and the badges naming it wore ${JSON.stringify(named)}`,
+        );
+        for (const synonym of ["held", "not verified", "unchecked"]) {
+          assert.ok(
+            !worn.some((each) => each.words === synonym),
+            `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
+          );
+        }
+        for (const badge of worn) {
+          const meaning = BADGE_MEANING.get(badge.words);
+          if (meaning === undefined) continue;
+          meaningsWorn.add(meaning);
+          assert.equal(
+            badge.tone,
+            EXPECTED_ORCA_TONE[meaning],
+            `${row.id}: a badge naming ${JSON.stringify(badge.words)} wore ${JSON.stringify(badge.tone)}, where that meaning wears ${JSON.stringify(EXPECTED_ORCA_TONE[meaning])}`,
+          );
+        }
+      }
+
       assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
       assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
     } finally {
@@ -1626,3 +2027,17 @@ for (const row of STATE_ROWS) {
     }
   });
 }
+
+/**
+ * Every colour the panel's map can produce has to have been worn by something the assertions above
+ * actually read. A meaning no badge on any row wears is a meaning the map at the panel's edge can set to
+ * anything and no test can tell, which is how `neutral` sat unexamined while it decided what an entry
+ * nobody could check looked like.
+ */
+test("every colour the badge map can produce is worn by something the suite reads", () => {
+  assert.deepEqual(
+    [...meaningsWorn].sort(),
+    ["neutral", "problem", "warning"],
+    `the badge colour assertions only ever saw ${JSON.stringify([...meaningsWorn].sort())} worn; a meaning no row ever wears is a meaning the panel's map can set to anything`,
+  );
+});

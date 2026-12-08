@@ -18,6 +18,43 @@ import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
 import type { TeamTargetOrigin } from "./team-target.ts";
 
+/**
+ * The four answers a filesystem gives when reading a path fails, named once so every surface that
+ * reports a failed read reports one of these four. `read` returning undefined does not distinguish
+ * them; the filesystem's `cause` does, and only the filesystem may say which one it is.
+ *
+ * The list lives here, with the field that carries it, because both sides of the boundary need the
+ * same four words: a screen that kept its own copy could name a cause the worker never gave.
+ */
+export const READ_CAUSES = ["no file at this path", "not readable", "a directory", "not a file"] as const;
+
+/** One of the four things the filesystem can say about a path it was asked to read. */
+export type ReadCause = (typeof READ_CAUSES)[number];
+
+/** Whether a value is one of the causes. Data arriving over a boundary is checked, not trusted. */
+export function isReadCause(value: unknown): value is ReadCause {
+  return (READ_CAUSES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Why the path a person aimed at is not one of the team files being listed. The first four are what
+ * the filesystem said about it (`READ_CAUSES`, verbatim); the fifth is the plugin's own naming rule,
+ * which is a fact about the name rather than about the disk.
+ *
+ * The list is written once, off `READ_CAUSES`, so the sentence a screen gives for a directory is
+ * about the same observation the read side reports for a directory. Values are enumerable, which is
+ * what lets a test hold a row against each one and refuse an unknown one.
+ */
+export const AIMED_PATH_REFUSALS = [...READ_CAUSES, "not a team file name"] as const;
+
+/** One of the reasons the worker may give for not listing the path a person aimed at. */
+export type AimedPathRefusal = (typeof AIMED_PATH_REFUSALS)[number];
+
+/** Whether a value is one of the reasons. A reason crossing a boundary is checked, not trusted. */
+export function isAimedPathRefusal(value: unknown): value is AimedPathRefusal {
+  return (AIMED_PATH_REFUSALS as readonly unknown[]).includes(value);
+}
+
 /** Requests the panel makes to the worker. Names are protocol: Orca routes by them. */
 export const STATUS_REQUEST = "agent-profiles.status" as const;
 export const TEAM_LIST_REQUEST = "agent-profiles.teamList" as const;
@@ -108,6 +145,104 @@ export function reportedCount(answer: TeamAnswer): number {
   return answer.state === "team" ? reportedIssues(answer.issues).length : 0;
 }
 
+/**
+ * How many entries this answer holds back unverified, which is the number a surface prints when
+ * nothing is counted, nothing is reported, and the check still did not get to look. An entry nobody
+ * was able to check is not an entry that passed: the slots behind it were never examined, so a
+ * surface that renders the two alike tells a person their profiles were verified when the only thing
+ * that happened is that nobody could ask. Counted through `entryGroup`, so no surface names a layer
+ * of the validator's to reach its own number.
+ */
+export function heldCount(answer: TeamAnswer): number {
+  return answer.state === "team" ? answer.issues.filter((issue) => entryGroup(issue.layer) === "held").length : 0;
+}
+
+/**
+ * The bar's own text limit, and the two rules that read it.
+ *
+ * The item's text is the one string in this plugin that a person reads without asking for it, and
+ * three things decide it: the state's fixed phrase, how many entries the rules counted against the
+ * answer, and - when nothing was counted - how many the rules reported without refusing and how many
+ * this host could not answer for. It lives here, beside `statusTone` and the two counts, because the
+ * line is the ruling, not the worker's opinion of it: the worker prints what these functions return
+ * and the state table holds the printed line to the same reading, so a second copy of the rule could
+ * only ever be a copy that stopped reading.
+ */
+export const BAR_TEXT_LIMIT = 64;
+
+/**
+ * An unlistable directory in the bar's text, shortened from the front when the whole path cannot be
+ * shown. The name of the directory is the part a person can act on, so the tail stays and the head
+ * becomes the ellipsis.
+ */
+export function barDir(dir: string): string {
+  const whole = `Profiles: could not read ${dir}`;
+  if (whole.length <= BAR_TEXT_LIMIT) return whole;
+  const marker = "Profiles: could not read …/";
+  return `${marker}${dir.slice(-(BAR_TEXT_LIMIT - marker.length))}`;
+}
+
+/**
+ * The item's text for this answer, and the only place that sentence is written.
+ *
+ * The count is the number of entries the rules *counted* against the answer, which the worker
+ * measured; the two numbers below it are read off the answer itself, so no surface can print a total
+ * the validator did not raise. `Profiles: OK` is the last arm and the narrowest: a team the rules had
+ * nothing to say about at all. Entries reported without being refused are listed on the panel, so the
+ * line numbers them instead of calling the file clean, and entries this host could not check are
+ * `unverified`, the validator's own layer name and the card's word, so the line and the card say one
+ * thing at two lengths.
+ */
+export function barTextFor(answer: TeamAnswer, problems: readonly string[]): string {
+  const count = String(problems.length);
+  switch (answer.state) {
+    case "unchecked":
+      return "Profiles: checking";
+    case "none":
+      return "Profiles: no team file";
+    case "unlistable":
+      return barDir(answer.dir);
+    case "unreadable":
+    case "invalid":
+    case "refused":
+      return `Profiles: ${count}`;
+    case "ambiguous":
+      return "Profiles: choose a team file";
+    case "checkFailed":
+      return "Profiles: the check failed";
+    case "team": {
+      if (problems.length !== 0) return `Profiles: ${count}`;
+      const reported = reportedCount(answer);
+      const held = heldCount(answer);
+      // Both figures when the answer carries both kinds of entry. An answer can hold entries the rules
+      // reported without refusing and entries this host could not check at the same time, and a line
+      // naming only one of the two leaves a person reading a file they were never told was partly
+      // unread. The unverified figure comes first: of the two claims, an entry nobody could check is
+      // the one that cannot be recovered from anywhere else, so it is the one that outranks the other.
+      // The item's limit is not tested here because it cannot bind - the two counts would have to reach
+      // into the trillions to push this line past 64 characters - which is why `barDir` is the place
+      // where `BAR_TEXT_LIMIT` does real work.
+      if (reported !== 0 || held !== 0) {
+        const parts: string[] = [];
+        if (held !== 0) parts.push(`${String(held)} ${UNVERIFIED_WORD}`);
+        if (reported !== 0) parts.push(`${String(reported)} reported`);
+        return `Profiles: ${parts.join(", ")}`;
+      }
+      return "Profiles: OK";
+    }
+  }
+}
+
+/**
+ * The one word a person meets for an entry this host could not check, whether it is the bar, the
+ * status tooltip, the card's description, the Problems card, or a row in the unverified list. The
+ * layer is named `unverified` and the internal group is `held`; those are the vocabulary surfaces
+ * read from, and this is the sentence they put in front of a person. Kept beside the groups it
+ * describes so a surface cannot quietly pick a synonym of its own, which is how `held` and
+ * `not verified` both used to pass the suite over the same entry.
+ */
+export const UNVERIFIED_WORD = "unverified";
+
 /** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
 export type TeamStatusMember = {
   name: string;
@@ -165,9 +300,31 @@ export type TeamAnswer =
       searchedFrom: string;
     }
   | { state: "unlistable"; dir: string }
-  | { state: "unreadable"; path: string; origin: TeamTargetOrigin; failure: string }
+  | {
+      state: "unreadable";
+      path: string;
+      origin: TeamTargetOrigin;
+      failure: string;
+      /**
+       * Which of the four things a filesystem can say about a path this is, as the filesystem said
+       * it. Absent when nothing would say, which is the one case a surface may not name a cause in.
+       */
+      cause?: ReadCause;
+    }
   | { state: "invalid"; path: string; origin: TeamTargetOrigin; failure: string }
-  | { state: "refused"; path: string; origin: TeamTargetOrigin; failure: string }
+  | {
+      state: "refused";
+      path: string;
+      origin: TeamTargetOrigin;
+      failure: string;
+      /**
+       * Every entry the shape rules raised, in the validator's own paths, for the `refused` state
+       * only. `failure` quotes the first of them for the surfaces that print one line; a surface
+       * that counts what is wrong with the file counts this list, so a file with three things wrong
+       * has three of them everywhere rather than one here and three there.
+       */
+      issues?: TeamStatusIssue[];
+    }
   | { state: "ambiguous"; dir: string; names: string[] }
   | { state: "checkFailed"; failure: string }
   | {
@@ -202,19 +359,34 @@ export type TeamAnswerState = (typeof TEAM_ANSWER_STATES)[number];
  * The tone an answer earns, read by both surfaces so one answer cannot be coloured two ways.
  *
  * Success means exactly one thing: the check finished, the answer is a team, and the rules had
- * nothing to say about it at all. An entry they reported without refusing it - a slot the file
- * left to be chosen - is on the page under it, so the answer is not green: a green light above a
- * list of entries is the reading S8 refuses. It is not amber either, because nothing refuses.
+ * nothing to say about it at all - nothing counted against it, nothing they reported without
+ * refusing, and nothing this host could not answer for. An entry reported without being refused is
+ * printed on the page under the badge, so a green light above it is the reading S8 refuses; it is
+ * not amber either, because nothing refuses. An entry nobody was able to check is not a pass at all
+ * - the slots behind it were never examined - so it is amber, and a light that says the profiles
+ * were verified when nobody could ask would be the same lie in the other direction.
  * Every other state names itself - a directory nobody could read, a file nobody could parse, a
  * directory holding candidates nobody chose - and none of them is green.
  */
 export function statusTone(answer: TeamAnswer, problems: readonly string[]): StatusTone {
-  if (answer.state === "team" && problems.length === 0) {
-    return answer.issues.some((issue) => entryGroup(issue.layer) !== "held") ? "neutral" : "success";
+  if (answer.state !== "team") {
+    if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
+    return "warning";
   }
-  if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
-  return "warning";
+  if (problems.length !== 0) return "warning";
+  if (heldCount(answer) !== 0) return "warning";
+  return reportedCount(answer) === 0 ? "success" : "neutral";
 }
+
+/**
+ * The one sentence that says what a refusal did to the person's file.
+ *
+ * It is shared because it is a claim about what the plugin *did*, and two surfaces worded two ways
+ * are two claims about one act. Every refusal naming a file carries it, and a refusal that carries
+ * it wrote nothing: the write path is the worker's single writer, and every refusal returns before
+ * a byte is asked for.
+ */
+export const FILE_LEFT_AS_IT_IS = "The file is left exactly as it is";
 
 /** What the worker knows, and what both surfaces render in their own words. */
 export type WorkerStatus = {
@@ -314,6 +486,16 @@ export type TeamList = {
   origin?: TeamTargetOrigin;
   /** The directory an unaided search walked up from, which its advice has to name. */
   searchedFrom?: string;
+  /**
+   * The path a person aimed at, and what the worker established about it. Only the worker reads
+   * the disk, so only the worker may say which of these happened; a card that guessed a cause
+   * would be making the claim about the owner's disk that the walk never checked.
+   *
+   * `listed` says whether that path is among `files`. When it is not, `reason` names what was
+   * measured - one of `AIMED_PATH_REFUSALS`, or absent when nothing would say - and the card says
+   * that instead of the search's sentence about finding nothing.
+   */
+  aimed?: { path: string; listed: boolean; reason?: AimedPathRefusal };
 };
 
 // The two declarations below are the whole reason this module is shared rather than one file

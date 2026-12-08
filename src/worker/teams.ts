@@ -14,7 +14,7 @@
 // re-save writes nothing and no write is ever visible half-finished.
 
 import { validateTeam } from "../shared/schema.ts";
-import { nodeReadFs, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
+import { nodeReadFs, readCause, type LoadedTeamFile, type ReadCause, type ReadFs } from "../shared/team-target.ts";
 import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 
 // The read side of the filesystem, the team-file walk and the states a read ends on live in
@@ -37,16 +37,44 @@ export {
 } from "../shared/team-target.ts";
 
 
+
+/**
+ * The sentence for a read that got no bytes, in the filesystem's own terms. Each cause is a
+ * different fact about the owner's disk, so each gets its own sentence and only one of them - the
+ * one `stat` answered - speaks of anything being absent.
+ */
+function unreadableFailure(path: string, cause: ReadCause | undefined): string {
+  switch (cause) {
+    case "no file at this path":
+      return `there is no readable file at ${path}`;
+    case "a directory":
+      return `${path} is a directory, not a file`;
+    case "not a file":
+      return `${path} is not a file, and a team file has to be a file`;
+    case "not readable":
+      return `${path} is there and could not be read: the filesystem refused to open it`;
+    case undefined:
+      return `${path} could not be read, and nothing would say why`;
+  }
+}
+
 /**
  * Read and validate one team file.
  *
  * Validation is never skipped and never re-derived. A file that is missing, is not JSON, or
  * whose shape does not parse comes back `ok: false` with a one-line reason, which is what
  * the status bar and the MCP server show rather than throwing.
+ *
+ * A read that got no bytes is not yet a fact about the file, so the filesystem is asked which of
+ * its four answers this is and the answer travels on the result as `cause`: what a surface may
+ * then say about the path is limited to what was measured. Nothing here throws.
  */
 export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamFile {
   const text = fs.read(path);
-  if (text === undefined) return { ok: false, path, kind: "unreadable", failure: `there is no readable file at ${path}` };
+  if (text === undefined) {
+    const cause = readCause(path, fs);
+    return { ok: false, path, kind: "unreadable", failure: unreadableFailure(path, cause), cause };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -56,11 +84,14 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
   }
   const validation = validateTeam(parsed);
   if (validation.data === undefined) {
-    // The shape did not parse, so there is no team to hand out. The structure issues say
-    // what is wrong; nothing here guesses a team from the text.
-    const first = validation.issues.find((issue) => issue.layer === "structure");
+    // The shape did not parse, so there is no team to hand out. Every entry the rules raised is
+    // kept: one line is what a surface that prints one line shows, and the count a person sees is
+    // the count of what is wrong with their file, not of the first thing noticed. Nothing here
+    // guesses a team from the text.
+    const issues = validation.issues.filter((issue) => issue.layer === "structure");
+    const first = issues[0];
     const failure = first === undefined ? "the team file's shape did not parse" : `${first.path}: ${first.message}`;
-    return { ok: false, path, kind: "refused", failure };
+    return { ok: false, path, kind: "refused", failure, issues };
   }
   return { ok: true, path, text, team: validation.data, validation };
 }

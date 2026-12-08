@@ -49,11 +49,13 @@ import { fileURLToPath } from "node:url";
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
-import { MEMBER_ENABLED_DEFAULT, SELECTION_DEFAULT } from "../shared/defaults.ts";
+import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
+import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
+  FILE_LEFT_AS_IT_IS,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -62,8 +64,11 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  barTextFor,
+  heldCount,
   reportedCount,
   statusTone,
+  UNVERIFIED_WORD,
   type Readiness,
   type ReadinessInput,
   type ScrubAnswer,
@@ -95,6 +100,14 @@ import {
 export const STATUS_BAR_ID = "status";
 /** The command `contributes.commands` declares, wired to the item's `command` field. */
 export const OPEN_TEAM_COMMAND = "agent-profiles.openTeam";
+/**
+ * What pressing the item says, and the only thing it says.
+ *
+ * The command reaches no host method at all, so this is the whole of what the owner gets from the
+ * bar: where the panel is, and which box on it takes the file they are after. The count lives on the
+ * item's text and on the card, which is where it can be checked against the list under it.
+ */
+export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team file box names the file.";
 // The panel request and event names are the shared contract in `src/shared/protocol.ts`;
 // they are re-exported here because the worker is the side that registers them.
 export {
@@ -227,7 +240,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
     problems: [...problems],
     hostFactsUnavailable: [...hostFactsUnavailable],
     bar: {
-      text: barText(answer, count),
+      text: barTextFor(answer, problems),
       tone: statusTone(answer, problems),
       tooltip: `Agent Profiles: ${said}.${open} Team file: ${barOrigin(answer)}${barNames(answer)}`,
     },
@@ -269,61 +282,16 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
       // what the check did and leaves the entries their own number.
       const reported = reportedCount(answer);
       if (reported !== 0) return `the check ran and reported ${plural(reported, "entry")} it does not refuse${named}`;
+      // The counted list being empty is what "refused nothing" states, and it is not a verdict on
+      // the slots nobody could answer for: those entries are named as unverified, which is the
+      // validator's own layer name, so the bar's short string and the card's sentence use one term.
+      const held = heldCount(answer);
+      if (held !== 0) return `the check ran and refused nothing; ${String(held)} ${held === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}, for a host that could not be asked${named}`;
       return `no problems${named}`;
     }
   }
 }
 
-/**
- * The longest string Orca takes for the item's text. The host refuses a longer one outright with
- * `invalid_params`, which is what the state table's `unlistable` row caught: the sentence the
- * ruling gives that state names the directory, and a directory path is not bounded by anything
- * this plugin controls.
- */
-export const BAR_TEXT_LIMIT = 64;
-
-/**
- * `Profiles: could not read <dir>`, shortened only as far as the item's own limit forces.
- *
- * The ruling's sentence for an unlistable directory names the directory, and a temp or mounted
- * path can outgrow the 64 characters the item accepts. The tail survives rather than the head
- * because the tail is the part that distinguishes one directory from another; the whole path stays
- * in the tooltip, where a person reading the line goes to find out which directory it meant.
- */
-export function barDir(dir: string): string {
-  const whole = `Profiles: could not read ${dir}`;
-  if (whole.length <= BAR_TEXT_LIMIT) return whole;
-  const marker = "Profiles: could not read …/";
-  return `${marker}${dir.slice(-(BAR_TEXT_LIMIT - marker.length))}`;
-}
-
-/** The bar's number, or the state's own name where a digit would claim more than the answer did. */
-function barText(answer: TeamAnswer, count: number): string {
-  switch (answer.state) {
-    case "unchecked":
-      return "Profiles: checking";
-    case "none":
-      return "Profiles: no team file";
-    case "unlistable":
-      return barDir(answer.dir);
-    case "unreadable":
-    case "invalid":
-    case "refused":
-      return `Profiles: ${String(count)}`;
-    case "ambiguous":
-      return "Profiles: choose a team file";
-    case "checkFailed":
-      return "Profiles: the check failed";
-    case "team": {
-      if (count !== 0) return `Profiles: ${String(count)}`;
-      // `Profiles: OK` is reserved for a team the rules had nothing to say about. Entries they
-      // reported without refusing are listed on the panel, so the line numbers them instead.
-      const reported = reportedCount(answer);
-      if (reported !== 0) return `Profiles: ${String(reported)} reported`;
-      return "Profiles: OK";
-    }
-  }
-}
 
 
 /**
@@ -475,7 +443,7 @@ function targetFor(deps: WorkerTargetDeps, target: ReadTarget): TeamTarget {
     // did search.
     advice:
       `no team file: type the path of a .team.json file into the Team file box in the ` +
-      `Agent Profiles panel and press Aim, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
+      `Agent Profiles panel and press Open, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
   });
 }
 
@@ -594,9 +562,46 @@ export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): { a
 function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
   const loaded = loadTeamFile(path, deps.readFs);
   if (loaded.ok) return { answer: teamAnswerOf(loaded, origin), loaded };
-  return { answer: { state: loaded.kind, path: loaded.path, origin, failure: loaded.failure }, loaded: undefined };
+  if (loaded.kind === "unreadable") {
+    // The cause travels with the answer because the answer is what every surface renders: a
+    // surface that had to go and ask the disk again would be settling the question itself.
+    return {
+      answer: {
+        state: "unreadable",
+        path: loaded.path,
+        origin,
+        failure: loaded.failure,
+        ...(loaded.cause === undefined ? {} : { cause: loaded.cause }),
+      },
+      loaded: undefined,
+    };
+  }
+  return {
+    answer: {
+      state: loaded.kind,
+      path: loaded.path,
+      origin,
+      failure: loaded.failure,
+      // The lines are carried, not paraphrased: the count on the bar, the list on the panel and the
+      // viewer's own count have to be the same entries the validator raised.
+      ...(loaded.kind === "refused" && loaded.issues !== undefined ? { issues: loaded.issues } : {}),
+    },
+    loaded: undefined,
+  };
 }
 
+
+/**
+ * The one line a failed read contributes: the path, then what was found, once each.
+ *
+ * `loadTeamFile` writes its sentences with the path inside them (`<path> is not valid JSON: ...`)
+ * because the CLI and the MCP server print those sentences alone, and the CLI's tests pin that
+ * shape. Prefixing the path again drew it twice, with the decoder's words trailing behind a second
+ * copy of it.
+ */
+function failureLine(path: string, failure: string): string {
+  return failure.includes(path) ? failure : `${path}: ${failure}`;
+}
 
 /**
  * The lines a team-file state contributes to the count - and to the panel's problem list, which
@@ -610,12 +615,21 @@ function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, 
  * search could not list contributes one, because "nothing is wrong" is not claimable about a
  * search that could not look.
  */
-function readFailureLines(answer: TeamAnswer): string[] {
+export function readFailureLines(answer: TeamAnswer): string[] {
   switch (answer.state) {
     case "unreadable":
+      // A read that never established what is at the path has not earned a line: what it found is
+      // unknown, and an unknown is not a defect to count. Every answer this plugin produces
+      // carries a cause, because `loadTeamFile` asks the filesystem before it reports one.
+      if (answer.cause === undefined) return [];
+      return [failureLine(answer.path, answer.failure)];
     case "invalid":
+      return [failureLine(answer.path, answer.failure)];
     case "refused":
-      return [`${answer.path}: ${answer.failure}`];
+      // The rules raised every one of these over the same bytes, and a person with three things
+      // wrong sees three: the bar's digit, the panel's list and the viewer's count are the entries
+      // the validator produced, not the first of them.
+      return answer.issues?.map((issue) => `${issue.path}: ${issue.message}`) ?? [failureLine(answer.path, answer.failure)];
     case "unlistable":
       return [`could not read ${answer.dir} while looking for the team file`];
     case "unchecked":
@@ -686,6 +700,25 @@ function sortedPaths(paths: readonly string[]): string[] {
 }
 
 /**
+ * Why the path a person aimed at is not a team file among those listed, or `undefined` when it is
+ * one.
+ *
+ * The filesystem's own answer comes first: a directory, a barred file and an absent path are three
+ * different facts and the person's next step differs for each. The naming rule is asked last, so a
+ * mistyped name is reported as the path that is not there rather than as a complaint about a name
+ * nobody meant to get wrong.
+ *
+ * Only what the filesystem itself says counts here. An fs that will not say gets no cause and the
+ * listing is left with the naming rule alone, because guessing a cause from `exists` is how a
+ * screen came to state a fact about the owner's disk that nothing had checked.
+ */
+function aimedRefusal(path: string, fs: ReadFs): AimedPathRefusal | undefined {
+  const said = fs.cause?.(path);
+  if (said !== undefined && isReadCause(said)) return said;
+  return isTeamFileName(path) ? undefined : "not a team file name";
+}
+
+/**
  * The team files the plugin knows of, and the one its surfaces show.
  *
  * The list is the directory the one resolution rule reached (D15), filtered the way
@@ -697,11 +730,27 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
   const resolved = targetFor(deps, target);
   if ("path" in resolved) {
     const dir = dirname(resolved.path);
+    // The list is the directory's own team files, filtered the way every surface filters them.
+    // What a person typed is not put in front of that list whatever it points at: a mistype, a
+    // directory and a file whose name ends the wrong way all used to arrive as selectable team
+    // files, and the aimed path is reported by `aimed` instead, with what was measured about it.
+    const files = listTeamFiles(dir, deps.readFs).map((name) => join(dir, name));
+    const refusal = aimedRefusal(resolved.path, deps.readFs);
+    // A path that is not a readable file at all refuses the listing with it: what the directory
+    // above holds is not an answer about the path somebody named, and drawing those files beside
+    // it reads as though the aim itself had been read.
+    if (refusal !== undefined && refusal !== "not a team file name") {
+      return { current: resolved.path, dir, files: [], origin: resolved.origin, aimed: { path: resolved.path, listed: false, reason: refusal } };
+    }
+    // A readable file whose name is not a team file's name is still a file in this directory, so
+    // the directory's own team files stay listed and the card says why the aimed one is not among
+    // them.
     return {
       current: resolved.path,
       dir,
-      files: sortedPaths([resolved.path, ...listTeamFiles(dir, deps.readFs).map((name) => join(dir, name))]),
+      files: sortedPaths(refusal === undefined ? [...files, resolved.path] : files),
       origin: resolved.origin,
+      aimed: { path: resolved.path, listed: refusal === undefined, ...(refusal === undefined ? {} : { reason: refusal }) },
     };
   }
   if ("unlistable" in resolved) return { dir: resolved.unlistable.dir, files: [], unreadableDir: resolved.unlistable.dir };
@@ -713,6 +762,9 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
   // See `readTeamAnswer`: a resolution this surface cannot produce is a bug, not a listing.
   throw new Error(resolved.error);
 }
+
+/** The routes on which a person, rather than the plugin, named the file. */
+const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "environment"];
 
 /**
  * Show one member to the lead, or hide it: the only change a panel may make.
@@ -737,9 +789,27 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const target = requestedTarget(input);
-  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
+  /**
+   * A refusal is the plugin declining to touch a file, and whoever read it has just been told
+   * their team file is unusable. Whether anything was done to it is their next question, and only
+   * the worker can answer it: the write path is this module's, and every return below runs before
+   * it. The sentence is therefore the worker's, not a screen's reassurance.
+   */
+  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: teamAnswer(deps, target) });
+  /** The refusals that resolved to no file at all, which have no file to say anything about. */
+  const noFile = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
   const located = resolveTeamFile(deps, target);
-  if (located === undefined) return refused(refusalFor(teamAnswer(deps, target)));
+  if (located === undefined) return noFile(refusalFor(teamAnswer(deps, target)));
+  // A path a person named is written to only if its name is a team file's name, the rule the
+  // owner-side team CLI applies to `--file` as well. Reading such a path stays allowed: a person
+  // who typed it is entitled to see what is in it, and refusing to look would hide it. Writing to
+  // a name no team tool will open would leave them holding a file nothing can check, so the
+  // refusal names the rule that refused it rather than just refusing. The plugin's own two routes
+  // - the file beside the running file, and the `*.team.json` the search reaches - are exempt:
+  // one is the plugin's own name for its own file and the other is filtered by this rule already.
+  if (NAMED_ORIGINS.includes(located.origin) && !isTeamFileName(located.path)) {
+    return refused(`${located.path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}`);
+  }
   // The switch and the roster have to describe one file. A request that named a path is
   // answered against that path by every other surface, so a write that landed anywhere else
   // would be editing a file the person on screen is not looking at, and the refusal is the
@@ -748,7 +818,9 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
     return refused(`the change named ${target}, which is not the file the plugin reads (${located.path})`);
   }
   const loaded = loadTeamFile(located.path, deps.readFs);
-  if (!loaded.ok) return refused(loaded.failure);
+  // A path `stat` answered nothing about has no file to leave alone, so that refusal is the plain
+  // one; every other failure is about bytes that are there and were not touched.
+  if (!loaded.ok) return loaded.cause === "no file at this path" ? noFile(loaded.failure) : refused(loaded.failure);
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
@@ -887,16 +959,15 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     status: () => status,
     check: () => runCheck(deps),
     openTeam: async () => {
-      const located = resolveTeamFile(deps);
-      if (located !== undefined && deps.readFs.exists(located.path)) {
-        const opened = await openInWorkspace(orca, located.path);
-        if (opened) return undefined;
-      }
-      // The tooltip's own clause, from the same switch, and not a second sentence chosen by the
-      // count: a state with an empty problem list has not thereby earned the clean team's verdict
-      // here either, and this line is what the person sees when there is no file to open.
-      const said = barSays(status.team, status.problems.length, "");
-      return `Agent Profiles: open the Agent Profiles panel in the right sidebar (${said})`;
+      // The item opens nothing, because a worker has nowhere to open to. `commands.run` accepts the
+      // renderer's own fifteen alias actions and nothing else, `editor.open` takes a workspace and a
+      // path but no view, so the owner lands in plain text, and no `panel.` or `view.` method exists
+      // on the host surface. What pressing the item can honestly do is say where the panel is, and
+      // which box on it takes the file a person is after.
+      //
+      // The sentence is one constant, with no count and no state clause in it: the bar and the card
+      // carry the count, and a navigation hint that repeats it can be wrong in two places at once.
+      return OPEN_TEAM_SENTENCE;
     },
     refresh: async (target?: ReadTarget) => {
       const next = await checked(target);
@@ -975,30 +1046,6 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   return handle;
 }
 
-/**
- * Open `path` in whichever Orca workspace contains it.
- *
- * `editor.open` needs a workspace id, and `workspace.list` is the only way a worker has of
- * finding one (amendment 17). The longest matching workspace wins, because a folder inside
- * another folder's workspace belongs to the nearer one. A file no workspace contains comes
- * back `false`, and the caller falls back to naming the panel.
- */
-async function openInWorkspace(orca: OrcaWorkerApi, path: string): Promise<boolean> {
-  const directory = path.slice(0, path.lastIndexOf("/") + 1).replace(/\/$/, "");
-  try {
-    const listed = await orca.host.call("workspace.list", undefined);
-    const match = listed.workspaces
-      .filter((row) => row.kind === "folder" || row.kind === "worktree")
-      .filter((row) => directory === row.path.replace(/\/$/, "") || directory.startsWith(`${row.path.replace(/\/$/, "")}/`))
-      .sort((a, b) => b.path.length - a.path.length)[0];
-    if (match === undefined) return false;
-    await orca.host.call("editor.open", { workspaceId: match.id, path: path.slice(match.path.replace(/\/$/, "").length + 1) });
-    return true;
-  } catch (error) {
-    orca.log(`could not open the team file in a workspace: ${error instanceof Error ? error.message : String(error)}`);
-    return false;
-  }
-}
 
 /** The production deps: the real filesystem, the real environment, the real roots. */
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {

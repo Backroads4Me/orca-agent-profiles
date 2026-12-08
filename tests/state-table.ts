@@ -32,8 +32,8 @@ import type {
   TeamStatusIssue,
   WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { barDir, statusFrom } from "../src/worker/main.ts";
-import type { TeamTargetOrigin } from "../src/shared/team-target.ts";
+import { statusFrom, teamAnswer } from "../src/worker/main.ts";
+import type { ReadFs, TeamTargetOrigin } from "../src/shared/team-target.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 /** How a row is produced: the real worker over a real tree, or an answer no real file yields. */
@@ -70,7 +70,21 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
   cleanliness: {
-    phrases: ["Profiles: OK", "no problems", "No problems", "nothing the validator reported", "The structure rules found nothing"],
+    phrases: [
+      "Profiles: OK",
+      "no problems",
+      "No problems",
+      "nothing the validator reported",
+      "The structure rules found nothing",
+      // The panel's own Problems card, written out because a class that forbids a neighbour of the
+      // sentence on screen forbids nothing. This card drew all three, green tick included, over
+      // entries the host could not check, on rows that forbid this class, and the suite passed: the
+      // list carried "nothing the validator reported" while the panel said "nothing the rules
+      // reported". The tone is fixed in `src/panel/panel.tsx`; these are the words that hid it.
+      "Nothing the rules reported",
+      "This file holds no entry the rules had a word against",
+      "the rules had nothing to report about this file",
+    ],
   },
   // Nothing in this branch installs, checks, or can check anything, so no surface may use the
   // vocabulary at all - the Lead card's `dispatchSkill` included.
@@ -316,7 +330,10 @@ export type StateRow = {
    * The bar's own rendering; for a worker row the worker has to agree with it.
    *
    * `says` is the tooltip's clause about the check itself - the sentence between `Agent Profiles: `
-   * and the `Team file:` clause, and the one in brackets when `openTeam` has nowhere to open. It
+   * and the `Team file:` clause. It is also the one thing `openTeam` does not repeat: that command
+   * answers with `OPEN_TEAM_SENTENCE`, whose words are exactly "Agent Profiles: open the Agent Profiles
+   * panel in the right sidebar; its Team file box names the file.", holding no state clause and no count
+   * (D27, D72). It
    * belongs to the row rather than to the worker's count because it is a claim: `no problems` is a
    * verdict about the owner's profiles, and only a team the worker read and found nothing to count
    * against earns it. A state that forbids `cleanliness` therefore has to bring its own sentence,
@@ -324,6 +341,14 @@ export type StateRow = {
    *
    * It carries no `(host facts unavailable: ...)` suffix and no leading `Agent Profiles: `; the
    * worker adds the suffix from the classes it could not test, and the row keeps the claim.
+   *
+   * `text` and `tone` are written by hand and have to stay that way. The rule that produces them is
+   * `barTextFor` and `statusTone` in `src/shared/protocol.ts`, and the worker prints it, so a row
+   * that filled these fields by calling that rule would be comparing the worker with the function
+   * that produced it: nothing can fail, and the row would still read as coverage. What keeps the row
+   * honest is that somebody wrote down what this state's line says and can be contradicted by it.
+   * `tests/panel.test.ts` fails the table when a declared bar stops being a literal, because a rule
+   * that lives only in this comment is a rule the next author improves away.
    */
   bar?: { text: string; tone: StatusTone; says: string };
   /** The answer the worker must produce. */
@@ -401,6 +426,55 @@ export const UNVERIFIED_ISSUE: TeamStatusIssue = {
 };
 
 /**
+ * The answer the worker's own reader produces for a file, so a mock row's screen answers for the
+ * bytes its own fixture lays down.
+ *
+ * A mock row hands the panel an answer instead of a disk. While that answer was copied out by hand,
+ * one row declared no entries at all for a file whose read reports ten slots this host could not
+ * answer for: the screen drew `no problems` and the green badge, the worker's row over the same
+ * directory drew ten, and only the ruling that made held entries count somewhere let anyone see the
+ * two had never been the same answer. Asking `teamAnswer` the question the worker row asks it - the
+ * same text, the same search, beside the running file - leaves the screen and the line one set of
+ * bytes to answer for. The paths are fixed rather than a temp directory because the screen prints
+ * the path it is handed, and a row that cannot say what it will draw cannot be read either.
+ */
+function answerFromFiles(files: ReadonlyMap<string, string>, cwd: string, selfDir: string): TeamAnswer {
+  const parent = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+  const dirs = new Set<string>([cwd, selfDir]);
+  const entries = new Map<string, string[]>();
+  for (const path of files.keys()) {
+    const dir = parent(path);
+    entries.set(dir, [...(entries.get(dir) ?? []), path.slice(dir.length + 1)]);
+    for (let up = dir; up.length > 0; up = parent(up)) dirs.add(up);
+  }
+  const readFs: ReadFs = {
+    exists: (path) => files.has(path) || dirs.has(path),
+    read: (path) => files.get(path),
+    // An empty directory answers with an empty list, which is a different fact from a path that is
+    // no directory at all: the search is allowed to look and find nothing.
+    list: (dir) => (dirs.has(dir) ? [...(entries.get(dir) ?? []), ...[...dirs].filter((d) => parent(d) === dir).map((d) => d.slice(dir.length + 1))] : undefined),
+    cause: (path) => (dirs.has(path) ? "a directory" : "no file at this path"),
+  };
+  const answer = teamAnswer({ env: {}, cwd, selfDir, readFs });
+  if (answer.state !== "team") {
+    throw new Error(`a row whose file is written as a team has to read as one, and the worker's reader answered ${answer.state}`);
+  }
+  return answer;
+}
+
+/**
+ * The file `S9-beside-team` lays down beside the running plugin, and the answer read off those exact
+ * bytes. The row's `files` and its `mock` both come from here, so neither can be revised alone.
+ */
+const BESIDE_TEAM_TEXT = chosenTeamText();
+const BESIDE_ROOT = "/agent-profiles-beside";
+const BESIDE_TEAM = answerFromFiles(
+  new Map([[`${BESIDE_ROOT}/plugin-self/team.json`, BESIDE_TEAM_TEXT]]),
+  `${BESIDE_ROOT}/empty`,
+  `${BESIDE_ROOT}/plugin-self`,
+);
+
+/**
  * The status a mock row pairs with an answer, produced by the worker's own renderer rather than
  * typed beside it. A mock that wrote its own tooltip could say "no problems" about a check that
  * never finished, which is the sentence this whole table exists to keep off a screen.
@@ -408,6 +482,43 @@ export const UNVERIFIED_ISSUE: TeamStatusIssue = {
 export function mockStatus(team: TeamAnswer, problems: readonly string[] = [], hostFactsUnavailable: readonly string[] = []): WorkerStatus {
   return statusFrom(team, [...problems], [...hostFactsUnavailable]);
 }
+
+/**
+ * A mock row's surfaces, all read off the one answer the row stands for.
+ *
+ * The panel draws its cards from the answer and its digits from the status, so a row that writes the
+ * two of them as siblings on one line can put ten entries on the bar and nine on the screen: slicing
+ * one copy of an answer from ten entries to nine left the whole suite green, because nothing compared
+ * the pair. Deriving every surface from one value is what makes that disagreement impossible rather
+ * than unlikely, and it keeps `listingFor` and `mockStatus` from being handed two different answers by
+ * the time a third surface is added to the row.
+ *
+ * `problems` and `hostFactsUnavailable` are the worker's readings of the same file, so they travel
+ * with the answer rather than beside it. `statusFrom` is the one deliberate exception, for the rows
+ * whose roster belongs to the moment before the file went bad: naming it here keeps the divergence
+ * something a reader is told about instead of something two sibling fields happen to do.
+ */
+export function mockFor(
+  answer: TeamAnswer,
+  options: { problems?: readonly string[]; hostFactsUnavailable?: readonly string[]; listing?: TeamList | false; statusFrom?: TeamAnswer } = {},
+): NonNullable<StateRow["mock"]> {
+  const mock: NonNullable<StateRow["mock"]> = {
+    detail: answer,
+    status: mockStatus(options.statusFrom ?? answer, [...(options.problems ?? [])], [...(options.hostFactsUnavailable ?? [])]),
+  };
+  if (options.listing !== false) mock.listing = options.listing ?? listingFor(answer);
+  return mock;
+}
+
+/**
+ * The clean file with one entry this host could not answer for. Held as a single value because the
+ * screen that lists the entry and the bar that numbers it have to be reading one answer, which is the
+ * disagreement this row exists to make impossible.
+ */
+const HELD_TEAM: TeamAnswer = { ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] };
+
+/** The file a person named in the panel's Team file box, as the answer that arrives from it. */
+const AIMED_TEAM: TeamAnswer = { ...CLEAN_ANSWER, origin: "argument" };
 
 /**
  * What a check that threw leaves behind. No file on disk produces this on its own - it is what the
@@ -447,40 +558,6 @@ export const FLAGGED_UNREADABLE: TeamAnswer = { state: "unreadable", path: FLAGG
 export const FLAGGED_INVALID: TeamAnswer = { state: "invalid", path: FLAGGED, origin: "argument", failure: `${FLAGGED} is not valid JSON: ${NOT_JSON_SENTENCE}` };
 export const FLAGGED_REFUSED: TeamAnswer = { state: "refused", path: FLAGGED, origin: "argument", failure: REFUSED_SENTENCE };
 
-/**
- * The bar text a row expects, from the ruling's table.
- *
- * Hand-written on purpose - it is the specification the worker is held to - but it is the only
- * hand-written fact in a worker row, and `tests/worker.test.ts` fails when the worker's own
- * rendering disagrees with it. That is what makes a row able to fix claims without fixing facts.
- */
-export function barTextFor(team: TeamAnswer, problems: readonly string[]): string {
-  const count = String(problems.length);
-  switch (team.state) {
-    case "unchecked":
-      return "Profiles: checking";
-    case "none":
-      return "Profiles: no team file";
-    case "unlistable":
-      return barDir(team.dir);
-    case "unreadable":
-    case "invalid":
-    case "refused":
-      return `Profiles: ${count}`;
-    case "ambiguous":
-      return "Profiles: choose a team file";
-    case "checkFailed":
-      return "Profiles: the check failed";
-    case "team": {
-      if (problems.length !== 0) return `Profiles: ${count}`;
-      // The bar's own number for a team the rules reported something about without refusing it:
-      // a slot left to choose, or a host rule this machine turned down. This function is the
-      // specification the worker is held to, so it states the reading rather than copying one.
-      const reported = team.issues.filter((issue) => issue.layer === "host" || issue.layer === "incomplete").length;
-      return reported === 0 ? "Profiles: OK" : `Profiles: ${reported} reported`;
-    }
-  }
-}
 
 const EVERY_CLAIM: readonly ClaimClass[] = ["absence", "cleanliness", "installation", "count", "write"];
 
@@ -497,7 +574,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     bar: { text: "Profiles: checking", tone: "neutral", says: "the first check is still running" },
     allowed: ["checking"],
     forbidden: EVERY_CLAIM,
-    mock: { detail: { state: "unchecked" }, status: mockStatus({ state: "unchecked" }) },
+    mock: mockFor({ state: "unchecked" }, { listing: false }),
   },
   {
     id: "S1-none",
@@ -605,14 +682,14 @@ export const STATE_ROWS: readonly StateRow[] = [
     id: "S7-team-clean",
     state: "team",
     drive: "worker",
-    note: "A file the rules had nothing to say about at all: the only reading of a real file that earns the success tone and the words `no problems`.",
+    note: "A file the rules had nothing counted against them, and ten slots this host could not answer for: the line numbers the slots it could not look at, because a check that never got to ask a question did not pass it.",
     files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["no problems"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked."],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
   },
   {
     id: "S7-team-reported",
@@ -622,7 +699,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     files: { "team.team.json": validTeamText() },
     cwd: "root",
     origin: "working directory",
-    bar: { text: "Profiles: 1 reported", tone: "neutral", says: "the check ran and reported 1 entry it does not refuse" },
+    bar: { text: "Profiles: 9 unverified, 1 reported", tone: "warning", says: "the check ran and reported 1 entry it does not refuse" },
     answer: "team",
     allowed: ["1 reported", "lead.agent", "Reported by the rules, and refused by none of them."],
     forbidden: ["absence", "cleanliness", "installation", "write"],
@@ -636,7 +713,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["no problems", "Nothing is waiting on a fact this host cannot supply."],
     forbidden: ["absence", "installation", "write"],
-    mock: { detail: CLEAN_ANSWER, status: mockStatus(CLEAN_ANSWER), listing: listingFor(CLEAN_ANSWER) },
+    mock: mockFor(CLEAN_ANSWER),
   },
   {
     id: "S7-team-held",
@@ -644,14 +721,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     drive: "mock",
     note: "A slot this host could not check: named, never counted, and never called missing.",
     origin: "working directory",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
-    allowed: ["members.0.effort", WORDING.unchecked],
-    forbidden: ["absence", "installation", "write"],
-    mock: {
-      detail: { ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] },
-      status: mockStatus({ ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] }),
-      listing: listingFor({ ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] }),
-    },
+    bar: { text: "Profiles: 1 unverified", tone: "warning", says: "the check ran and refused nothing; 1 entry is unverified, for a host that could not be asked" },
+    allowed: ["The check ran and refused nothing; 1 entry is unverified, for a host that could not be asked.", "members.0.effort", WORDING.unchecked],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
+    mock: mockFor(HELD_TEAM),
   },
   {
     id: "S8-check-failed",
@@ -664,7 +737,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "checkFailed",
     allowed: ["the check failed"],
     forbidden: ["absence", "cleanliness", "installation", "count", "write"],
-    mock: { detail: DEAD_CHECK, status: mockStatus(DEAD_CHECK) },
+    mock: mockFor(DEAD_CHECK, { listing: false }),
   },
   {
     id: "T1-toggle-saved",
@@ -679,10 +752,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["Reviewer"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "Reviewer"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
     write: { name: "Reviewer", enabled: false, expect: "saved", fileMustContain: '"enabled": false' },
   },
   {
@@ -696,10 +769,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["Reviewer"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "Reviewer"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
     write: { name: "Reviewer", enabled: true, expect: "unchanged", fileUnchanged: '"writes": false' },
   },
   {
@@ -719,7 +792,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     // read as a team: the panel is holding the roster it was given, and the worker, asked now,
     // refuses. The roster is the stale one; the refusal is this minute's, and it is the worker's own
     // line rather than one this table typed.
-    mock: { detail: CLEAN_ANSWER, listing: listingFor(CLEAN_ANSWER), status: mockStatus(REFUSED_ANSWER, [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`]) },
+    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
     // The value the switch is not already at, so the press is a real request. What the worker
     // answers does not depend on it: the file it resolved is the refused one, and it declines.
     write: { name: "Reviewer", enabled: false, expect: "refused", fileUnchanged: '"futureField": true' },
@@ -769,10 +842,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     files: { "sibling/named.team.json": chosenTeamText() },
     aim: "sibling/named.team.json",
     origin: "panel",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["named.team.json", "the path you typed in the Team file box"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "named.team.json", "the path you typed in the Team file box"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
   },
   {
     id: "A2-aimed-unreadable",
@@ -825,17 +898,13 @@ export const STATE_ROWS: readonly StateRow[] = [
     checkScenario: false,
     note: "The file beside the running file: the one step of the order a working directory cannot reach, and the only way a plugin installed with no team of its own answers for the team it ships with.",
     cwd: "empty",
-    files: { "plugin-self/team.json": chosenTeamText() },
+    files: { "plugin-self/team.json": BESIDE_TEAM_TEXT },
     origin: "beside",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["team.json"],
-    forbidden: ["absence", "installation", "write"],
-    mock: {
-      detail: { ...CLEAN_ANSWER, origin: "beside" },
-      listing: listingFor({ ...CLEAN_ANSWER, origin: "beside" }),
-      status: mockStatus({ ...CLEAN_ANSWER, origin: "beside" }),
-    },
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "team.json"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
+    mock: mockFor(BESIDE_TEAM),
   },
   {
     id: "S10-argument-team",
@@ -851,11 +920,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "team",
     allowed: ["agent-profiles-clean.team.json"],
     forbidden: ["absence", "installation", "write"],
-    mock: {
-      detail: { ...CLEAN_ANSWER, origin: "argument" },
-      listing: listingFor({ ...CLEAN_ANSWER, origin: "argument" }),
-      status: mockStatus({ ...CLEAN_ANSWER, origin: "argument" }),
-    },
+    mock: mockFor(AIMED_TEAM),
   },
   // ---------------------------------------------------------------------------
   // The pairs the two coverage gates cannot see on their own. The per-state gate asks
@@ -880,10 +945,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     },
     env: { AGENT_PROFILES_TEAM: "chosen.team.json" },
     origin: "environment",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["chosen.team.json"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "chosen.team.json"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
   },
   {
     id: "E2-invalid-environment",
@@ -932,11 +997,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "unreadable",
     allowed: ["team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_UNREADABLE,
-      listing: listingFor(BESIDE_UNREADABLE),
-      status: mockStatus(BESIDE_UNREADABLE, [`${BESIDE_UNREADABLE.path}: ${BESIDE_UNREADABLE.failure}`]),
-    },
+    mock: mockFor(BESIDE_UNREADABLE, { problems: [`${BESIDE_UNREADABLE.path}: ${BESIDE_UNREADABLE.failure}`] }),
   },
   {
     id: "B2-invalid-beside",
@@ -952,11 +1013,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "invalid",
     allowed: ["is not valid JSON"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_INVALID,
-      listing: listingFor(BESIDE_INVALID),
-      status: mockStatus(BESIDE_INVALID, [`${BESIDE_INVALID.path}: ${BESIDE_INVALID.failure}`]),
-    },
+    mock: mockFor(BESIDE_INVALID, { problems: [`${BESIDE_INVALID.path}: ${BESIDE_INVALID.failure}`] }),
   },
   {
     id: "B3-refused-beside",
@@ -972,11 +1029,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_REFUSED,
-      listing: listingFor(BESIDE_REFUSED),
-      status: mockStatus(BESIDE_REFUSED, [`${BESIDE_REFUSED.path}: ${BESIDE_REFUSED.failure}`]),
-    },
+    mock: mockFor(BESIDE_REFUSED, { problems: [`${BESIDE_REFUSED.path}: ${BESIDE_REFUSED.failure}`] }),
   },
   {
     id: "F1-unreadable-argument",
@@ -992,11 +1045,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "unreadable",
     allowed: ["agent-profiles-flagged.team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_UNREADABLE,
-      listing: listingFor(FLAGGED_UNREADABLE),
-      status: mockStatus(FLAGGED_UNREADABLE, [`${FLAGGED_UNREADABLE.path}: ${FLAGGED_UNREADABLE.failure}`]),
-    },
+    mock: mockFor(FLAGGED_UNREADABLE, { problems: [`${FLAGGED_UNREADABLE.path}: ${FLAGGED_UNREADABLE.failure}`] }),
   },
   {
     id: "F2-invalid-argument",
@@ -1010,11 +1059,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "invalid",
     allowed: ["agent-profiles-flagged.team.json", "is not valid JSON"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_INVALID,
-      listing: listingFor(FLAGGED_INVALID),
-      status: mockStatus(FLAGGED_INVALID, [`${FLAGGED_INVALID.path}: ${FLAGGED_INVALID.failure}`]),
-    },
+    mock: mockFor(FLAGGED_INVALID, { problems: [`${FLAGGED_INVALID.path}: ${FLAGGED_INVALID.failure}`] }),
   },
   {
     id: "F3-refused-argument",
@@ -1028,11 +1073,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["agent-profiles-flagged.team.json", "futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_REFUSED,
-      listing: listingFor(FLAGGED_REFUSED),
-      status: mockStatus(FLAGGED_REFUSED, [`${FLAGGED_REFUSED.path}: ${FLAGGED_REFUSED.failure}`]),
-    },
+    mock: mockFor(FLAGGED_REFUSED, { problems: [`${FLAGGED_REFUSED.path}: ${FLAGGED_REFUSED.failure}`] }),
   },
   {
     id: "A4-aimed-invalid",
@@ -1084,10 +1125,10 @@ export const STATE_ROWS: readonly StateRow[] = [
     },
     aim: "elsewhere/aimed.team.json",
     origin: "panel",
-    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+    bar: { text: "Profiles: 10 unverified", tone: "warning", says: "the check ran and refused nothing; 10 entries are unverified, for a host that could not be asked" },
     answer: "team",
-    allowed: ["aimed.team.json", "the path you typed in the Team file box", "Reviewer"],
-    forbidden: ["absence", "installation", "write"],
+    allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "aimed.team.json", "the path you typed in the Team file box", "Reviewer"],
+    forbidden: ["absence", "cleanliness", "installation", "write"],
     write: {
       name: "Reviewer",
       enabled: false,
@@ -1111,11 +1152,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["future.team.json", "futureField", "unrecognized key", WORDING.refusedChange.title],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: CLEAN_ANSWER,
-      listing: listingFor(CLEAN_ANSWER),
-      status: mockStatus(REFUSED_ANSWER, [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`]),
-    },
+    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
     write: {
       name: "Reviewer",
       enabled: false,

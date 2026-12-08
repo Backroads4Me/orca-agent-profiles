@@ -1,34 +1,218 @@
-// The decision record must point at decisions that exist.
+// The decision record must point at decisions that exist, wherever a citation is written and however it
+// is spelled.
 //
 // An entry cites another by number, and a reader who follows a citation that was never written finds
 // nothing and has no way to tell whether the rule is missing or the number is wrong. D54 did exactly
-// that, citing a D53 that lives only on the S8 branch, so the citation is now checked rather than
-// trusted. A number that is not this file's has to say, in its own sentence, which branch it lives on
-// and that it lands with that slice.
+// that, citing a D53 that lives only on the S8 branch, so the citation is checked rather than trusted.
+// A number that is not the record's has to say, in its own sentence, which branch it lives on and that
+// it lands with that slice.
+//
+// Both halves of that check were once narrower than the thing they guard, which is the failure this
+// repository keeps meeting: it read exactly one file, `docs/decisions.md`, and matched exactly one
+// spelling, `\bD(\d+)\b`. A citation in a source comment, and one written `D 71`, both left it green at
+// 670/670. It now walks the repository's own text and admits a space, a hyphen or a dash between the
+// letter and the number, because a reader who sees `D 71` follows it to D71. What it does not read is
+// bytes under a generated or vendored directory, whose contents no author here is citing.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { join } from "node:path";
+import ts from "typescript";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
-test("every decision an entry cites is a decision this file makes", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
-  const defined = new Set([...record.matchAll(/^\*\*D(\d+) - /gm)].map((match) => match[1]));
+/**
+ * A string constant read out of the module that exports it, with the parser rather than an import. This
+ * file checks prose against source text, and an import would run the module's whole graph - zod, the
+ * Node halves, the CLI layer - inside a test that wants one sentence, which a standing guard in
+ * `tests/cli.test.ts` rightly refuses. A value that has stopped being a plain literal is refused here
+ * too, rather than quietly compared against something else.
+ */
+function exportedString(name: string): string {
+  const path = join(repoRoot, "src/worker/main.ts");
+  const file = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== name) continue;
+      assert.ok(
+        declaration.initializer !== undefined && ts.isStringLiteral(declaration.initializer),
+        `src/worker/main.ts exports ${name} as something other than a plain string literal, so the record has nothing fixed to be compared with`,
+      );
+      return (declaration.initializer as ts.StringLiteral).text;
+    }
+  }
+  return assert.fail(`src/worker/main.ts exports no ${name}`);
+}
+
+/** Every extension an author of this repository writes in, and so every place a citation can be typed. */
+const TEXT_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json", ".md", ".css", ".yaml", ".yml", ".sh"];
+/** Generated or vendored bytes: nobody cites a decision from them, and their hashes can look like one. */
+const SKIPPED_DIRECTORIES = ["node_modules", "dist", "coverage"];
+/** A lockfile's digests can put `D` and digits between separators by chance, which is not a citation. */
+const SKIPPED_FILES = ["package-lock.json"];
+
+/** The repository's own text, as paths relative to its root. Dot-directories are skipped: `.git` holds
+ *  history and `.orca` holds the types the host generates, neither of which anyone cites from. */
+function textFiles(dir: string, prefix = ""): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith(".") || SKIPPED_DIRECTORIES.includes(entry.name)) continue;
+      found.push(...textFiles(join(dir, entry.name), relative));
+      continue;
+    }
+    if (!entry.isFile() || SKIPPED_FILES.includes(entry.name)) continue;
+    if (!TEXT_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) continue;
+    found.push(relative);
+  }
+  return found;
+}
+
+/**
+ * The citations in one text, however they are spelled. `NFKC` folds fullwidth and other compatibility
+ * forms to ASCII digits, and the separator class admits a space, a hyphen or any of the dashes between
+ * the letter and the number: a reader who sees `D 71` follows it to D71, so a guard that matches only
+ * `D71` verifies the spelling it was written against rather than the thing it guards.
+ */
+function citations(text: string): { readonly value: string; readonly sentence: string }[] {
+  const normalised = text.normalize("NFKC");
+  const found: { value: string; sentence: string }[] = [];
+  for (const match of normalised.matchAll(/\bD[\s\u2010-\u2015\u2212-]*(\d+)\b/g)) {
+    const value = match[1];
+    if (value === undefined) continue;
+    const from = Math.max(normalised.lastIndexOf(". ", match.index), normalised.lastIndexOf("\n", match.index)) + 2;
+    const to = normalised.indexOf(". ", match.index);
+    found.push({
+      value,
+      sentence: normalised.slice(from, to < 0 ? normalised.length : to + 2).replace(/\s+/g, " ").trim(),
+    });
+  }
+  return found;
+}
+
+test("every decision the tree cites is a decision the record makes", () => {
+  const normalisedRecord = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8").normalize("NFKC");
+  const defined = new Set(
+    [...normalisedRecord.matchAll(/^\*\*D[\s\u2010-\u2015\u2212-]*(\d+) - /gm)].map((match) => match[1] ?? ""),
+  );
   assert.ok(defined.size > 40, `the record should hold the decisions it has accrued, found ${defined.size}`);
 
+  const files = textFiles(repoRoot);
+  // A sweep that opened nothing, or matched nothing, would certify every citation in the repository at
+  // once and look exactly like this one passing. Both counts are asserted before the verdict, so the
+  // guard cannot earn its green by checking nothing.
+  assert.ok(files.length > 40, `the sweep read ${String(files.length)} files, which is not this repository's own text`);
   const dangling: string[] = [];
-  for (const match of record.matchAll(/\bD(\d+)\b/g)) {
-    const id = match[1];
-    if (id === undefined || defined.has(id)) continue;
-    const start = Math.max(record.lastIndexOf(". ", match.index), record.lastIndexOf("\n", match.index)) + 2;
-    const next = record.indexOf(". ", match.index);
-    const sentence = record.slice(start, next < 0 ? record.length : next + 2).replace(/\s+/g, " ").trim();
-    // A rule that genuinely lives on a branch that has not merged yet may be named, as long as the
-    // sentence says where it is and that it arrives with that slice.
-    if (/branch\b/.test(sentence) && /\blands with\b|will become\b/.test(sentence)) continue;
-    dangling.push(`${match[0]}: ${sentence}`);
+  let seen = 0;
+  for (const file of files) {
+    for (const citation of citations(readFileSync(join(repoRoot, file), "utf8"))) {
+      seen += 1;
+      if (defined.has(citation.value)) continue;
+      // A rule that genuinely lives on a branch that has not merged yet may be named, as long as the
+      // sentence says where it is and that it arrives with that slice.
+      if (/\bbranch\b/.test(citation.sentence) && /\blands with\b|will become\b/.test(citation.sentence)) continue;
+      dangling.push(`${file}: ${citation.value}: ${citation.sentence}`);
+    }
   }
+  assert.ok(
+    seen > 20,
+    `the sweep read ${String(files.length)} files and found ${String(seen)} citations, which means the pattern matches nothing and certifies nothing`,
+  );
   assert.deepEqual(dangling, [], "a citation a reader cannot follow is a rule this record does not make");
+});
+
+test("what the record says the item's command does is what the command does", () => {
+  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  // One entry, from its heading to the next entry or the next section, with the record's line wrapping
+  // folded away so a sentence split over three lines is still one sentence to compare.
+  const entry = (id: number): string => {
+    const start = record.indexOf(`**D${id} - `);
+    assert.notEqual(start, -1, `the record holds no D${id}, so nothing here can check what it claims about the item`);
+    const rest = record.slice(start);
+    const stop = rest.search(/\n(?=\*\*D\d+ - |## )/);
+    return (stop < 0 ? rest : rest.slice(0, stop)).replace(/\s+/g, " ");
+  };
+  const entries: readonly [string, string][] = [
+    ["D27", entry(27)],
+    ["D56", entry(56)],
+  ];
+  // The command's sentence is read out of the module that exports it rather than imported: this file
+  // compares prose with source text, and importing the worker would drag its whole module graph - zod,
+  // the CLI layer, the Node halves - into a test that wants one string. The record quotes it, so
+  // rewriting either side and leaving the other behind fails here rather than in a review, which is how
+  // a paragraph about behaviour stays a description of the code rather than a story about it.
+  // What the command actually answers with, read once off the module's syntax tree. Every passage below is
+  // held to *these* words, which is the difference between equality and prohibition. The guard used to forbid
+  // the readings somebody thought to ban, and the re-review of `3851493` walked through that at 670/670 by
+  // saying the same false thing as `repeating the row's clause in brackets as a navigation hint` - the pattern
+  // asked for the word `repeats`. A paraphrase is not a near miss under equality: it is not the truth, and it
+  // fails by name. D72 records the rule and the limit stated below.
+  const spoken = exportedString("OPEN_TEAM_SENTENCE");
+  const [, d27] = entries[0]!;
+  const quoted = /"([^"]+)"/.exec(d27)?.[1];
+  assert.equal(
+    quoted,
+    spoken,
+    `the record's sentence for the item's command is not the sentence the worker answers with: the record says ${JSON.stringify(quoted)} and src/worker/main.ts exports ${JSON.stringify(spoken)}`,
+  );
+  for (const [name, text] of entries) {
+    assert.match(
+      text,
+      /OPEN_TEAM_SENTENCE/,
+      `${name} has stopped naming the constant the command answers with, so its account of the command can no longer be checked against the code`,
+    );
+    // Carrying the words is what closes the hole a list of forbidden phrases cannot: there is no paraphrasing
+    // the command's sentence here, because the sentence has to be present as the code speaks it.
+    assert.ok(
+      text.includes(spoken),
+      `${name} no longer carries the command's sentence word for word, so its account of the command has become a paraphrase somebody wrote rather than the words src/worker/main.ts speaks`,
+    );
+    // These patterns are the second net, not the closure: each names a reading `tests/worker.test.ts` already
+    // forbids, so a record that says one of them sends the next reader into a red test. A passage can hold the
+    // exact quote above and still assert one of these beside it, and only the pattern catches that.
+    assert.doesNotMatch(
+      text,
+      /opens the current team file|repeats [^.;]*in brackets|naming the panel and the problem count/,
+      `${name} describes the item's command opening a file, repeating a count, or repeating the row's clause in brackets - none of which the command does, and the suite forbids all three`,
+    );
+  }
+
+  // The row type's own doc comment is what the next author of the table reads, so it is held to the same three
+  // things as the record: it names the constant, it carries the constant's words, and it does not claim the
+  // command repeats a clause or opens a file. A rule that lives only in a comment is a rule somebody improves
+  // away, and this one was: the comment carried the old behaviour after the code left it.
+  const tableSource = readFileSync(join(repoRoot, "tests/state-table.ts"), "utf8");
+  const barAt = tableSource.indexOf("bar?: { text: string");
+  assert.notEqual(barAt, -1, "StateRow's bar field has been renamed or removed, so the comment that teaches its rules hangs over nothing");
+  const opened = tableSource.lastIndexOf("/**", barAt);
+  const closed = tableSource.lastIndexOf("*/", barAt);
+  assert.ok(opened !== -1 && closed > opened, "no doc comment sits above StateRow's bar, so the rules it taught have gone unwritten");
+  // The comment wraps, so both sides are compared with their runs of whitespace folded: a line break inside the
+  // quoted sentence is a wrap, not a different sentence. A doc comment also carries a `*` down each line, and
+  // those bullets are decoration rather than text: left in, they sit inside a quoted sentence and turn the
+  // code's own words into something the code never said - which is the first thing this check caught, on the
+  // comment it was written for.
+  const fold = (text: string) => text.replace(/^[ \t]*\*[ \t]?/gm, "").replace(/\s+/g, " ").trim();
+  const barDoc = fold(tableSource.slice(opened + 3, closed));
+  assert.match(
+    barDoc,
+    /OPEN_TEAM_SENTENCE/,
+    "the comment above StateRow's bar no longer names the constant the item's command answers with, so whoever edits a row's `says` next has nothing to check it against",
+  );
+  assert.ok(
+    barDoc.includes(fold(spoken)),
+    "the comment above StateRow's bar no longer carries the command's sentence word for word, so the next author of a row's `says` is being handed somebody's paraphrase of it",
+  );
+  assert.doesNotMatch(
+    barDoc,
+    /in brackets|opens the current team file/,
+    "the comment above StateRow's bar says the item's command repeats the row's clause in brackets or opens a file, and it does neither",
+  );
+  // The limit, stated beside the check rather than left to be discovered: equality proves the words these
+  // passages quote are the words the code speaks. It says nothing about anything else those passages assert,
+  // and a paragraph can quote perfectly and be wrong beside the quote. See D72.
 });
