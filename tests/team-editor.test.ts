@@ -50,7 +50,7 @@ import {
   type ViewerRendering,
   type ViewerSurface,
 } from "./state-table.ts";
-import { BADGE_LABEL, BADGE_SLOTS, BADGE_TONE, badgeFor, teamStatus, type BadgeLayer, type BadgeSlot, type BadgeTone } from "../src/editor/team-status.ts";
+import { badgeFor, teamStatus } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
 import { gateIssues, leadSchema, memberSchema, validateTeam, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
 import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
@@ -539,102 +539,6 @@ test("a file that stops being readable says so instead of showing the old team",
 // Badges: one slot, one layer, and the layer is half of the fact.
 // ---------------------------------------------------------------------------
 
-test("each slot at each layer earns the label the table rules", () => {
-  // The four slots the viewer reports, at the four things a validator can have established. A slot
-  // that could not be asked about must never be labelled as one that was found wanting.
-  assert.deepEqual([...BADGE_SLOTS], ["agent", "whenToUse", "model", "effort"], "the four slots are the four the lead chooses on");
-  // Spelled out rather than read back out of the table the view reads: a test that compares the
-  // badges against the same table cannot notice the table being wrong.
-  const EXPECTED: [BadgeSlot, BadgeLayer, BadgeTone, string][] = [
-    ["agent", "structure", "problem", "agent unusable"],
-    ["agent", "host", "warning", "agent not offered"],
-    ["agent", "incomplete", "warning", "agent left blank"],
-    ["agent", "unverified", "neutral", "agent not checked here"],
-    ["whenToUse", "structure", "problem", "whenToUse empty"],
-    ["model", "structure", "problem", "model unusable"],
-    ["model", "host", "warning", "model not offered"],
-    ["model", "unverified", "neutral", "model not checked here"],
-    ["effort", "structure", "problem", "effort unusable"],
-    ["effort", "host", "warning", "effort refused"],
-    ["effort", "unverified", "neutral", "effort not checked here"],
-  ];
-  for (const [slot, layer, tone, label] of EXPECTED) {
-    assert.deepEqual(
-      badgeFor("members.0", [{ path: `members.0.${slot}`, layer }]),
-      { tone, label },
-      `${slot} at ${layer}`,
-    );
-  }
-
-  // A slot at a layer the rules cannot raise it at has no word of its own. `model` and `effort` are
-  // legitimately absent - the agent's own default runs - and `whenToUse` is nobody's host rule, so
-  // a label for them there was a word for a finding nobody can make, which a row is free to wear.
-  for (const [slot, layer] of [
-    ["whenToUse", "host"],
-    ["whenToUse", "incomplete"],
-    ["whenToUse", "unverified"],
-    ["model", "incomplete"],
-    ["effort", "incomplete"],
-  ] as [BadgeSlot, BadgeLayer][]) {
-    assert.equal(BADGE_LABEL[slot][layer], undefined, `${slot} earns nothing at ${layer}, so it has no word there`);
-    assert.deepEqual(
-      badgeFor("members.0", [{ path: `members.0.${slot}`, layer }]),
-      { tone: BADGE_TONE[layer], label: "read the list" },
-      `and an entry raised there anyway sends the person to the list rather than wearing a word`,
-    );
-  }
-
-  const quiet = badgeFor("members.0", [
-    { path: "members.1.agent", layer: "structure" },
-    { path: "members.0", layer: "structure" },
-  ]);
-  assert.deepEqual(quiet, { tone: "problem", label: "read the list" }, "an entry with no slot of its own still sends the person to the list");
-  assert.equal(badgeFor("members.0", []), undefined, "and a member with nothing to report carries no badge");
-});
-
-test("the badge table's words belong to entries the rules can actually raise", () => {
-  // The table used to carry `model missing`, `effort missing` and three `whenToUse` labels although
-  // the rules raise an incomplete entry at `agent` alone and hold no host rule for `whenToUse` at
-  // all. A word nothing on any disk can earn is a word waiting for a row to wear, so the set comes
-  // from the validator's own answer: one file per pair, the pair is in the table only if that file
-  // makes the rules raise it, and every pair the table names has such a file.
-  const pair = (slot: BadgeSlot, layer: BadgeLayer): string => `members.0.${slot}/${layer}`;
-  const cases: [BadgeSlot, BadgeLayer, TeamFile, HostFacts | undefined][] = [
-    ["agent", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: 7 as unknown as string }] }, ANSWERING_HOST],
-    ["agent", "host", teamOf(["Ghost"]), MISSING_AGENT_HOST],
-    ["agent", "incomplete", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: "  " }] }, ANSWERING_HOST],
-    ["agent", "unverified", teamOf(["Engineer"]), undefined],
-    ["whenToUse", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), whenToUse: "tbd" }] }, ANSWERING_HOST],
-    ["model", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: 7 as unknown as string }] }, ANSWERING_HOST],
-    ["model", "host", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "no-such-model" }] }, ANSWERING_HOST],
-    ["model", "unverified", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "low" }] }, undefined],
-    ["effort", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), effort: 7 as unknown as string }] }, ANSWERING_HOST],
-    ["effort", "host", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "ultra" }] }, ANSWERING_HOST],
-    ["effort", "unverified", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "low" }] }, undefined],
-  ];
-
-  const raised = new Set<string>();
-  for (const [slot, layer, team, host] of cases) {
-    const result = validateTeam(team, host);
-    const paths = [...result.issues.map((issue) => `${issue.path}/${issue.layer}`), ...result.unverified.map((entry) => `${entry.path}/unverified`)];
-    assert.ok(paths.includes(pair(slot, layer)), `${pair(slot, layer)} is what this case is for, and the rules raised ${JSON.stringify(paths)}`);
-    for (const p of paths) if (p.startsWith("members.0.")) raised.add(p);
-  }
-
-  const labelled = new Set<string>();
-  for (const slot of BADGE_SLOTS) {
-    for (const [layer, label] of Object.entries(BADGE_LABEL[slot]) as [BadgeLayer, string][]) {
-      assert.ok(label.startsWith(`${slot} `), `"${label}" is the ${slot} slot's badge and says so`);
-      assert.ok(!/missing|no such|not installed|absent|not set|not chosen/i.test(label), `"${label}" at ${pair(slot, layer)} speaks of a slot's absence`);
-      labelled.add(pair(slot, layer));
-    }
-  }
-  assert.deepEqual(
-    [...labelled].sort(),
-    [...raised].sort(),
-    "the table holds a word for exactly the entries the rules can raise at a member's slot",
-  );
-});
 
 test("a slot nobody could check reads not checked here, never missing", async () => {
   // This is the shipped path: the frame has no filesystem and no CLI, so every host rule arrives

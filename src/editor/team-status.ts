@@ -6,11 +6,10 @@
 // which stays non-blocking and is never allowed to read as a defect (amendment 2): the frame has
 // no filesystem and no CLI, so in the shipped editor every host rule arrives there.
 //
-// A badge reports one slot at one layer, and the layer is half of the fact. Saying which slot is
-// wrong without saying what was established about it let an agent nobody could check read as an
-// agent that is missing, which is a claim about the owner's machine that nothing ever made. So a
-// slot nobody could ask about reads `not checked here`, and `missing` belongs only to a slot the
-// validator found empty. This is the same table the panel draws, for the same reason.
+// Badges are read from the one table in `src/shared/badges.ts`, which the panel reads too. A badge
+// reports one slot at one layer, and the layer is half of the fact: labelling from the slot alone
+// let an agent nobody could check read as an agent that is missing, which is a claim about the
+// owner's machine that nothing ever made.
 //
 // The frame makes no slot comparisons of its own: the validator's entries arrive at the path that
 // names the field, and the row lists them. A hand-written trim or fold here is how a viewer and a
@@ -19,6 +18,12 @@
 // Browser-safe: it imports no runtime code.
 
 import { entryGroup } from "../shared/protocol.ts";
+import type { SlotEntry } from "../shared/badges.ts";
+
+// The badge vocabulary lives with the rules it describes rather than with either screen that draws
+// it, so the panel and the frame cannot drift into two phrasings of one entry.
+export { BADGE_LABEL, BADGE_SLOTS, BADGE_TONE, badgeFor } from "../shared/badges.ts";
+export type { Badge, BadgeLayer, BadgeSlot, BadgeTone, SlotEntry } from "../shared/badges.ts";
 import { validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue, type TeamFile } from "../shared/schema.ts";
 
 /** How one member reads in the member list. */
@@ -31,11 +36,6 @@ export type MemberStatus = {
   lines: string[];
 };
 
-/** What a badge is drawn as, so the stylesheet can colour it without reading the label. */
-export type BadgeTone = "problem" | "warning" | "neutral";
-
-/** One member's badge: what the validator established about the slot it got to. */
-export type Badge = { tone: BadgeTone; label: string };
 
 /** The team as the viewer draws it. */
 export type TeamStatus = {
@@ -57,70 +57,6 @@ export type TeamStatus = {
  * The slots a badge reports, most consequential first: no agent means nothing runs, and a member
  * with no `whenToUse` can never be chosen by the lead.
  */
-export const BADGE_SLOTS = ["agent", "whenToUse", "model", "effort"] as const;
-export type BadgeSlot = (typeof BADGE_SLOTS)[number];
-
-/** The layer a badge was earned at, including the one that is not a layer at all. */
-export type BadgeLayer = ValidationIssue["layer"] | "unverified";
-
-/**
- * What each slot at each layer establishes, in the words the badge shows.
- *
- * `incomplete` is a slot the file carries and leaves blank, `host` is a value this machine turned
- * down, `unverified` is nobody having been able to ask, and `structure` is a value too malformed
- * to use.
- *
- * A slot carries a label only at a layer the rules can raise it at, which is not every layer for
- * every slot. `incomplete` is raised at `agent` and nowhere else: an `agent` the file omits
- * altogether is refused by the shape rules, and `model` and `effort` are legitimately absent - the
- * agent's own default runs and the agent's own effort goes with it - so a label for them there
- * would be a word for a finding the rules cannot make. `whenToUse` is nobody's host rule, so it is
- * raised at `structure` only. The set is checked against the validator's own answer in
- * `tests/team-editor.test.ts`, which is what keeps this table from growing a label, or losing one,
- * that nothing on any disk can earn.
- *
- * The one phrase for one fact: a slot left blank is `left blank`, the word the file's own field row
- * uses (`FILE_SAYS_BLANK`). It is not `missing`, which is absence wording about a key the frame has
- * seen, and not `not chosen`, because choosing is what the lead does with a member and says nothing
- * about what the author wrote.
- */
-export const BADGE_LABEL: Record<BadgeSlot, Partial<Record<BadgeLayer, string>>> = {
-  agent: { structure: "agent unusable", host: "agent not offered", incomplete: "agent left blank", unverified: "agent not checked here" },
-  whenToUse: { structure: "whenToUse empty" },
-  model: { structure: "model unusable", host: "model not offered", unverified: "model not checked here" },
-  effort: { structure: "effort unusable", host: "effort refused", unverified: "effort not checked here" },
-};
-
-export const BADGE_TONE: Record<BadgeLayer, BadgeTone> = {
-  structure: "problem",
-  host: "warning",
-  incomplete: "warning",
-  unverified: "neutral",
-};
-
-/** The entries a badge can be earned from, one per slot, at the path that names the field. */
-export type SlotEntry = { path: string; layer: BadgeLayer };
-
-/**
- * The badge for one member or the lead: the first slot with something to report decides both the
- * label and the colour, and the layer is what the label claims. A member with entries the badge
- * has no slot for still says so rather than going quiet.
- */
-export function badgeFor(path: string, entries: readonly SlotEntry[]): Badge | undefined {
-  for (const slot of BADGE_SLOTS) {
-    const entry = entries.find((each) => each.path === `${path}.${slot}`);
-    if (entry === undefined) continue;
-    const label = BADGE_LABEL[slot][entry.layer];
-    // The first slot with something to report is the one the row speaks for, so an entry at that
-    // slot whose layer the table has no word for is not passed over in favour of a later slot: it
-    // sends the person to the list, which is what an entry the frame cannot name deserves.
-    return label === undefined ? { tone: BADGE_TONE[entry.layer], label: "read the list" } : { tone: BADGE_TONE[entry.layer], label };
-  }
-  // An entry the badge has no slot for - `members.3` itself, or a field the validator invented -
-  // still sends the person to the list rather than leaving the row looking clean.
-  const first = entries.find((each) => each.path === path || each.path.startsWith(`${path}.`));
-  return first === undefined ? undefined : { tone: BADGE_TONE[first.layer], label: "read the list" };
-}
 
 /** Every validator entry for the team, with the layer each one was raised at. */
 function slotEntries(result: { issues: ValidationIssue[]; unverified: UnverifiedEntry[] }): SlotEntry[] {
