@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { gateIssues, validateTeam, type TeamFile } from "../src/shared/schema.ts";
-import { copyPreset, PRESETS, presetById, REFERENCE_TEAM, STARTER_TEAM } from "../src/shared/presets.ts";
+import { copyPreset, PRESETS, presetById, REFERENCE_TEAM, STARTER_TEAM, type Preset } from "../src/shared/presets.ts";
 import { chars, identityRules, readHostFacts } from "../dev/privacy-gate.ts";
 
 
@@ -146,6 +146,78 @@ test("a shipped team's guidance never uses the second person", () => {
     for (const member of preset.team.members) {
       assert.ok(!/\byou\b/i.test(member.whenToUse), `${member.name} addresses the reader directly`);
       assert.ok(member.notFor === undefined || !/\byou\b/i.test(member.notFor), `${member.name}'s notFor addresses the reader directly`);
+      // `instructions` is guidance too, and the first member to carry one is the first
+      // chance for it to be written as an instruction to a reader rather than about a worker.
+      assert.ok(member.instructions === undefined || !/\byou\b/i.test(member.instructions), `${member.name}'s instructions address the reader directly`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------- the members that report what happened
+
+/**
+ * The three members whose job is to say what a change really did. Their `instructions`
+ * travel at the top of the worker's `--spec` (brief Section 7 step 3), because
+ * `worker-start` takes no system-prompt flag, so what these lines say is the only thing
+ * that reaches a worker about how it reports.
+ */
+const REPORTING_MEMBERS = ["Engineer", "Verifier", "Reviewer"] as const;
+
+/** The shipped instructions of one named member of one starter. */
+function instructionsOf(preset: Preset, name: string): string | undefined {
+  return preset.team.members.find((member) => member.name === name)?.instructions;
+}
+
+test("the Verifier, Reviewer and Engineer of both starters carry standing instructions", () => {
+  for (const preset of PRESETS) {
+    for (const name of REPORTING_MEMBERS) {
+      const text = instructionsOf(preset, name);
+      assert.ok(
+        typeof text === "string" && text.trim() !== "",
+        `${preset.id}: ${name} ships nothing to put above the task`,
+      );
+      assert.equal(text, text?.trim(), `${preset.id}: ${name}'s instructions carry stray spacing`);
+    }
+    // Shipped text is paid for per byte inside the plugin's own 1 MiB budget, so the field
+    // stays on the three roles that report a result rather than spreading over the roster.
+    for (const member of preset.team.members) {
+      if ((REPORTING_MEMBERS as readonly string[]).includes(member.name)) continue;
+      assert.equal(member.instructions, undefined, `${preset.id}: ${member.name} carries instructions no role asked for`);
+    }
+  }
+});
+
+test("each member's instructions back the claim its role makes", () => {
+  for (const preset of PRESETS) {
+    const verifier = instructionsOf(preset, "Verifier") ?? "";
+    assert.match(verifier, /\bruns the commands it reports\b/i, `${preset.id}: a Verifier may report a command it never ran`);
+    assert.match(verifier, /\breal output\b/i, `${preset.id}: a Verifier's result may be asserted rather than printed`);
+    assert.match(verifier, /\bbaseline\b/i, `${preset.id}: a pass after the change may be reported with no result before it`);
+    assert.match(verifier, /\bstopped running\b/i, `${preset.id}: a test that no longer executes may pass unnoticed`);
+
+    const reviewer = instructionsOf(preset, "Reviewer") ?? "";
+    assert.match(reviewer, /\bonly the change it was given\b/i, `${preset.id}: a Reviewer may widen past the diff it was handed`);
+    assert.match(reviewer, /\bre-ran\b/i, `${preset.id}: a Reviewer may report what it expects to pass rather than what did`);
+
+    const engineer = instructionsOf(preset, "Engineer") ?? "";
+    assert.match(engineer, /\bonly the files the brief lists\b/i, `${preset.id}: an Engineer may change files nobody asked it to`);
+    assert.match(engineer, /\bdoes not describe a result it did not observe\b/i, `${preset.id}: an Engineer may report an unmeasured result`);
+
+    // The stance these lines exist to carry: a report is a claim until a command's output
+    // backs it, so no shipped instruction may itself vouch for an unmeasured outcome.
+    for (const [name, text] of [["Verifier", verifier], ["Reviewer", reviewer], ["Engineer", engineer]] as const) {
+      assert.doesNotMatch(text, /\bshould work\b/i, `${preset.id}: ${name}'s instructions settle for "should work"`);
+    }
+  }
+});
+
+test("instructions stay agent-agnostic: they name no runtime, model or folder", () => {
+  for (const preset of PRESETS) {
+    for (const name of REPORTING_MEMBERS) {
+      const text = instructionsOf(preset, name) ?? "";
+      assert.doesNotMatch(text, /\bpi\b|\bclaude\b|\bantigravity\b|\bgemini\b|\bcodex\b/i, `${preset.id}: ${name}'s instructions name a runtime`);
+      assert.doesNotMatch(text, /\bmodel\b/i, `${preset.id}: ${name}'s instructions speak of a model, which the lead chooses and the member never sees`);
+      assert.doesNotMatch(text, /~[/\\]|\/home[/\\]|\/Users[/\\]|C:[\\]{1,2}Users/, `${preset.id}: ${name}'s instructions name a folder on some machine`);
     }
   }
 });

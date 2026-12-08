@@ -38,6 +38,20 @@ const REVIEWER_WHEN =
 const RESEARCHER_WHEN =
   "Wide documentation and web research where primary sources matter, across more material than one reading pass covers.";
 
+// Standing instructions for the three members whose whole job is to say what a change
+// really did. Brief Section 7 step 3 puts `instructions` at the top of the worker's
+// `--spec`, above the task, because `worker-start` has no system-prompt flag: the text is
+// read by the worker about itself, so it is written in the third person and says how the
+// member reports rather than what to build. Each line backs one claim a report can only
+// make by running something: a result nobody measured is a guess, and a fallback nobody
+// asked for is a second behaviour no test covers.
+const ENGINEER_INSTRUCTIONS =
+  "Changes only the files the brief lists. Says which commands it ran and what they printed, and does not describe a result it did not observe.";
+const VERIFIER_INSTRUCTIONS =
+  "Runs the commands it reports and gives their real output. States the baseline result and the result after the change side by side, and names any test that stopped running.";
+const REVIEWER_INSTRUCTIONS =
+  "Reviews only the change it was given. Reports problems the described use will actually hit, and says what it re-ran rather than what it expects to pass.";
+
 /** Starter one: the five roles of brief 198-200, with every agent, model and effort blank. */
 export const STARTER_TEAM: Preset = {
   id: "starter-five",
@@ -63,6 +77,7 @@ export const STARTER_TEAM: Preset = {
         whenToUse: ENGINEER_WHEN,
         notFor: "Wide documentation research, or reviewing its own change.",
         agent: "",
+        instructions: ENGINEER_INSTRUCTIONS,
         writes: true,
         folders: ["src/"],
       },
@@ -71,6 +86,7 @@ export const STARTER_TEAM: Preset = {
         whenToUse: VERIFIER_WHEN,
         notFor: "Writing fixes, or reading a diff line by line.",
         agent: "",
+        instructions: VERIFIER_INSTRUCTIONS,
         writes: false,
       },
       {
@@ -78,6 +94,7 @@ export const STARTER_TEAM: Preset = {
         whenToUse: REVIEWER_WHEN,
         notFor: "Implementing a fix, or reviewing work it wrote itself.",
         agent: "",
+        instructions: REVIEWER_INSTRUCTIONS,
         writes: false,
       },
       {
@@ -127,6 +144,7 @@ export const REFERENCE_TEAM: Preset = {
         whenToUse: `${ENGINEER_WHEN} Intended for a local model.`,
         notFor: "Wide documentation research, or reviewing its own change.",
         agent: "pi",
+        instructions: ENGINEER_INSTRUCTIONS,
         writes: true,
         folders: ["src/"],
       },
@@ -135,6 +153,7 @@ export const REFERENCE_TEAM: Preset = {
         whenToUse: `${VERIFIER_WHEN} Intended for a local model.`,
         notFor: "Writing fixes, or reading a diff line by line.",
         agent: "pi",
+        instructions: VERIFIER_INSTRUCTIONS,
         writes: false,
       },
       {
@@ -142,6 +161,7 @@ export const REFERENCE_TEAM: Preset = {
         whenToUse: `${REVIEWER_WHEN} Intended for a strong hosted model.`,
         notFor: "Implementing a fix, or reviewing work it wrote itself.",
         agent: "antigravity",
+        instructions: REVIEWER_INSTRUCTIONS,
         writes: false,
       },
       {
