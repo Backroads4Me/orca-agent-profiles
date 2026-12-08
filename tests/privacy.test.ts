@@ -94,6 +94,9 @@ test("the gate reads every shipped text file, not the ones with a known extensio
     // The shipped skill is guidance an agent session reads verbatim, so a name in it ships to
     // every host the plugin installs on. The CLI is the program that skill tells people to run.
     "skills/agent-profiles-team/SKILL.md",
+    // The dispatch skill is read verbatim by the lead, so it carries the same exposure as the
+    // authoring skill: a name in it reaches every host the plugin installs on.
+    "skills/agent-profiles-dispatch/SKILL.md",
     "src/cli/team-cli.ts",
     "dev/team-cli-build.ts",
   ]) {
