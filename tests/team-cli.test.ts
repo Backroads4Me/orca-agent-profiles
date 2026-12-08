@@ -1388,6 +1388,97 @@ test("a file that changed since it was read is refused at the check before the w
   each.tree.remove();
 });
 
+test("an edit reads the file back and says it reads back with the bytes it was given", () => {
+  const each = harness();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+
+  assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.out.includes(`agent-profiles: wrote ${each.target}; the file it replaced is at ${backup}, and it reads back with the bytes that were written to it`),
+    `the success line claimed the write without saying the file was read back: ${run.out}`,
+  );
+  each.tree.remove();
+});
+
+test("an edit whose file is swapped in after the write says it did not read back, and does not call it a saved edit", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const rival = join(each.tree.dir, "work/someone-elses-team.team.json");
+  // A rival file with a name of its own, hard-linked into the team file's name at the moment the
+  // write's rename lands. It is valid JSON, so the re-parse the edit used to do would have been
+  // satisfied; the byte comparison is what catches it. The stale check cannot: at that moment the
+  // file still held the bytes this run had read.
+  writeFileSync(rival, `${JSON.stringify(validTeam({ team: { name: "A rival's team" } }), null, 2)}\n`, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    rename(from, to) {
+      real.rename(from, to);
+      if (to === each.target) {
+        unlinkSync(each.target);
+        linkSync(rival, each.target);
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command called a swapped-in file a saved edit: ${run.out}`);
+  assert.doesNotMatch(run.err, /changed since it was read/, `the post-write mismatch was answered by the pre-write check: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${each.target} was written and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. The bytes it replaced are at ${backup}: copy that file back to ${each.target} to have the team as it was, then run the edit again`),
+    `the command did not say the read-back failed, or point at the backup: ${run.err}`,
+  );
+  assert.equal(each.bytes(backup), before, "the backup no longer holds the bytes the edit replaced");
+  assert.match(readFileSync(rival, "utf8"), /A rival's team/, "the command changed the file under its own name");
+  // The only removal the run may ask for is of its own `.proposed-*` scratch file.
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && (record.path === each.target || record.path === rival)),
+    `the command removed the rival's name or the team file's: ${JSON.stringify(writer.records)}`,
+  );
+  each.tree.remove();
+});
+
+test("an edit does not read its file back through a link somebody else put in its place", () => {
+  const each = harness();
+  const victim = join(each.tree.dir, "work/someone-elses-notes.txt");
+  // The exact bytes this edit would write, taken from the same edit run successfully on a copy
+  // next door, and put behind a link at the team file's name once the rename lands. A read that
+  // follows the name finds the team file it wanted, and so does the re-parse: the entry question,
+  // asked without following anything, is the only thing that notices.
+  const twin = each.tree.write("twin/review.team.json", validTeamText());
+  assert.equal(each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", twin, "--yes"]).code, EXIT_OK);
+  const intended = readFileSync(twin, "utf8");
+  writeFileSync(victim, intended, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    rename(from, to) {
+      real.rename(from, to);
+      if (to === each.target) {
+        unlinkSync(each.target);
+        symlinkSync(victim, each.target);
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `a link was read as the edited team file: ${run.out}`);
+  assert.match(run.err, /was written and nothing readable stands at it now/, `the command trusted the bytes behind a link: ${run.err}`);
+  assert.ok(
+    run.err.includes(`The bytes it replaced are at ${each.target}.bak-20261207T050000000Z: copy that file back to ${each.target} to have the team as it was, then run the edit again`),
+    `the answer did not point at the backup: ${run.err}`,
+  );
+  assert.equal(readFileSync(victim, "utf8"), intended, "the command changed the file the link led to");
+  each.tree.remove();
+});
+
 test("a backup name that is already taken stops the write rather than covering it", () => {
   const each = harness();
   each.tree.write("work/review.team.json.bak-20261207T050000000Z", "someone else's backup\n");

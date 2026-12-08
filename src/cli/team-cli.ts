@@ -85,7 +85,7 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { describeCreateReadBack, describeCreateWrite, equalBytes, nodeWriteFs, readBack, type WriteFs } from "../worker/fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, nodeWriteFs, readBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -1000,6 +1000,22 @@ function createFailure(path: string, created: CreateOutcome): string | undefined
   }
 }
 
+/**
+ * What an edit says when the write went in and the read-back did not agree with it.
+ *
+ * Same fact as the create's failure, one different remedy: an edit had an earlier file, and this
+ * command copied it aside before writing, so the person is pointed at that copy rather than at a
+ * new file name. The bytes compared are the ones this call wrote, never the ones the stale check
+ * read before the write.
+ */
+function describeEditReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, backup: string): string {
+  const restore = `The bytes it replaced are at ${backup}: copy that file back to ${path} to have the team as it was, then run the edit again`;
+  if (back === "cannot-read") {
+    return `${path} was written and nothing readable stands at it now, so this command cannot say what is there. ${restore}`;
+  }
+  return `${path} was written and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. ${restore}`;
+}
+
 function runCreate(command: WriteTeam, deps: CliDeps): number {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
@@ -1134,7 +1150,14 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
   if (outcome.status !== "saved") {
     return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
   }
-  deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}`);
+  // The read-back. It asks a different question from the re-read above: that one asked what stood
+  // at the name before this call wrote, this one asks what stands there now. They are two reads,
+  // and the bytes compared here are this call's own `text`, never the `current` the stale check
+  // held. A file swapped in after the write that happens to be valid JSON would otherwise pass the
+  // re-parse below and be reported as a saved edit.
+  const back = readBack(path, bytesOf(text), deps.writeFs);
+  if (back !== "holds-these-bytes") return refuse(deps, describeEditReadBack(path, back, backup));
+  deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}, and it reads back with the bytes that were written to it`);
   return confirmWrite(deps, path);
 }
 
