@@ -85,7 +85,7 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
+import { describeCreateWrite, equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -974,11 +974,12 @@ function writeNameRefusal(command: Command, path: string): string | undefined {
 /**
  * What a create that did not reach `created` says, or nothing when it did.
  *
- * Each outcome gets its own sentence because the disk states differ: the name taken at open,
- * nothing created at all, bytes that landed and were cleared again, and bytes that landed and
- * stayed. Covering the last two with "nothing was written" would be a lie about a person's team
- * file, and a create whose bytes are on the disk is also not a case for the sentence about a
- * file being left as it was, since there was no file to leave.
+ * Each outcome gets its own sentence because the disk states differ. The name taken at open and
+ * nothing created at all are this command's to word. Anything else means bytes reached the path,
+ * and those are the writer's words - which file is there, whether this command made it, and what
+ * to do next - the same ones the worker answers with. Calling a create that put bytes on the disk
+ * "nothing was written" would be a lie about a person's team file, and a create has no earlier
+ * file to have left as it was.
  */
 function createFailure(path: string, created: CreateOutcome): string | undefined {
   switch (created.status) {
@@ -988,12 +989,12 @@ function createFailure(path: string, created: CreateOutcome): string | undefined
       return `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`;
     case "not-created":
       return `${path} was not created (${created.reason}). Nothing stands at the path; nothing was written`;
-    case "written-then-removed":
-      return `${path} was written and the create then failed (${created.reason}). The file this command made was removed, so nothing stands at the path; run create again`;
-    case "written-and-left":
-      return `${path} holds ${created.holdsIntendedBytes ? "the bytes this command wrote" : "an incomplete file"} after a create that failed (${created.reason}). This command will not delete a file it cannot prove it made; look at ${path} before creating again`;
-    case "written-but-unfinished":
-      return `${path} holds the team this command wrote, but the create did not finish (${created.reason}), so its permission bits were not set`;
+    default:
+      // Which file stands at the path, whether this command made it, and what the person can do
+      // next belong to the writer, in the words the worker answers with too. One failed create
+      // cannot be allowed two stories, and a refusal that names only the problem leaves the
+      // person to work the fix out from the source.
+      return describeCreateWrite(path, created, { actor: "this command" });
   }
 }
 

@@ -187,7 +187,11 @@ display and for `approved`; they report content, and only `readToken` authorizes
    refused.
 9. Write through `src/worker/fs-writer.ts`, the one module with the fs write
    APIs: a temp file in the target's own directory plus a rename, with the
-   existing file's mode carried across. A create goes through `O_EXCL`.
+   existing file's mode carried across. A create goes through `O_EXCL`, and a create
+   removes nothing: a name says which file hangs off the directory now, not which file
+   the call opened, since a process that can write the directory can unlink the name and
+   let the same inode go to a new file. The file a failed create leaves at the path stays
+   there, and the answer describes it and names the remedy.
 10. Read the file back and compare. The answer reports what the disk holds.
 
 Steps 3, 8 and 10 are three checks, not one. Step 3 catches a file that moved
@@ -217,13 +221,14 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `missing` | false | Nothing is at that path. |
 | `unreadable` | false | The path is there and could not be read. Carries `cause`. |
 | `refused` | false | A rule declined the write. Carries `refusal`, one of `SAVE_REFUSAL_NAMES`. |
-| `write-failed` | false | The write threw. The old file is whole: the temp file is removed on the way out. |
+| `write-failed` | false | The write threw. The old file is whole: the temp file is removed on the way out. A create belongs here only when the path never got its bytes. |
 | `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` with what is actually there. |
+| `written-but-unfinished` | true | A create put bytes at the path and then failed, or landed them and could not set the mode. The file stays: a create removes nothing. The answer says what the path holds, whether it still carries the identity the exclusive open recorded, and to remove the file or create under another name. |
 
-The last row is the one a caller must not smooth over. It is not a refusal, and
-it does not say the file was left as it is, because by then a rename has already
-happened. A surface that displayed it as a save would be showing a success the
-worker never observed.
+The two rows carrying `wrote: true` are the ones a caller must not smooth over. Neither
+is a refusal, and neither says the file was left as it is, because by then a rename has
+already happened or bytes have already landed. A surface that displayed either as a save
+would be showing a success the worker never observed.
 
 `stale` and `written-but-readback-failed` are deliberately different answers, and
 a caller can tell them apart without reading prose: the first has `wrote: false`

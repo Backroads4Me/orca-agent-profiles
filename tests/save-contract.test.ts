@@ -14,7 +14,7 @@
 // the other is the test this file exists to prevent.
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -32,7 +32,8 @@ import {
 } from "../src/worker/save-contract.ts";
 import { PANEL_REQUESTS, PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, SET_MEMBER_REQUEST, STATUS_REQUEST, TEAM_WRITE_REQUESTS, WORKER_REQUESTS, type ProposalBase } from "../src/shared/protocol.ts";
 import { activateWorker, assertAnswerable, setMemberEnabled, underPluginCheck, type WorkerDeps } from "../src/worker/main.ts";
-import { faultedCreateFs, realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
+import { faultedCreateFs, realReadFs, recordingWriteFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import type { FileIdentity } from "../src/worker/fs-writer.ts";
 import { mockOrca } from "./worker-host.ts";
 import type { ProposalRequest } from "../src/worker/save-contract.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
@@ -733,19 +734,19 @@ type CitedClaim = {
 
 const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:786-789`", file: "src/cli/team-cli.ts", from: 786, to: 789, holds: "nothing was written; re-run with --yes" },
-  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at ", citation: "`:1035`", file: "src/cli/team-cli.ts", from: 1035, to: 1035, holds: "dryRunStop(deps, path)" },
-  { claim: "reached at `:1035` and ", citation: "`:1102`", file: "src/cli/team-cli.ts", from: 1102, to: 1102, holds: "dryRunStop(deps, path)" },
-  { claim: "refused with or without `--yes` (", citation: "`:1078-1085`", file: "src/cli/team-cli.ts", from: 1078, to: 1085, holds: 'gateIssues(answer, "save")' },
-  { claim: "refused with or without `--yes` (`:1078-1085` and ", citation: "`:1019-1024`", file: "src/cli/team-cli.ts", from: 1019, to: 1024, holds: 'gateIssues(answer, "save")' },
-  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1107-1113`", file: "src/cli/team-cli.ts", from: 1107, to: 1113, holds: "changed since it was read" },
+  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at ", citation: "`:1036`", file: "src/cli/team-cli.ts", from: 1036, to: 1036, holds: "dryRunStop(deps, path)" },
+  { claim: "reached at `:1036` and ", citation: "`:1103`", file: "src/cli/team-cli.ts", from: 1103, to: 1103, holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`:1079-1086`", file: "src/cli/team-cli.ts", from: 1079, to: 1086, holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`:1079-1086` and ", citation: "`:1020-1025`", file: "src/cli/team-cli.ts", from: 1020, to: 1025, holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1108-1114`", file: "src/cli/team-cli.ts", from: 1108, to: 1114, holds: "changed since it was read" },
   { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
   { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
   { claim: "`validate` gathers them only when `--host` is given (", citation: "`:889-893`", file: "src/cli/team-cli.ts", from: 889, to: 893, holds: "if (command.host)" },
   { claim: "does a host-layer issue join `blocking` (", citation: "`:894`", file: "src/cli/team-cli.ts", from: 894, to: 894, holds: 'layer === "host"' },
   { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
   { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:723-738`", file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
-  { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1025`", file: "src/cli/team-cli.ts", from: 1025, to: 1025, holds: "scanProposal(built.proposed" },
-  { claim: "called at `:1025` and ", citation: "`:1087`", file: "src/cli/team-cli.ts", from: 1087, to: 1087, holds: "scanProposal(edit.proposed" },
+  { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1026`", file: "src/cli/team-cli.ts", from: 1026, to: 1026, holds: "scanProposal(built.proposed" },
+  { claim: "called at `:1026` and ", citation: "`:1088`", file: "src/cli/team-cli.ts", from: 1088, to: 1088, holds: "scanProposal(edit.proposed" },
   { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:678-681`", file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
   { claim: "(`src/cli/team-cli.ts:678-681`, ", citation: "`src/shared/team-target.ts:351-400`", file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
 ];
@@ -1016,7 +1017,7 @@ test("an incomplete finding is reported beside a save that goes through, not swa
 // was written, or that a file was left as it was, while bytes this write put at the path are
 // sitting where someone's team file should be.
 
-test("a create that wrote part of the file and then failed says what landed, and keeps what it cannot prove it made", async () => {
+test("a create that wrote part of the file and then failed says what is there and removes nothing", async () => {
   const h = await harness();
   const path = join(h.dir, "brand-new.team.json");
   const document = validTeam();
@@ -1037,16 +1038,31 @@ test("a create that wrote part of the file and then failed says what landed, and
   assert.equal(answer.current?.text, leftText, "the answer did not report the bytes actually standing at the path");
   assert.doesNotMatch(
     answer.reason ?? "",
-    /left exactly as it is|already holds a file/,
+    /left exactly as it is|already holds a file|nothing was written/,
     `the answer described an untouched file that existed before: ${answer.reason ?? ""}`,
   );
+  // The identity is the writer's own, so this is the one case a delete could have been argued
+  // for. It is still not made one: a name can be unlinked and the inode handed to a new file, so
+  // the best observation available is not proof, and the answer's job is to hand the decision to
+  // the person holding the path.
   assert.ok(
     !writer.records.some((record) => record.op === "remove"),
-    "the worker deleted a file it could not prove it made, which is the one error a create must never commit",
+    "the worker deleted a file at the target, which is the one thing a create may never do",
+  );
+  assert.match(
+    answer.reason ?? "",
+    /it is still the file this worker opened/,
+    `the answer did not say what the identity shows about the file in the way: ${answer.reason ?? ""}`,
+  );
+  // The person has never seen this source, so the sentence has to carry the way out.
+  const said = answer.reason ?? "";
+  assert.ok(
+    said.includes(`Remove ${path}, or create the team under another name`),
+    `the refusal named the problem and left the person to work out the fix: ${said}`,
   );
 });
 
-test("a create whose bytes all landed and then failed removes the file it can prove it made, and still says it wrote", async () => {
+test("a create that landed every byte and then failed leaves the complete file and says it wrote", async () => {
   const h = await harness();
   const path = join(h.dir, "brand-new.team.json");
   const document = validTeam();
@@ -1055,17 +1071,197 @@ test("a create whose bytes all landed and then failed removes the file it can pr
 
   const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
 
-  assert.equal(answer.outcome, "written-then-removed", `a create that landed and failed was not named for it: ${answer.reason ?? ""}`);
+  assert.equal(answer.outcome, "written-but-unfinished", `a create that landed and failed was not named for it: ${answer.reason ?? ""}`);
   assert.equal(answer.wrote, true, "the bytes reached the path, so the answer may not claim nothing was written");
-  assert.equal(writer.read(path), undefined, "the file this create made was left behind as an orphan");
+  assert.equal(realReadFs.read(path), answer.intended?.text, "the file this create wrote was removed from under the person");
   assert.ok(
-    writer.records.some((record) => record.op === "remove" && record.path === path),
-    `nothing removed the file this create made: ${JSON.stringify(writer.records)}`,
+    !writer.records.some((record) => record.op === "remove" && record.path === path),
+    `the create removed the file at the target: ${JSON.stringify(writer.records)}`,
+  );
+  assert.match(
+    answer.reason ?? "",
+    /holds exactly the bytes this worker was going to write/,
+    `the answer did not say the complete file is on the disk: ${answer.reason ?? ""}`,
   );
   assert.doesNotMatch(
     answer.reason ?? "",
-    /left exactly as it is|already holds a file/,
-    `the answer described a pre-existing file: ${answer.reason ?? ""}`,
+    /left exactly as it is|already holds a file|was removed, so nothing stands/,
+    `the answer described a pre-existing file, or a cleanup that did not happen: ${answer.reason ?? ""}`,
+  );
+  assert.match(answer.reason ?? "", /permission bits were never set/, `the answer hid that the file is private to its owner: ${answer.reason ?? ""}`);
+});
+
+test("a create leaves a file someone else put at the path, even when it holds the exact bytes", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const sibling = join(h.dir, "someone-elses-copy.txt");
+  // The Reviewer's first replacement: this create's write fails, and before the answer is
+  // written a different file - a different file, not a different name for the same one - stands
+  // at the path holding the complete bytes this create was writing. Byte equality proves content,
+  // not that the pathname still names this create's file.
+  const writer = faultedCreateFs(path, {
+    at: "write",
+    keep: "partial",
+    message: "No space left on device",
+    code: "ENOSPC",
+    after: (at, intended) => {
+      unlinkSync(at);
+      writeFileSync(sibling, intended);
+      linkSync(sibling, at);
+      unlinkSync(sibling);
+    },
+  });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.wrote, true, "bytes reached the path and the answer said nothing was written");
+  assert.ok(existsSync(path), "the create removed a file it did not make, which is the failure this test exists for");
+  assert.equal(realReadFs.read(path), answer.intended?.text, "the file that survived is not the one the other writer left");
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && record.path === path),
+    `the create deleted the file at the path: ${JSON.stringify(writer.records)}`,
+  );
+  assert.doesNotMatch(answer.reason ?? "", /was removed, so nothing stands/, `the answer claimed a cleanup it did not do: ${answer.reason ?? ""}`);
+});
+
+test("a create leaves a hard link at the path untouched, and leaves its other name alone too", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const other = join(h.dir, "person-saved-this.txt");
+  // The Reviewer's second replacement: the path is a second name for a file that has another
+  // name already. Unlinking it would look like cleaning up while quietly taking a person's file
+  // out from under them at the only path they know it by.
+  const writer = faultedCreateFs(path, {
+    at: "write",
+    keep: "partial",
+    message: "No space left on device",
+    code: "ENOSPC",
+    after: (at, intended) => {
+      unlinkSync(at);
+      writeFileSync(other, intended);
+      linkSync(other, at);
+    },
+  });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.wrote, true, "bytes reached the path and the answer said nothing was written");
+  assert.ok(existsSync(path), "the create unlinked the hard link standing at the team file's path");
+  assert.ok(existsSync(other), "the create reached the file's other name, which it never touched");
+  assert.equal(realReadFs.read(other), answer.intended?.text, "the surviving name lost its bytes");
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && (record.path === path || record.path === other)),
+    `the create deleted one of the two names: ${JSON.stringify(writer.records)}`,
+  );
+  assert.match(
+    answer.reason ?? "",
+    /a file other than the one this worker opened/,
+    `the answer did not say the file in the way is not the one the create opened: ${answer.reason ?? ""}`,
+  );
+});
+
+test("a create whose writer cannot name its file leaves it and says so, with the way out", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  // A writer with nothing to compare against: the file may be this create's own, or a stranger's,
+  // and the honest answer is that nobody can say. Leaving it is the only option that is never
+  // wrong, and the person has to be told both exits from it.
+  const writer: RecordingWriteFs = { ...faultedCreateFs(path, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" }), identityOf: () => undefined };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.wrote, true, "bytes reached the path and the answer said nothing was written");
+  assert.ok(existsSync(path), "the create removed a file whose maker it could not name");
+  assert.match(
+    answer.reason ?? "",
+    /cannot tell whether that file is the one it opened/,
+    `the answer claimed knowledge the writer could not give it: ${answer.reason ?? ""}`,
+  );
+  const said = answer.reason ?? "";
+  assert.ok(
+    said.includes(`Remove ${path}, or create the team under another name`),
+    `the refusal named the problem and left the person to work out the fix: ${said}`,
+  );
+});
+
+
+test("a create treats a file that has acquired a second name as not its own to remove", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  // A hard link gives the file another name while keeping its device and inode, so identity alone
+  // cannot say the file belongs to this call alone. The link count is what says it, and this fake
+  // holds that state open instead of hoping the kernel reuses the freed inode in a given run.
+  const real = recordingWriteFs();
+  let opened: FileIdentity | undefined;
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, bytes, onOpened) {
+      opened = real.createExclusive(p, bytes.slice(0, Math.floor(bytes.length / 3)), onOpened);
+      writeFileSync(join(h.dir, "person-saved-this.txt"), bytes);
+      throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+    },
+    identityOf: () => (opened === undefined ? undefined : { ...opened, links: 2 }),
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.wrote, true, "bytes reached the path and the answer said nothing was written");
+  assert.ok(existsSync(path), "the create removed a file that has another name besides this one");
+  assert.match(
+    answer.reason ?? "",
+    /a file other than the one this worker opened/,
+    `the answer called a file with two names the worker's own: ${answer.reason ?? ""}`,
+  );
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && record.path === path),
+    `the create removed the file at the target: ${JSON.stringify(writer.records)}`,
+  );
+});
+
+test("a create leaves the file at the path even when its identity says it is the one it opened", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  // The state a device-and-inode check cannot answer: the name is unlinked and the filesystem
+  // gives the freed inode to a new file, so device, inode and link count all still match what the
+  // exclusive open recorded, while the bytes there are somebody else's and complete. The fake
+  // makes that state hold instead of waiting on the kernel to reuse an inode, which is what made
+  // "identity plus matching bytes" an unsafe permission to delete on.
+  const real = recordingWriteFs();
+  let opened: FileIdentity | undefined;
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, bytes, onOpened) {
+      opened = real.createExclusive(p, bytes.slice(0, Math.floor(bytes.length / 3)), onOpened);
+      unlinkSync(p);
+      writeFileSync(p, bytes);
+      throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+    },
+    identityOf: () => opened,
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.wrote, true, "bytes reached the path and the answer said nothing was written");
+  assert.ok(existsSync(path), "the worker deleted the file at the path on the strength of an identity that only says which inode is there now");
+  assert.equal(realReadFs.read(path), answer.intended?.text, "the surviving file is not the one the other writer left");
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && record.path === path),
+    `the worker removed the file at the target: ${JSON.stringify(writer.records)}`,
+  );
+  assert.doesNotMatch(
+    answer.reason ?? "",
+    /was removed, so nothing stands/,
+    `the answer claimed a cleanup it did not do: ${answer.reason ?? ""}`,
   );
 });
 
