@@ -482,8 +482,8 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       assert.ok(held > 0, "a frame with no host facts has something to report as unchecked");
       assert.equal(
         headlineText(root),
-        `Team OK. ${held} ${held === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`,
-        "the headline counts exactly the entries the held card lists",
+        `Nothing was counted and nothing was reported. ${held} ${held === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`,
+        "the headline counts exactly the entries the held card lists, and calls nothing OK while three of them went unchecked",
       );
       assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the members appear without a reload");
       editor.dispose();
@@ -697,7 +697,11 @@ test("the held card lists what this host could not check, and never calls it a p
       const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
       await editor.viewer.ready();
       await settle();
-      assert.match(headlineText(root), /^Team OK\./, "a value nobody could check is not a problem, and the headline says so in words");
+      assert.match(
+        headlineText(root),
+        /^Nothing was counted and nothing was reported\. \d+ (?:value was|values were) not checked on this host/,
+        "a value nobody could check is not a problem, and the headline says what the answer established instead of a verdict",
+      );
       assert.equal(headlineTone(editor.viewer.status()), "unverified", "nothing here blocks anything");
       assert.deepEqual(cardLines(root, "problems"), [], "the problems card stays empty for a file that is well formed");
       assert.match(cardEmpty(root, "problems") ?? "", /loads as a team/i, "and says so plainly");
@@ -1739,6 +1743,31 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
     assert.ok(!drawn.page.includes("not set"), `${group.surface}/${group.rendering} still prints "not set"`);
   }
 });
+
+test("the frame prints no verdict word, in any state", async () => {
+  // D68. `Team OK` was a verdict drawn over the held card. The frame has no filesystem and no CLI,
+  // so on this machine every host rule goes unanswered: a file with nothing counted and nothing
+  // reported was being called OK while four of its values had never been looked at. What the answer
+  // establishes is the two counts and the held count, and nothing on the page rounds that up to a
+  // bill of health - not `OK`, not `clean`, not `no problems`, in any state it can be drawn in.
+  const verdicts = ["Team OK", "looks clean", "all good", "no problems", "nothing to report"];
+  for (const group of viewerGroups()) {
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
+    // The author's own words are the file's, not the frame's, so they come out before the scan.
+    const spoken = fileValues().reduce((page, value) => page.split(value).join(" "), drawn.page);
+    assert.match(spoken, /\S/, `${group.surface}/${group.rendering} drew nothing, which would let any word pass`);
+    for (const verdict of verdicts) {
+      assert.ok(
+        !spoken.toLowerCase().includes(verdict.toLowerCase()),
+        `${group.surface}/${group.rendering} prints the verdict "${verdict}"`,
+      );
+    }
+    // A bare `OK` is the verdict by itself. The word may sit inside a validator's sentence about a
+    // slot; it may not be what the screen concludes about the file.
+    assert.doesNotMatch(spoken, /(^|[^\w])ok([^\w]|$)/i, `${group.surface}/${group.rendering} concludes with a bare OK`);
+  }
+});
+
 
 
 test("the frame never speaks of a save, in any state", async () => {

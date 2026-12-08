@@ -117,15 +117,18 @@ export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
   // counted entries keep the sentence about loading: a refused entry means the loader refuses the
   // file too. Reported entries are the file's own unfinished business - `loads as a team` is true
   // of them and is said - so the headline names how many there are rather than calling the file
-  // fine with them on the page. Only a file with neither earns the short `Team OK`.
+  // fine with them on the page. The quiet reading states the two counts and the held count, which is
+  // all the answer established: the frame has no filesystem and no CLI, so every host rule arrives
+  // unanswered here, and a verdict of `OK` over values nobody on this machine checked would be a
+  // cleanliness claim the answer did not make (D68).
   const headline =
     problemCount > 0
       ? `${String(problemCount)} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.`
       : reportedCount > 0
         ? `${String(reportedCount)} ${reportedCount === 1 ? "entry" : "entries"} reported. The file loads as a team, and each one is listed under the card it belongs to.`
         : heldCount > 0
-          ? `Team OK. ${String(heldCount)} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`
-          : "Team OK";
+          ? `Nothing was counted and nothing was reported. ${String(heldCount)} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`
+          : "Nothing was counted and nothing was reported.";
 
   return { problems, reported, held: result.unverified, entries: slotEntries(result), members, headline };
 }

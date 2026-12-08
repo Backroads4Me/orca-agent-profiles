@@ -1180,6 +1180,24 @@ the panel's own label list, `agent missing` among it. None of the five labels th
 crosses into `src/shared/badges.ts`; a state that genuinely needs one of those words comes as a
 ruling first.
 Status: accepted, the coordinator's ruling on the fourth difference between the two copies.
+
+**D68 - the quiet file is described by its counts, not by a verdict.**
+The frame has no filesystem and no CLI, so every host rule arrives there unanswered: on this machine a
+team whose slots name an agent, a model and an effort is four values nobody checked. Its headline read
+`Team OK`, with the unchecked count tacked on as a qualifier, and a qualifier does not rescue a
+verdict. The answer established two things and no more: nothing was counted against the file and
+nothing was reported about it. The quiet reading now says those two things and names the held count
+beside them, and no word on the page concludes `OK`, `clean` or `no problems` from a check that could
+not be made. `tests/team-editor.test.ts` sweeps every page the frame can draw in every state for the
+verdict words and for a bare `OK` standing as a conclusion, and the rows carrying the unchecked count
+require the sentence with the digit in it, so the digit stays the held card's length (S8). The amber
+tone already waited on the held count, so the colour and the sentence now say the same thing.
+Rejected: keeping `Team OK` with its qualifier, which is the cleanliness claim in the first line the
+person reads; and dropping the held sentence, which would leave the amber colour with nothing to
+explain.
+Status: accepted, the reviewer's finding. Bringing `Team OK` under the forbidden cleanliness phrases in
+`tests/state-table.ts` is the manifest worker's edit, sequenced after this one so the guard never
+forgives wording that has already gone.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
