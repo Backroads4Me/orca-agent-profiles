@@ -255,7 +255,7 @@ test("a missing stable copy is a problem, with the reason the refusal gave", asy
     // Someone else's file already sits at the path the copy wants.
     const fs = recordingWriteFs();
     fs.mkdir(join(tree.dir, ".orca", "scripts", "agent-profiles"));
-    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"));
+    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"), 0o600);
 
     const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { HOME: tree.dir }, writeFs: fs }));
     const result = await handle.check();

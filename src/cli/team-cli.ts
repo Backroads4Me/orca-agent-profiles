@@ -744,7 +744,9 @@ function tempBeside(deps: CliDeps, path: string, text: string): string | undefin
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const candidate = join(dirname(path), attempt === 0 ? base : `${base}-${attempt}`);
     try {
-      deps.writeFs.createExclusive(candidate, bytes);
+      // 0o600, the mode a scratch proposal file is worth having: it is deleted after the run and
+      // carries the proposal, which may hold private locators a scrub has not seen yet.
+      deps.writeFs.createExclusive(candidate, bytes, 0o600);
       return candidate;
     } catch {
       // A name another process took is worth retrying; four in one second is enough for that,
@@ -1115,7 +1117,9 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
 
   const backup = `${path}.bak-${stamp(deps)}`;
   try {
-    deps.writeFs.createExclusive(backup, current);
+    // The backup holds the person's own bytes and is private by default; the mode is set on the
+    // file this call opened, not on the name afterwards.
+    deps.writeFs.createExclusive(backup, current, 0o600);
   } catch {
     return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
   }
