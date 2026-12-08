@@ -734,7 +734,13 @@ test("every check scenario's status line obeys the ruling's table", async () => 
 test("a row states its bar in its own words, and the table cannot reach the rule under another name", () => {
   // The bytes parsed have to be the bytes of the module this suite imported, or the check holds a
   // copy while the assertions below are made against the live rows.
-  const tablePath = fileURLToPath(import.meta.resolve("./state-table.ts"));
+  const resolved = import.meta.resolve("./state-table.ts");
+  // Two independent ways of naming the same module: the resolver the import goes through, and the
+  // specifier read off this file's own location. A check that reads a byte copy of the table while the
+  // rows it asserts come from the live module passes every value test, because the copy holds the very
+  // literals the live module computed - so the two names have to be made to agree.
+  assert.equal(resolved, new URL("./state-table.ts", import.meta.url).href, "the table this suite imports and the table this check reads are two different files, so the check can be pointed at a copy while the rows come from elsewhere");
+  const tablePath = fileURLToPath(resolved);
   const source = readFileSync(tablePath, "utf8");
   const file = ts.createSourceFile(tablePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   // The parser's own syntactic diagnostics, which are not on the public `SourceFile` type, read
