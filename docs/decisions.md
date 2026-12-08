@@ -104,6 +104,9 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
 for `platform: browser` measures 742,601 bytes in the panel's shape and 782,101 in the editor's;
+||||||| parent of 652e021 (panel: an aimed path is answered for what it is, and once)
+for `platform: browser` measures 740,498 bytes in the panel's shape and 780,083 in the editor's;
+>>>>>>> 652e021 (panel: an aimed path is answered for what it is, and once)
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and

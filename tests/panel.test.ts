@@ -212,18 +212,18 @@ const MEMBER_BADGES = [
   "read the list",
   "agent unusable",
   "agent not offered",
-  "agent missing",
+  "agent not chosen",
   "agent not checked here",
   "whenToUse empty",
   "whenToUse refused",
   "whenToUse not checked here",
   "model unusable",
   "model not offered",
-  "model missing",
+  "model not chosen",
   "model not checked here",
   "effort unusable",
   "effort refused",
-  "effort missing",
+  "effort not chosen",
   "effort not checked here",
 ];
 
@@ -825,7 +825,7 @@ test("the path in the Team file box travels with every request the screen makes"
   try {
     const path = "/project/chosen/my.team.json";
     await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
 
     const lastAsked = (name: string): { target?: { path: string } } | undefined => (seen.get(name) ?? []).at(-1) as { target?: { path: string } } | undefined;
@@ -854,7 +854,7 @@ test("the path in the Team file box travels with every request the screen makes"
   }
 });
 
-test("clearing the Team file box and pressing Aim asks the plugin's own search again", async () => {
+test("clearing the Team file box and pressing Open asks the plugin's own search again", async () => {
   const base: Record<string, unknown> = { ...answers() };
   const asked: unknown[] = [];
   const recording: Record<string, unknown> = {
@@ -867,7 +867,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
   const view = await openPanel(recording as MockRequests);
   try {
     await view.type({ type: "Input", label: "Team file" }, "/project/chosen/my.team.json", { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
     assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, "/project/chosen/my.team.json", "the aim is in force");
 
@@ -875,7 +875,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
     // kept the last aim it was ever given would leave a person unable to get the search back
     // without closing the sidebar.
     await view.type({ type: "Input", label: "Team file" }, "   ", { replace: true });
-    await view.press({ type: "Button", text: "Aim" });
+    await view.press({ type: "Button", text: "Open" });
     await view.settled();
     assert.equal((asked.at(-1) as { target?: unknown })?.target, undefined, "blank text is no aim, and the next request is the unaided search");
 
@@ -884,7 +884,7 @@ test("clearing the Team file box and pressing Aim asks the plugin's own search a
     const before = asked.length;
     await view.type({ type: "Input", label: "Team file" }, "/project/half-typed.team.json", { replace: true });
     await view.settled();
-    assert.equal(asked.length, before, "and editing the box asks nothing until Aim is pressed");
+    assert.equal(asked.length, before, "and editing the box asks nothing until Open is pressed");
   } finally {
     await view.unmount();
   }
@@ -1304,7 +1304,7 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       // control. A declared row that was never aimed would draw the unaimed screen and still pass,
       // which is the hole this closes.
       await shown.type({ type: "Input", label: "Team file" }, aimed.path, { replace: true });
-      await shown.press({ type: "Button", text: "Aim" });
+      await shown.press({ type: "Button", text: "Open" });
       await shown.settled();
     }
     return {
