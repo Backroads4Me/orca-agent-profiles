@@ -1382,3 +1382,54 @@ every argument of a call, the tenth and later included; a bare answer repeats, w
 queue at any length and a call past its end exits 127; and rewriting a command's table restarts its
 queues. `tests/fake-cli.test.ts` pins each of these.
 Status: proposed.
+
+**D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards.**
+Four surfaces touch a team file and each can prove a different amount, so what each may say follows from
+what it can observe rather than from how the sentence would read.
+
+The one change a person can start from the page is the panel's member enable switch
+(`src/panel/panel.tsx`, `setMemberEnabled` in `src/worker/main.ts`). It edits the file as its own text
+rather than as the validator's normalised team, so the keys the person wrote and the order they wrote
+them in come back out and no default the validator invented is written in; it changes one key, writing
+`"enabled": false` or removing the key when the member is shown; `saveTeamFile` writes atomically and
+reports `unchanged` when the file already held exactly those bytes, so a repeated press is a no-op and
+not a rewrite. It refuses rather than writing when the request named a path that is not the file the
+plugin reads, when the file does not parse, when no member holds that name, and under the plugin-check
+guard; D53 keeps it from rewriting a file carrying a key this version does not know. So what this save
+establishes is four things: the value asked for was the value written, the write landed, the file still
+parses, and the roster now on disk. A screen may show those and nothing beyond them.
+
+Every other change to a team file goes through the owner's agent and the bundled team CLI, which proposes
+before it saves: an edit yields a proposed document and a reviewable diff, or the whole proposed file when
+a diff cannot be produced, and the current bytes are backed up before the save. The CLI's gate is that
+proposal and that backup; `--approve` is Orca's plugin-install flag and belongs to no CLI command here, so
+no screen should describe a save as approved in the sense that flag carries.
+
+The plugin also writes three of its own artefacts at activation, the stable server copy, the skill set and
+the team CLI (`src/worker/main.ts`), each ownership-guarded so a hand-edited file is not overwritten. Those
+are named here because "the agent is the only writer" is true of team files, which is what D54 and D36
+govern, and false as a general statement, and a rule with a false premise in it gets broken the first time
+somebody checks. The MCP server's two tools are read-only: it never starts a worker and never writes a
+team file.
+
+Therefore **no surface of this plugin may promise an outcome that depends on a person pressing a button
+later, or on an agent choosing to act afterwards.** `the lead will now see`, `the lead now sees`,
+`will now receive` and `installed for the lead` are refused because each asserts a future consequence of an
+act that has not happened: the plugin writes bytes and receives no acknowledgement about who reads them, so
+neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can
+confirm. The tense a write screen may use is the one it can prove, about the file: which path, whether the
+bytes changed or already were those bytes, and the roster re-read from disk after the write. This rule
+already existed as the doc comment on `setMemberEnabled` and as `WORDING.writeSays` beside the write class
+in `tests/state-table.ts`; a comment on the function doing the refusing is a rule citing itself, and that
+is what this decision replaces.
+
+Each refused phrase belongs to the **`write`** class, and a fifth phrase is argued against this decision
+rather than against a comment. `installed for the lead` belongs to the **`installation`** class as well and
+is refused in both: the plugin installs nothing for a person, and the sentence it may say about its own
+activation, that it installed its own server copy, skill set and CLI, is a different and provable claim.
+Rejected: confirming the lead's attention because the file now names the member, which mistakes a byte
+change for somebody reading it; leaving the four phrases resting on the list's own description of a refused
+shape, which is policy by taste; and moving them into the `installation` class only, which would leave write
+screens free to promise a delivery. If this decision and a phrase's authority ever disagree, the decision
+governs and the phrase changes.
+Status: proposed.

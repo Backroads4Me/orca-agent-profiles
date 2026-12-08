@@ -176,14 +176,20 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
   // no opinion about.
   "Team OK": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  // All four are refused by D71, which settles what each write surface can observe and therefore what its
+  // screen may say. The notes below gloss that decision rather than restating it: if D71 is ever amended
+  // and a note no longer matches it, the decision governs and the note changes.
+  //
   // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
-  // `src/panel/panel.tsx`. No screen draws it, so this is a ban and is written as one.
-  "the lead will now see": { refusedShape: "a write screen confirming what the lead takes away from a saved file: the plugin writes bytes and gets no acknowledgement back, so neither the lead's attention nor its copy of the member is something a screen here can confirm" },
-  "the lead now sees": { refusedShape: "a write screen speaking for the lead's attention: the plugin writes bytes and cannot observe what any agent reads afterwards, so no surface may state that the lead has taken notice of a saved file" },
-  "will now receive": { refusedShape: "a write screen promising a delivery that follows a save: nothing here queues, sends or notifies anybody, so a write may be reported only as the bytes the file now holds" },
-  // The shape sits in two classes at once, and saying so here is what keeps the next author from
-  // wondering which of the two lists is the live one.
-  "installed for the lead": { refusedShape: "a write screen describing a save as something installed for a person; the plugin has no server and installs nothing, so this shape is the installation class arriving inside the write class, and it is named in both rather than silently belonging to one" },
+  // `src/panel/panel.tsx`, so no screen draws it and this was always a ban rather than a live spelling.
+  "the lead will now see": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  // The same claim in another tense: the lead's attention, where the save established bytes.
+  "the lead now sees": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  // Nothing here queues, sends or notifies anybody, so a delivery after a save is an act nobody performed.
+  "will now receive": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  // The shape sits in two classes at once and D71 refuses it in both. The plugin may still say it installed
+  // its own server copy, skill set and team CLI at activation, which is a different and provable claim.
+  "installed for the lead": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
 };
 
 /**
