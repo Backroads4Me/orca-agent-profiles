@@ -57,7 +57,7 @@ Status: proposed.
 the build, and `zod` 4.6.7. `package-lock.json` is committed so a reviewer reviews a pinned
 dependency tree. `npm install` records the tree once; a fifth dependency needs its own decision.
 Vendoring zod's published tree is rejected (840 files, 8.4 MB, and split `.d.ts` files the guide
-warns "rarely resolve once copied"), and hand-rolling a validator is rejected because brief 334
+warns "rarely resolve once copied"), and hand-rolling a validator is rejected because brief 336
 names zod and wants one shared schema.
 Status: proposed.
 
@@ -212,7 +212,7 @@ Status: proposed.
 **D34 - the host layer checks every agent, and no lead model.**
 Amendment 4 puts `lead.agent`, `members.i.fallback.*` and `fallbacks.i.*` beside a member's own triple, so each is a slot the host answers. The lead's `model` is not a slot:
 brief 93-99 has the plugin never set or confirm what a bot chat runs on, so an intended model is neither refused nor left unverified. A member with `enabled: false` is
-exempt from the host layer, because brief 150-151 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
+exempt from the host layer, because brief 152-153 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
 that wants them. Structure rules run on every member whatever `enabled` says.
 Status: accepted, amendments 3, 4 and 5.
 
@@ -251,7 +251,7 @@ A list of efforts is an assertion about a model, and a wrong one refuses a valid
 Import and Install, so the plugin offers only lists a binary printed at run time (amendment 60).
 `pi` efforts come from the `--thinking` line of `pi --help`, for a model the table marks as
 thinking. An antigravity model's efforts are the `-low`, `-medium`, `-high` and `-xhigh` suffixes
-its listed ids carry (brief 297-299); a bare id listed among suffixed ones answers `"unknown"`,
+its listed ids carry (brief 299-301); a bare id listed among suffixed ones answers `"unknown"`,
 because the listing encodes efforts as suffixes and gave it none. When no listed id carries a
 suffix at all, the `--effort` levels `agy --help` prints answer, asked once. `claude` efforts are
 the `--effort` levels `claude --help` prints, asked once; listing never runs it. `parseEffortNames`
@@ -332,7 +332,7 @@ Status: accepted, the owner's decision of 2026-12-07 ("ship strict as is").
 ## MCP server and stable copy
 
 **D13 - the MCP server is one bundled file with zod inlined.**
-That satisfies brief 225, "one dependency-free Node file, no install step", and brief 334, "one
+That satisfies brief 227, "one dependency-free Node file, no install step", and brief 336, "one
 schema shared by the editor, the MCP server and import", which a literal reading keeps apart. Its
 own imports are node: builtins only.
 Status: proposed.
@@ -1472,11 +1472,11 @@ is measured at the tab: reaching the Team view spends one click that opening Sou
 Source spends nothing it did not spend before. That one click per file is the cost the owner accepted, and
 what it buys is that the plugin no longer decides how a file in somebody else's repository is read.
 
-brief 128 states the naming rule (`<team>.team.json`, brief 122) and says that registering the editor for
-the suffix means "opening the file in Orca opens the team editor". That line is superseded on that point
-by this ruling: the registration is what makes the view exist, and `priority` is what decides when a
-person sees it. The line itself belongs to the spec's owner, and the spec says the opt-in truth beside
-this decision.
+brief 127 gives the naming rule (`<team>.team.json`) and brief 128-131 states this ruling as shipped
+behaviour: the editor is registered for the suffix, a team file opens in Source, the tab's toggle offers
+`Team` beside it, and one click per file is the cost. The spec says what a person sees. What this
+register alone carries is who decided it, that `priority` is the field deciding it, and what the click
+buys.
 
 Rejected: `default`, which reaches into every repository's file openings to put this plugin's frame in
 front of a team file; a `filenames` entry to narrow the selector, which the host's shared matcher ranks
