@@ -47,6 +47,7 @@ import {
   type WorkerStatus,
   UNVERIFIED_WORD,
 } from "../src/shared/protocol.ts";
+import { BADGE_LABEL, BADGE_TONE, type BadgeTone, type BadgeLayer } from "../src/shared/badges.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import {
@@ -179,6 +180,21 @@ function heldOf(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
 }
 
+/**
+ * The words a problem row can carry, derived from the table that decides what each one means, so this
+ * list cannot fall behind the validator's vocabulary.
+ */
+const LAYER_NAMES = Object.keys(BADGE_TONE) as BadgeLayer[];
+
+/**
+ * The colour each meaning wears, written out here rather than read from the panel, because the map at
+ * the panel's edge is the thing being held to. An entry the rules refused is `danger`; one they
+ * reported without refusing is a `warning`; an entry nobody could check, and a slot whose rule this
+ * host does not carry, are `neutral`. None of them is green: nothing the validator returns
+ * establishes that a file is right, and the map used to be a table no test read.
+ */
+const EXPECTED_ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
+
 
 /**
  * The callouts mounted inside the card with this title, read out of the tree rather than matched by
@@ -248,29 +264,44 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-// Every label the panel's (slot, layer) badge table can produce, plus the two the roster adds.
-// A label added to that table and missed here stops being counted, which fails the badge tests
-// rather than quietly ignoring the new word.
+// Every label the shared badge table can put on a member badge, plus the three the roster adds. The
+// test below compares this list with the table, because a word the sweep does not name is a word no
+// forbidden claim is ever checked against.
 const MEMBER_BADGES = [
   "OK",
   "hidden from the lead",
   "read the list",
   "agent unusable",
   "agent not offered",
-  "agent not chosen",
+  "agent left blank",
   "agent not checked here",
   "whenToUse empty",
-  "whenToUse refused",
-  "whenToUse not checked here",
   "model unusable",
   "model not offered",
-  "model not chosen",
   "model not checked here",
   "effort unusable",
   "effort refused",
-  "effort not chosen",
   "effort not checked here",
 ];
+
+/**
+ * `MEMBER_BADGES` is the list the vocabulary sweep filters by: a badge whose words are not in it is
+ * never read against a row's forbidden words, so a label missing from the list is a label no forbidden
+ * claim can ever be caught on. It used to be a hand copy of the panel's badge table and had drifted -
+ * five labels it named that the shared table never produced, and `agent left blank`, which the table
+ * does produce, missing from it. The list stays written out, because a claim somebody can read is the
+ * point; the equality below is what stops it drifting again.
+ */
+test("the badge words the sweep filters by are the words the table can produce", () => {
+  // The table's values are complete labels ("agent left blank"), chosen by slot and layer.
+  const produced = Object.values(BADGE_LABEL).flatMap((slot) => Object.values(slot));
+  const panelOwns = ["OK", "read the list", "hidden from the lead"];
+  assert.deepEqual(
+    [...MEMBER_BADGES].sort(),
+    [...produced, ...panelOwns].sort(),
+    `the sweep's list and the labels the shared table can put on a member badge (${produced.length} from the table, plus ${panelOwns.length} the roster adds) have come apart; the sweep cannot see a word it does not name`,
+  );
+});
 
 test("the panel draws the team the worker answers with", async () => {
   const view = await openPanel(answers());
@@ -1904,6 +1935,22 @@ for (const row of STATE_ROWS) {
             assert.ok(
               !worn.some((each) => each.words === synonym),
               `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
+            );
+          }
+          // A badge's colour is the panel's own choice, made by the map at its edge, so the map is read
+          // off the screen instead of trusted: a layer the validator names wears the colour its meaning
+          // earns, and neither a reported entry nor an entry nobody could check turns green.
+          for (const badge of worn) {
+            const meaning = (LAYER_NAMES as readonly string[]).includes(badge.words)
+              ? BADGE_TONE[badge.words as BadgeLayer]
+              : badge.words === UNVERIFIED_WORD
+                ? "neutral"
+                : undefined;
+            if (meaning === undefined) continue;
+            assert.equal(
+              badge.tone,
+              EXPECTED_ORCA_TONE[meaning],
+              `${row.id}: a badge naming ${JSON.stringify(badge.words)} wore ${JSON.stringify(badge.tone)}, where that meaning wears ${JSON.stringify(EXPECTED_ORCA_TONE[meaning])}`,
             );
           }
         }
