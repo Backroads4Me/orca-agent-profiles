@@ -1198,6 +1198,29 @@ explain.
 Status: accepted, the reviewer's finding. Bringing `Team OK` under the forbidden cleanliness phrases in
 `tests/state-table.ts` is the manifest worker's edit, sequenced after this one so the guard never
 forgives wording that has already gone.
+
+**D69 - a headline is pinned by what it establishes, and a bill of health is one vocabulary.**
+Three claims about the frame's sentences, and the tests that hold each one. A headline is not a
+string the suite recites: `assertHeadlineEstablishes` requires that the numbers in the sentence are
+the counts it numbers, that it says the state's own facts, and that it makes no bill of health. A
+reword that keeps all three passes with the test untouched; a reword that drops one fails with the
+missing fact named. The one literal pin left is the refusal sentence in the blocked state, where the
+exact words are the contract (D61) - it says the file will not load, names the agent as the party
+who can act, and says this view cannot. Second, a screen may report counts and never a bill of
+health: `CLEANLINESS_CLAIMS` is the single list of the words that would be one (`OK`, `clean`,
+`fine`, `no problems`, `nothing to report`, `all good`, `looks good`), read twice - once over every
+page the frame can be drawn into, and once over every string literal in the frame's own sources,
+because the frame holds a sentence no test can reach: the held card's quiet line needs a team with
+nothing held, and the shipped frame never has host facts, so it is unreachable on a page and must be
+read off the file. Third, comments describe the frame as it stands: a header naming two lists over a
+status of three, or a test comment claiming a word the frame no longer prints, is a defect, and the
+sweep that catches a hanging doc comment covers `src/editor` and adjacency only, so the pin on a
+comment's *content* is the assertion it describes. Rejected: pinning whole headlines verbatim, which
+a reword satisfies by being updated alongside, and forbidding only drawn pages, which leaves an
+unreachable sentence unwatched.
+Status: accepted, the reviewer's finding. The probe that prompted it - a cleanliness clause appended
+to a sentence the viewer draws, green across the suite - reproduced on seven of the ten sentences the
+frame draws, and all ten now fail.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**

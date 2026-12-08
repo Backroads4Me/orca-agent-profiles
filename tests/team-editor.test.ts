@@ -52,7 +52,7 @@ import {
 } from "./state-table.ts";
 import { badgeFor, teamStatus } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
-import { gateIssues, leadSchema, memberSchema, validateTeam, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
+import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
 import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { TEAM_FILE_ENVIRONMENT_VARIABLE, nodeReadFs } from "../src/shared/team-target.ts";
 import { teamAnswer } from "../src/worker/main.ts";
@@ -480,11 +480,11 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       assert.equal(editor.viewer.refusal(), undefined, "the reason is gone the moment the file decodes");
       const held = editor.viewer.status().held.length;
       assert.ok(held > 0, "a frame with no host facts has something to report as unchecked");
-      assert.equal(
-        headlineText(root),
-        `Nothing was counted and nothing was reported. ${held} ${held === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`,
-        "the headline counts exactly the entries the held card lists, and calls nothing OK while three of them went unchecked",
-      );
+      assertHeadlineEstablishes(headlineText(root), [held], [
+        /nothing was counted/i,
+        /nothing was reported/i,
+        /not checked on this host/i,
+      ]);
       assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the members appear without a reload");
       editor.dispose();
     });
@@ -672,7 +672,15 @@ test("a file the strict schema refuses still draws its team and names the key it
       await editor.viewer.ready();
       await settle();
 
-      assert.match(headlineText(root), /will not load as a team/, "the headline refuses to call the file fine");
+      // The one headline pinned by its exact words: this is the sentence a person reads when the
+      // file will not load, and D61 settled that it names the refusal, the party who can act, and
+      // that this frame is not that party. Every other headline in this file is read for the facts
+      // it establishes, so a reword that keeps them passes and a reword that drops one does not.
+      assert.equal(
+        headlineText(root),
+        "1 problem: this file will not load as a team. Ask your agent to fix it; this view cannot.",
+        "the blocked state says the refusal sentence exactly",
+      );
       assert.ok(
         cardLines(root, "problems").some((line) => line.includes("members.1.oops") && line.includes('unrecognized key "oops"')),
         `the problems card carries the validator's own line, got: ${cardLines(root, "problems").join(" | ")}`,
@@ -697,11 +705,12 @@ test("the held card lists what this host could not check, and never calls it a p
       const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
       await editor.viewer.ready();
       await settle();
-      assert.match(
-        headlineText(root),
-        /^Nothing was counted and nothing was reported\. \d+ (?:value was|values were) not checked on this host/,
-        "a value nobody could check is not a problem, and the headline says what the answer established instead of a verdict",
-      );
+      assertHeadlineEstablishes(headlineText(root), [editor.viewer.status().held.length], [
+        /nothing was counted/i,
+        /nothing was reported/i,
+        /not checked on this host/i,
+        /unverified/i,
+      ]);
       assert.equal(headlineTone(editor.viewer.status()), "unverified", "nothing here blocks anything");
       assert.deepEqual(cardLines(root, "problems"), [], "the problems card stays empty for a file that is well formed");
       assert.match(cardEmpty(root, "problems") ?? "", /loads as a team/i, "and says so plainly");
@@ -735,12 +744,11 @@ test("the reported card carries what the rules raised without refusing, and the 
       const reported = cardLines(root, "reported");
       assert.deepEqual(status.problems.map((issue) => issue.path), [], "nothing about this file is refused by a rule");
       assert.ok(reported.length > 0, `the rules reported entries and the card lists them: ${reported.join(" | ")}`);
-      assert.match(
-        headlineText(root),
-        new RegExp(`^${String(reported.length)} (?:entry|entries) reported\\.`),
-        `the headline's digit is the length of the list beneath it, which is ${String(reported.length)}: ${headlineText(root)}`,
-      );
-      assert.doesNotMatch(headlineText(root), /Team OK/i, "a file the rules reported on is not called OK to anyone");
+      assertHeadlineEstablishes(headlineText(root), [reported.length], [
+        /loads as a team/i,
+        /listed/i,
+        /card/i,
+      ]);
       assert.equal(headlineTone(status), "unverified", "the reading is the amber of unfinished business, not the green of a clean file");
       assert.deepEqual(cardLines(root, "problems"), [], "and none of it is drawn under the card that says what is wrong with the file");
       assert.ok(
@@ -1744,27 +1752,80 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
   }
 });
 
-test("the frame prints no verdict word, in any state", async () => {
-  // D68. `Team OK` was a verdict drawn over the held card. The frame has no filesystem and no CLI,
-  // so on this machine every host rule goes unanswered: a file with nothing counted and nothing
+// A screen may report counts and never a bill of health. `OK` is the word the frame used to open
+// with, and `clean` or `fine` is the same claim in softer words: a clause that grows onto a card
+// sentence and says the file is clean is the defect, whatever the sentence around it says.
+const CLEANLINESS_CLAIMS: readonly RegExp[] = [
+  /(^|[^\w])ok([^\w]|$)/i,
+  /\bclean\b/i,
+  /\bfine\b/i,
+  /no problems/i,
+  /nothing to report/i,
+  /all good/i,
+  /looks good/i,
+];
+
+/** The bills of health a piece of text makes, so a failure can name them rather than paraphrase. */
+function cleanlinessClaims(text: string): string[] {
+  return CLEANLINESS_CLAIMS.filter((claim) => claim.test(text)).map((claim) => String(claim));
+}
+
+/**
+ * What a headline must establish, read as facts and not as a sentence: the numbers it carries are
+ * the counts it numbers, it says the state's own facts, and it makes no bill of health. A reword
+ * that keeps all three passes however it is phrased; a reword that drops a fact, changes a number
+ * or grows a verdict does not, which is what a pin on the literal could not do.
+ */
+function assertHeadlineEstablishes(headline: string, counts: readonly number[], facts: readonly RegExp[]): void {
+  assert.deepEqual(
+    headline.match(/\d+/g) ?? [],
+    counts.map(String),
+    `the numbers in the headline are the counts it numbers (${counts.join(", ") || "none"}): ${headline}`,
+  );
+  for (const fact of facts) {
+    assert.match(headline, fact, `the headline does not say ${String(fact)}: ${headline}`);
+  }
+  assert.deepEqual(cleanlinessClaims(headline), [], `the headline makes a claim the answer did not establish: ${headline}`);
+}
+
+test("the frame prints no bill of health on any page it can draw", async () => {
+  // D68. `Team OK` was a verdict drawn over the held card: the frame has no filesystem and no CLI,
+  // so on this machine every host rule goes unanswered and a file with nothing counted and nothing
   // reported was being called OK while four of its values had never been looked at. What the answer
-  // establishes is the two counts and the held count, and nothing on the page rounds that up to a
-  // bill of health - not `OK`, not `clean`, not `no problems`, in any state it can be drawn in.
-  const verdicts = ["Team OK", "looks clean", "all good", "no problems", "nothing to report"];
+  // establishes is the two counts and the held count, so nothing a page draws rounds that up.
   for (const group of viewerGroups()) {
     const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
     // The author's own words are the file's, not the frame's, so they come out before the scan.
     const spoken = fileValues().reduce((page, value) => page.split(value).join(" "), drawn.page);
     assert.match(spoken, /\S/, `${group.surface}/${group.rendering} drew nothing, which would let any word pass`);
-    for (const verdict of verdicts) {
-      assert.ok(
-        !spoken.toLowerCase().includes(verdict.toLowerCase()),
-        `${group.surface}/${group.rendering} prints the verdict "${verdict}"`,
-      );
+    assert.deepEqual(
+      cleanlinessClaims(spoken),
+      [],
+      `${group.surface}/${group.rendering} prints a bill of health, and the words that do it are named above`,
+    );
+  }
+});
+
+test("no sentence the frame owns carries a bill of health, drawn or waiting to be", () => {
+  // A page only shows what a test happens to draw, and the frame has sentences no test can reach:
+  // the held card's quiet line needs a team with nothing held, which the shipped frame cannot
+  // produce because it never has host facts. So the rule is read off the sources as well, where an
+  // unreachable sentence is as much the frame's as a drawn one. Comments are stripped first - they
+  // discuss these words, which is why scanning them would report the rule as its own violation.
+  for (const name of ["team-editor.ts", "team-status.ts"]) {
+    const code = readFileSync(join(repoRoot, "src/editor", name), "utf8")
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
+      .map((line) => line.replace(/\/\/.*$/, ""))
+      .join("\n");
+    const literals = code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? [];
+    assert.ok(literals.length > 20, `${name} yielded ${String(literals.length)} string literals, too few to mean the file was read`);
+    for (const literal of literals) {
+      const spoken = literal.slice(1, -1);
+      // A tone name or a storage key is not a sentence, and only a sentence can reassure anyone.
+      if (!/[.!?]/.test(spoken) || !/ /.test(spoken)) continue;
+      assert.deepEqual(cleanlinessClaims(spoken), [], `${name} says ${literal}, which reassures someone about the file`);
     }
-    // A bare `OK` is the verdict by itself. The word may sit inside a validator's sentence about a
-    // slot; it may not be what the screen concludes about the file.
-    assert.doesNotMatch(spoken, /(^|[^\w])ok([^\w]|$)/i, `${group.surface}/${group.rendering} concludes with a bare OK`);
   }
 });
 
