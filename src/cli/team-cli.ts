@@ -193,8 +193,9 @@ export function usageText(cwd: string): string[] {
     "  a plain line    a failure of the file's own shape: it fails the run.",
     "  ! a line        a value the team leaves unchosen, such as a blank agent: reported, never failed.",
     "  ? a line        a host rule this machine could not answer: reported, never failed.",
-    "  exit 0          nothing refused the file. Not a claim that the team can run: read the",
-    "                  verdict line for that, or `dispatch.runnable` with --json.",
+    "  exit 0          nothing refused the file. `is clean` appears only when the team is",
+    "                  configured and every host check answered. `dispatch.runnable` is",
+    "                  true, false, or null when host checks remain unverified.",
     "  exit 1          the file or the proposal fails the validator.",
     "  exit 2          a refusal: no file found, two candidates, a stale read, or a usage error.",
   ];
@@ -824,8 +825,8 @@ function confirmWrite(deps: CliDeps, path: string): number {
  * cannot reach it either way.
  */
 export type Dispatchability = {
-  /** True when the lead can start and at least one switched-on member can be started. */
-  runnable: boolean;
+  /** True when verified runnable, false when known blocked, and null while host checks are unverified. */
+  runnable: boolean | null;
   /** True when the lead's own `agent` is blank. */
   leadBlank: boolean;
   /** The members switched on: the pool the lead may choose from. */
@@ -834,13 +835,20 @@ export type Dispatchability = {
   enabledMembersBlank: number;
 };
 
-/** Read a team for whether the lead can dispatch anything from it. */
-export function dispatchability(team: TeamFile): Dispatchability {
+/** Read a team's dispatchability from its settings and the validator's host findings. */
+export function dispatchability(team: TeamFile, validation: ValidationResult): Dispatchability {
   const enabled = team.members.filter((member) => member.enabled !== false);
   const leadBlank = slotValue("agent", team.lead.agent) === undefined;
   const enabledMembersBlank = enabled.filter((member) => slotValue("agent", member.agent) === undefined).length;
+  const configured = !leadBlank && enabled.length > 0 && enabledMembersBlank < enabled.length;
+  const blocked = gateIssues(validation, "save").length > 0 || validation.issues.some((issue) => issue.layer === "host");
+  const runnable = !configured || blocked
+    ? false
+    : validation.unverified.length > 0
+      ? null
+      : true;
   return {
-    runnable: !leadBlank && enabled.length > 0 && enabledMembersBlank < enabled.length,
+    runnable,
     leadBlank,
     enabledMembers: enabled.length,
     enabledMembersBlank,
@@ -866,6 +874,12 @@ export function unrunnableVerdict(answer: Dispatchability): string {
   return `is not clean: ${what}, so the lead can dispatch nothing from it`;
 }
 
+function unverifiedVerdict(count: number, hostAsked: boolean): string {
+  const checks = count === 1 ? "host check" : "host checks";
+  const result = hostAsked ? "could not be completed" : "were not checked";
+  return `is not verified: ${String(count)} ${checks} ${result}; no runnability claim is available`;
+}
+
 function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliDeps): number {
   const target = targetOf(command, deps);
   if ("refusal" in target) return refuse(deps, target.refusal);
@@ -885,7 +899,8 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
     else hostReason = gathered.reason;
   }
   const blocking = [...gateIssues(answer, "save"), ...(command.host ? answer.issues.filter((issue) => issue.layer === "host") : [])];
-  const ready = dispatchability(loaded.team);
+  const ready = dispatchability(loaded.team, answer);
+  const clean = blocking.length === 0 && ready.runnable === true;
   if (command.json) {
     deps.out(
       JSON.stringify(
@@ -897,7 +912,7 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
           // The same verdict the text branch prints, so a machine reading `clean` is not handed
           // the structure-only answer a person is no longer given. `dispatch` carries the counts
           // behind it and the reason, so a caller can tell a dead team from an unasked check.
-          clean: blocking.length === 0 && ready.runnable,
+          clean,
           dispatch: ready,
           issues: answer.issues,
           unverified: answer.unverified,
@@ -914,7 +929,12 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
     // out and when there was no profile to check. Exit code answers a separate question and is
     // decided at the end of this function, beside the rule that states what 0 means.
     if (blocking.length === 0) {
-      deps.out(`${MESSAGE_PREFIX} ${target.path} ${ready.runnable ? "is clean" : unrunnableVerdict(ready)}`);
+      const verdict = ready.runnable === true
+        ? "is clean"
+        : ready.runnable === false
+          ? unrunnableVerdict(ready)
+          : unverifiedVerdict(answer.unverified.length, command.host);
+      deps.out(`${MESSAGE_PREFIX} ${target.path} ${verdict}`);
     }
   }
   if (hostReason !== undefined) {

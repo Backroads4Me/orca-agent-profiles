@@ -848,11 +848,8 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         `${JSON.stringify(phrase)} claims row ${authority.screenedBy} screens it, and that row does not speak it`,
       );
     } else if ("retiredBy" in authority) {
-      const { decision, title, because } = authority.retiredBy;
+      const { decision, title } = authority.retiredBy;
       const decisions = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
-      // Emphasis markers and line wrapping are layout, not wording, so both sides are read the same way
-      // before comparing. Which decision the words came from is not layout, and that asymmetry is the
-      // whole point: the check has to be able to tell one decision's body from another's.
       const key = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
       const bodies: { id: string; body: string }[] = [];
       for (const heading of decisions.matchAll(/^\*\*(D\d+) - /gm)) {
@@ -869,135 +866,23 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         key(entry.body).startsWith(key(title)),
         `${JSON.stringify(phrase)} cites ${decision} as "${title}", which is not the heading that decision carries`,
       );
-      // A quote has to be able to carry a rule, so it is held to a clause rather than a noun phrase:
-      // eight words, and one permission, obligation or prohibition among them. Both thresholds are
-      // written here so the number can be argued with instead of rediscovered by the next author.
-      const words = because.trim().split(/\s+/);
-      assert.ok(
-        words.length >= 8,
-        `${JSON.stringify(phrase)} quotes ${decision} in ${String(words.length)} words; a quote has to carry a clause and the floor is eight, because "a team file" would be found almost anywhere and proves nothing about the rule cited`,
+      const refusals = bodies.flatMap((body) =>
+        [...body.body.matchAll(/^No surface may render `([^`\n]+)`\.$/gm)].map((match) => ({
+          decision: body.id,
+          phrase: match[1] ?? "",
+        })),
       );
-      const spoken = key(because);
-      const ruleWords = ["may", "must", "never", "not", "no", "only", "refuse", "forbid", "allow", "permit", "require", "shall", "cannot", "neither", "nor"];
-      assert.ok(
-        ruleWords.some((word) => new RegExp(`(^|[^a-z])${word}(?:s|d|ed|n)?([^a-z]|$)`).test(spoken)),
-        `${JSON.stringify(phrase)} quotes ${decision} with no permission, obligation or prohibition in it, so the quote is a description rather than the rule being relied on: ${JSON.stringify(because)}`,
-      );
-      assert.ok(
-        key(entry.body).includes(spoken),
-        `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, and that decision's own body does not say it`,
-      );
-      // What the checks here supply, and what nothing else in the build does. The repository-wide
-      // citation sweep proves a cited number *exists*; it cannot tell whether the citation points at the
-      // right decision, so a citation naming a real-but-wrong number passes it clean. That is exactly what
-      // a prose line does after a decision is renumbered and its number is left behind: the number it still
-      // names belongs to somebody else's real decision by then. Rightness lives here, in the quoted words
-      // and in their being unique to that decision - and only for these fields. A citation in prose is
-      // checked by no test at all, so re-authoring prose rather than renumbering it is the only net there.
-      // And the words have to belong to the decision named. A quote that also sits inside a different
-      // decision's body identifies nothing, so the citation would pass while pointing nowhere in
-      // particular - the failure mode a long decision file grows into as authors paraphrase each other.
-      const alsoSpokenBy = bodies.filter((each) => each.id !== decision && key(each.body).includes(spoken)).map((each) => each.id);
+      const matching = refusals.filter((each) => each.phrase.toLowerCase() === lower);
       assert.equal(
-        alsoSpokenBy.length,
-        0,
-        `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, but ${alsoSpokenBy.join(" and ")} ${alsoSpokenBy.length === 1 ? "says" : "say"} the same words, so the citation does not identify one decision`,
+        matching.length,
+        1,
+        `${JSON.stringify(phrase)} needs one exact "No surface may render" statement in the decision register`,
       );
-      // Which sentence of the decision is the whole question, and nothing above this answers it. A
-      // quote that occurs in the right body, belongs to no other decision, carries eight words and
-      // names a rule is still accepted when it is that decision's *other* sentence: the retirement
-      // of a different phrase, or the decision's own account of how it is tested. A citation whose
-      // number is right and whose sentence is wrong is what this branch exists to refuse, so the
-      // words are tied to the phrase three ways.
-      //
-      //   - one sentence: the quote has to lie inside a single sentence of the body, read from the
-      //     body's own segmentation. A quote taken across a full stop glues two clauses into a
-      //     statement neither makes alone, and the segmentation has to come from the body because a
-      //     sentence starts with an ordinary word, which a test for "full stop, space, something
-      //     that is not a letter" never sees once the quote is folded the way the comparison folds.
-      //   - it names what it refuses: a word of the phrase has to appear in the quote as a word the
-      //     sentence speaks. The surface this reads excludes data a decision quotes - paths, file
-      //     names, kebab and snake tokens, camelCase, tokens carrying a digit - because the slash
-      //     and the hyphen in `tests/team-target.test.ts` manufacture the very word edges that make
-      //     `team` look like a word the sentence used, and a path is data about a test file, not a
-      //     claim about a team file. `resolved` inside `unresolved` is the same accident one level
-      //     down. A backticked span stays when it holds an ordinary word: this register mentions the
-      //     word a ruling is about, and a ruling that refuses `missing` writes `missing`.
-      //   - one quote per pair: two phrases never carry the same words, because where one sentence
-      //     refuses two claims each entry owes the words that carry its own.
-      const sentences = key(entry.body).split(/(?<=[.!?])\s+/);
-      assert.ok(
-        sentences.some((sentence) => sentence.includes(spoken)),
-        `${JSON.stringify(phrase)} quotes ${decision} across a sentence boundary, which stitches two clauses into a quote neither of them says: ${JSON.stringify(because)}`,
+      assert.equal(
+        matching[0]?.decision,
+        decision,
+        `${JSON.stringify(phrase)} is refused by ${matching[0]?.decision ?? "no decision"}, not ${decision}`,
       );
-      const SUBJECT_STOPS = new Set([
-        "that", "this", "with", "from", "have", "been", "were", "which", "their", "about", "would",
-        "could", "should", "because", "before", "after", "them", "they", "there", "here", "what",
-        "when", "where", "into", "over", "under", "than", "then", "only", "also", "such", "very",
-        "most", "while", "whose", "whom", "will", "must", "may", "might", "shall", "does", "did",
-        "done", "each", "other", "same", "onto", "upon", "nothing", "everything", "being", "both",
-      ]);
-      const refusedWords = phrase
-        .toLowerCase()
-        .split(/[^a-z]+/)
-        .filter((word) => word.length >= 4 && !SUBJECT_STOPS.has(word));
-      assert.ok(
-        refusedWords.length > 0,
-        `${JSON.stringify(phrase)} carries no word a quote could point at, so no decision can be named as the thing that retired it`,
-      );
-      const isQuotedData = (token: string) =>
-        token.includes("/") ||
-        token.includes("_") ||
-        token.includes("-") ||
-        /\.[a-z]{1,5}$/.test(token) ||
-        /\d/.test(token) ||
-        /[a-z][A-Z]/.test(token);
-      // What the word rule is allowed to read: the language of the sentence, with the data it
-      // quotes taken out. A backticked span is removed when its content is data-shaped and kept
-      // when it is an ordinary word, which is how the register mentions what a ruling refuses.
-      const spokenWords = (quote: string) =>
-        quote
-          .replace(/`([^`]*)`/g, (span, inner: string) =>
-            inner.trim().split(/\s+/).some(isQuotedData) ? " " : span)
-          .split(/\s+/)
-          .filter((token) => !isQuotedData(token))
-          .join(" ");
-      assert.ok(
-        refusedWords.some((word) => new RegExp(`(^|[^a-z0-9])${word}(?:'s|es|ed|s|ing|d)?([^a-z0-9]|$)`).test(key(spokenWords(because)))),
-        `${JSON.stringify(phrase)} quotes ${decision} as ${JSON.stringify(because)}, which says none of the words that make this phrase the claim it is (${refusedWords.join(", ")}), as words the sentence speaks rather than as letters inside a path, an identifier or a longer word; the right decision with the wrong sentence is still the wrong citation`,
-      );
-      const sameWords = Object.entries(CLAIM_AUTHORITIES)
-        .filter(
-          ([other, entry]) =>
-            other.toLowerCase() !== phrase.toLowerCase() &&
-            "retiredBy" in entry &&
-            entry.retiredBy.decision === decision &&
-            key(entry.retiredBy.because) === spoken,
-        )
-        .map(([other]) => other);
-      assert.deepEqual(
-        sameWords,
-        [],
-        `${JSON.stringify(phrase)} quotes ${decision} in the same words as ${sameWords.join(" and ")}, so one of the two entries carries a quote it did not choose`,
-      );
-      // The limit, stated here rather than left for the next reader to discover: these three read
-      // the quote against the phrase, so they prove the quote speaks of this wording. They cannot
-      // prove it is the sentence that refuses it. Another sentence of the right decision that
-      // happens to name the same word - D66 has two sentences about `missing`, and either would
-      // answer for `agent missing` here - passes, and is caught only by reading the decision. The
-      // copy attack on the frame's approved sentences is open for the same reason: `src/editor/
-      // frame-sentences.ts` says at its top, and D70 records, that a false sentence written into
-      // the frame's sources and onto the approved list together passes every test here.
-      // The surface has a limit of its own, and it is not "handles filenames". It refuses a match
-      // whose letters live in a token shaped like data - a slash, a dot, an underscore, a hyphen, a
-      // digit, a capital inside a word - so three things still answer for a phrase word and are not
-      // caught here. A path or file name written as ordinary words ("the team target test") is
-      // prose. A backticked span holding an ordinary word is a mention, and a mention counts: a
-      // ruling refuses `missing` by writing `missing`, and excluding mentions would strike the
-      // sentences that do the refusing, measured at seven of the twelve authorities losing their
-      // only hold on their phrase and `model missing` left with no admissible sentence in D66 at
-      // all. And an inflection answers for the word it inflects, so `teams` serves `team`. Each of
-      // the three proves the sentence speaks of the wording; none proves it refuses it.
     } else {
       assert.ok(
         authority.refusedShape.length > 60,

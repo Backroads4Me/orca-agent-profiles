@@ -145,7 +145,7 @@ test("validate --json answers with one object an agent can filter", () => {
     origin: string;
     gate: string;
     clean: boolean;
-    dispatch: { runnable: boolean; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+    dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
     issues: unknown[];
     unverified: unknown[];
   };
@@ -186,19 +186,19 @@ test("validate withholds the clean verdict from a team whose every agent is blan
   each.tree.remove();
 });
 
-test("validate still says clean once the lead and one enabled member have an agent", () => {
+test("validate says clean only after the lead and one enabled member pass host checks", () => {
   // The other direction, so the guard is proven to withhold rather than to never grant. The
   // team's three remaining blanks are still reported; they are no longer all of them.
   const team = createStarterTeam();
   team.lead.agent = "pi";
   team.members[0]!.agent = "claude";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = each.run(["validate", "--file", each.target, "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, / is clean/, "a team that can dispatch one worker is still called clean");
   assert.doesNotMatch(run.out, /is not clean/);
   assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ")).length, 4, "the four remaining blanks are still reported");
-  const json = each.run(["validate", "--file", each.target, "--json"]);
+  const json = each.run(["validate", "--file", each.target, "--json", "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
   assert.equal((JSON.parse(json.out) as { clean: boolean }).clean, true);
   each.tree.remove();
 });
@@ -275,10 +275,19 @@ test("validate --host fails over an agent the host does not have, and passes ove
   each.tree.remove();
 });
 
-test("validate without --host leaves an uninstalled agent unverified rather than failed", () => {
-  const each = harness();
+test("validate without --host withholds runnability for configured but unverified agents", () => {
+  const team = createStarterTeam();
+  team.lead.agent = "pi";
+  for (const member of team.members) member.agent = "pi";
+  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, "amendment 2: a rule it never asked about cannot fail the file");
+  assert.match(run.out, /is not verified: \d+ host checks were not checked/);
+  assert.doesNotMatch(run.out, / is clean/);
+  const json = each.run(["validate", "--file", each.target, "--json"]);
+  const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean | null } };
+  assert.equal(answer.clean, false);
+  assert.equal(answer.dispatch.runnable, null, "unknown host facts are not a pass or a failure");
   each.tree.remove();
 });
 

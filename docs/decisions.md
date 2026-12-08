@@ -1101,6 +1101,8 @@ served none of them truly; and answering a missing named path with `none`, which
 absence be claimed by a surface that had run no search.
 `tests/team-target.test.ts` holds the order and the endings, and `tests/panel.test.ts` fails if a
 screen offers a lever that surface cannot pull.
+No surface may render `no team file could be resolved`.
+No surface may render `no *.team.json`.
 Status: accepted, advice that fits the surface.
 
 **D62 - a state table owes a row for every answer at every route, not one row per answer and one per route.**
@@ -1153,6 +1155,9 @@ entries unnumbered, which is what let a badge say `no problems` over them.
 well-formed file, with `cleanliness` among its forbidden claims. A panel that returns to the old
 badge fails the row's own rule that the badge carries the worker's number, and a worker that returns
 to `Profiles: OK` fails the line the bar is held to.
+No surface may render `nothing the validator reported`.
+No surface may render `The structure rules found nothing`.
+No surface may render `Team OK`.
 Status: accepted, the owner's walkthrough finding 1.
 
 **D64 - the roster carries a member's `selection` as the file said it, and the column says whose value it is.**
@@ -1217,6 +1222,9 @@ never reports, which puts the frame back in the business of deciding what is a f
 The set is not asserted, it is derived: `tests/team-editor.test.ts` runs one file per slot and layer
 through `validateTeam`, requires the entry the case is for, and requires the table's labelled pairs to
 be exactly the pairs the rules raised. A label nothing can earn, or an entry with no word, fails it.
+No surface may render `agent missing`.
+No surface may render `model missing`.
+No surface may render `effort missing`.
 Status: accepted, the owner's walkthrough finding 16.
 
 **D67 - nothing to report is no badge.**
@@ -1450,6 +1458,10 @@ change for somebody reading it; leaving the four phrases resting on the list's o
 shape, which is policy by taste; and moving them into the `installation` class only, which would leave write
 screens free to promise a delivery. If this decision and a phrase's authority ever disagree, the decision
 governs and the phrase changes.
+No surface may render `the lead will now see`.
+No surface may render `the lead now sees`.
+No surface may render `will now receive`.
+No surface may render `installed for the lead`.
 Status: accepted for the half the suite holds. The tense a write screen may use is held by the press and
 its drawn answer (`tests/panel.test.ts:421`), and by the rows of `tests/state-table.ts` that forbid the
 promising readings. What is *not* held is the wording a refusal answers with: the three reasons this
