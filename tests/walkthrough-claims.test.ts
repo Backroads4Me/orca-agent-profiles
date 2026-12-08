@@ -714,30 +714,51 @@ test("every forbidden phrase names what makes it a word that matters", () => {
     } else if ("retiredBy" in authority) {
       const { decision, title, because } = authority.retiredBy;
       const decisions = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
-      const start = decisions.indexOf(`**${decision} - `);
+      // Emphasis markers and line wrapping are layout, not wording, so both sides are read the same way
+      // before comparing. Which decision the words came from is not layout, and that asymmetry is the
+      // whole point: the check has to be able to tell one decision's body from another's.
+      const key = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+      const bodies: { id: string; body: string }[] = [];
+      for (const heading of decisions.matchAll(/^\*\*(D\d+) - /gm)) {
+        const start = (heading.index ?? 0) + heading[0].length;
+        const next = decisions.indexOf("\n**D", heading.index ?? 0);
+        bodies.push({ id: heading[1] as string, body: decisions.slice(start, next < 0 ? decisions.length : next) });
+      }
+      const entry = bodies.find((each) => each.id === decision);
       assert.ok(
-        start >= 0,
+        entry !== undefined,
         `${JSON.stringify(phrase)} is retired by ${decision}, which docs/decisions.md carries no heading for`,
       );
-      const next = decisions.indexOf("\n**D", start + 1);
-      const body = decisions.slice(start + `**${decision} - `.length, next < 0 ? decisions.length : next);
-      // Emphasis markers and line wrapping are layout, not wording, so both sides are read the same way
-      // before comparing. What is not normalised away is which decision the words come from.
-      const key = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
       assert.ok(
-        key(body).startsWith(key(title)),
+        key(entry.body).startsWith(key(title)),
         `${JSON.stringify(phrase)} cites ${decision} as "${title}", which is not the heading that decision carries`,
       );
-      // The quote is required to be found inside that decision's own body, so a citation pointing at a
-      // real decision that never mentioned the rule it is cited for - the failure this repo has already
-      // had twice - reads here as a failure rather than as a documented refusal.
+      // A quote has to be able to carry a rule, so it is held to a clause rather than a noun phrase:
+      // eight words, and one permission, obligation or prohibition among them. Both thresholds are
+      // written here so the number can be argued with instead of rediscovered by the next author.
+      const words = because.trim().split(/\s+/);
       assert.ok(
-        because.trim().length > 20,
-        `${JSON.stringify(phrase)} cites ${decision} without quoting it, and a bare citation is a rumour`,
+        words.length >= 8,
+        `${JSON.stringify(phrase)} quotes ${decision} in ${String(words.length)} words; a quote has to carry a clause and the floor is eight, because "a team file" would be found almost anywhere and proves nothing about the rule cited`,
+      );
+      const spoken = key(because);
+      const ruleWords = ["may", "must", "never", "not", "no", "only", "refuse", "forbid", "allow", "permit", "require", "shall", "cannot", "neither", "nor"];
+      assert.ok(
+        ruleWords.some((word) => new RegExp(`(^|[^a-z])${word}(?:s|d|ed|n)?([^a-z]|$)`).test(spoken)),
+        `${JSON.stringify(phrase)} quotes ${decision} with no permission, obligation or prohibition in it, so the quote is a description rather than the rule being relied on: ${JSON.stringify(because)}`,
       );
       assert.ok(
-        key(body).includes(key(because)),
+        key(entry.body).includes(spoken),
         `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, and that decision's own body does not say it`,
+      );
+      // And the words have to belong to the decision named. A quote that also sits inside a different
+      // decision's body identifies nothing, so the citation would pass while pointing nowhere in
+      // particular - the failure mode a long decision file grows into as authors paraphrase each other.
+      const alsoSpokenBy = bodies.filter((each) => each.id !== decision && key(each.body).includes(spoken)).map((each) => each.id);
+      assert.equal(
+        alsoSpokenBy.length,
+        0,
+        `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, but ${alsoSpokenBy.join(" and ")} ${alsoSpokenBy.length === 1 ? "says" : "say"} the same words, so the citation does not identify one decision`,
       );
     } else {
       assert.ok(

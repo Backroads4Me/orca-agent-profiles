@@ -173,12 +173,12 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // it, which is exactly the disagreement the row's own vocabulary has to settle.
   "Profiles: OK": { screenedBy: "S7-team-spotless" },
   "no problems": { spokenIn: "src/worker/main.ts" },
-  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a viewer headline reading `Team OK` over `Nothing the validator reported`" } },
-  "The structure rules found nothing": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Only a file with neither group is called clean" } },
+  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Only a file with neither group is called clean" } },
+  "The structure rules found nothing": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Before this ruling the surfaces counted only `structure` as a problem and printed nothing about the other two" } },
   // Spelled by nothing under src/ since the viewer's replacement headline landed. This entry is the
   // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
   // no opinion about.
-  "Team OK": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a viewer headline reading `Team OK` over `Nothing the validator reported`" } },
+  "Team OK": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a file whose lead had no agent chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading `Profiles: OK`, and a viewer headline reading `Team OK`" } },
   // All four are refused by D71, which settles what each write surface can observe and therefore what its
   // screen may say. The notes below gloss that decision rather than restating it: if D71 is ever amended
   // and a note no longer matches it, the decision governs and the note changes.
