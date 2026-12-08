@@ -37,19 +37,27 @@ import {
   assertNoForbiddenClaims,
   forbiddenPhraseHits,
   forbiddenVocabulary,
+  STATE_ROWS,
   stateRow,
+  wordingAllowanceFaults,
+  type ClaimClass,
+  type ClaimExemption,
   type StateRow,
 } from "./state-table.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
-/** The wording the owner's two findings turned on, as `CLAIMS.absence` must spell it. */
-const ABSENCE_FINDINGS = [
-  "agent missing",
-  "model missing",
-  "effort missing",
-  "there is no readable file at",
-] as const;
+/** The wording the owner's findings turned on, and the claim class each one belongs to. */
+const FINDINGS: readonly { phrase: string; kind: ClaimClass }[] = [
+  { phrase: "agent missing", kind: "absence" },
+  { phrase: "model missing", kind: "absence" },
+  { phrase: "effort missing", kind: "absence" },
+  { phrase: "there is no readable file at", kind: "absence" },
+  { phrase: "Team OK", kind: "cleanliness" },
+];
+
+/** The findings the absence class owns, which is where two of the owner's findings landed. */
+const ABSENCE_FINDINGS = FINDINGS.filter((each) => each.kind === "absence").map((each) => each.phrase);
 
 /** Every phrase the list forbids, of every class, lowercased. */
 function everyListedPhrase(): Set<string> {
@@ -58,39 +66,6 @@ function everyListedPhrase(): Set<string> {
       CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase()),
     ),
   );
-}
-
-/**
- * The quoted strings a source file spells, with the line each sits on, as the TypeScript parser
- * reads them.
- *
- * Comments are left out on purpose: `src/shared/schema.ts` explains a save rule with the words "an
- * agent missing here" in a comment, and a guard that failed on prose would be a guard people work
- * around. Templates count, because the `unreadable` sentence is one.
- */
-function spelledStrings(path: string, source: string): { value: string; line: number }[] {
-  const file = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.ES2022,
-    true,
-    path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-  const found: { value: string; line: number }[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node)
-    ) {
-      found.push({ value: node.text, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1 });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return found;
 }
 
 /** Every `src/` source file, repo-relative, in a stable order. */
@@ -110,7 +85,80 @@ function spellingsOf(file: string, phrase: string): { value: string; line: numbe
   );
 }
 
-/** Whether one allowance covers this file's spelling of this phrase. */
+/**
+ * The wording one node spells on its own, when the whole of it is known from the source: a string,
+ * a template with no substitutions, or a template whose every substitution is itself a literal.
+ */
+function literalText(node: ts.Node): string | undefined {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isTemplateExpression(node)) {
+    let folded = node.head.text;
+    for (const span of node.templateSpans) {
+      const inner = literalText(span.expression);
+      if (inner === undefined) return undefined;
+      folded += inner + span.literal.text;
+    }
+    return folded;
+  }
+  if (ts.isParenthesizedExpression(node)) return literalText(node.expression);
+  return undefined;
+}
+
+/** A `+` chain whose every operand is known from the source, folded to the one string it builds. */
+function concatenatedText(node: ts.Node): string | undefined {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = concatenatedText(node.left);
+    const right = concatenatedText(node.right);
+    return left === undefined || right === undefined ? undefined : left + right;
+  }
+  return literalText(node);
+}
+
+/**
+ * The wording a source file spells, with the line each sits on, as the TypeScript parser reads them.
+ *
+ * Four shapes are read, because a surface reaches a sentence in all four: a string or a template,
+ * the text a `.tsx` screen puts between tags, a template whose substitutions are literals, and a
+ * `+` chain of any of those. The last three are how a phrase assembled out of pieces still says the
+ * phrase, and a guard that read only whole literals would pass while the screen said it.
+ *
+ * Comments are left out on purpose: `src/shared/schema.ts` explains a save rule with the words "an
+ * agent missing here" in a comment, and a guard that failed on prose would be a guard people work
+ * around. A piece of text is still recorded on its own as well as folded, so a phrase that lives in
+ * one half of a template is matched by the half that holds it.
+ */
+function spelledStrings(path: string, source: string): { value: string; line: number }[] {
+  const file = ts.createSourceFile(
+    path,
+    source,
+    ts.ScriptTarget.ES2022,
+    true,
+    path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const found: { value: string; line: number }[] = [];
+  const at = (node: ts.Node): { line: number } => ({ line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1 });
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      found.push({ value: node.text, ...at(node) });
+    }
+    if (ts.isJsxText(node) && node.text.trim() !== "") {
+      found.push({ value: node.text, ...at(node) });
+    }
+    const folded = literalText(node) ?? concatenatedText(node);
+    if (folded !== undefined && folded !== (ts.isStringLiteral(node) ? node.text : undefined)) {
+      found.push({ value: folded, ...at(node) });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
 function coveredBy(file: string, phrase: string): boolean {
   return CLAIM_EXEMPTIONS.some(
     (each) => each.file === file && each.phrase.toLowerCase() === phrase.toLowerCase(),
@@ -150,15 +198,15 @@ test("the one list owns the two absence findings", () => {
   }
 });
 
-test("the list catches the two findings in every casing, not in one writer's punctuation", () => {
-  const phrases = CLAIMS.absence.phrases;
+test("the list catches each finding in every casing, not in one writer's punctuation", () => {
   const casings: [string, (each: string) => string][] = [
     ["as the list spells it", (each) => each],
     ["all lower", (each) => each.toLowerCase()],
     ["sentence case", (each) => each.charAt(0).toUpperCase() + each.slice(1)],
     ["all upper", (each) => each.toUpperCase()],
   ];
-  for (const phrase of ABSENCE_FINDINGS) {
+  for (const { phrase, kind } of FINDINGS) {
+    const phrases = CLAIMS[kind].phrases;
     for (const [name, cast] of casings) {
       const said = cast(phrase);
       assert.deepEqual(
@@ -168,11 +216,21 @@ test("the list catches the two findings in every casing, not in one writer's pun
       );
     }
   }
-  // The two findings are sentences inside longer ones, which is how a card and a badge reach them.
+  // The findings are sentences inside longer ones, which is how a card, a badge and a headline get
+  // them out: the bare verdict is the first clause of the qualified one, and the badge sits in the
+  // middle of a roster line.
   assert.deepEqual(
-    forbiddenPhraseHits("Engineer | agent missing | whenToUse empty", phrases),
+    forbiddenPhraseHits("Engineer | agent missing | whenToUse empty", CLAIMS.absence.phrases),
     ["agent missing"],
     "a badge in the middle of a roster line is still the badge's claim",
+  );
+  assert.deepEqual(
+    forbiddenPhraseHits(
+      "Team OK. 10 values were not checked on this host, so they are shown as unverified.",
+      CLAIMS.cleanliness.phrases,
+    ),
+    ["Team OK"],
+    "a qualifier after the verdict is a second sentence, and the verdict is still the headline",
   );
 });
 
@@ -284,12 +342,12 @@ test("every allowance names a file that still spells the phrase it forgives", ()
   }
 });
 
-test("no file under src spells an exempted absence outside its allowance", () => {
-  // The test that makes the guard worth having: a new surface writing its own copy of either
-  // finding fails here, in whichever file it appears, rather than joining the forgiven set.
+test("no file under src spells a listed finding outside its allowance", () => {
+  // The test that makes the guard worth having: a new surface writing its own copy of any of the
+  // findings fails here, in whichever file it appears, rather than joining the forgiven set.
   const offenders: string[] = [];
   for (const file of srcFiles()) {
-    for (const phrase of ABSENCE_FINDINGS) {
+    for (const { phrase } of FINDINGS) {
       for (const each of spellingsOf(file, phrase)) {
         if (!coveredBy(file, phrase)) {
           offenders.push(`${file}:${String(each.line)} spells "${phrase}" with no allowance: ${each.value}`);
@@ -316,4 +374,139 @@ test("the scan reads what the files spell and not what their comments say", () =
       `the scan does not see ${each.file}'s "${each.phrase}", so it would miss a new spelling too`,
     );
   }
+});
+
+/** Every file under `src/` spelling each phrase the table forgives, keyed by the lowercased phrase. */
+function spellersByPhrase(): Map<string, string[]> {
+  const files = srcFiles();
+  const map = new Map<string, string[]>();
+  for (const each of CLAIM_EXEMPTIONS) {
+    const key = each.phrase.toLowerCase();
+    if (!map.has(key)) map.set(key, files.filter((file) => spellingsOf(file, each.phrase).length > 0));
+  }
+  return map;
+}
+
+/**
+ * What one row declares its own surfaces will say: the bar it expects, the sentences it permits, and
+ * the answer it hands the screens. A row's `note` is left out because it is prose about the row, and
+ * a sentence about a claim is not a surface making one.
+ */
+function rowDeclaredText(row: StateRow): string {
+  return JSON.stringify({ bar: row.bar, allowed: row.allowed, mock: row.mock, write: row.write }).toLowerCase();
+}
+
+/** Whether the table, as given, holds together. Empty means every `wording` allowance is earned. */
+function allowanceFaults(exemptions: readonly ClaimExemption[], spellers?: Map<string, string[]>): string[] {
+  return wordingAllowanceFaults(exemptions, {
+    spellers: spellers ?? spellersByPhrase(),
+    spokenByRows: STATE_ROWS.map(rowDeclaredText),
+  });
+}
+
+test("every wording allowance is earned by a row that speaks it", () => {
+  assert.ok(
+    CLAIM_EXEMPTIONS.some((each) => each.scope === "wording"),
+    "no wording allowance is in use, so the validator below would be checking an empty table",
+  );
+  assert.deepEqual(allowanceFaults(CLAIM_EXEMPTIONS), [], "a wording allowance is forgiving a sentence no checked row says");
+});
+
+test("widening an allowance to wording is caught, not rewarded", () => {
+  // The attack the reviewer ran: two words in the table, no new entry, and the phrase leaves every
+  // surface's vocabulary. Each spelling allowance is widened in turn - all entries naming its phrase
+  // at once, which is how the attack lifts the phrase rather than one file's excuse - and the table
+  // has to refuse. An edit to the table cannot satisfy the third condition on its own: a widened
+  // entry earns nothing until a checked row is already speaking the phrase.
+  const phrases = [...new Set(CLAIM_EXEMPTIONS.filter((each) => each.scope === "spelling").map((each) => each.phrase.toLowerCase()))];
+  assert.ok(phrases.length >= 2, "the attack needs more than one widened phrase to mean anything");
+  for (const key of phrases) {
+    const widened = CLAIM_EXEMPTIONS.map((each) =>
+      each.phrase.toLowerCase() === key ? { ...each, scope: "wording" as const } : each,
+    );
+    assert.notDeepEqual(
+      allowanceFaults(widened),
+      [],
+      `"${key}" left every surface's vocabulary because the table said so, with no row speaking it and no second file spelling it`,
+    );
+  }
+});
+
+test("each condition on a wording allowance bites on its own", () => {
+  const loader = CLAIM_EXEMPTIONS.find((each) => each.scope === "wording");
+  assert.ok(loader, "the loader's sentence has to be the standing wording allowance this test reasons from");
+  const only = [loader];
+  const soleSpeller = new Map<string, string[]>([[loader.phrase.toLowerCase(), [loader.file]]]);
+  const spoken = [loader.phrase.toLowerCase()];
+
+  // Earned: one entry, one file, one row saying it.
+  assert.deepEqual(
+    wordingAllowanceFaults(only, { spellers: soleSpeller, spokenByRows: spoken }),
+    [],
+    "a properly earned wording allowance is being refused, so the guard is a ban and not a check",
+  );
+  // Two entries naming one sentence is a convention across files, not one sentence in one place.
+  const twin = { ...loader, file: "src/worker/main.ts" };
+  assert.match(
+    allowanceFaultText(wordingAllowanceFaults([...only, twin], { spellers: soleSpeller, spokenByRows: spoken })),
+    /forgiven by 2 entries/,
+    "a second allowance for one phrase let the phrase be lifted by editing the table",
+  );
+  // A file the tree does not name as the speller excuses nothing.
+  assert.match(
+    allowanceFaultText(wordingAllowanceFaults(only, { spellers: new Map(), spokenByRows: spoken })),
+    /no file under src\/ still spells it/,
+    "an allowance naming a file that no longer spells the phrase was accepted",
+  );
+  assert.match(
+    allowanceFaultText(
+      wordingAllowanceFaults(only, {
+        spellers: new Map([[loader.phrase.toLowerCase(), [loader.file, "src/panel/panel.tsx"]]]),
+        spokenByRows: spoken,
+      }),
+    ),
+    /spell it/,
+    "two files spelling one sentence let it be lifted from every surface",
+  );
+  // And the load-bearing one: nothing says it, so lifting it hides a claim nobody makes.
+  assert.match(
+    allowanceFaultText(wordingAllowanceFaults(only, { spellers: soleSpeller, spokenByRows: ["profiles: ok"] })),
+    /no row's own text speaks it/,
+    "a wording allowance for a sentence no row speaks was accepted",
+  );
+});
+
+function allowanceFaultText(faults: string[]): string {
+  return faults.join("\n");
+}
+
+test("the scan sees a phrase assembled out of pieces, not only one written whole", () => {
+  // Three forms a screen can reach the same sentence by, each planted rather than trusted. Were the
+  // scan narrowed to plain literals again, this is the test that says so instead of passing.
+  const probes: [string, string, string][] = [
+    ["JSX text", "probe.tsx", 'const card = <div className="badge">Engineer: agent missing</div>;\n'],
+    ["a + chain", "probe.ts", 'const badge = "agent " + "missing";\n'],
+    ["a template whose substitutions are literals", "probe.ts", "const badge = `agent ${\"missing\"}`;\n"],
+    ["a chain of those", "probe.tsx", 'const badge = <b>{"agent " + "missing"}</b>;\n'],
+  ];
+  for (const [name, path, source] of probes) {
+    const seen = spelledStrings(path, source).some((each) => each.value.toLowerCase().includes("agent missing"));
+    assert.ok(seen, `the scan does not see "agent missing" spelled as ${name}`);
+  }
+});
+
+test("what the scan cannot see is named, and the rendered screen is the guard for it", () => {
+  // A phrase completed by a value the source does not hold - a variable, a join, a lookup - is
+  // invisible to any static scan, so the scan is a tripwire and not the guard. The guard is the row's
+  // own vocabulary applied to the text a surface actually rendered, which cannot be evaded that way.
+  const evaded = "const word = \"missing\";\nconst badge = `agent ${word}`;\n";
+  assert.ok(
+    !spelledStrings("probe.ts", evaded).some((each) => each.value.toLowerCase().includes("agent missing")),
+    "the scan is now catching what this test says it cannot, so widen the claim in the header too",
+  );
+  assert.throws(
+    () => assertNoForbiddenClaims(UNREADABLE_ROW, "the rendered badge", ["Engineer: agent " + "missing"]),
+    /does not establish/,
+    "the rendered screen is not held to the phrase either, so nothing catches the assembled spelling",
+  );
 });
