@@ -179,13 +179,23 @@ ready whatever its exit code. Say in one breath what it can do and what it canno
 
 ## How the lead gets these settings
 
-You write the file a lead reads; you are not the lead. The plugin's MCP server answers
-`list_profiles` and `get_profile`, and it answers guidance and settings only: it never starts a
-worker and never writes a team file, and nothing in this skill asks it to. The lead's own steps
-(list the enabled profiles first, read the launch fields for the one it chose, then call the host's
-worker-start itself) live in the plugin's dispatch skill at `skills/agent-profiles-dispatch/SKILL.md`,
-which travels with the installed team. Say which of those routes the person's lead actually has, and
-say that you did not check when you did not check.
+You write the file a lead reads; you are not the lead. Two things reach a lead, and both of them
+answer questions rather than act: the plugin's MCP server, and the team file itself. The server
+answers `list_profiles` and `get_profile` and nothing else, and it answers guidance and settings
+only: it never starts a worker and never writes a team file, and nothing in this skill asks it to.
+
+The lead's own steps (list the enabled profiles first, read the launch fields for the one it chose,
+then call the host's worker-start itself) are written up in the plugin's dispatch skill, at
+`skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. That file is **not installed**:
+the plugin's installer carries one skill into the shared skills root, the one you are reading, along
+with the team command and the server it runs from, and it copies nothing from the dispatch skill's
+folder. So a lead has no dispatch guidance waiting for it and no folder to find one in.
+
+Say that in the report, next to what is configured: name the order the lead has to follow (list the
+enabled profiles, then read the launch fields for the one it chose, then launch), say that the
+plugin does not yet put that anywhere a lead loads, and say which route the person's lead actually
+has. Never tell a person their lead has guidance nobody installed: a promised file that is not there
+costs them a hunt, and the rest of your report along with it.
 
 ## When the command refuses
 
