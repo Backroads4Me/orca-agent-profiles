@@ -196,6 +196,77 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   "installed for the lead": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards" } },
 };
 
+/** One `**D<n> - heading` entry of the decision register and the text written beneath it. */
+export type DecisionBody = {
+  readonly id: string;
+  readonly body: string;
+};
+
+/**
+ * The decision register split into entries, the way the retired-wording rule reads it.
+ *
+ * A body begins with its own heading's words, so a citation is checked by reading the heading back
+ * off the body rather than by matching a rendered line. Exported because the mutation cases plant
+ * their defect in the register text this function reads, and a second parser would be a second
+ * rule: the split here is the one the guard uses.
+ */
+export function decisionBodies(register: string): DecisionBody[] {
+  const bodies: DecisionBody[] = [];
+  for (const heading of register.matchAll(/^\*\*(D\d+) - /gm)) {
+    const at = heading.index ?? 0;
+    const next = register.indexOf("\n**D", at);
+    bodies.push({ id: heading[1] as string, body: register.slice(at + heading[0].length, next < 0 ? register.length : next) });
+  }
+  return bodies;
+}
+
+/**
+ * What the retired-wording rule finds wrong with one phrase's citation, as faults in words to act on.
+ *
+ * A retired phrase has one authority: exactly one sentence of the shape
+ * `No surface may render \`phrase\`.` in the register as a whole, and that sentence inside the
+ * decision the phrase cites. Both halves are needed, and each fails on its own: an authority that
+ * appears twice says nothing about which ruling governs the wording, and an authority that lives in
+ * some other decision is a citation a reader cannot follow.
+ *
+ * The register arrives as text and the citation as an argument, so the same function answers for
+ * the register in force and for a register with a defect planted in it, which is what lets
+ * `tests/walkthrough-claims.test.ts` prove the rule bites rather than trust that it does.
+ */
+export function retiredWordingFaults(
+  phrase: string,
+  retiredBy: { readonly decision: string; readonly title: string },
+  register: string,
+): string[] {
+  const bodies = decisionBodies(register);
+  const key = (value: string): string => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const refusal = /^No surface may render `([^`\n]+)`\.$/gm;
+  const entry = bodies.find((each) => each.id === retiredBy.decision);
+  if (entry === undefined) {
+    return [`${JSON.stringify(phrase)} is retired by ${retiredBy.decision}, which the register carries no heading for`];
+  }
+  const faults: string[] = [];
+  if (!key(entry.body).startsWith(key(retiredBy.title))) {
+    faults.push(`${JSON.stringify(phrase)} cites ${retiredBy.decision} as "${retiredBy.title}", which is not the heading that decision carries`);
+  }
+  const refusals = bodies.flatMap((body) =>
+    [...body.body.matchAll(refusal)].map((match) => ({ decision: body.id, operand: match[1] ?? "" })),
+  );
+  const matching = refusals.filter((each) => each.operand.toLowerCase() === phrase.toLowerCase());
+  if (matching.length !== 1) {
+    const nearby = [...entry.body.matchAll(refusal)].map((match) => match[1] ?? "");
+    const instead = nearby.length === 0 ? "" : `, while ${retiredBy.decision} refuses ${nearby.map((each) => JSON.stringify(each)).join(", ")}`;
+    faults.push(
+      `${JSON.stringify(phrase)} needs one exact "No surface may render" statement in the register and the register holds ${String(matching.length)}${instead}`,
+    );
+    return faults;
+  }
+  if (matching[0]?.decision !== retiredBy.decision) {
+    faults.push(`${JSON.stringify(phrase)} is refused by ${matching[0]?.decision ?? "no decision"}, not ${retiredBy.decision}`);
+  }
+  return faults;
+}
+
 /**
  * A phrase this list forbids that one named file is still allowed to spell, with the reason it is
  * allowed and the change that retires the allowance.
