@@ -46,6 +46,11 @@ import {
   type StateRow,
 } from "./state-table.ts";
 
+// The frame's approved sentences, owned by the editor's suite, which holds them equal to what the
+// mounted page draws. This file supplies the vocabulary and reads the violations back, so neither side
+// of the comparison is read from the other.
+import { FRAME_SENTENCES, frameClaimViolations, sentenceRenderings } from "../src/editor/frame-sentences.ts";
+
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /** The wording the owner's findings turned on, and the claim class each one belongs to. */
@@ -613,18 +618,51 @@ test("a row's own approved wording satisfies the vocabulary the row itself forbi
  * `tests/prose-language.ts`, written to sit as close to a secret class as ordinary English gets. Nothing
  * in it is approved or forbidden, so a cross-check between a forbidden vocabulary and that module comes
  * back clean and means nothing, which is exactly how a guard in this file would pass for the wrong
- * reason. The frame's approved sentences are the editor's to own, and `approvedVocabularyFaults` is the
- * call site that consumes them once they are a module with an owner.
+ * reason.
+ *
+ * The frame's approved sentences are `src/editor/frame-sentences.ts`, owned by the editor's suite, which
+ * holds them equal to what the mounted page draws. This file hands that module its phrases and reads the
+ * violations back; a clean call there is worth nothing unless the call below proves the cross-check can
+ * fail, because the shape that starts passing for the wrong reason is the other side going quiet.
  */
-test("an approved sentence and a forbidden phrase never meet", () => {
+test("the frame's approved sentences and this list's forbidden phrases never meet", () => {
+  const phrases = CLAIM_CLASSES.flatMap((kind) => CLAIMS[kind].phrases);
+  assert.ok(phrases.length > 0, "the forbidden list is empty, so there is nothing for the cross-check to compare");
+  assert.deepEqual(
+    frameClaimViolations(phrases),
+    [],
+    "an approved frame sentence carries a phrase this list forbids, so one of the two is wrong about the words the frame may use",
+  );
+  // The module reports an empty list as a violation rather than a pass, and this file depends on that:
+  // a cross-check handed nothing compared nothing. Asserted rather than assumed, because the failure it
+  // guards against is silent.
+  assert.notDeepEqual(frameClaimViolations([]), [], "an empty forbidden list reads as a pass, so a quieting of this list would go unnoticed");
+  // And the wiring itself is proved: a phrase lifted out of the approved set has to come back named,
+  // which is the only thing that distinguishes a cross-check from a function that ignores its input.
+  const probe = FRAME_SENTENCES.map((entry) => sentenceRenderings(entry.text)[0] ?? "")
+    .find((said) => said.trim().length > 8 && !phrases.some((phrase) => said.toLowerCase().includes(phrase.toLowerCase())));
+  assert.ok(probe !== undefined, "no approved sentence is free of the forbidden vocabulary, so the probe cannot be built");
+  const planted = frameClaimViolations([...phrases, probe as string]);
+  assert.ok(
+    planted.length > 0,
+    `planting ${JSON.stringify(probe)}, a sentence the frame approves, produced no violation, so this cross-check is not reading the approved set`,
+  );
+  for (const violation of planted) {
+    assert.ok(
+      violation.includes(probe as string),
+      `a violation was reported for something other than the planted phrase, so the clean call above is not the whole story: ${violation}`,
+    );
+  }
+});
+
+test("the row-side helper accepts clean prose and refuses a planted claim", () => {
   const forbidden = CLAIMS.cleanliness.phrases.map((phrase) => phrase.toLowerCase());
-  const lifted = wordingScopedPhrases();
   assert.deepEqual(
     approvedVocabularyFaults(
       [["card", "The check ran and refused nothing; 1 entry is for a host that could not be asked."]],
       forbidden,
-      lifted,
-      "synthetic frame",
+      wordingScopedPhrases(),
+      "synthetic row",
     ),
     [],
     "the helper refuses approved prose that carries no claim, so it cannot be trusted to find one",
@@ -633,11 +671,11 @@ test("an approved sentence and a forbidden phrase never meet", () => {
     [["card", `The rules were run, and ${CLAIMS.cleanliness.phrases[0]}`]],
     forbidden,
     new Set<string>(),
-    "synthetic frame",
+    "synthetic row",
   );
   assert.ok(
     planted.length > 0,
-    "the helper let an approved sentence carry a forbidden phrase, so the cross-check would pass for the wrong reason",
+    "the helper let an approved sentence carry a forbidden phrase, so the row-side cross-check would pass for the wrong reason",
   );
 });
 
