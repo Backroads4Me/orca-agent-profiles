@@ -327,14 +327,83 @@ function rowPhrases(row: StateRow): string[] {
   );
 }
 
+/**
+ * What to do when an allowance's file stops spelling its phrase. Both honest outcomes are named because a
+ * reader standing at a red suite reaches for whatever makes it green, and deleting a phrase is the one move
+ * this table forbids: a retired wording walks back in through the front door.
+ */
+function allowanceStaleMessage(file: string, phrase: string): string {
+  return (
+    `${file} no longer spells "${phrase}". Do not delete the phrase or the entry: either re-point the ` +
+    `allowance at the file that now spells it, or re-author the authority as retiredBy with the decision ` +
+    `and a quote from that decision's own body`
+  );
+}
+
+/** What to do when a listed phrase has no authority, which is never to un-list the phrase. */
+function authorityMissingMessage(phrase: string): string {
+  return (
+    `CLAIMS forbids ${JSON.stringify(phrase)} and no authority accounts for it. Do not delete the phrase: ` +
+    `name what speaks it, name the row that screens it, or name the decision and the words of its own that retired it`
+  );
+}
+
+/**
+ * Why this allowance is not earned, or nothing when it is. The guard and the test below read the same
+ * function, so what a reader sees at a failure is the string this suite holds to a standard.
+ */
+function staleAllowanceFault(each: { readonly file: string; readonly phrase: string }): string | undefined {
+  if (!existsSync(join(repoRoot, each.file))) {
+    return `${each.file} does not exist, so its allowance is unearned. ${allowanceStaleMessage(each.file, each.phrase)}`;
+  }
+  if (spellingsOf(each.file, each.phrase).length === 0) {
+    return allowanceStaleMessage(each.file, each.phrase);
+  }
+  return undefined;
+}
+
+/**
+ * A deletion verb standing as an instruction rather than inside a prohibition. "Do not delete the phrase"
+ * is the rule; "delete the phrase" is the thing the rule forbids, and a plain keyword scan cannot tell the
+ * two apart, which is what makes a check for banned words check nothing.
+ */
+function instructsDeletion(text: string): string | undefined {
+  for (const match of text.matchAll(/\b(drop|delete|remove|un-list|unlist)\b/gi)) {
+    const before = text.slice(0, match.index).toLowerCase();
+    if (/(?:do not|don't|dont|never|cannot|can't|no)\s+$/.test(before)) continue;
+    return match[0];
+  }
+  return undefined;
+}
+
+test("a failing allowance or authority tells the reader what to do, and never to delete", () => {
+  // A rule that took a round to establish is worth nothing if the string its reader sees at the moment of
+  // failure contradicts it, so the diagnostics are asserted rather than admired. The failure path is driven
+  // through the function the guard itself calls, which is what makes this a check rather than a copy.
+  const earned = staleAllowanceFault({ file: "src/panel/panel.tsx", phrase: "agent missing" });
+  assert.equal(earned, undefined, `a live allowance is being reported stale, so the failure path below proves nothing: ${earned}`);
+  const reported = staleAllowanceFault({ file: "src/panel/the-badge-table-moved.ts", phrase: "agent missing" });
+  if (reported === undefined) assert.fail("an allowance whose file cannot spell its phrase is not reported stale at all");
+  const moved = reported;
+  assert.match(moved, /re-point/i, `the allowance failure does not name re-pointing the file: ${moved}`);
+  assert.match(moved, /retiredBy/i, `the allowance failure does not name re-authoring as a retirement: ${moved}`);
+  assert.match(moved, /quote/i, `the allowance failure does not require a quote from the decision: ${moved}`);
+  assert.equal(instructsDeletion(moved), undefined, `the allowance failure tells the reader to ${instructsDeletion(moved) ?? "something"}: ${moved}`);
+  const missing = authorityMissingMessage("Team OK");
+  assert.match(missing, /retired/i, `the authority failure does not name retirement as an outcome: ${missing}`);
+  assert.equal(instructsDeletion(missing), undefined, `the authority failure tells the reader to ${instructsDeletion(missing) ?? "something"}: ${missing}`);
+  // The helper is what makes the two checks above mean anything, so it is tested against both readings of
+  // the same verb: a prohibition, which is the rule, and an instruction, which is what the rule forbids.
+  assert.equal(instructsDeletion("Do not delete the phrase or the entry"), undefined, "a prohibition is being read as an instruction, which would fail every honest message");
+  assert.equal(instructsDeletion("; drop the allowance so the guard catches the claim again"), "drop", "an instruction to drop something goes uncaught, so the check above is a keyword scan");
+  assert.equal(instructsDeletion("CLAIMS forbids it, or delete it"), "delete", "an instruction to delete goes uncaught, so the check above is a keyword scan");
+});
+
 test("every allowance names a file that still spells the phrase it forgives", () => {
   for (const each of CLAIM_EXEMPTIONS) {
-    assert.ok(existsSync(join(repoRoot, each.file)), `${each.file} does not exist, so its allowance is unearned`);
+    const stale = staleAllowanceFault(each);
+    if (stale !== undefined) assert.fail(stale);
     const found = spellingsOf(each.file, each.phrase);
-    assert.ok(
-      found.length > 0,
-      `${each.file} no longer spells "${each.phrase}"; drop the allowance so the guard catches the claim again`,
-    );
     assert.ok(each.because.trim().length > 30, `${each.file}: an allowance has to say why it is not the claim`);
     assert.ok(each.retiresWhen.trim().length > 20, `${each.file}: an allowance has to name what retires it`);
     assert.ok(
@@ -693,7 +762,7 @@ test("every forbidden phrase names what makes it a word that matters", () => {
   for (const phrase of listed) {
     assert.ok(
       keyed.some((key) => key.toLowerCase() === phrase),
-      `CLAIMS forbids ${JSON.stringify(phrase)} and no authority accounts for it: name what speaks it, or drop it`,
+      authorityMissingMessage(phrase),
     );
   }
   for (const [phrase, authority] of Object.entries(CLAIM_AUTHORITIES)) {
