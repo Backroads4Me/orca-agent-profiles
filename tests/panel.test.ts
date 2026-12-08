@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
 import type { Tone } from "orca";
+import ts from "typescript";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { assertPairCoverage, checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
@@ -718,39 +719,109 @@ test("every check scenario's status line obeys the ruling's table", async () => 
  * What keeps the item honest is a live worker's line against a sentence somebody wrote in the table:
  * a person can write the wrong sentence and be contradicted. Ask the table to compute that sentence
  * from `barTextFor` - the function the worker prints, and the only home the rule has - and the
- * comparison passes for every possible input while proving nothing at all. So each declared value
- * must appear in `tests/state-table.ts` as a string literal, and the table may not call the rule by
- * name, which is the shape the improvement would take. A comment says the fields are hand-written;
- * this says it again in a form that fails.
+ * comparison passes for every possible input while proving nothing at all.
+ *
+ * So this reads the table with the TypeScript parser rather than as text. A scan was tried, and two
+ * ordinary edits walked straight past it: a comment left inside the row's span satisfied the "is a
+ * literal" half, because a scan cannot tell a comment from code, and `import { barTextFor as ruleText }`
+ * walked past the ban, because a ban written against a name never sees the referent behind an alias.
+ * The parser is told neither. The value node of each property has to be a string literal, in the
+ * object that is that row's bar, and an import has to answer for what it refers to rather than for
+ * what it happens to be called. Reading with the parser is how the ban on a forged default in the
+ * editor's tests was settled too, for the same reason: deciding it from text means writing a parser,
+ * and a hand-written one drifts quietly.
  */
-test("a row states its bar in its own words rather than asking the rule for them", () => {
-  const source = readFileSync(new URL("./state-table.ts", import.meta.url), "utf8");
+test("a row states its bar in its own words, and the table cannot reach the rule under another name", () => {
+  // The bytes parsed have to be the bytes of the module this suite imported, or the check holds a
+  // copy while the assertions below are made against the live rows.
+  const tablePath = fileURLToPath(import.meta.resolve("./state-table.ts"));
+  const source = readFileSync(tablePath, "utf8");
+  const file = ts.createSourceFile(tablePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  // The parser's own syntactic diagnostics, which are not on the public `SourceFile` type, read
+  // through the shape the parser leaves behind. A table that stopped parsing would otherwise come
+  // back below as "no such row", which blames the table for what is a syntax failure.
+  const diagnostics = (file as unknown as { parseDiagnostics?: readonly { messageText: string }[] }).parseDiagnostics ?? [];
+  assert.equal(diagnostics.length, 0, `the table does not parse, so nothing below can tell a literal from a call: ${JSON.stringify(diagnostics.map((each: { messageText: string }) => each.messageText))}`);
+
   const declared = STATE_ROWS.filter((row) => row.bar !== undefined);
   assert.ok(declared.length > 0, "no row declares a bar at all, which would make this the vacuous check it exists to catch");
-  // Searched row by row, never across the whole file: three rows declare the same line, so a value
-  // found somewhere in the table proves only that somebody wrote it down for a different row.
-  const starts = STATE_ROWS.map((row) => source.indexOf(`id: ${JSON.stringify(row.id)},`));
-  starts.forEach((at, index) => assert.ok(at >= 0, `${STATE_ROWS[index]!.id}: the table no longer names its rows the way the suites find them`));
+
+  /** The value a named property of this object literal holds, as a node. */
+  const propertyOf = (object: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined => {
+    for (const property of object.properties) {
+      if (!ts.isPropertyAssignment(property)) continue;
+      const key = property.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === name) return property.initializer;
+    }
+    return undefined;
+  };
+
+  // A row is an object literal with an `id`, and its bar is a property of that same object. A scan
+  // could be satisfied by a value that merely sat near the id; three rows declare the same bar, and a
+  // comment could sit anywhere inside the span. An object literal cannot be fooled that way.
+  const rowsById = new Map<string, ts.ObjectLiteralExpression>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const id = propertyOf(node, "id");
+      if (id !== undefined && ts.isStringLiteral(id) && !rowsById.has(id.text)) rowsById.set(id.text, node);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+
+  const shape = (node: ts.Expression): string => {
+    if (ts.isNoSubstitutionTemplateLiteral(node)) return "a template literal";
+    if (ts.isTemplateExpression(node)) return "a template with a substitution in it";
+    if (ts.isBinaryExpression(node)) return "built by concatenation";
+    if (ts.isCallExpression(node)) return "the result of a call";
+    if (ts.isIdentifier(node)) return `the identifier ${node.text}`;
+    if (ts.isConditionalExpression(node)) return "chosen by a condition";
+    return `a node the table has no business putting here (${ts.SyntaxKind[node.kind]})`;
+  };
+
   for (const row of declared) {
-    const from = starts[STATE_ROWS.indexOf(row)]!;
-    const next = starts.slice(STATE_ROWS.indexOf(row) + 1).find((at) => at > from);
-    const body = source.slice(from, next ?? source.length);
-    assert.ok(body.includes("bar:"), `${row.id}: the row's own text carries no bar, so its reading was declared somewhere it cannot be attributed to it`);
-    const bar = row.bar!;
-    for (const [field, value] of [["text", bar.text], ["tone", bar.tone], ["says", bar.says]] as const) {
+    const object = rowsById.get(row.id);
+    assert.ok(object !== undefined, `${row.id}: the table has no row object carrying this id, so its reading belongs to no row`);
+    const bar = propertyOf(object!, "bar");
+    assert.ok(
+      bar !== undefined && ts.isObjectLiteralExpression(bar),
+      `${row.id}: its bar is not an object written out in the row, so its reading was computed, borrowed or spread rather than stated`,
+    );
+    for (const [field, value] of [["text", row.bar!.text], ["tone", row.bar!.tone], ["says", row.bar!.says]] as const) {
+      const node = propertyOf(bar!, field);
+      assert.ok(node !== undefined, `${row.id}: its bar carries no ${field}, and the row owes one in its own words`);
       assert.ok(
-        body.includes(`${field}: ${JSON.stringify(value)}`),
-        `${row.id}: its ${field} is not written out as a string in its own declaration, so the worker would be held to a reading nobody wrote down for it (${value})`,
+        ts.isStringLiteral(node!),
+        `${row.id}: its ${field} is ${shape(node!)}, not a sentence somebody wrote, so the worker would be held to a reading nobody stated (${value})`,
+      );
+      assert.equal(
+        (node as ts.StringLiteral).text,
+        value,
+        `${row.id}: the ${field} the suite holds it to and the string in its own declaration are different values`,
       );
     }
   }
-  for (const rule of ["barTextFor", "statusTone", "barDir"]) {
-    assert.equal(
-      new RegExp(`${rule}\\s*\\(`).test(source),
-      false,
-      `the table calls ${rule}, so a row's reading is computed from the function the worker prints and can no longer contradict it`,
-    );
-  }
+
+  // The rule cannot come in under another name. `import { barTextFor as ruleText }` refers to the
+  // function the worker prints, and a ban written against the alias never sees it, so each import is
+  // asked what it refers to, which is the thing that decides whether a row can still contradict the
+  // build.
+  const RULES = ["barTextFor", "statusTone", "barDir"];
+  const checkImports = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const bindings = node.importClause?.namedBindings;
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const spec of bindings.elements) {
+          const referent = (spec.propertyName ?? spec.name).text;
+          if (!RULES.includes(referent)) continue;
+          const alias = spec.propertyName === undefined ? "" : ` as ${spec.name.text}`;
+          assert.fail(`the table imports ${referent}${alias}, so a row's reading can come from the function the worker prints and can no longer contradict it`);
+        }
+      }
+    }
+    ts.forEachChild(node, checkImports);
+  };
+  checkImports(file);
 });
 
 /**
