@@ -27,6 +27,7 @@ import {
   EXIT_INVALID,
   EXIT_OK,
   EXIT_REFUSED,
+  MESSAGE_PREFIX,
   gitDiffRunner,
   main,
   readRefusal,
@@ -289,6 +290,194 @@ test("validate without --host withholds runnability for configured but unverifie
   assert.equal(answer.clean, false);
   assert.equal(answer.dispatch.runnable, null, "unknown host facts are not a pass or a failure");
   each.tree.remove();
+});
+
+
+/**
+ * The verdict `validate` prints for a file: the words after the path on the verdict line, or
+ * `undefined` when something refused the file and no verdict was printed at all. The status line
+ * naming the file and the step that found it carries the same prefix, so the verdict's own opening
+ * words are what tell the two apart.
+ */
+function verdictOf(run: { out: string }, path: string): string | undefined {
+  const prefix = `${MESSAGE_PREFIX} ${path} `;
+  for (const line of run.out.split("\n")) {
+    if (!line.startsWith(prefix)) continue;
+    const words = line.slice(prefix.length);
+    if (/^(is clean|is not clean: |is not verified: )/.test(words)) return words;
+  }
+  return undefined;
+}
+
+/** What `--json` answers about readiness, in the fields a caller reads for a verdict. */
+type ReadinessAnswer = {
+  clean: boolean;
+  dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+  issues: { path: string; message: string; layer: string }[];
+  unverified: { path: string; rule: string; message: string }[];
+};
+
+/** One file read both ways: the words a person reads off the screen and the object an agent reads. */
+function readiness(
+  each: Harness,
+  argv: readonly string[],
+  overrides?: Partial<CliDeps>,
+): { text: { code: number; out: string; err: string }; answer: ReadinessAnswer; verdict: string | undefined } {
+  const text = each.run(["validate", "--file", each.target, ...argv], overrides);
+  const machine = each.run(["validate", "--file", each.target, "--json", ...argv], overrides);
+  return { text, answer: JSON.parse(machine.out) as ReadinessAnswer, verdict: verdictOf(text, each.target) };
+}
+
+test("validate --host withholds every runnability claim when the host itself cannot answer", () => {
+  // The host was asked and nothing came back. That is neither a pass nor a refusal: the save gate
+  // still refuses nothing, so the file keeps exit 0, and the six host rules those chosen agents
+  // raise stay questions. Only `--host` takes this branch, so it is the only run that can show a
+  // host asked and failed to answer, which is the case a clean verdict must never rest on.
+  const team = createStarterTeam();
+  team.lead.agent = "pi";
+  for (const member of team.members) member.agent = "pi";
+  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
+  const unreadable = { hostFacts: () => ({ reason: "the host command exited 1" }) };
+  const run = each.run(["validate", "--file", each.target, "--host"], unreadable);
+  assert.equal(run.code, EXIT_OK, `a host that cannot answer refuses nothing: ${run.err}`);
+  assert.doesNotMatch(run.out, / is clean/, "an answer the host never gave is not a pass");
+  assert.match(
+    run.out,
+    /is not verified: 6 host checks could not be completed; no runnability claim is available/,
+    "the verdict says the host was asked and could not answer, and withholds the claim",
+  );
+  assert.match(
+    run.err,
+    /host facts could not be read \(the host command exited 1\); every host rule is unverified/,
+    "the reason the host could not answer is said once, on stderr",
+  );
+  const machine = each.run(["validate", "--file", each.target, "--json", "--host"], unreadable);
+  const answer = JSON.parse(machine.out) as ReadinessAnswer;
+  assert.equal(answer.clean, false, "--json withholds the clean claim too");
+  assert.equal(answer.dispatch.runnable, null, "an unreadable host leaves runnability unknown, never refused");
+  assert.equal(answer.unverified.length, 6, "the count the verdict speaks is the count the list holds");
+  each.tree.remove();
+});
+
+test("validate --host withholds clean when the host answers every agent but cannot list one model", () => {
+  // The sharpest case in this area: the host was reached, every agent it was asked about is
+  // installed, and no rule it answered failed. One question still went unanswered, so the team is
+  // configured, refused by nothing, and still not clean. A guard that reads "asked the host" as
+  // "the host agreed" calls this file clean and hands the lead a member that may not exist.
+  const team = validTeam();
+  team["lead"] = { ...(team["lead"] as Record<string, unknown>), agent: "pi" };
+  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
+  const partialHost = {
+    hostFacts: () => ({
+      host: {
+        installedAgents: ["pi", "claude", "antigravity"],
+        modelListing: (agent: string) =>
+          agent === "pi"
+            ? { state: "failed", reason: "the model list command failed" }
+            : { state: "listed", models: ["local-model", "hosted-model"] },
+        effortsFor: () => ["low", "medium", "high"],
+      } satisfies HostFacts,
+    }),
+  };
+  const { text, answer, verdict } = readiness(each, ["--host"], partialHost);
+  assert.equal(text.code, EXIT_OK, `nothing failed a rule the host answered: ${text.out}`);
+  assert.equal(verdict, "is not verified: 1 host check could not be completed; no runnability claim is available");
+  assert.equal(answer.clean, false, "--json withholds the clean claim the screen withholds");
+  assert.equal(answer.dispatch.runnable, null, "one unanswered question leaves runnability unknown");
+  assert.deepEqual(
+    answer.unverified.map((entry) => entry.rule),
+    ["model"],
+    "the unanswered question is the model list, and it is the only one",
+  );
+  each.tree.remove();
+});
+
+test("the JSON verdict is the screen's verdict in every readiness state", () => {
+  // `--json` once answered `clean` from the save gate alone, so an agent reading the object got a
+  // greener answer than the person standing at the screen. Both surfaces now render the one
+  // verdict, and each readiness state is pinned on both at once: the team that can dispatch, the
+  // teams that cannot, the teams whose host facts are missing, and the files something refused.
+  const allBlank = () => createStarterTeam();
+  const configured = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    team.members[0]!.agent = "claude";
+    return team;
+  };
+  const leadOnly = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    return team;
+  };
+  const duplicateName = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    team.members[0]!.agent = "pi";
+    team.members[1]!.name = team.members[0]!.name;
+    return team;
+  };
+  const installedHost = (): HostFacts => ({
+    installedAgents: ["pi", "claude", "antigravity", "codex"],
+    modelListing: () => ({ state: "unlistable" }),
+    effortsFor: () => "unknown",
+  });
+  const emptyHost = (): HostFacts => ({
+    installedAgents: [],
+    modelListing: () => ({ state: "unlistable" }),
+    effortsFor: () => "unknown",
+  });
+  const noHost = () => ({ reason: "this test asked no host" });
+  const askedHost = (): { host?: HostFacts; reason?: string } => ({ host: installedHost() });
+  const failedHost = (): { host?: HostFacts; reason?: string } => ({ reason: "the host command exited 1" });
+  const refusedHost = (): { host?: HostFacts; reason?: string } => ({ host: emptyHost() });
+  const scenarios: readonly {
+    name: string;
+    team: () => TeamFile;
+    argv: readonly string[];
+    hostFacts: () => { host?: HostFacts; reason?: string };
+    expect: "clean" | "not clean" | "not verified" | "refused";
+  }[] = [
+    { name: "every agent blank, no host asked", team: allBlank, argv: [], hostFacts: noHost, expect: "not clean" },
+    { name: "every agent blank, host asked", team: allBlank, argv: ["--host"], hostFacts: askedHost, expect: "not clean" },
+    { name: "lead and one member set, host asked", team: configured, argv: ["--host"], hostFacts: askedHost, expect: "clean" },
+    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], hostFacts: noHost, expect: "not clean" },
+    { name: "configured, host never asked", team: configured, argv: [], hostFacts: noHost, expect: "not verified" },
+    { name: "configured, host could not answer", team: configured, argv: ["--host"], hostFacts: failedHost, expect: "not verified" },
+    { name: "an agent the host does not have", team: configured, argv: ["--host"], hostFacts: refusedHost, expect: "refused" },
+    { name: "a file the save gate refuses", team: duplicateName, argv: [], hostFacts: noHost, expect: "refused" },
+  ];
+  for (const scenario of scenarios) {
+    const each = harness({ team: `${JSON.stringify(scenario.team(), null, 2)}\n` });
+    const { text, answer, verdict } = readiness(each, scenario.argv, { hostFacts: scenario.hostFacts });
+    const said = (claim: string): string => `${scenario.name}: ${claim}\n${text.out}`;
+    if (scenario.expect === "clean") {
+      assert.equal(text.code, EXIT_OK, said("a dispatchable team refuses nothing"));
+      assert.equal(verdict, "is clean", said("the screen's verdict"));
+      assert.equal(answer.clean, true, said("--json claims clean where the screen does"));
+      assert.equal(answer.dispatch.runnable, true, said("--json holds the same runnability claim"));
+    } else if (scenario.expect === "not clean") {
+      assert.equal(text.code, EXIT_OK, said("a dead team is well-formed and refuses nothing"));
+      assert.ok(verdict?.startsWith("is not clean: "), said(`the screen withholds clean, got ${String(verdict)}`));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim"));
+      assert.equal(answer.dispatch.runnable, false, said("a known gap blocks dispatch rather than leaving it open"));
+    } else if (scenario.expect === "not verified") {
+      assert.equal(text.code, EXIT_OK, said("a rule never answered cannot fail the file"));
+      assert.ok(verdict?.startsWith("is not verified: "), said(`the screen withholds runnability, got ${String(verdict)}`));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim over an unanswered host"));
+      assert.equal(answer.dispatch.runnable, null, said("an unanswered host leaves runnability unknown"));
+      assert.ok(answer.unverified.length > 0, said("the verdict's not-verified rests on rules the list names"));
+    } else {
+      assert.equal(text.code, EXIT_INVALID, said("a finding refuses the file"));
+      assert.equal(verdict, undefined, said("a refused file is handed no verdict line"));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim over a refusal"));
+      assert.equal(answer.dispatch.runnable, false, said("a refused file dispatches nobody"));
+      assert.ok(answer.issues.length > 0, said("the refusal the screen reports is in the object too"));
+    }
+    // Parity stated once, in the direction a caller actually reads: the object may claim clean only
+    // where the screen said the words.
+    assert.equal(answer.clean, verdict === "is clean", said("the two surfaces disagree over the verdict"));
+    each.tree.remove();
+  }
 });
 
 test("show prints the file's own bytes, and --json the team the validator read", () => {
