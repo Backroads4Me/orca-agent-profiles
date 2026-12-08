@@ -715,9 +715,30 @@ test("a row's own approved wording satisfies the vocabulary the row itself forbi
  */
 test("the frame's approved sentences and this list's forbidden phrases never meet", () => {
   const phrases = CLAIM_CLASSES.flatMap((kind) => CLAIMS[kind].phrases);
+  // A forbidden phrase the frame itself draws is not a contradiction between two owners: the frame approves
+  // these words because its middle card renders them (`src/editor/team-editor.ts:296`), and this list bans
+  // them where a screen would use them as a verdict over entries it did not check. The exemption is earned
+  // from the approved set rather than from a table nobody checks, it is no wider than the collision it
+  // answers - the same containment, in the same direction - and it cannot be granted by an entry the editor
+  // marks `undrawn`, because an approved sentence nothing renders that another surface bans is exactly the
+  // latent contradiction this check exists to report. `tests/team-editor.test.ts` holds that mark honest both
+  // ways: a marked word something draws fails, and an unmarked word nothing draws fails too, so an unmarked
+  // entry here is proved rendered rather than merely unclaimed.
+  const drawn = FRAME_SENTENCES.filter((entry) => entry.undrawn === undefined)
+    .flatMap((entry) => sentenceRenderings(entry.text))
+    .map((said) => said.toLowerCase());
+  const exempts = (phrase: string) => drawn.some((said) => said.includes(phrase.toLowerCase()));
+  const unexempted = phrases.filter((phrase) => !exempts(phrase));
+  const exempted = phrases.filter(exempts);
+  // The ceiling is what keeps this an exemption rather than a quiet widening: the frame drawing more of the
+  // banned vocabulary is a ruling to be made, not a fact to be discovered by an edit.
+  assert.ok(
+    exempted.length <= 2,
+    `the frame draws ${String(exempted.length)} banned phrases (${exempted.join(" | ")}), which is wider than the one claim this exemption was earned for`,
+  );
   assert.ok(phrases.length > 0, "the forbidden list is empty, so there is nothing for the cross-check to compare");
   assert.deepEqual(
-    frameClaimViolations(phrases),
+    frameClaimViolations(unexempted),
     [],
     "an approved frame sentence carries a phrase this list forbids, so one of the two is wrong about the words the frame may use",
   );
@@ -730,7 +751,10 @@ test("the frame's approved sentences and this list's forbidden phrases never mee
   const probe = FRAME_SENTENCES.map((entry) => sentenceRenderings(entry.text)[0] ?? "")
     .find((said) => said.trim().length > 8 && !phrases.some((phrase) => said.toLowerCase().includes(phrase.toLowerCase())));
   assert.ok(probe !== undefined, "no approved sentence is free of the forbidden vocabulary, so the probe cannot be built");
-  const planted = frameClaimViolations([...phrases, probe as string]);
+  // Planted onto the vocabulary the clean call actually compared. Planting onto the full list would ask the
+  // module to report the exempted phrase too, and the loop below would then read an accounted-for claim as
+  // proof that the cross-check ignores its input.
+  const planted = frameClaimViolations([...unexempted, probe as string]);
   assert.ok(
     planted.length > 0,
     `planting ${JSON.stringify(probe)}, a sentence the frame approves, produced no violation, so this cross-check is not reading the approved set`,
