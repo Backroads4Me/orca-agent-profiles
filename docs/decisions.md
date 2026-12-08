@@ -1381,9 +1381,7 @@ and `tests/privacy.test.ts` asserts the harness stays inside its own directory. 
 every argument of a call, the tenth and later included; a bare answer repeats, while an array is a
 queue at any length and a call past its end exits 127; and rewriting a command's table restarts its
 queues. `tests/fake-cli.test.ts` pins each of these.
-Status: accepted for the tense a write screen may use, which the panel's press-and-answer tests hold; the
-refusal reasons are held by the worker's source and by no assertion yet, so this ruling governs what a screen
-may promise rather than the wording a refusal answers with.
+Status: proposed.
 
 **D73 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards.**
 Four surfaces touch a team file and each can prove a different amount, so what each may say follows from
@@ -1399,7 +1397,12 @@ not a rewrite. It refuses rather than writing when the request named a path that
 plugin reads, when the file does not parse, when no member holds that name, and under the plugin-check
 guard; D53 keeps it from rewriting a file carrying a key this version does not know. So what this save
 establishes is four things: the value asked for was the value written, the write landed, the file still
-parses, and the roster now on disk. A screen may show those and nothing beyond them.
+parses, and the roster now on disk. A screen may show those and nothing beyond them. The panel's
+press-and-answer test is what holds this: `tests/panel.test.ts`, "the enabled toggle is one request, and
+the panel draws the answer it gets back" (`:421`), mounts the roster, presses the `Switch` labelled
+`Verifier`, and keeps the redrawn screen to the answer the worker sent back - one request naming the
+member and the value it should become, and the toggle showing what the file now holds rather than what
+was clicked.
 A refusal carries its reason in the worker's answer; a screen shows the reason it was given, and neither
 claims the other's wording. What the worker answers with for a request naming some other file, a file that
 does not parse, or a name no member holds is the worker's own claim, held by the worker's tests, and a
@@ -1438,4 +1441,13 @@ change for somebody reading it; leaving the four phrases resting on the list's o
 shape, which is policy by taste; and moving them into the `installation` class only, which would leave write
 screens free to promise a delivery. If this decision and a phrase's authority ever disagree, the decision
 governs and the phrase changes.
-Status: proposed.
+Status: accepted for the half the suite holds. The tense a write screen may use is held by the press and
+its drawn answer (`tests/panel.test.ts:421`), and by the rows of `tests/state-table.ts` that forbid the
+promising readings. What is *not* held is the wording a refusal answers with: the three reasons this
+decision names - the mismatched path (`the change named <target>, which is not the file the plugin reads
+(<path>)`), the file that does not parse (`<path> is not valid JSON: <reason>`) and the absent member
+(`<name> is not a member of <path>`) - are spelled by `src/worker/main.ts` and `src/worker/teams.ts` and
+asserted by no test, and the panel's one refusal render hands the screen a synthetic plugin-check reason
+(`panel.test.ts:445`) rather than any of these. So this ruling governs what a screen may promise about the
+file, not the sentence a refusal carries, and those three unasserted reasons stand as a named debt against
+the worker's suite.
