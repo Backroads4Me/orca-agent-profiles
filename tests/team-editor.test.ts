@@ -656,44 +656,63 @@ test("the problems card names what is wrong and the headline sends the person to
   }
 });
 
-test("a file the strict schema refuses still draws its team and names the key it refused", async () => {
+test("a file the strict schema refuses still draws its team and names the keys it refused", async () => {
   // The strict schema is the last thing between a typo and a team that loads, so the frame has to
-  // show the key it refused next to the team that is still there: not an empty page, and not a file
-  // that looks fine. `teamOf` builds a valid team, so the unrecognized key is the only defect here.
-  const team = teamOf(["Engineer", "Reviewer"]) as unknown as Record<string, unknown>;
-  const members = team.members as Record<string, unknown>[];
-  members[1]!.oops = "yes";
-  const text = JSON.stringify(team);
-  const editorHost = mockEditorHost({ text });
-  const stored = new Map<string, unknown>();
-  try {
-    await withDom(async (root) => {
-      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
-      await editor.viewer.ready();
-      await settle();
+  // show the keys it refused next to the team that is still there: not an empty page, and not a file
+  // that looks fine. `teamOf` builds a valid team, so an unrecognized key is the only defect here.
+  //
+  // The refusal is drawn at two counts on purpose. One refused entry puts `1` in the headline and
+  // `1` in the expectation, and a frame that printed the digit as a character of its own sentence
+  // rather than as the length of the list would answer both. The reported reading is drawn the same
+  // way, at one entry and two.
+  for (const fixture of [
+    { label: "one key the schema does not know", keys: [[1, "oops"]] as [number, string][] },
+    {
+      label: "two keys, on two members",
+      keys: [[1, "oops"], [0, "alsoOops"]] as [number, string][],
+    },
+  ]) {
+    const team = teamOf(["Engineer", "Reviewer"]) as unknown as Record<string, unknown>;
+    const members = team.members as Record<string, unknown>[];
+    for (const [index, key] of fixture.keys) members[index]![key] = "yes";
+    const text = JSON.stringify(team);
+    const editorHost = mockEditorHost({ text });
+    const stored = new Map<string, unknown>();
+    try {
+      await withDom(async (root) => {
+        const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+        await editor.viewer.ready();
+        await settle();
 
-      // The counted reading's claim is a contract in words, so the sentence is matched verbatim
-      // against the approved reading - which is what a regex over its facts could not do, since
-      // `this file will load as a team` satisfies /will not load as a team/ only until the words
-      // themselves are the test. The digit beside it is behaviour: it comes from the entries the
-      // fixture refuses, not from a number written into this expectation.
-      const refused = editor.viewer.status().problems;
-      assert.equal(refused.length, 1, `the fixture refuses exactly one entry: ${refused.map((issue) => issue.path).join(", ")}`);
-      assertHeadlineEstablishes(headlineText(root), {
-        reading: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
-        counts: [refused.length],
+        // The counted reading's claim is a contract in words, so the sentence is matched verbatim
+        // against the approved reading - which is what a regex over its facts could not do, since
+        // `this file will load as a team` satisfies /will not load as a team/ only until the words
+        // themselves are the test. The digit beside it is behaviour: it is checked against the
+        // entries this fixture refuses, at either count, and never against a number here.
+        const refused = editor.viewer.status().problems;
+        assert.equal(
+          refused.length,
+          fixture.keys.length,
+          `${fixture.label}: the fixture refuses ${String(fixture.keys.length)} ${fixture.keys.length === 1 ? "entry" : "entries"}, got ${refused.map((issue) => issue.path).join(", ")}`,
+        );
+        assertHeadlineEstablishes(headlineText(root), {
+          reading: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
+          counts: [refused.length],
+        });
+        for (const [index, key] of fixture.keys) {
+          assert.ok(
+            cardLines(root, "problems").some((line) => line.includes(`members.${String(index)}.${key}`) && line.includes(`unrecognized key "${key}"`)),
+            `${fixture.label}: the problems card carries the validator's own line for ${key}, got: ${cardLines(root, "problems").join(" | ")}`,
+          );
+        }
+        assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the team that is readable is still drawn");
+        assert.match(root.drawnText(), /ask your agent/i, "the person is sent to the agent that can fix it");
+        assert.equal(editorHost.text, text, "and the file was not touched by being refused");
+        editor.dispose();
       });
-      assert.ok(
-        cardLines(root, "problems").some((line) => line.includes("members.1.oops") && line.includes('unrecognized key "oops"')),
-        `the problems card carries the validator's own line, got: ${cardLines(root, "problems").join(" | ")}`,
-      );
-      assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the team that is readable is still drawn");
-      assert.match(root.drawnText(), /ask your agent/i, "the person is sent to the agent that can fix it");
-      assert.equal(editorHost.text, text, "and the file was not touched by being refused");
-      editor.dispose();
-    });
-  } finally {
-    editorHost.dispose();
+    } finally {
+      editorHost.dispose();
+    }
   }
 });
 
