@@ -103,13 +103,13 @@ The build precedes the test suite because tests read built artifacts. Never run 
 
 The handoff names the exact commit, changed files, gates and results, skips and their preconditions, unresolved risks, and the owner-only live checks. No release, publish, merge or plugin load is part of this work.
 
-## Open owner decisions
+## Owner decisions
 
-The lead records each in `local/build/questions.md` and does not decide them. Work that does not depend on them continues.
+Answered on 2026-12-08 at the owner's request. The lead builds to these and does not reopen them.
 
-1. The brief says Save rejects invalid host settings; the shipped save gate checks structure only, and host findings are reported. Keep the current behavior and amend the brief, or change the gate.
-2. Whether the strict schema relaxes for forward compatibility.
-3. How a starter proposal chooses between several installed agents, if the owner wants a rule beyond asking.
+1. **Save gate.** Save checks structure only. A team written on one machine must stay savable on another that lacks an agent, and import depends on that. Host findings are shown beside the save, and `clean` and `runnable` (and installing the team to a lead) require them to pass. The brief's section 9 line "Save rejects invalid host settings" is superseded by this; the owner amends the brief, and until then this plan governs this one point.
+2. **Strict schema.** Keep it. A file with an unknown key is refused by name and left untouched, and the editor never rewrites it. Forward compatibility is handled by raising `schemaVersion`, not by tolerating unknown keys. Revisit only when a version 2 is designed.
+3. **Starter with several fitting agents.** Never auto-pick. The proposal lists the installed agents and the owner chooses once; one "use this agent for every unassigned slot" choice is allowed so a first team takes a single decision. The model is always left to the agent's own default.
 
 ## Owner live-check list
 
