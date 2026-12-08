@@ -12,9 +12,12 @@
 // is the whole set of reasons the worker is allowed to give, and a value with no row is a value
 // nobody has read the card for.
 //
-// The write rows prove the two halves of the naming rule at once. A file whose name is not a team
-// file's name is read freely - refusing to look would hide it from the person who typed it - and is
-// never written, with the rule named in the refusal and the bytes shown not to have moved.
+// The write rows cover two rules that refuse different things. The naming rule is about the
+// name: a file whose name is not a team file's name is read freely - refusing to look would
+// hide it from the person who typed it - and is never written, with the rule named in the
+// refusal and the bytes shown not to have moved. The save gate is about the team a save would
+// leave behind: a change it permits is written to a correctly named file, and a change that
+// would leave the lead with no one to send work to is refused in the gate's own words.
 
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -271,11 +274,48 @@ test("a mis-named file is read, and never written", async () => {
   assert.equal(readFileSync(paths.wrongName, "utf8"), before, "the bytes moved anyway");
   assert.deepEqual(writes.records, [], `a refusal reached the write path: ${JSON.stringify(writes.records)}`);
 
-  // The rule is about the name, not the file: the same bytes under the right name are written.
+  // The naming rule is about the name, not the file. The same bytes, put under the name a team
+  // file wears, are written, so long as the change itself is one the save gate permits.
+  // Reviewer is the fixture's non-writer, so switching it off leaves Engineer: a member the
+  // lead can still send work to, and a save the gate lets through.
   const named = tree.write("renamed.team.json", before);
-  const saved = setMemberEnabled(deps(), { name: "Engineer", enabled: false, target: { path: named } });
-  assert.equal(saved.status, "saved", "the naming rule refused a file whose name it should have accepted");
-  assert.notEqual(readFileSync(named, "utf8"), before, "the save did not land");
+  const namedWrites = recordingWriteFs();
+  const saved = setMemberEnabled(deps({ writeFs: namedWrites }), { name: "Reviewer", enabled: false, target: { path: named } });
+  assert.equal(saved.status, "saved", `the naming rule refused a file whose name it should have accepted: ${saved.reason ?? saved.status}`);
+  const after = readFileSync(named, "utf8");
+  assert.notEqual(after, before, "the save did not land");
+  const roster = JSON.parse(after) as { members: { name: string; enabled?: boolean; writes?: boolean }[] };
+  assert.equal(roster.members.find((member) => member.name === "Reviewer")?.enabled, false, `the toggle that landed is not Reviewer's: ${after}`);
+  assert.ok(
+    roster.members.some((member) => member.writes === true && member.enabled !== false),
+    `the bytes that landed left the team with no member the lead can send work to: ${after}`,
+  );
+  assert.ok(
+    namedWrites.writes().some((record) => record.path === named),
+    `the save never reached the writer for ${named}: ${JSON.stringify(namedWrites.records)}`,
+  );
+});
+
+test("the save gate refuses to switch off the last member the lead can send work to", async () => {
+  const { deps, tree } = await aimTree();
+  // A file the naming rule is content with, so a refusal here can only come from the other
+  // rule the write rows check. Engineer is the fixture's only member with `writes: true` and
+  // the default auto selection: switching it off would leave a team with no one to send to.
+  const path = tree.write("writable.team.json", validTeamText());
+  const before = readFileSync(path);
+  const writes = recordingWriteFs();
+  const result = setMemberEnabled(deps({ writeFs: writes }), { name: "Engineer", enabled: false, target: { path } });
+
+  assert.equal(result.status, "refused", "the switch left the team with no member the lead can send work to");
+  const reason = result.reason ?? "";
+  assert.match(
+    reason,
+    /at least one enabled member with selection auto and writes: true/,
+    `the refusal did not name the enabled-member rule: ${reason}`,
+  );
+  assert.ok(reason.endsWith(`. ${FILE_LEFT_AS_IT_IS}`), `the refusal did not say what became of the file: ${reason}`);
+  assert.deepEqual(writes.records, [], `a refusal reached the write path: ${JSON.stringify(writes.records)}`);
+  assert.deepEqual(readFileSync(path), before, "the refused save rewrote the file's bytes");
 });
 
 test("every refusal that names a file says the file is left as it is, and the one that names none does not", async () => {
