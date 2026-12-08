@@ -70,7 +70,21 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
   cleanliness: {
-    phrases: ["Profiles: OK", "no problems", "No problems", "nothing the validator reported", "The structure rules found nothing"],
+    phrases: [
+      "Profiles: OK",
+      "no problems",
+      "No problems",
+      "nothing the validator reported",
+      "The structure rules found nothing",
+      // The panel's own Problems card, written out because a class that forbids a neighbour of the
+      // sentence on screen forbids nothing. This card drew all three, green tick included, over
+      // entries the host could not check, on rows that forbid this class, and the suite passed: the
+      // list carried "nothing the validator reported" while the panel said "nothing the rules
+      // reported". The tone is fixed in `src/panel/panel.tsx`; these are the words that hid it.
+      "Nothing the rules reported",
+      "This file holds no entry the rules had a word against",
+      "the rules had nothing to report about this file",
+    ],
   },
   // Nothing in this branch installs, checks, or can check anything, so no surface may use the
   // vocabulary at all - the Lead card's `dispatchSkill` included.

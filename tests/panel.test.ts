@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestPanel } from "orca/testing";
+import type { Tone } from "orca";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { assertPairCoverage, checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
@@ -166,6 +167,48 @@ function statusForTeam(answer: TeamAnswer): WorkerStatus {
 function reportedOf(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "host" || entry.layer === "incomplete").length : 0;
 }
+
+/**
+ * The entries this host could not answer, spelled out here for the same reason `reportedOf` is: a
+ * screen and a helper must not be able to agree with each other and disagree with the validator. The
+ * held count decides what a callout may claim, so the test needs its own reading of it.
+ */
+function heldOf(answer: TeamAnswer): number {
+  return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
+}
+
+/**
+ * The callouts mounted inside the card with this title, read out of the tree rather than matched by
+ * title. A card's colour is a claim about the one quantity it draws, so an assertion about that claim
+ * has to know which card wore it; scanning every callout on the screen would hold the Problems card's
+ * green tick to the privacy scan's facts.
+ */
+function calloutsInCard(view: TestPanel, title: string): { tone: string; title: string }[] {
+  const found: { tone: string; title: string }[] = [];
+  const walk = (node: unknown, inside: boolean): void => {
+    if (node === null || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    const props = record["props"];
+    const named = props !== null && typeof props === "object" ? (props as Record<string, unknown>) : {};
+    if (record["type"] === "Callout" && inside) {
+      found.push({ tone: String(named["tone"] ?? ""), title: String(named["title"] ?? "") });
+    }
+    const within = inside || (record["type"] === "Card" && named["title"] === title);
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) value.forEach((each) => walk(each, within));
+      else walk(value, within);
+    }
+  };
+  walk(view.tree(), false);
+  return found;
+}
+
+/**
+ * The tones a callout may wear. Typed against Orca's own `Tone`, so a name that is not a tone is a
+ * compile error rather than a test that never matches, and a tone drawn outside this list is a tone
+ * the panel picked for itself.
+ */
+const CALLOUT_TONES = ["success", "warning", "danger", "neutral"] as const satisfies readonly Tone[];
 
 /** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
@@ -1674,6 +1717,43 @@ for (const row of STATE_ROWS) {
           assert.ok(
             worn.includes(expected),
             `${row.id}: the worker counted ${said} and the panel's own words about them have to say that number; the badges it wore were ${JSON.stringify(worn)}`,
+          );
+        }
+      }
+      // A callout's tone is a claim, and the answer decides who may make it. `success` says this file
+      // has nothing against it, so every list the answer carries - counted, reported, and held back
+      // by a host that could not be asked - has to be empty. This card drew a green tick with the
+      // third list full, and the tone no test reads is a tone the panel is free to choose, so every
+      // row reads the tones off the screen rather than trusting the words beside them.
+      for (const callout of run.view.findAll({ type: "Callout" })) {
+        const tone = String(callout.props["tone"] ?? "");
+        const titles = run.view.findAll({ type: "Callout" }).map((each) => String(each.props["title"] ?? ""));
+        assert.ok(
+          (CALLOUT_TONES as readonly string[]).includes(tone),
+          `a callout wore tone "${tone}", which is not one this screen is allowed to choose; its callouts were ${JSON.stringify(titles)}`,
+        );
+      }
+      // Each card's green belongs to its own quantity. The Problems card's tick is a claim about the
+      // rules' reading of this file, so the answer decides whether it may be drawn; the privacy card's
+      // tick is a claim about the scan, which is why this reads the callouts out of the one card whose
+      // claim is in question rather than every green thing on the screen.
+      const cardAnswer = row.mock?.detail ?? run.said()?.team;
+      if (cardAnswer !== undefined) {
+        const countedLines = run.said()?.problems ?? [];
+        const earned = countedLines.length === 0 && reportedOf(cardAnswer) === 0 && heldOf(cardAnswer) === 0;
+        const problems = calloutsInCard(run.view, "Problems");
+        const green = problems.filter((each) => each.tone === "success").map((each) => each.title);
+        if (!earned) {
+          assert.deepEqual(
+            green,
+            [],
+            `${row.id}: the Problems card drew a success callout (${JSON.stringify(green)}) over an answer carrying ${String(countedLines.length)} counted, ${String(reportedOf(cardAnswer))} reported and ${String(heldOf(cardAnswer))} unverified entries; no check that stopped short of those entries earns a green tick`,
+          );
+        }
+        if (earned && cardAnswer.state === "team") {
+          assert.ok(
+            green.includes("Nothing the rules reported"),
+            `${row.id}: the answer carries nothing at all, so the one reading that does earn the green tick has to be drawn; the Problems card drew ${JSON.stringify(problems)}`,
           );
         }
       }

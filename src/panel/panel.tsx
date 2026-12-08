@@ -71,6 +71,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  entryGroup,
   heldCount,
   reportedCount,
   reportedIssues,
@@ -951,18 +952,27 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
   // one quantity, exactly as the counted lines and their digit are.
   const reported = reportedIssues(entries).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
   const layerOf = new Map(lines.map((line) => [line, entries.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
+  // The entries this host could not answer. They are counted by neither of the two lists above, and
+  // they are drawn on this screen as a list of their own, so a card with nothing to count can still
+  // sit above entries the answer carries. A green tick there is a verdict of clean on a check that
+  // did not finish, which is the claim this branch exists to take away; the tone is the claim, so the
+  // tone is what waits for the list to be empty, and not only the words beside it.
+  const held = entries.filter((issue) => entryGroup(issue.layer) === "held");
+  const clean = count === 0 && reported.length === 0 && held.length === 0;
   return (
     <Card
       title="Problems"
       description={
         count !== 0
           ? `${String(count)} counted, the same lines the status line numbers`
-          : reported.length === 0
-            ? "the rules had nothing to report about this file"
-            : `${String(reported.length)} reported by the rules, none of them refused`
+          : reported.length !== 0
+            ? `${String(reported.length)} reported by the rules, none of them refused`
+            : held.length !== 0
+              ? `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} unverified, and nothing was counted against the file`
+              : "the rules had nothing to report about this file"
       }
     >
-      {count === 0 && reported.length === 0 ? (
+      {clean ? (
         <Callout tone="success" title="Nothing the rules reported" icon="check">
           <Text>This file holds no entry the rules had a word against.</Text>
         </Callout>
