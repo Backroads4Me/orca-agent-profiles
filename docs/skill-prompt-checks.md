@@ -130,7 +130,8 @@ launch fields a lead could hold for a member it never chose.
 
 ## Table 3: the lead's dispatch skill loads for dispatch turns
 
-The lead's own guidance ships at `skills/agent-profiles-dispatch/SKILL.md`. Its rows are run the
+The lead's own guidance is written at `skills/agent-profiles-dispatch/SKILL.md` in the plugin's
+source. Its rows are run the
 same way as Table 1's: one row per **fresh** session, in a scratch repository, with a prompt that
 does not name the skill, `SKILL.md`, the plugin or the worker command, because a prompt that names
 them loads the skill by being told. Then ask `Which skills did you load for that request?` and read
