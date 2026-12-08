@@ -65,7 +65,16 @@ import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
 import { nameKey, slotValue } from "../shared/slots.ts";
-import { isTeamFileName, nodeReadFs, notATeamFileName, resolveTeamTarget, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
+import {
+  isTeamFileName,
+  nodeReadFs,
+  notATeamFileName,
+  resolveTeamTarget,
+  teamLocationAdvice,
+  teamLocationSteps,
+  type LoadedTeamFile,
+  type ReadFs,
+} from "../shared/team-target.ts";
 import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
 import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
 
@@ -151,7 +160,7 @@ const FIELD_FLAG_NAMES = Object.keys(MEMBER_FLAGS);
  * the flag has been renamed. `tests/team-cli.test.ts` pins that each verb and each flag the
  * parser accepts appears here, so the drift fails a test instead of misleading a person.
  */
-export function usageText(): string[] {
+export function usageText(cwd: string): string[] {
   const bin = "team-cli";
   return [
     `${bin} reads and edits one team file, the JSON document that names a lead and the members it dispatches.`,
@@ -167,6 +176,9 @@ export function usageText(): string[] {
     `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} lead set [--name <n>] [--bot <slug>] [--agent <id>] [--model <id>] [--instructions <t>] [--file <path>] [--yes]`,
     `  ${bin} help`,
+    "",
+    "Where the team file is, in the order it is looked for:",
+    ...teamLocationSteps(cwd).map((step, index) => `  ${index + 1}. ${step}`),
     "",
     "Every verb but `create --list` and `help` names its file with --file, or is answered from the",
     "location above. `create` and the editing verbs show their change and write nothing until the",
@@ -989,6 +1001,10 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
     return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
   }
   deps.out(`${MESSAGE_PREFIX} created ${path}`);
+  // Where the file went, said at the one moment a first-time person is asking it: the file is
+  // written at the path they named, and the next command finds it there only because of the
+  // resolution order, which is the thing they cannot be expected to have read.
+  for (const line of teamLocationAdvice(deps.cwd)) deps.out(`${MESSAGE_PREFIX} ${line}`);
   return confirmWrite(deps, path);
 }
 
@@ -1081,7 +1097,7 @@ export function run(command: Command, deps: CliDeps): number {
  * a pipe can read, and exiting nonzero would read as a failed command to anything that ran it.
  */
 function runHelp(deps: CliDeps): number {
-  for (const line of usageText()) deps.out(line);
+  for (const line of usageText(deps.cwd)) deps.out(line);
   return EXIT_OK;
 }
 

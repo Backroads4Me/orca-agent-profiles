@@ -70,6 +70,11 @@ type Harness = {
   clearBackups(): void;
 };
 
+/** A temp directory path as a regex that matches only itself. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function harness(options: { team?: string; env?: Record<string, string | undefined>; writeFs?: RecordingWriteFs } = {}): Harness {
   const tree = tempTree("agent-profiles-cli-");
   const target = tree.write("work/review.team.json", options.team ?? validTeamText());
@@ -379,6 +384,48 @@ test("create --list answers with no --file and no --yes, and still writes nothin
   const run = each.run(["create", "--list"]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.deepEqual(fs.writes(), [], "the preset list is not a write");
+  each.tree.remove();
+});
+
+test("create says where the team file it wrote lives and how the next command finds it", () => {
+  // The tester got the file's location out of an error string naming AGENT_PROFILES_TEAM and the
+  // walk-up. `create` is the moment a first-time person is asking, so it says it unprompted.
+  const each = harness();
+  const target = join(each.tree.dir, "fresh", "my-team.team.json");
+  const run = each.run(["create", "--preset", "starter-five", "--file", target, "--yes"]);
+  assert.equal(run.code, EXIT_OK, run.err);
+  assert.match(run.out, /created .*my-team\.team\.json/);
+  assert.match(run.out, /A new team file goes at the root of the folder the lead works from/);
+  assert.match(run.out, /AGENT_PROFILES_TEAM/, "it names the host-wide way to point at one file");
+  assert.match(run.out, /\.team\.json/, "it names the suffix the resolver looks for");
+  assert.match(run.out, new RegExp(escapeRegExp(each.tree.dir)), "it names the directory it is speaking about");
+  each.tree.remove();
+});
+
+test("the usage text says where a team file lives, not only the no-file refusal", () => {
+  const each = harness();
+  const run = each.run(["--help"]);
+  // All five, not one of them: the walk-up is the step a person's first file is actually found by,
+  // and a help text that quietly loses it sends them to put the file somewhere the next command
+  // cannot read back. Each phrase is the one teamLocationSteps states for that step.
+  for (const step of [
+    "--file <path> names it outright",
+    "the file opened from the panel's Team file box",
+    "AGENT_PROFILES_TEAM, the host-wide current team",
+    "beside the running file itself",
+    "the nearest *.team.json at or above the working directory",
+  ]) {
+    assert.ok(run.out.includes(step), `the usage text omits the resolution step: ${step}`);
+  }
+  each.tree.remove();
+});
+test("create never overwrites a file that is already there", () => {
+  const each = harness();
+  const before = each.bytes();
+  const run = each.run(["create", "--preset", "starter-five", "--file", each.target, "--yes"]);
+  assert.equal(run.code, EXIT_REFUSED);
+  assert.match(run.err, /already exists; create never overwrites/);
+  assert.equal(each.bytes(), before, "the existing team is untouched");
   each.tree.remove();
 });
 

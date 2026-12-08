@@ -39,6 +39,41 @@ export const BESIDE_TEAM_FILE = "team.json";
 /** The environment variable that names the current team file. */
 export const TEAM_FILE_ENVIRONMENT_VARIABLE = "AGENT_PROFILES_TEAM";
 
+/**
+ * Where a team file is supposed to live, in the order the resolver actually reads.
+ *
+ * The five steps are the rule this module implements, and until now the only place they reached a
+ * person was the refusal printed when none of them found anything. A first-time user therefore
+ * learned the suffix and the environment variable from an error message. Stated positively, from
+ * the same constants the resolver compares, they are the answer to the question the panel and the
+ * CLI both face: which file am I reading, and where do I put the first one.
+ */
+export function teamLocationSteps(cwd: string): string[] {
+  return [
+    `--file <path> names it outright, and the name must end ${TEAM_FILE_SUFFIX} or no write verb accepts it`,
+    `the file opened from the panel's Team file box`,
+    `${TEAM_FILE_ENVIRONMENT_VARIABLE}, the host-wide current team`,
+    `${BESIDE_TEAM_FILE} beside the running file itself`,
+    `the nearest *${TEAM_FILE_SUFFIX} at or above the working directory, which today is ${cwd}`,
+  ];
+}
+
+/**
+ * Where to put a new team file, said once for `create`'s output and for the usage text.
+ *
+ * It names a location rather than an option, because the question at that moment is where the
+ * first file goes: the working directory's own root, under the name the resolver will find again.
+ * Naming a directory the resolver cannot reach would send a person's first file somewhere the
+ * next command cannot read it back.
+ */
+export function teamLocationAdvice(cwd: string): string[] {
+  return [
+    `A new team file goes at the root of the folder the lead works from, named <team>${TEAM_FILE_SUFFIX}.`,
+    `Here that is ${join(cwd, `<team>${TEAM_FILE_SUFFIX}`)}.`,
+    `Or point ${TEAM_FILE_ENVIRONMENT_VARIABLE} at one path and every verb reads that one.`,
+  ];
+}
+
 /** A filesystem surface for reading, injectable so a test needs no disk. */
 export type ReadFs = {
   exists(path: string): boolean;
