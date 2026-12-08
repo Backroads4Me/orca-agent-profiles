@@ -663,6 +663,89 @@ test("the register states what the stale read refuses and the window it cannot c
   assert.ok(!/const REQUIRED_MEMBER_FIELDS = \[/.test(cli), "the command line keeps its own copy of the required member fields");
 });
 
+/**
+ * Every citation in D55, with the phrase that has to sit inside the range it names.
+ *
+ * A pin that quotes the register proves only that the register still says what it says, and
+ * such a pin goes stale alongside the text it quotes: `src/worker/teams.ts:84` passed for
+ * as long as the register carried the same wrong number, and that line held a closing brace
+ * even in the commit that first cited it. These entries read the source instead, so a
+ * citation that no longer points at its own claim fails the suite. Each `holds` is a phrase
+ * copied out of the code at that range, not a paraphrase of it.
+ */
+const D55_CITED_RANGES: readonly { readonly file: string; readonly from: number; readonly to: number; readonly holds: string }[] = [
+  { file: "src/cli/team-cli.ts", from: 786, to: 789, holds: "nothing was written; re-run with --yes" },
+  { file: "src/cli/team-cli.ts", from: 1009, to: 1009, holds: "dryRunStop(deps, path)" },
+  { file: "src/cli/team-cli.ts", from: 1071, to: 1071, holds: "dryRunStop(deps, path)" },
+  { file: "src/cli/team-cli.ts", from: 1047, to: 1054, holds: 'gateIssues(answer, "save")' },
+  { file: "src/cli/team-cli.ts", from: 993, to: 998, holds: 'gateIssues(answer, "save")' },
+  { file: "src/cli/team-cli.ts", from: 1076, to: 1081, holds: "changed since it was read" },
+  { file: "src/cli/team-cli.ts", from: 889, to: 893, holds: "if (command.host)" },
+  { file: "src/cli/team-cli.ts", from: 894, to: 894, holds: 'layer === "host"' },
+  { file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
+  { file: "src/cli/team-cli.ts", from: 999, to: 999, holds: "scanProposal(built.proposed" },
+  { file: "src/cli/team-cli.ts", from: 1056, to: 1056, holds: "scanProposal(edit.proposed" },
+  { file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
+  { file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
+  { file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
+  { file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
+  { file: "src/worker/teams.ts", from: 137, to: 140, holds: "export function createTeamFile" },
+];
+
+/**
+ * D53's one citation, checked the same way. Its claim is about what `loadTeamFile` hands back,
+ * so the range is the hand-back: the structure issues, the first one, the `path: message`
+ * failure built from it, and the not-ok that carries it.
+ */
+const D53_CITED_RANGES: readonly { readonly file: string; readonly from: number; readonly to: number; readonly holds: string }[] = [
+  { file: "src/worker/teams.ts", from: 91, to: 94, holds: 'kind: "refused"' },
+];
+
+/** The citation strings D55 is expected to carry, in the order the entry prints them. */
+const D55_CITATION_TEXT: readonly string[] = [
+  "`src/cli/team-cli.ts:786-789`",
+  "`:1009`",
+  "`:1071`",
+  "`:1047-1054`",
+  "`:993-998`",
+  "`src/cli/team-cli.ts:1076-1081`",
+  "`src/worker/teams.ts:115-118`",
+  "`src/worker/teams.ts:137-140`",
+  "`:889-893`",
+  "`:894`",
+  "`src/shared/schema.ts:539-542`",
+  "`src/cli/team-cli.ts:723-738`",
+  "`:999`",
+  "`:1056`",
+  "`src/cli/team-cli.ts:678-681`",
+  "`src/shared/team-target.ts:351-400`",
+];
+
+test("every citation in D55 and D53 points at the code its own claim describes", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const register = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const start = register.indexOf("**D55 - ");
+  assert.ok(start >= 0, "D55 is missing from the register");
+  const next = register.indexOf("\n**D", start + "**D55 - ".length);
+  const entry = register.slice(start, next === -1 ? register.length : next);
+
+  // A citation can be re-typed, added or dropped in the entry only by failing here first, so
+  // an unchecked new number cannot join a set that the next loop verifies.
+  const quoted = entry.match(/`[^`\n]*:\d+(?:-\d+)?`/g) ?? [];
+  assert.deepEqual(quoted, [...D55_CITATION_TEXT], "D55's citations are no longer the set this test checks against the code");
+
+  for (const cite of [...D55_CITED_RANGES, ...D53_CITED_RANGES]) {
+    const lines = readFileSync(join(root, cite.file), "utf8").split("\n");
+    assert.ok(cite.to <= lines.length, `${cite.file}:${String(cite.from)}-${String(cite.to)} runs past the end of the file`);
+    assert.ok(cite.from >= 1 && cite.from <= cite.to, `${cite.file}:${String(cite.from)}-${String(cite.to)} is not a range`);
+    const text = lines.slice(cite.from - 1, cite.to).join("\n");
+    assert.ok(
+      text.includes(cite.holds),
+      `${cite.file}:${String(cite.from)}-${String(cite.to)} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
+    );
+  }
+});
+
 test("the contract document states the credential a save is bound to", () => {
   // The document is what the UI slice builds against, so the credential has to appear in
   // it under the names the code uses. A document that still described `base` as an
