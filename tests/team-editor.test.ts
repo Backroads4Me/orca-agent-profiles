@@ -1837,6 +1837,21 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
 });
 
 
+test("the frame never speaks of a save, in any state", async () => {
+  // The frame is a viewer (D54): it holds no edit, no draft and no write, so a sentence about a
+  // save describes an act nobody here can perform or withhold. "Nothing the rules reported stops a
+  // save" read that way over a file whose entries came from a layer that never refuses anything,
+  // which is the phantom the owner asked for removed. What refuses is the shape rules, and what
+  // writes is the owner's agent through `orca-ide plugin team set`.
+  for (const group of viewerGroups()) {
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
+    // The author's own words are the file's, not the frame's, so they come out before the scan.
+    const spoken = fileValues().reduce((page, value) => page.split(value).join(" "), drawn.page);
+    assert.match(spoken, /\S/, `${group.surface}/${group.rendering} drew nothing, which would let any word pass`);
+    assert.doesNotMatch(spoken, /\bsav(e|ed|es|ing)\b/i, `${group.surface}/${group.rendering} speaks of a save the frame cannot make or withhold`);
+  }
+});
+
 test("the refused fixture is the file the refused rows describe", () => {
   // The rows fix the three sentences, so the fixture has to be the file that earns them. A fixture
   // that stopped breaking the key the sentences name would leave the rows asserting a refusal
