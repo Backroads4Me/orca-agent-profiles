@@ -14,7 +14,7 @@
 // the other is the test this file exists to prevent.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -32,7 +32,7 @@ import {
 } from "../src/worker/save-contract.ts";
 import { PANEL_REQUESTS, PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, SET_MEMBER_REQUEST, STATUS_REQUEST, TEAM_WRITE_REQUESTS, WORKER_REQUESTS, type ProposalBase } from "../src/shared/protocol.ts";
 import { activateWorker, assertAnswerable, setMemberEnabled, underPluginCheck, type WorkerDeps } from "../src/worker/main.ts";
-import { realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
+import { faultedCreateFs, realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
 import { mockOrca } from "./worker-host.ts";
 import type { ProposalRequest } from "../src/worker/save-contract.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
@@ -595,6 +595,39 @@ test("a host finding travels beside the save and never gates it", async () => {
   assert.ok((answer.unverified ?? []).length > 0, "the rules the host could not answer were not named");
 });
 
+/**
+ * Every file that carries the owner's sentence, in full and verbatim.
+ *
+ * The constant is the authority, the three documents are the records a reviewer reads, and this
+ * test's own copy is what pins the constant's words. The count is asserted as a fact rather than
+ * repeated as prose, so a fourth copy added to make a count look right - or one quietly dropped -
+ * fails here instead of drifting in the documentation.
+ */
+const GUARANTEE_CARRIERS: readonly string[] = [
+  "docs/lead-agent-prompt.md",
+  "docs/recovery-build-plan.md",
+  "docs/worker-save-contract.md",
+  "src/worker/save-contract.ts",
+  "tests/save-contract.test.ts",
+];
+
+/** The tracked-looking text files under the named directories, plus the repository's own markdown. */
+function textFilesUnder(root: string, dirs: readonly string[]): string[] {
+  const found: string[] = [];
+  const walk = (relative: string): void => {
+    for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
+      const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isDirectory()) walk(path);
+      else if (/\.(?:ts|tsx|md)$/.test(entry.name)) found.push(path);
+    }
+  };
+  for (const dir of dirs) walk(dir);
+  for (const entry of readdirSync(root)) {
+    if (entry.endsWith(".md")) found.push(entry);
+  }
+  return found;
+}
+
 test("the guarantee the surfaces print is the one the owner approved", () => {
   // The sentence is a constant so a screen cannot paraphrase it into a stronger claim. The
   // records a reviewer reads have to carry the identical words, so each is read back out of its
@@ -616,6 +649,17 @@ test("the guarantee the surfaces print is the one the owner approved", () => {
       `${file} no longer carries the owner's sentence, ${what}, character for character`,
     );
   }
+
+  // And nothing else carries it. Read out of the tree rather than taken on trust, so the number
+  // of records is something this suite knows instead of something the documentation hopes.
+  const carriers = textFilesUnder(root, ["docs", "src", "tests"])
+    .filter((file) => readFileSync(join(root, file), "utf8").includes(SAVE_GUARANTEE))
+    .sort();
+  assert.deepEqual(
+    carriers,
+    [...GUARANTEE_CARRIERS],
+    "the files carrying the owner's sentence are no longer the set this suite names, so the count in the prose is wrong",
+  );
 });
 
 test("the register states what the stale read refuses and the window it cannot close", () => {
@@ -629,9 +673,9 @@ test("the register states what the stale read refuses and the window it cannot c
   const cli = readFileSync(join(root, "src/cli/team-cli.ts"), "utf8");
 
   assert.match(register, /\*\*D55 - the owner's agent edits a team file through the team CLI/, "D55 lost its heading");
-  assert.match(register, /`src\/cli\/team-cli\.ts:1076-1081`/, "D55 lost its citation for the pre-write read");
-  assert.match(register, /`src\/worker\/teams\.ts:115-118`/, "D55 lost its citation for the write");
-  assert.match(register, /`src\/worker\/teams\.ts:137-140`/, "D55 no longer names what `create` writes with");
+  // The citations themselves are checked against the code by the test below, which pins the
+  // whole list and reads each range. A pin that only quotes them here would keep passing while
+  // the register and the pin went stale together, which is how `teams.ts:84` survived.
   assert.match(register, /- `changed since it was read\. Nothing was overwritten` -/, "D55 no longer quotes the refusal");
   assert.ok(
     cli.includes("changed since it was read. Nothing was overwritten; run again to edit the current file."),
@@ -664,85 +708,103 @@ test("the register states what the stale read refuses and the window it cannot c
 });
 
 /**
- * Every citation in D55, with the phrase that has to sit inside the range it names.
+ * Every citation in D55 and D53, each bound to the sentence in the register that leans on it.
  *
- * A pin that quotes the register proves only that the register still says what it says, and
- * such a pin goes stale alongside the text it quotes: `src/worker/teams.ts:84` passed for
- * as long as the register carried the same wrong number, and that line held a closing brace
- * even in the commit that first cited it. These entries read the source instead, so a
- * citation that no longer points at its own claim fails the suite. Each `holds` is a phrase
- * copied out of the code at that range, not a paraphrase of it.
+ * A pin that quotes the register proves only that the register still says what it says, and such
+ * a pin goes stale alongside the text it quotes: `src/worker/teams.ts:84` passed for as long as
+ * the register carried the same wrong number, and that line held a closing brace even in the
+ * commit that first cited it. So each entry here states three things that have to agree: the
+ * register's own words for what is being claimed, the citation the register prints for that
+ * claim, and a phrase copied out of the code inside the cited range. The claim is located first
+ * and the citation is taken from what follows it, so a phrase that merely happens to live near a
+ * number cannot satisfy an entry, and neither can a number that drifted away from its symbol.
  */
-const D55_CITED_RANGES: readonly { readonly file: string; readonly from: number; readonly to: number; readonly holds: string }[] = [
-  { file: "src/cli/team-cli.ts", from: 786, to: 789, holds: "nothing was written; re-run with --yes" },
-  { file: "src/cli/team-cli.ts", from: 1009, to: 1009, holds: "dryRunStop(deps, path)" },
-  { file: "src/cli/team-cli.ts", from: 1071, to: 1071, holds: "dryRunStop(deps, path)" },
-  { file: "src/cli/team-cli.ts", from: 1047, to: 1054, holds: 'gateIssues(answer, "save")' },
-  { file: "src/cli/team-cli.ts", from: 993, to: 998, holds: 'gateIssues(answer, "save")' },
-  { file: "src/cli/team-cli.ts", from: 1076, to: 1081, holds: "changed since it was read" },
-  { file: "src/cli/team-cli.ts", from: 889, to: 893, holds: "if (command.host)" },
-  { file: "src/cli/team-cli.ts", from: 894, to: 894, holds: 'layer === "host"' },
-  { file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
-  { file: "src/cli/team-cli.ts", from: 999, to: 999, holds: "scanProposal(built.proposed" },
-  { file: "src/cli/team-cli.ts", from: 1056, to: 1056, holds: "scanProposal(edit.proposed" },
-  { file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
-  { file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
-  { file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
-  { file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
-  { file: "src/worker/teams.ts", from: 137, to: 140, holds: "export function createTeamFile" },
+type CitedClaim = {
+  /** The register's words for the claim, ending where its citation begins. */
+  readonly claim: string;
+  /** The citation exactly as the register prints it. */
+  readonly citation: string;
+  readonly file: string;
+  readonly from: number;
+  readonly to: number;
+  /** A phrase copied out of the code at that range, not a paraphrase of it. */
+  readonly holds: string;
+};
+
+const D55_CITED_CLAIMS: readonly CitedClaim[] = [
+  { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:786-789`", file: "src/cli/team-cli.ts", from: 786, to: 789, holds: "nothing was written; re-run with --yes" },
+  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:786-789`, reached at ", citation: "`:1035`", file: "src/cli/team-cli.ts", from: 1035, to: 1035, holds: "dryRunStop(deps, path)" },
+  { claim: "reached at `:1035` and ", citation: "`:1102`", file: "src/cli/team-cli.ts", from: 1102, to: 1102, holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`:1078-1085`", file: "src/cli/team-cli.ts", from: 1078, to: 1085, holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`:1078-1085` and ", citation: "`:1019-1024`", file: "src/cli/team-cli.ts", from: 1019, to: 1024, holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1107-1113`", file: "src/cli/team-cli.ts", from: 1107, to: 1113, holds: "changed since it was read" },
+  { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
+  { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
+  { claim: "`validate` gathers them only when `--host` is given (", citation: "`:889-893`", file: "src/cli/team-cli.ts", from: 889, to: 893, holds: "if (command.host)" },
+  { claim: "does a host-layer issue join `blocking` (", citation: "`:894`", file: "src/cli/team-cli.ts", from: 894, to: 894, holds: 'layer === "host"' },
+  { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
+  { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:723-738`", file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
+  { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1025`", file: "src/cli/team-cli.ts", from: 1025, to: 1025, holds: "scanProposal(built.proposed" },
+  { claim: "called at `:1025` and ", citation: "`:1087`", file: "src/cli/team-cli.ts", from: 1087, to: 1087, holds: "scanProposal(edit.proposed" },
+  { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:678-681`", file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
+  { claim: "(`src/cli/team-cli.ts:678-681`, ", citation: "`src/shared/team-target.ts:351-400`", file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
 ];
 
-/**
- * D53's one citation, checked the same way. Its claim is about what `loadTeamFile` hands back,
- * so the range is the hand-back: the structure issues, the first one, the `path: message`
- * failure built from it, and the not-ok that carries it.
- */
-const D53_CITED_RANGES: readonly { readonly file: string; readonly from: number; readonly to: number; readonly holds: string }[] = [
-  { file: "src/worker/teams.ts", from: 91, to: 94, holds: 'kind: "refused"' },
+/** D53's one citation. Its claim is about the hand-back, so the range is the hand-back. */
+const D53_CITED_CLAIMS: readonly CitedClaim[] = [
+  { claim: "returns not-ok with `${path}: ${message}` naming the key (", citation: "`src/worker/teams.ts:91-94`", file: "src/worker/teams.ts", from: 91, to: 94, holds: 'kind: "refused"' },
 ];
 
-/** The citation strings D55 is expected to carry, in the order the entry prints them. */
-const D55_CITATION_TEXT: readonly string[] = [
-  "`src/cli/team-cli.ts:786-789`",
-  "`:1009`",
-  "`:1071`",
-  "`:1047-1054`",
-  "`:993-998`",
-  "`src/cli/team-cli.ts:1076-1081`",
-  "`src/worker/teams.ts:115-118`",
-  "`src/worker/teams.ts:137-140`",
-  "`:889-893`",
-  "`:894`",
-  "`src/shared/schema.ts:539-542`",
-  "`src/cli/team-cli.ts:723-738`",
-  "`:999`",
-  "`:1056`",
-  "`src/cli/team-cli.ts:678-681`",
-  "`src/shared/team-target.ts:351-400`",
-];
+/** One decision's entry, from its heading to the next. */
+function registerBlock(register: string, marker: string): string {
+  const start = register.indexOf(marker);
+  assert.ok(start >= 0, `${marker}is missing from the register`);
+  const next = register.indexOf("\n**D", start + marker.length);
+  return register.slice(start, next === -1 ? register.length : next);
+}
+
+const CITATION_PATTERN = /`[^`\n]*:\d+(?:-\d+)?`/;
 
 test("every citation in D55 and D53 points at the code its own claim describes", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const register = readFileSync(join(root, "docs/decisions.md"), "utf8");
-  const start = register.indexOf("**D55 - ");
-  assert.ok(start >= 0, "D55 is missing from the register");
-  const next = register.indexOf("\n**D", start + "**D55 - ".length);
-  const entry = register.slice(start, next === -1 ? register.length : next);
 
-  // A citation can be re-typed, added or dropped in the entry only by failing here first, so
-  // an unchecked new number cannot join a set that the next loop verifies.
-  const quoted = entry.match(/`[^`\n]*:\d+(?:-\d+)?`/g) ?? [];
-  assert.deepEqual(quoted, [...D55_CITATION_TEXT], "D55's citations are no longer the set this test checks against the code");
+  for (const [marker, claims] of [
+    ["**D55 - ", D55_CITED_CLAIMS],
+    ["**D53 - ", D53_CITED_CLAIMS],
+  ] as const) {
+    const entry = registerBlock(register, marker);
+    // Line wrapping is layout, not meaning: the claims are matched against the entry with its
+    // wrapping folded away, while the citations are still read as the entry prints them.
+    const prose = entry.replace(/\s+/g, " ");
 
-  for (const cite of [...D55_CITED_RANGES, ...D53_CITED_RANGES]) {
-    const lines = readFileSync(join(root, cite.file), "utf8").split("\n");
-    assert.ok(cite.to <= lines.length, `${cite.file}:${String(cite.from)}-${String(cite.to)} runs past the end of the file`);
-    assert.ok(cite.from >= 1 && cite.from <= cite.to, `${cite.file}:${String(cite.from)}-${String(cite.to)} is not a range`);
-    const text = lines.slice(cite.from - 1, cite.to).join("\n");
-    assert.ok(
-      text.includes(cite.holds),
-      `${cite.file}:${String(cite.from)}-${String(cite.to)} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
+    // A citation can be re-typed, added or dropped only by failing here first, so an unchecked
+    // number cannot join the set that the loop below verifies.
+    const printed = entry.match(new RegExp(CITATION_PATTERN, "g")) ?? [];
+    assert.deepEqual(
+      printed,
+      claims.map((cite) => cite.citation),
+      `${marker.trim()}'s citations are no longer the set this test checks against the code`,
     );
+
+    for (const cite of claims) {
+      const at = prose.indexOf(cite.claim);
+      assert.ok(at >= 0, `${marker.trim()} no longer makes the claim ${JSON.stringify(cite.claim)}, which is what ${cite.citation} is cited for`);
+      const after = prose.slice(at + cite.claim.length, at + cite.claim.length + 220);
+      assert.equal(
+        after.match(CITATION_PATTERN)?.[0],
+        cite.citation,
+        `${cite.citation} is not the citation the register prints for ${JSON.stringify(cite.claim)}`,
+      );
+
+      const lines = readFileSync(join(root, cite.file), "utf8").split("\n");
+      assert.ok(cite.from >= 1 && cite.from <= cite.to, `${cite.file}:${String(cite.from)}-${String(cite.to)} is not a range`);
+      assert.ok(cite.to <= lines.length, `${cite.file}:${String(cite.from)}-${String(cite.to)} runs past the end of the file`);
+      assert.ok(
+        lines.slice(cite.from - 1, cite.to).join("\n").includes(cite.holds),
+        `${cite.file}:${String(cite.from)}-${String(cite.to)} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
+      );
+    }
   }
 });
 
@@ -944,5 +1006,120 @@ test("an incomplete finding is reported beside a save that goes through, not swa
   assert.ok(
     (preview.incompleteFindings ?? []).some((finding) => finding.path === "lead.agent"),
     "the preview dropped the incomplete finding",
+  );
+});
+
+// A create fails in three places and each leaves a different disk: the exclusive open refused,
+// the write thrown partway through, and the permission step after the bytes landed. These drive
+// the real create path with the failure injected where the filesystem would fail it, then read
+// both the answer and the bytes. The failure they exist to catch is an answer that says nothing
+// was written, or that a file was left as it was, while bytes this write put at the path are
+// sitting where someone's team file should be.
+
+test("a create that wrote part of the file and then failed says what landed, and keeps what it cannot prove it made", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = faultedCreateFs(path, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  const left = writer.read(path);
+  const leftText = realReadFs.read(path);
+  assert.ok(left !== undefined, "the create left nothing on the disk, so this test is not measuring a partial write");
+  assert.equal(answer.outcome, "written-but-unfinished", `a create that put bytes on the disk was not named for it: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, true, "bytes reached the target and the answer said nothing was written");
+  assert.ok(
+    left.length < new TextEncoder().encode(answer.intended?.text ?? "").length,
+    "the file on disk is not the partial one the answer should be describing",
+  );
+  assert.equal(answer.current?.text, leftText, "the answer did not report the bytes actually standing at the path");
+  assert.doesNotMatch(
+    answer.reason ?? "",
+    /left exactly as it is|already holds a file/,
+    `the answer described an untouched file that existed before: ${answer.reason ?? ""}`,
+  );
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove"),
+    "the worker deleted a file it could not prove it made, which is the one error a create must never commit",
+  );
+});
+
+test("a create whose bytes all landed and then failed removes the file it can prove it made, and still says it wrote", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = faultedCreateFs(path, { at: "write", keep: "all", message: "fsync failed", code: "EIO" });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.outcome, "written-then-removed", `a create that landed and failed was not named for it: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, true, "the bytes reached the path, so the answer may not claim nothing was written");
+  assert.equal(writer.read(path), undefined, "the file this create made was left behind as an orphan");
+  assert.ok(
+    writer.records.some((record) => record.op === "remove" && record.path === path),
+    `nothing removed the file this create made: ${JSON.stringify(writer.records)}`,
+  );
+  assert.doesNotMatch(
+    answer.reason ?? "",
+    /left exactly as it is|already holds a file/,
+    `the answer described a pre-existing file: ${answer.reason ?? ""}`,
+  );
+});
+
+test("a create the filesystem refused at open says the file was not created, not that some file was left alone", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = faultedCreateFs(path, { at: "open", message: "Read-only file system", code: "EROFS" });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.outcome, "write-failed", `a create refused at open was not a write failure: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, false);
+  assert.equal(writer.read(path), undefined, "a create the open refused still put a file at the path");
+  assert.match(answer.reason ?? "", /was not created/, `the answer did not say the create never started: ${answer.reason ?? ""}`);
+  assert.doesNotMatch(
+    answer.reason ?? "",
+    /left exactly as it is/,
+    `the answer promised a file that was never there would be left alone: ${answer.reason ?? ""}`,
+  );
+});
+
+test("a create that landed every byte and could not set the mode says the file is there and the bits are not", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = faultedCreateFs(path, { at: "chmod", message: "Operation not permitted", code: "EPERM" });
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(answer.outcome, "written-but-unfinished", `a create that failed after its bytes landed was not named: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, true);
+  assert.equal(realReadFs.read(path), answer.intended?.text, "the complete file the create wrote is not what the test expected to find");
+  assert.match(answer.reason ?? "", /permission bits were not set/, `the answer hid the step that failed: ${answer.reason ?? ""}`);
+});
+
+test("a team file the worker creates gets the mode the command line gives one", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = recordingWriteFs();
+
+  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(saved.outcome, "saved", saved.reason ?? "");
+  // The command line's create sets 0o644 because a team file is shared through git. The worker
+  // creates with the same helper, so a file cannot arrive group-readable from one surface and
+  // private from the other, which is what each surface doing its own `O_EXCL` produced.
+  assert.equal(writer.mode(path), 0o644, `a worker-created team file got mode ${(writer.mode(path) ?? 0).toString(8)}, not the 0o644 the command line gives one`);
+  assert.ok(
+    writer.records.some((record) => record.op === "createExclusive" && record.path === path),
+    `the worker's create did not go through the exclusive write: ${JSON.stringify(writer.records)}`,
   );
 });

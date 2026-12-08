@@ -86,7 +86,7 @@ import {
   type ReadFs,
 } from "../shared/team-target.ts";
 import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
-import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
+import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
 export const EXIT_OK = 0;
@@ -971,6 +971,32 @@ function writeNameRefusal(command: Command, path: string): string | undefined {
   return "file" in command && command.file !== undefined && !isTeamFileName(path) ? notATeamFileName(path) : undefined;
 }
 
+/**
+ * What a create that did not reach `created` says, or nothing when it did.
+ *
+ * Each outcome gets its own sentence because the disk states differ: the name taken at open,
+ * nothing created at all, bytes that landed and were cleared again, and bytes that landed and
+ * stayed. Covering the last two with "nothing was written" would be a lie about a person's team
+ * file, and a create whose bytes are on the disk is also not a case for the sentence about a
+ * file being left as it was, since there was no file to leave.
+ */
+function createFailure(path: string, created: CreateOutcome): string | undefined {
+  switch (created.status) {
+    case "created":
+      return undefined;
+    case "exists":
+      return `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`;
+    case "not-created":
+      return `${path} was not created (${created.reason}). Nothing stands at the path; nothing was written`;
+    case "written-then-removed":
+      return `${path} was written and the create then failed (${created.reason}). The file this command made was removed, so nothing stands at the path; run create again`;
+    case "written-and-left":
+      return `${path} holds ${created.holdsIntendedBytes ? "the bytes this command wrote" : "an incomplete file"} after a create that failed (${created.reason}). This command will not delete a file it cannot prove it made; look at ${path} before creating again`;
+    case "written-but-unfinished":
+      return `${path} holds the team this command wrote, but the create did not finish (${created.reason}), so its permission bits were not set`;
+  }
+}
+
 function runCreate(command: WriteTeam, deps: CliDeps): number {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
@@ -1012,10 +1038,15 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   // rather than by the look above: a file that appeared in between is refused here instead of
   // renamed over. The earlier check stays because it is the sentence a person needs before the
   // command builds a document at all, but it is not what protects the file.
-  const created = createTeamFile(path, text, deps.writeFs);
-  if (created.status !== "created") {
-    return refuse(deps, `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`);
+  let created: CreateOutcome;
+  try {
+    created = createTeamFile(path, text, deps.writeFs);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return refuse(deps, `${path} was not created (${reason}). Nothing stands at the path; nothing was written`);
   }
+  const failed = createFailure(path, created);
+  if (failed !== undefined) return refuse(deps, failed);
   deps.out(`${MESSAGE_PREFIX} created ${path}`);
   // Where the file went, said at the one moment a first-time person is asking it: the file is
   // written at the path they named, and the next command finds it there only because of the

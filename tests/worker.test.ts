@@ -677,7 +677,8 @@ test("the member toggle edits the member it names, and writes the file back whol
     // keys and their order stay the file's: the parsed team fills in a default for every field
     // the file left out, and writing that back would grow the file on a click. An unknown key
     // never reaches a save at all: the schema is strict on purpose, so a key this version cannot
-    // name is refused at load (D53) and the file is left byte for byte as the person wrote it.
+    // name is refused at load (D53), and a refusal that never reached the write leaves the
+    // person's own bytes standing: nothing was written, so nothing of theirs was rewritten.
     const path = teamFile(tree, VALID_TEAM);
     const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
     const orca = mockOrca();
@@ -704,6 +705,23 @@ test("the member toggle edits the member it names, and writes the file back whol
     const refused = toggle({ name: "Nobody", enabled: false }) as SetMemberResult;
     assert.equal(refused.status, "refused", "a name the roster does not hold is refused, not written");
     assert.equal(orca.posts.length, 2, "and a change that never reached the disk tells no panel to re-read");
+
+    // The route, not only the result. A handler reimplemented to reach for the writer itself
+    // would still produce the file asserted above, so the file proves the outcome and nothing
+    // about the path it took. The toggle's value is that it goes through the contract's two
+    // stages, where the whole proposed file is validated, the privacy scan runs, the stale read
+    // happens and the bytes are read back; that is what these lines hold the handler to.
+    const workerSource = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "src/worker/main.ts"), "utf8");
+    const handlerStart = workerSource.indexOf("export function setMemberEnabled(");
+    assert.ok(handlerStart >= 0, "the member toggle's handler is no longer in the worker to be held to the contract");
+    const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
+    assert.match(handler, /buildProposal\(/, "the toggle no longer builds its change through the contract's proposal stage");
+    assert.match(handler, /writeProposal\(/, "the toggle no longer writes through the contract's save stage");
+    assert.doesNotMatch(
+      handler,
+      /saveTeamFile\(|writeFileIfChanged\(|createTeamFile\(|deps\.writeFs\./,
+      "the toggle writes the file itself instead of going through the contract, which is how a save came to mean an unvalidated file",
+    );
   } finally {
     tree.remove();
   }

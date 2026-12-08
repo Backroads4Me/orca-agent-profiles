@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { faultedCreateFs } from "./team-fixtures.ts";
 import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import { identityHostFacts } from "../src/shared/host-facts.ts";
 import { gateIssues, validateTeam, type HostFacts } from "../src/shared/schema.ts";
@@ -690,6 +691,64 @@ test("a created team file gets the mode an ordinary write gives it", () => {
   // The exclusive create asks for 0o600 because it also serves temp files; a team file a
   // person shares through git is not one of those.
   assert.equal(statSync(into).mode & 0o777, 0o644);
+  each.tree.remove();
+});
+
+// A create can fail where a disk fails, and the three moments leave three different files
+// behind. Each test drives the real `create` with the failure injected at that moment and then
+// reads both what the command printed and what the path holds, because the bug these guard
+// against was a create that had already written bytes reporting that nothing was written - and,
+// on this surface, throwing past the command with no sentence at all and leaving the file.
+
+test("a create whose bytes landed and then failed says what is on the disk instead of nothing was written", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "halfway/team.team.json");
+  const writer = faultedCreateFs(into, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /holds an incomplete file after a create that failed/, `the command did not say the path holds a half-written file: ${run.err}`);
+  assert.match(run.err, /will not delete a file it cannot prove it made/, `the command did not say why it left the file: ${run.err}`);
+  assert.doesNotMatch(run.err, /nothing was written|already exists|left exactly as it is/, `the command described an untouched file or no write at all: ${run.err}`);
+  // What the command would have written, from the same command writing it successfully next
+  // door: the leftover has to be the beginning of exactly that, and shorter than it.
+  const whole = join(each.tree.dir, "whole/team.team.json");
+  const done = each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]);
+  assert.equal(done.code, EXIT_OK, done.err);
+  const left = statSync(into).size;
+  assert.ok(left > 0 && left < statSync(whole).size, `the file on the disk is not the partial one the command described: ${String(left)} bytes`);
+  assert.equal(readFileSync(into, "utf8"), readFileSync(whole, "utf8").slice(0, left), "the bytes left behind are not the start of the team the command was writing");
+  each.tree.remove();
+});
+
+test("a create that failed after its bytes all landed clears the file it made and says it wrote", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "fsync/team.team.json");
+  const writer = faultedCreateFs(into, { at: "write", keep: "all", message: "fsync failed", code: "EIO" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /was written and the create then failed/, `the command did not say its bytes reached the path: ${run.err}`);
+  assert.match(run.err, /The file this command made was removed/, `the command did not say it cleaned up its own file: ${run.err}`);
+  assert.doesNotMatch(run.err, /nothing was written|already exists/, `the command called a write it did no write: ${run.err}`);
+  assert.equal(nodeWriteFs.exists(into), false, "the file this create made was left behind where the person's team should be");
+  each.tree.remove();
+});
+
+test("a create that could not set the mode says the file is there and the bits are not", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "perm/team.team.json");
+  const writer = faultedCreateFs(into, { at: "chmod", message: "Operation not permitted", code: "EPERM" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /holds the team this command wrote/, `the command did not say the team is on the disk: ${run.err}`);
+  assert.match(run.err, /permission bits were not set/, `the command hid the step that failed: ${run.err}`);
+  assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
+  assert.equal(statSync(into).mode & 0o777, 0o600, "the mode the failed step never set is reported as set");
   each.tree.remove();
 });
 

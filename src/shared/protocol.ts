@@ -588,6 +588,10 @@ export const SAVE_OUTCOMES = [
   "refused",
   "write-failed",
   "written-but-readback-failed",
+  // A create whose bytes reached the path and then failed. `wrote` is true for both, because
+  // bytes did reach the path; the two differ in whether anything is still standing there.
+  "written-then-removed",
+  "written-but-unfinished",
 ] as const;
 
 export type SaveOutcome = (typeof SAVE_OUTCOMES)[number];

@@ -80,7 +80,7 @@ Do not build a second write path or duplicate schema validation in the renderer.
 
 ### Phase 4: finish install and dispatch
 
-Complete the brief's lead installation flow: preview every affected path, write only on owner confirmation, preserve hand-edited files, read back writes, and register the stable MCP server when needed. Add the shipped lead dispatch skill or equivalent instructions. It lists enabled profiles first, reads settings only for the chosen profile, applies write scope and selection rules, calls worker-start itself, and reports what actually ran.
+Complete the brief's lead installation flow: preview every affected path, write only after the surface has shown the proposal and taken the owner's confirmation, preserve hand-edited files, read back writes, and register the stable MCP server when needed. Add the shipped lead dispatch skill or equivalent instructions. It lists enabled profiles first, reads settings only for the chosen profile, applies write scope and selection rules, calls worker-start itself, and reports what actually ran.
 
 The MCP server remains read-only. It supplies guidance and settings; it does not start workers or modify team files. The dispatch instructions are the bridge between MCP and worker-start.
 
