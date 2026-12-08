@@ -79,6 +79,60 @@ export function recordingWriteFs(): RecordingWriteFs {
   };
 }
 
+/**
+ * Where a create fails, in the terms a disk fails in.
+ *
+ * A create has three moments that can each be the one that breaks, and they leave different
+ * things on the disk: a refused open leaves nothing, a write that throws partway leaves bytes
+ * that are not the whole file, and a permission step that throws leaves the whole file with
+ * bits nobody set. A test that collapses these into "the write threw" cannot tell an honest
+ * answer from one that says nothing was written over all three.
+ */
+export type CreateFault =
+  | { at: "open"; message: string; code?: string }
+  | { at: "write"; keep: "partial" | "all"; message: string; code?: string }
+  | { at: "chmod"; message: string; code?: string };
+
+/**
+ * The real writer, made to fail once, on `target`, at the moment the fault names.
+ *
+ * `partial` writes a third of the bytes and then throws, which is what a full disk looks like
+ * from inside a create; the bytes stay where they were put, because that is what the filesystem
+ * does with them. Everything else about the writer is the real one, so the test measures the
+ * create's own reporting and cleanup rather than a mock's idea of them.
+ */
+export function faultedCreateFs(target: string, fault: CreateFault): RecordingWriteFs {
+  const inner = recordingWriteFs();
+  const boom = (message: string, code?: string): Error => Object.assign(new Error(message), { code: code ?? "EIO" });
+  let armed = true;
+  return {
+    ...inner,
+    createExclusive(path, bytes) {
+      if (armed && path === target && fault.at === "open") {
+        armed = false;
+        inner.records.push({ op: "createExclusive", path, bytes: 0 });
+        throw boom(fault.message, fault.code);
+      }
+      if (armed && path === target && fault.at === "write") {
+        armed = false;
+        const kept = fault.keep === "partial" ? bytes.slice(0, Math.max(1, Math.floor(bytes.length / 3))) : bytes;
+        inner.records.push({ op: "createExclusive", path, bytes: kept.length });
+        nodeWriteFs.createExclusive(path, kept);
+        throw boom(fault.message, fault.code);
+      }
+      inner.createExclusive(path, bytes);
+    },
+    chmod(path, mode) {
+      if (armed && path === target && fault.at === "chmod") {
+        armed = false;
+        inner.records.push({ op: "chmod", path, mode });
+        throw boom(fault.message, fault.code);
+      }
+      inner.chmod(path, mode);
+    },
+  };
+}
+
 /** A writer that records what was asked and touches no disk at all. */
 export function silentWriteFs(): RecordingWriteFs {
   const records: WriteRecord[] = [];

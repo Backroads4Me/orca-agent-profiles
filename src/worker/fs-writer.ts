@@ -208,26 +208,59 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
   return { path, wrote: true, temp };
 }
 
-/** What one create attempt did. */
-export type CreateOutcome = {
-  path: string;
-  /** Whether the file was created. `false` is the refusal: something already stands there. */
-  wrote: boolean;
-  /** Why nothing was created, when `wrote` is false. */
-  reason?: string;
-};
+/**
+ * What one create attempt did.
+ *
+ * The names separate the two failures a create can have. An `O_EXCL` that was refused at open
+ * is a refusal, and nothing of ours is on the disk. Anything else happened after bytes were
+ * already on their way, so it is reported by what the path holds now rather than by the
+ * intention that failed: a create that got in and then failed is not the same fact as a create
+ * that never started, and an answer that calls them both "nothing was written" is false about
+ * one of them.
+ */
+export type CreateOutcome =
+  /** The path holds the caller's bytes and the mode an ordinary write gives a new file. */
+  | { status: "created"; path: string }
+  /** `O_EXCL` refused the name at open: something already stood there and this call touched nothing. */
+  | { status: "exists"; path: string }
+  /** Nothing stands at the path: the create never got a file in place. */
+  | { status: "not-created"; path: string; reason: string }
+  /**
+   * Bytes reached the path and the create then failed. The path held exactly what this call was
+   * asked to write, so the file was this call's own and this call removed it.
+   */
+  | { status: "written-then-removed"; path: string; reason: string }
+  /**
+   * Bytes reached the path, the create failed, and something is still standing there that this
+   * call cannot prove it made. It stays. Deleting a file the command did not create is the one
+   * error a create must never commit, so the caller is told what remains instead.
+   */
+  | { status: "written-and-left"; path: string; reason: string; holdsIntendedBytes: boolean }
+  /** The bytes are on the path; the permission step failed, so the file stays with bits nobody set. */
+  | { status: "written-but-unfinished"; path: string; reason: string };
 
 /** The permission bits a created file gets when there is no existing file to carry them from. */
 const NEW_FILE_MODE = 0o644;
 
+/** The filesystem's own words for a failure, whatever it threw. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Create `path` with `bytes`, and refuse when something already stands there.
  *
- * The create is `O_EXCL`, so absence is established by the write itself rather than by a
- * look beforehand: a file another process put down in between makes this fail instead of
- * being replaced. That is the whole difference from `writeFileIfChanged`, whose rename is
- * atomic against the target and renames over whatever stands there, which is exactly what a
+ * The create is `O_EXCL`, so absence is established by the write itself rather than by a look
+ * beforehand: a file another process put down in between makes this fail instead of being
+ * replaced. That is the whole difference from `writeFileIfChanged`, whose rename is atomic
+ * against the target and renames over whatever stands there, which is exactly what a
  * replacement wants and exactly what a create must never do.
+ *
+ * After the exclusive open, `O_EXCL` has proved one thing: the name was free at that instant.
+ * A file standing there afterwards came from this call or from someone who arrived after an
+ * open that failed for another reason, and only the first of those is knowable from outside.
+ * Bytes equal to what this call was handed can only have been written by this call, so that one
+ * file is removed; any other bytes stay, and the outcome says what is there.
  */
 export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): CreateOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
@@ -235,14 +268,33 @@ export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs:
   try {
     fs.createExclusive(path, data);
   } catch (error) {
-    if (isExists(error)) return { path, wrote: false, reason: "a file is already there" };
-    throw error;
+    // The name being taken at open is the only create failure that proves the disk is untouched,
+    // so it is the only one reported as a refusal to create.
+    if (isExists(error)) return { status: "exists", path };
+    const reason = describeError(error);
+    const now = fs.read(path);
+    if (now === undefined) return { status: "not-created", path, reason };
+    if (equalBytes(now, data)) {
+      try {
+        fs.remove(path);
+        return { status: "written-then-removed", path, reason };
+      } catch {
+        return { status: "written-and-left", path, reason, holdsIntendedBytes: true };
+      }
+    }
+    return { status: "written-and-left", path, reason, holdsIntendedBytes: false };
   }
-  // `createExclusive` asks for 0o600 because it is also how the temp file is made, where
-  // nobody else needs to read it. A file a person shares through git gets the mode an
-  // ordinary write would have given it.
-  fs.chmod(path, NEW_FILE_MODE);
-  return { path, wrote: true };
+  // `createExclusive` asks for 0o600 because it is also how the temp file is made, where nobody
+  // else needs to read it. A file a person shares through git gets the mode an ordinary write
+  // would have given it.
+  try {
+    fs.chmod(path, NEW_FILE_MODE);
+  } catch (error) {
+    // The team's bytes are on the disk and complete. A mode is not worth destroying them for,
+    // so the file stays and the answer names what was left undone.
+    return { status: "written-but-unfinished", path, reason: describeError(error) };
+  }
+  return { status: "created", path };
 }
 
 /** Whether an error is the filesystem refusing because the name is taken. */

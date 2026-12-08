@@ -42,7 +42,7 @@
 // those words rather than a stronger sentence of its own.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { dirname, resolve as resolvePath } from "node:path";
+import { resolve as resolvePath } from "node:path";
 
 import type { Env } from "../shared/cli.ts";
 import { gateIssues, validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue } from "../shared/schema.ts";
@@ -55,7 +55,7 @@ import {
   type TeamTargetOrigin,
 } from "../shared/team-target.ts";
 import { applyChange } from "../shared/proposal.ts";
-import { loadTeamFile, teamFileText } from "./teams.ts";
+import { createTeamFile, loadTeamFile, teamFileText, type CreateOutcome } from "./teams.ts";
 import { equalBytes, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 import {
   FILE_LEFT_AS_IT_IS,
@@ -595,28 +595,75 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   const moved = finalCheck(deps, proposal);
   if (moved !== undefined) return moved;
 
-  try {
-    if (proposal.creating) {
-      deps.writeFs.mkdir(dirname(proposal.path));
-      deps.writeFs.createExclusive(proposal.path, new TextEncoder().encode(proposal.intended));
-    } else {
+  // A create goes through the same helper the command line uses, so a file this worker makes
+  // carries the mode that helper gives one and a create that failed is told in one vocabulary on
+  // both surfaces. What it did is a named outcome, not a caught exception: an `O_EXCL` refused
+  // at open and a create that wrote bytes and then fell over are different facts, and an answer
+  // that called them the same would be false about the disk.
+  const createAnswer = (created: CreateOutcome): SaveAnswer | undefined => {
+    switch (created.status) {
+      case "created":
+        return undefined;
+      case "exists":
+        // The name was taken when this call opened it and nothing of ours reached the disk, so
+        // this is the one create failure allowed to say the file is as it was.
+        return reported(
+          "refused",
+          false,
+          deps.readFs.read(proposal.path),
+          `${proposal.path} already holds a file. ${FILE_LEFT_AS_IT_IS}`,
+          "already holds a file",
+        );
+      case "not-created":
+        return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not created (${created.reason}). Nothing stands at the path.`);
+      case "written-then-removed":
+        // Bytes reached the path, so `wrote` says they did. The file was this worker's own and
+        // came back out, which is what the reason says instead of the sentence about a file left
+        // alone - there was no file to leave alone.
+        return reported(
+          "written-then-removed",
+          true,
+          deps.readFs.read(proposal.path),
+          `${proposal.path} was written and the create then failed (${created.reason}). The file this worker made was removed, so nothing stands at the path.`,
+        );
+      case "written-and-left":
+        return reported(
+          "written-but-unfinished",
+          true,
+          deps.readFs.read(proposal.path),
+          `${proposal.path} was left holding ${created.holdsIntendedBytes ? "the bytes this write asked for" : "an incomplete file"} after the create failed (${created.reason}). This worker cannot prove it made that file, so it left it where a person can see it.`,
+        );
+      case "written-but-unfinished":
+        return reported(
+          "written-but-unfinished",
+          true,
+          deps.readFs.read(proposal.path),
+          `${proposal.path} holds the bytes this write asked for, but the create did not finish (${created.reason}): its permission bits were not set.`,
+        );
+    }
+  };
+
+  if (proposal.creating) {
+    let created: CreateOutcome;
+    try {
+      created = createTeamFile(proposal.path, proposal.intended, deps.writeFs);
+    } catch (error) {
+      // The create reports its own failures, so a throw reaching here came from preparing the
+      // directory: a create that never started, which is what the answer says.
+      const reason = error instanceof Error ? error.message : String(error);
+      return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not created (${reason}). Nothing stands at the path.`);
+    }
+    const stopped = createAnswer(created);
+    if (stopped !== undefined) return stopped;
+  } else {
+    try {
       writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs);
+    } catch (error) {
+      // The temp file is this call's own and it removes itself on the way out, so the target is
+      // the file it was before the call: the one case left where saying so is true.
+      const reason = error instanceof Error ? error.message : String(error);
+      return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not written (${reason}). ${FILE_LEFT_AS_IT_IS}`);
     }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    // A create that found a file is the filesystem refusing rather than a write that failed,
-    // and the temp-plus-rename path removes its own temp file on the way out, so nothing
-    // landed either way; which of the two it was is what the caller needs to say.
-    if (proposal.creating && deps.readFs.exists(proposal.path)) {
-      return reported(
-        "refused",
-        false,
-        deps.readFs.read(proposal.path),
-        `${proposal.path} already holds a file. ${FILE_LEFT_AS_IT_IS}`,
-        "already holds a file",
-      );
-    }
-    return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not written (${reason}). ${FILE_LEFT_AS_IT_IS}`);
   }
 
   // The read-back. Everything above could still be refused; from here a refusal would be a
