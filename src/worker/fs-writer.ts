@@ -195,7 +195,7 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
   // a leftover is visible beside the file it was meant to become.
   tempCounter += 1;
   const temp = join(dir, `.${basename(path)}.${process.pid}.${tempCounter}.tmp`);
-  const mode = fs.mode(path) ?? 0o644;
+  const mode = fs.mode(path) ?? NEW_FILE_MODE;
   try {
     fs.createExclusive(temp, data);
     fs.chmod(temp, mode);
@@ -206,6 +206,48 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
     throw error;
   }
   return { path, wrote: true, temp };
+}
+
+/** What one create attempt did. */
+export type CreateOutcome = {
+  path: string;
+  /** Whether the file was created. `false` is the refusal: something already stands there. */
+  wrote: boolean;
+  /** Why nothing was created, when `wrote` is false. */
+  reason?: string;
+};
+
+/** The permission bits a created file gets when there is no existing file to carry them from. */
+const NEW_FILE_MODE = 0o644;
+
+/**
+ * Create `path` with `bytes`, and refuse when something already stands there.
+ *
+ * The create is `O_EXCL`, so absence is established by the write itself rather than by a
+ * look beforehand: a file another process put down in between makes this fail instead of
+ * being replaced. That is the whole difference from `writeFileIfChanged`, whose rename is
+ * atomic against the target and renames over whatever stands there, which is exactly what a
+ * replacement wants and exactly what a create must never do.
+ */
+export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): CreateOutcome {
+  const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  fs.mkdir(dirname(path));
+  try {
+    fs.createExclusive(path, data);
+  } catch (error) {
+    if (isExists(error)) return { path, wrote: false, reason: "a file is already there" };
+    throw error;
+  }
+  // `createExclusive` asks for 0o600 because it is also how the temp file is made, where
+  // nobody else needs to read it. A file a person shares through git gets the mode an
+  // ordinary write would have given it.
+  fs.chmod(path, NEW_FILE_MODE);
+  return { path, wrote: true };
+}
+
+/** Whether an error is the filesystem refusing because the name is taken. */
+function isExists(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "EEXIST";
 }
 
 /** Whether two byte strings are the same length and the same bytes. */
