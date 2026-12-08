@@ -560,6 +560,30 @@ test("the usage text names every verb and every flag the parser actually accepts
   each.tree.remove();
 });
 
+
+test("the usage text sends the reader to the documented wrapper, never to a bare orca", () => {
+  // Help is what a person follows when nothing else is on screen, so the command it names has to be
+  // the command this repository documents. A bare `orca` is the screen reader on Linux, and it is
+  // not the executable the plugin resolves (D19), so help that told a person to type it would teach
+  // a mistake whose only symptom is a host that appears to have no agents at all.
+  const each = harness();
+  const help = each.run(["--help"]).out;
+  assert.doesNotMatch(help, /(^|[\s`])orca\s+agent\b/, "the help tells the reader to run a bare `orca`");
+  assert.match(
+    help,
+    /sh dev\/orca-cli\.sh agent installed --json/,
+    "the help does not name the wrapper the README and dev/orca-cli.sh document",
+  );
+  // The same rule over every string the module can print, not only the help: a refusal is read just
+  // as literally, and a command named in one is a command a person types.
+  const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
+  assert.doesNotMatch(
+    source,
+    /(^|[\s`"'(])orca\s+(agent|plugin|orchestration|repo|worktree|terminal)\b/,
+    "the CLI tells a reader to run a bare `orca` in some string other than the help",
+  );
+  each.tree.remove();
+});
 test("create --list names the shipped presets without an error and writes nothing", () => {
   // The tester had to pass `--preset bogus` to make an error enumerate the presets. Listing them
   // is not an error to recover from, so it answers on its own, at exit 0, with nothing written.
