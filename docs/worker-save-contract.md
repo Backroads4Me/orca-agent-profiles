@@ -187,11 +187,13 @@ display and for `approved`; they report content, and only `readToken` authorizes
    refused.
 9. Write through `src/worker/fs-writer.ts`, the one module with the fs write
    APIs: a temp file in the target's own directory plus a rename, with the
-   existing file's mode carried across. A create goes through `O_EXCL`, and a create
-   removes nothing: a name says which file hangs off the directory now, not which file
-   the call opened, since a process that can write the directory can unlink the name and
-   let the same inode go to a new file. The file a failed create leaves at the path stays
-   there, and the answer describes it and names the remedy.
+   existing file's mode carried across. A create is one `O_EXCL` open and nothing else: the
+   bytes, the sync and the permission bits all go to the descriptor that open returned, and no
+   step after the open looks the name up again, because a process that can write the directory
+   can turn the name into a link to somebody else's file at any moment and a `chmod` by pathname
+   would change that file. A create also removes nothing, for the same reason in reverse: which
+   file the name points at now is not knowable, so the file a failed create leaves stays where a
+   person can see it, and the answer describes it and names the remedy.
 10. Read the file back and compare. The answer reports what the disk holds.
 
 Steps 3, 8 and 10 are three checks, not one. Step 3 catches a file that moved
@@ -223,7 +225,15 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `refused` | false | A rule declined the write. Carries `refusal`, one of `SAVE_REFUSAL_NAMES`. |
 | `write-failed` | false | The write threw. The old file is whole: the temp file is removed on the way out. A create belongs here only when the path never got its bytes. |
 | `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` with what is actually there. |
-| `written-but-unfinished` | true | A create put bytes at the path and then failed, or landed them and could not set the mode. The file stays: a create removes nothing. The answer says what the path holds, whether it still carries the identity the exclusive open recorded, and to remove the file or create under another name. |
+| `written-but-unfinished` | true | A create put bytes on the file and then failed. The entry stays: a create removes nothing. The answer says what the path holds - the promised bytes, other bytes, or nothing readable - and tells the person to remove that file or create the team under another name. |
+
+`created` and `saved` are claims about an action and a look, never about identity. `created`
+says this call opened the name under `O_EXCL`, wrote the bytes to that descriptor, and set its
+mode there; it says nothing about which file the name points at afterwards, because nothing
+available can tell that - a name can be unlinked and the filesystem hands the same inode to the
+next file. `saved` adds the separate look: the path was read back and held the intended bytes.
+A surface may show the read-back as what is at the path; it may not show either answer as proof
+that the file there is the one the plugin made.
 
 The two rows carrying `wrote: true` are the ones a caller must not smooth over. Neither
 is a refusal, and neither says the file was left as it is, because by then a rename has

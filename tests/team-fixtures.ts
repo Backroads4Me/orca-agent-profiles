@@ -55,11 +55,9 @@ export function recordingWriteFs(): RecordingWriteFs {
       records.push({ op: "mkdir", path: dir });
       nodeWriteFs.mkdir(dir);
     },
-    createExclusive(path, bytes, onOpened) {
+    createExclusive(path, bytes, mode) {
       records.push({ op: "createExclusive", path, bytes: bytes.length });
-      // The identity passes through, so a test driving this writer exercises the real decision
-      // about what stands at the path rather than a mock's inability to say.
-      return nodeWriteFs.createExclusive(path, bytes, onOpened);
+      nodeWriteFs.createExclusive(path, bytes, mode);
     },
     rename(from, to) {
       records.push({ op: "rename", path: to });
@@ -74,9 +72,6 @@ export function recordingWriteFs(): RecordingWriteFs {
       nodeWriteFs.remove(path);
     },
     entry: (path) => nodeWriteFs.entry(path),
-    // Watched, not replaced: a test that drives this writer has to face the same identity answer
-    // the real one gives, or it is testing a mock's inability to say which file is which.
-    identityOf: (path) => nodeWriteFs.identityOf?.(path),
     symlink(target, path) {
       records.push({ op: "symlink", path });
       nodeWriteFs.symlink(target, path);
@@ -89,14 +84,17 @@ export function recordingWriteFs(): RecordingWriteFs {
  *
  * A create has three moments that can each be the one that breaks, and they leave different
  * things on the disk: a refused open leaves nothing, a write that throws partway leaves bytes
- * that are not the whole file, and a permission step that throws leaves the whole file with
- * bits nobody set. A test that collapses these into "the write threw" cannot tell an honest
- * answer from one that says nothing was written over all three.
+ * that are not the whole file, and a mode step that throws leaves the whole file carrying the
+ * private bits it was opened with. A test that collapses these into "the write threw" cannot tell
+ * an honest answer from one that says nothing was written over all three.
+ *
+ * `after` runs between the bytes reaching the file and the create returning, which is the moment
+ * another process would use to replace the name.
  */
 export type CreateFault =
   | { at: "open"; message: string; code?: string }
   | { at: "write"; keep: "partial" | "all"; message: string; code?: string; after?: (path: string, intended: Uint8Array) => void }
-  | { at: "chmod"; message: string; code?: string };
+  | { at: "mode"; message: string; code?: string };
 
 /**
  * The real writer, made to fail once, on `target`, at the moment the fault names.
@@ -112,7 +110,7 @@ export function faultedCreateFs(target: string, fault: CreateFault): RecordingWr
   let armed = true;
   return {
     ...inner,
-    createExclusive(path, bytes, onOpened) {
+    createExclusive(path, bytes, mode) {
       if (armed && path === target && fault.at === "open") {
         armed = false;
         inner.records.push({ op: "createExclusive", path, bytes: 0 });
@@ -122,22 +120,22 @@ export function faultedCreateFs(target: string, fault: CreateFault): RecordingWr
         armed = false;
         const kept = fault.keep === "partial" ? bytes.slice(0, Math.max(1, Math.floor(bytes.length / 3))) : bytes;
         inner.records.push({ op: "createExclusive", path, bytes: kept.length });
-        // The identity of the file this call opened is handed over before the failure, because a
-        // create that dies halfway is the case it exists for. `after` runs at the moment another
-        // process would: bytes on the disk, the create not yet returned.
-        nodeWriteFs.createExclusive(path, kept, onOpened);
+        // 0o600, the bits the file was opened with: a create that dies before its mode step never
+        // reached that step, so the file keeps the private bits. `after` then runs at the moment a
+        // rival process would, with bytes on the disk and the create not yet returned.
+        nodeWriteFs.createExclusive(path, kept, 0o600);
         fault.after?.(path, bytes);
         throw boom(fault.message, fault.code);
       }
-      return inner.createExclusive(path, bytes, onOpened);
-    },
-    chmod(path, mode) {
-      if (armed && path === target && fault.at === "chmod") {
+      if (armed && path === target && fault.at === "mode") {
         armed = false;
-        inner.records.push({ op: "chmod", path, mode });
+        inner.records.push({ op: "createExclusive", path, bytes: bytes.length });
+        // The whole file is on the disk and the mode step is what fails, which is the only shape
+        // a create can leave a complete file in without the bits a create gives it.
+        nodeWriteFs.createExclusive(path, bytes, 0o600);
         throw boom(fault.message, fault.code);
       }
-      inner.chmod(path, mode);
+      return inner.createExclusive(path, bytes, mode);
     },
   };
 }

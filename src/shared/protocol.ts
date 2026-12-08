@@ -588,9 +588,9 @@ export const SAVE_OUTCOMES = [
   "refused",
   "write-failed",
   "written-but-readback-failed",
-  // A create whose bytes reached the path and then failed. `wrote` is true, because bytes did
-  // reach the path, and something is standing there: a create removes nothing it cannot prove
-  // it made, so the answer says what remains rather than promising an empty path.
+  // A create whose bytes reached the file and then failed. `wrote` is true, because bytes did
+  // reach it, and an entry is standing at the path: a create removes nothing, so the answer says
+  // what the path holds and what the person can do about it rather than promising an empty path.
   "written-but-unfinished",
 ] as const;
 
