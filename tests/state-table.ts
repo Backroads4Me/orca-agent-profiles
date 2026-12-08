@@ -696,7 +696,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     files: { "team.team.json": validTeamText() },
     cwd: "root",
     origin: "working directory",
-    bar: { text: "Profiles: 1 reported", tone: "warning", says: "the check ran and reported 1 entry it does not refuse" },
+    bar: { text: "Profiles: 9 unverified, 1 reported", tone: "warning", says: "the check ran and reported 1 entry it does not refuse" },
     answer: "team",
     allowed: ["1 reported", "lead.agent", "Reported by the rules, and refused by none of them."],
     forbidden: ["absence", "cleanliness", "installation", "write"],

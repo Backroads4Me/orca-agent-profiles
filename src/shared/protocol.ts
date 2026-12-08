@@ -213,9 +213,21 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
     case "team": {
       if (problems.length !== 0) return `Profiles: ${count}`;
       const reported = reportedCount(answer);
-      if (reported !== 0) return `Profiles: ${String(reported)} reported`;
       const held = heldCount(answer);
-      if (held !== 0) return `Profiles: ${String(held)} ${UNVERIFIED_WORD}`;
+      // Both figures when the answer carries both kinds of entry. An answer can hold entries the rules
+      // reported without refusing and entries this host could not check at the same time, and a line
+      // naming only one of the two leaves a person reading a file they were never told was partly
+      // unread. The unverified figure comes first: of the two claims, an entry nobody could check is
+      // the one that cannot be recovered from anywhere else, so it is the one that outranks the other.
+      // The item's limit is not tested here because it cannot bind - the two counts would have to reach
+      // into the trillions to push this line past 64 characters - which is why `barDir` is the place
+      // where `BAR_TEXT_LIMIT` does real work.
+      if (reported !== 0 || held !== 0) {
+        const parts: string[] = [];
+        if (held !== 0) parts.push(`${String(held)} ${UNVERIFIED_WORD}`);
+        if (reported !== 0) parts.push(`${String(reported)} reported`);
+        return `Profiles: ${parts.join(", ")}`;
+      }
       return "Profiles: OK";
     }
   }
