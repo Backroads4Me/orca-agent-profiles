@@ -16,6 +16,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
@@ -470,12 +471,52 @@ test("a host finding travels beside the save and never gates it", async () => {
   assert.ok((answer.unverified ?? []).length > 0, "the rules the host could not answer were not named");
 });
 
-test("the guarantee the surfaces print is the one the owner approved", async () => {
-  // The sentence is a constant so a screen cannot paraphrase it into a stronger claim,
-  // and the plan's Phase 3 acceptance carries the identical words.
+test("the guarantee the surfaces print is the one the owner approved", () => {
+  // The sentence is a constant so a screen cannot paraphrase it into a stronger claim. The
+  // records a reviewer reads have to carry the identical words, so each is read back out of its
+  // file rather than trusted: the plan's Phase 3 acceptance, the contract document a caller
+  // builds against, and the acceptance list the next lead works from.
   assert.equal(
     SAVE_GUARANTEE,
     "Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection.",
+  );
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const records: readonly (readonly [string, string])[] = [
+    ["docs/recovery-build-plan.md", "the Phase 3 acceptance line"],
+    ["docs/worker-save-contract.md", "the guarantee a caller prints"],
+    ["docs/lead-agent-prompt.md", "the acceptance line for the shared worker path"],
+  ];
+  for (const [file, what] of records) {
+    assert.ok(
+      readFileSync(join(root, file), "utf8").includes(SAVE_GUARANTEE),
+      `${file} no longer carries the owner's sentence, ${what}, character for character`,
+    );
+  }
+});
+
+test("the register states what the stale read refuses and the window it cannot close", () => {
+  // The command line's stale read is a real, unconditional refusal at the final pre-write check,
+  // and the register says so in the present tense. It also names the window a check cannot close:
+  // the refusal string prints only where the command wrote nothing, so it is true of that refusal
+  // and is not a claim about every byte that reaches the file. The quoted refusal has to stay the
+  // text the command actually prints, or the record quotes a sentence nobody says.
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const register = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const cli = readFileSync(join(root, "src/cli/team-cli.ts"), "utf8");
+
+  assert.match(register, /\*\*D55 - the owner's agent edits a team file through the team CLI/, "D55 lost its heading");
+  assert.match(register, /`src\/cli\/team-cli\.ts:871-877`/, "D55 lost its citation for the pre-write read");
+  assert.match(register, /`src\/worker\/teams\.ts:84`/, "D55 lost its citation for the write");
+  assert.match(register, /- `changed since it was read\. Nothing was overwritten` -/, "D55 no longer quotes the refusal");
+  assert.ok(
+    cli.includes("changed since it was read. Nothing was overwritten; run again to edit the current file."),
+    "the command line no longer prints the refusal the register quotes",
+  );
+  assert.doesNotMatch(register, /is never overwritten/, "the register claims a stale file is never overwritten");
+  assert.match(
+    register,
+    /between the check and the rename is overwritten without detection/,
+    "the register omits what an external write inside the check-to-rename window can still do",
   );
 });
 

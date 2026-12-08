@@ -71,7 +71,7 @@ Before dispatching a worker, give it only its owned file group, the relevant acc
 - Retired wording uses one exact refusal sentence in its named decision. The test checks exact phrase, exact decision and uniqueness; no inflection or linguistic heuristic returns.
 - "Create starter team" assigns agents only from the host's installed list, leaves unanswerable slots blank and named, never writes invented values, and never reports a team with a blank lead or no assigned enabled member as clean. Several fitting agents means the owner chooses.
 - A new user can start with no team file and produce a configured lead-plus-members team in one reviewed proposal. No invented host values or silent defaults.
-- UI create, duplicate, import, export, validate and supported edits use the shared worker path. The worker refuses stale or invalid proposals without losing data.
+- UI create, duplicate, import, export, validate and supported edits use the shared worker path. Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection. A proposal the save gate refuses is refused by name, and the answer says whether anything was written.
 - Every team-file write presents its target and proposed change before an explicit user action; the plugin's own activation artifacts are exempt and keep their ownership guard. The worker reads back the result. Displayed success matches that result.
 - Import resolves host-specific choices and export checks for private locators.
 - MCP remains read-only. The lead dispatch flow selects an enabled profile, applies its settings, starts the worker through Orca, and reports only observed outcomes.
