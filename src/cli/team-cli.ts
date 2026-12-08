@@ -85,7 +85,7 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { describeCreateWrite, equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, nodeWriteFs, readBack, type WriteFs } from "../worker/fs-writer.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -1050,7 +1050,13 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   }
   const failed = createFailure(path, created);
   if (failed !== undefined) return refuse(deps, failed);
-  deps.out(`${MESSAGE_PREFIX} created ${path}`);
+  // The same look the worker takes before it answers `saved`. That the name went in is a fact
+  // about the exclusive open; what the path gives back is a second question, and a person who
+  // reads "created" is entitled to believe a team file is standing there. A create has no earlier
+  // file to fall back on, so the sentence that says it did not read back carries the two ways out.
+  const back = readBack(path, bytesOf(text), deps.writeFs);
+  if (back !== "holds-these-bytes") return refuse(deps, describeCreateReadBack(path, back, { actor: "this command" }));
+  deps.out(`${MESSAGE_PREFIX} created ${path}, and it reads back with the bytes that were written to it`);
   // Where the file went, said at the one moment a first-time person is asking it: the file is
   // written at the path they named, and the next command finds it there only because of the
   // resolution order, which is the thing they cannot be expected to have read.
