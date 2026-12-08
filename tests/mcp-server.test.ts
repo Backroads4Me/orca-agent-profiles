@@ -19,6 +19,7 @@ import { test } from "node:test";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { realReadFs, validTeam, validTeamText } from "./team-fixtures.ts";
 import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT, MCP_SERVER_SEGMENTS } from "../src/shared/paths.ts";
+import { presetById } from "../src/shared/presets.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const BUILT_SERVER = join(repoRoot, "dist", "mcp-server.mjs");
@@ -741,4 +742,93 @@ test("there is no bulk read: get_profile takes one exact name", async () => {
   assert.match(extra.text, /also/, `the refusal names the key it did not accept: ${extra.text}`);
   const missing = toolAnswer(answers[3] ?? {});
   assert.equal(missing.isError, true, "a call with no name is refused rather than read as every member");
+});
+
+
+// ---------------------------------------------------------------------------
+// Brief Section 7 step 3: the standing instructions reach the worker above the task.
+//
+// `worker-start` has no system-prompt flag, so a member's `instructions` travel inside
+// `--spec`, above the task. Nothing in this plugin starts a worker or composes that
+// spec: Section 7 step 3 gives the launch to the lead, and this server's own contract
+// says it never starts one. The lead composes the spec out of what this server answers,
+// so the placement rule has exactly one plugin-owned route to a worker - the
+// `get_profile` contract. These cases walk it end to end, from the shipped preset bytes
+// through the built bundle over real stdio to the composed spec, so the text cannot be
+// shipped on one side and dropped on the other.
+// ---------------------------------------------------------------------------
+
+/** What the shipped `get_profile` contract says about where the instructions go. */
+type Placement = "top" | "end" | "unstated";
+
+function instructionsPlacement(contract: string): Placement {
+  if (/\btop\b[^.]*\bspec/i.test(contract) && /above the task/i.test(contract)) return "top";
+  if (/\b(?:end|bottom)\b[^.]*\bspec/i.test(contract) || /below the task/i.test(contract)) return "end";
+  return "unstated";
+}
+
+/** The `--spec` a lead composes, following the server's own contract and nothing else. */
+function composeSpec(instructions: string, task: string, placement: Placement): string {
+  assert.notEqual(
+    placement,
+    "unstated",
+    "the get_profile contract must say where a member's instructions go: the lead is the only party that composes the spec, so a rule the contract does not state is a rule that gets dropped",
+  );
+  return placement === "top" ? `${instructions}\n\n${task}` : `${task}\n\n${instructions}`;
+}
+
+/** The tool descriptions as the built bundle reports them over stdio, not as source text. */
+async function toolDescriptions(): Promise<Record<string, string>> {
+  const answers = await serve([INIT, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }], { files: { team: twoStageTeam() } });
+  const tools = (answers[1] as { result?: { tools?: { name: string; description: string }[] } }).result?.tools ?? [];
+  return Object.fromEntries(tools.map((tool) => [tool.name, tool.description]));
+}
+
+async function getProfileContract(): Promise<string> {
+  return (await toolDescriptions())["get_profile"] ?? "";
+}
+
+test("get_profile's contract tells the lead to put the member's instructions above the task", async () => {
+  const contract = await getProfileContract();
+  assert.equal(
+    instructionsPlacement(contract),
+    "top",
+    `brief Section 7 step 3 puts a member's instructions at the top of the worker's --spec, above the task. This server starts no worker and composes no spec, so its contract is the only plugin-owned channel that rule has. The contract says: ${contract}`,
+  );
+});
+
+test("the spec a lead composes from a get_profile answer begins with the member's standing instructions", async () => {
+  const placement = instructionsPlacement(await getProfileContract());
+  const answers = await serve([INIT, call(2, "get_profile", { name: "Engineer" })], { files: { team: twoStageTeam() } });
+  const profile = toolValue(answers[1] ?? {}) as { instructions?: string };
+  const task = "Rename the payment module and keep the existing tests passing.";
+  assert.ok(
+    typeof profile["instructions"] === "string" && (profile["instructions"] ?? "").trim() !== "",
+    `the profile answered with no standing instructions to place: ${JSON.stringify(profile)}`,
+  );
+  const spec = composeSpec(profile["instructions"] ?? "", task, placement);
+  assert.equal(spec.split("\n\n")[0], profile["instructions"], "the spec opens with the standing instructions, so a worker reads them before the task");
+  assert.ok(spec.indexOf(profile["instructions"] as string) < spec.indexOf(task), "and they sit above the task rather than below it");
+});
+
+test("a shipped preset's instructions reach a lead through get_profile and open the spec", async () => {
+  const placement = instructionsPlacement(await getProfileContract());
+  const task = "Fix the failing test the brief names.";
+  // One member from each starter, and different texts, so a regression in either preset
+  // or in either role's line is caught rather than averaged away.
+  for (const { presetId, member } of [
+    { presetId: "starter-five", member: "Verifier" },
+    { presetId: "reference-nine", member: "Reviewer" },
+  ]) {
+    const preset = presetById(presetId);
+    assert.ok(preset !== undefined, `${presetId} exists`);
+    const shipped = preset?.team.members.find((each) => each.name === member);
+    assert.ok(shipped?.instructions !== undefined && shipped.instructions.trim() !== "", `${presetId}/${member} ships no instructions`);
+    const answers = await serve([INIT, call(2, "get_profile", { name: member })], { files: { team: `${JSON.stringify(preset?.team, null, 2)}\n` } });
+    const profile = toolValue(answers[1] ?? {}) as { instructions?: string };
+    assert.equal(profile["instructions"], shipped?.instructions, `${presetId}/${member}: the instructions a lead reads are not the shipped preset's`);
+    const spec = composeSpec(profile["instructions"] ?? "", task, placement);
+    assert.equal(spec.split("\n\n")[0], shipped?.instructions, `${presetId}/${member}: the spec does not open with the member's standing instructions`);
+    assert.ok(spec.indexOf(shipped?.instructions as string) < spec.indexOf(task), `${presetId}/${member}: the instructions land below the task`);
+  }
 });
