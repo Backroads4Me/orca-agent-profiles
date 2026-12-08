@@ -2031,6 +2031,84 @@ test("every sentence in the frame's sources is in the closed set, and every sent
   assert.equal(FRAME_SENTENCES.length, 11, "the frame has eleven sentences of its own; add one, delete one, and say so here");
 });
 
+test("every sentence the frame draws is one of the sentences the frame owns", async () => {
+  // This is where a cleanliness vocabulary used to live: a list of words no drawn sentence was
+  // allowed to contain, which passed every verdict the list had not thought of - `sound`, `intact`,
+  // `as expected`, `in order`, `error-free`, `valid`. The rule is the other way round now. The
+  // frame's prose is a closed set, and a drawn sentence has to be in it. A clause that grows onto
+  // one of the frame's sentences - `so the file is clean`, or whatever a later author reaches for -
+  // puts the page outside the set and fails without the set having to know the word.
+  for (const group of viewerGroups()) {
+    const id = `${group.surface}/${group.rendering}`;
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => ({
+      page: drawnEntry(root, group.surface).page,
+      prose: frameProse(root),
+    }));
+    assert.match(drawn.page, /\S/, `${id} drew nothing, which would let any sentence pass`);
+    assert.ok(drawn.prose.length > 0, `${id} drew no sentence at all, so the set would be checking nothing`);
+    for (const spoken of drawn.prose) {
+      const matched = FRAME_SENTENCES.filter((sentence) => approvedPattern(sentence.text).test(spoken));
+      assert.ok(matched.length > 0, `${id} draws prose the closed set does not carry: ${spoken}`);
+      for (const sentence of matched) markDrawn(sentence.text, id);
+    }
+  }
+  // The set answers for itself in both directions, and this is the direction that catches a stale
+  // claim: an approved sentence nothing ever draws is watched only by the reading over the sources,
+  // and a sentence marked as such while something does draw it is a mark that has gone stale. That
+  // is how a decision came to justify reading the sources with a reason that was not true. The
+  // readings are drawn here and in the tests declared above this one, which record what they assert.
+  const unseen: string[] = [];
+  const staleMarks: string[] = [];
+  for (const sentence of FRAME_SENTENCES) {
+    const seen = DRAWN.get(sentence.text) ?? [];
+    if (sentence.unreachable === true) {
+      if (seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
+    } else if (seen.length === 0) {
+      unseen.push(sentence.text);
+    }
+  }
+  assert.deepEqual(unseen, [], "approved sentences nothing draws (mark them unreachable and name them in D70):");
+  assert.deepEqual(staleMarks, [], "sentences marked unreachable that something does draw (unmark them):");
+});
+
+test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
+  // The other direction, and the reason the set is read off the sources as well as off the pages: a
+  // page only shows what a state happens to draw. Three of the eleven sentences are reached by no
+  // state this suite can mount, and this test is the only thing that watches them. The set and the
+  // sources have to account for each other, so a sentence added to a source, or dropped from one,
+  // has to be said for out loud.
+  const literals = new Set<string>();
+  for (const name of ["team-editor.ts", "team-status.ts", "team-viewer.ts", "team-document.ts", "declared-fields.ts"]) {
+    const code = readFileSync(join(repoRoot, "src/editor", name), "utf8")
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
+      .map((line) => line.replace(/\/\/.*$/, ""))
+      .join("\n");
+    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
+      const spoken = literal.slice(1, -1);
+      if (/[.!?]/.test(spoken) && /\s/.test(spoken)) literals.add(spoken);
+    }
+  }
+  const frameProseInSources = [...literals].filter((spoken) => !answerEcho(spoken));
+  assert.ok(frameProseInSources.length >= 14, `the sources yielded ${String(frameProseInSources.length)} sentences, too few to mean they were read`);
+  const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
+  for (const spoken of frameProseInSources) {
+    if (excused.has(spoken)) continue;
+    assert.ok(FRAME_SENTENCES.some((sentence) => sentence.from === spoken), `no approved sentence is written this way in the sources: ${spoken}`);
+  }
+  for (const sentence of FRAME_SENTENCES) {
+    assert.ok(literals.has(sentence.from), `an approved sentence is not a sentence in the sources any more: ${sentence.from}`);
+  }
+  // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
+  // is deleted rather than left standing to cover whatever sentence arrives next under its name.
+  for (const entry of NOT_THE_FRAME_SPEAKING) {
+    assert.ok(entry.because.length > 20, `${entry.from} is exempt with no real reason given`);
+    assert.ok(literals.has(entry.from), `exempt although it is no longer in the sources: ${entry.from}`);
+  }
+  // Eleven sentences speak to the person. The count is stated because a decision that justified this
+  // reading of the sources counted ten and was wrong about which sentences needed it.
+  assert.equal(FRAME_SENTENCES.length, 11, "the frame has eleven sentences of its own; add one, delete one, and say so here");
+});
 test("no sentence becomes the frame's by negating or reassuring its way in", () => {
   // The two probes that were green, made permanent and applied to all eleven instead of to whichever
   // sentence a reviewer chose. Each approved sentence is first shown to match itself, so the probe
