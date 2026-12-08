@@ -85,7 +85,7 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { describeCreateReadBack, describeCreateWrite, equalBytes, nodeWriteFs, readBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, isExistsError, nodeWriteFs, readBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -1080,6 +1080,33 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   return confirmWrite(deps, path);
 }
 
+/**
+ * What a recovery copy says when it cannot be trusted.
+ *
+ * An edit is only reversible while the copy it left behind holds the bytes it promised, so the
+ * backup is read back like every other file this command writes, and before the team file is
+ * touched: `O_EXCL` proves the name was free at the open and nothing more.
+ *
+ * The failure kinds are kept apart because the person's next step differs. A name already taken is
+ * answered where it is caught, because it is the one failure that proves the disk was untouched.
+ * Everything else carries the filesystem's own words and adds what the name holds now, so a backup
+ * whose bytes landed before the mode step failed is not reported as a name that already existed.
+ */
+function backupRefusal(path: string, backup: string, back: ReadBack, words: string | undefined): string {
+  let observed: string;
+  if (back === "holds-these-bytes") {
+    observed = `Its bytes read back as the copy of ${path} this command tried to leave, so the bytes landed and the step after them failed`;
+  } else if (back === "holds-other-bytes") {
+    observed = `It holds bytes that are not the copy this command promised, and this command has not touched that file`;
+  } else {
+    observed = `It holds an entry this command could not read, and this command has not touched it`;
+  }
+  const opening = words === undefined
+    ? `${backup} does not read back as the copy of ${path} this command left`
+    : `${backup} could not be taken (${words})`;
+  return `${opening}. ${observed}. Nothing was written to ${path}. This command removes nothing, so whatever stands at ${backup} is still there. Remove ${backup}, and run the edit again`;
+}
+
 function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: CliDeps): number {
   const target = targetOf(command, deps);
   if ("refusal" in target) return refuse(deps, target.refusal);
@@ -1142,9 +1169,20 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
     // The backup holds the person's own bytes and is private by default; the mode is set on the
     // file this call opened, not on the name afterwards.
     deps.writeFs.createExclusive(backup, current, 0o600);
-  } catch {
-    return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
+  } catch (error) {
+    // Only a name the filesystem refused at the open is a name that already existed. Every other
+    // failure carries what the filesystem actually said, because a backup that died after its
+    // bytes landed is a different fact from one that never started, and a person told the wrong
+    // kind ends up removing the wrong file.
+    if (isExistsError(error)) return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
+    const words = error instanceof Error ? error.message : String(error);
+    return refuse(deps, backupRefusal(path, backup, readBack(backup, current, deps.writeFs), words));
   }
+  // The copy is read back before the file it protects is touched. An edit the person cannot undo is
+  // not an edit, and nothing above this line has changed the team file, so a copy that fails here
+  // is still refused rather than promised.
+  const copied = readBack(backup, current, deps.writeFs);
+  if (copied !== "holds-these-bytes") return refuse(deps, backupRefusal(path, backup, copied, undefined));
 
   const outcome = saveTeamFile(path, text, deps.writeFs);
   if (outcome.status !== "saved") {
