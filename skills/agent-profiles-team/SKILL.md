@@ -1,6 +1,6 @@
 ---
 name: agent-profiles-team
-description: Create, edit and check an Orca agent-profiles team file with the plugin's team CLI. Use when asked to make a new team, add or remove a member, change a member's agent, model, effort or instructions, set the lead, enable or disable a worker, or validate a `*.team.json` file.
+description: Create, edit and check an Orca agent-profiles team file with the plugin's team CLI, and design a first team's roster. Use when asked to make a new team, design a roster and say who each member is for, add or remove a member, change a member's agent, model, effort or instructions, set the lead, choose which agent each member runs, enable or disable a worker, or validate a `*.team.json` file.
 ---
 
 # Editing an agent-profiles team
@@ -68,6 +68,124 @@ it. A disabled member stays in the file and simply is not offered to the lead.
 
 A copy needs a new name: give `--team-name` when copying a team into a second one, or the two
 files describe the same team.
+
+## Designing a roster before you write
+
+A member exists to be chosen, and the lead chooses it by reading its `whenToUse` and `notFor` and
+nothing else. Two members whose `whenToUse` would read the same are one member written twice, and a
+member nobody would pick is a line the lead reads every time it reaches for someone. A member earns
+its place with something the others do not have: different tools, a different model tier, a
+different write scope, or independence from whoever wrote the change.
+
+Ask for what no file can tell you, once, in one message, before you propose anything:
+
+- what the project is, and what kind of work the members will actually be handed;
+- whether members may change files at all, and which folders;
+- how much review they want, and whether a reviewer has to be a different agent from the writer;
+- how many members they will realistically use. A first team the lead cannot read is worse than a
+  small one: five roles is the ceiling for a first team, not the floor.
+
+Then propose the whole team in one message: the lead, and each member with its `name`, `whenToUse`,
+`notFor`, `writes`, `folders` and `selection`. Say for each one what work it takes, and which other
+member it is distinct from and on what grounds. A proposal that arrives a member at a time is a run
+of guesses the person has to hold in their head; one proposal is one thing they can refuse.
+
+Start from a shipped starter rather than inventing roles: `create --list` names each one and what it
+is for, and a copy records the preset it came from, so a later change to the starter never reaches
+back into the person's file.
+
+Three fields the proposal decides rather than leaves for later:
+
+- **`whenToUse`**, in a real sentence. The validator refuses one under 12 characters, a placeholder
+  such as `TBD`, or one still wearing its angle brackets (`MIN_WHEN_TO_USE_LENGTH`,
+  `PLACEHOLDER_WORDS` and `PLACEHOLDER_PATTERNS` in `src/shared/schema.ts`).
+- **`writes`**, and with it **`folders`**. Exactly one member has to be allowed to change anything:
+  `validateTeam` in `src/shared/schema.ts` refuses a team with no enabled `auto` member who writes.
+  Name which member owns which paths, because that sentence is what the post-run check reads.
+- **`selection`**. `auto` means the lead may pick the member; `named-only` means only the owner may,
+  and only by naming it. Silence means `auto`.
+
+## Choosing an agent for each slot, and never for guessing
+
+An `agent` value names a program installed on this machine, so this machine is the only honest
+source for one.
+
+- Take the ids from the host's own listing, never from memory. If the listing is not reachable, ask
+  the person to run their Orca command that lists installed agents and to paste what it printed, or
+  leave the slot blank and say it is blank.
+- Never copy an id out of an example, a document, or a team file from another machine. A plausible
+  id that is not installed here is worse than a blank: `validate --file <path> --host` will say the
+  agent is not installed on this host, and the person has been handed a team that cannot run. A
+  blank is a gap you named; an invented id is a failure waiting for a host check.
+- When more than one installed agent fits a slot, list the candidates and let the person choose. Do
+  not pick for them, not even the obvious one: which runtime they run on is their decision, not a
+  fact you can read off the job. Offer the one shortcut that keeps a first team down to a single
+  question, which is the same agent for every slot still blank; it is still their answer, given once.
+- Leave `model` and `effort` alone. A member with no model runs its agent's own default, which is
+  what both shipped starters do. Put a model in only when the person names one, and then only one
+  that agent's own listing printed. `effort` travels with a model and never on its own.
+
+## What the host can answer
+
+Host facts come from the team command, not from your memory of somebody's machine.
+
+| You need | The capability that answers it | If it is not there |
+| --- | --- | --- |
+| Which agents are installed here | `agents`, which reports the same reading `validate --host` rules use | Leave every agent slot blank, say the host list was unavailable, and ask the person to name what is installed |
+| Which models one agent offers | `models --agent <id>`, for an agent that lists models at all | Set no model: the member runs the agent's default |
+| Whether what you wrote can run | `validate --file <path> --host` | Nothing here is optional: run it. Without it no runnability claim exists |
+
+Each of those reads facts and writes nothing. Where a verb is not in `help` yet, treat the fact it
+would have answered as unanswerable and say so: a blank you named is a smaller failure than a value
+you guessed, and the plugin's own starters ship blank for exactly this reason.
+
+## Proposing a whole team, then writing it
+
+For a new team the person approves one proposal, not a run of commands:
+
+1. Write the proposal out as text before you run anything: the file it will create and the starter
+   it comes from, then the lead, then one line per member with every field you mean to set and every
+   slot you mean to leave blank with the reason. That text and the diff the command prints hold the
+   same change; where they disagree, the diff is right.
+2. Name the commands that will run, in order. Where `help` lists a verb that applies a whole
+   proposal through the same save path the panel uses, one preview, one backup, one write and
+   one read-back, use that verb. Where it does not exist yet, the same proposal goes in with `create` and
+   one verb per member, and you say so before they approve it: a run that stops at the fourth
+   command leaves a partial team on disk, and that is their risk to accept, not yours to take
+   quietly.
+3. Wait for their yes to that proposal. `--yes` is their answer and belongs only on the commands you
+   have just shown them. If anything in the proposal moves after they said yes, show what moved and
+   ask again.
+4. Apply it, then run `validate --file <path> --host` once and read back the verdict it gives you.
+
+## Reporting what actually happened
+
+The last message is a report, not a pitch. It says:
+
+- **What is configured**: the file's path, the lead's agent or the fact that it is blank, each
+  member's agent or the fact that it is blank, which members are switched on, who may write and in
+  which folders, and which members are `named-only`.
+- **What the check answered and what it did not**: quote the verdict line `validate` printed.
+  `is clean` is the only wording that says a lead can dispatch from this file, and the command
+  withholds it from a team whose lead has no agent or whose switched-on members all have none. Exit
+  0 by itself means only that nothing refused the file, which is equally true of a team nobody can
+  run. A `?` line is a host rule this machine could not answer, and the sentence about it is
+  `is not verified`, not a pass.
+- **What did not happen**: nothing was installed, no bot folder was touched, no worker was started.
+  If you did not run a dispatch and did not see one come back, do not say a worker ran.
+
+A team with a blank lead, or with no switched-on member carrying an agent, is never reported as
+ready whatever its exit code. Say in one breath what it can do and what it cannot.
+
+## How the lead gets these settings
+
+You write the file a lead reads; you are not the lead. The plugin's MCP server answers
+`list_profiles` and `get_profile`, and it answers guidance and settings only: it never starts a
+worker and never writes a team file, and nothing in this skill asks it to. The lead's own steps
+(list the enabled profiles first, read the launch fields for the one it chose, then call the host's
+worker-start itself) live in the plugin's dispatch skill at `skills/agent-profiles-dispatch/SKILL.md`,
+which travels with the installed team. Say which of those routes the person's lead actually has, and
+say that you did not check when you did not check.
 
 ## When the command refuses
 
