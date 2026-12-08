@@ -1,17 +1,20 @@
 # The worker save contract
 
-Every team-file write a surface asks the worker to make goes through one pair of
-worker operations: `previewTeamWrite`, then `saveTeamWrite`. This document is the
-boundary a caller builds against. The implementation is
-`src/worker/save-contract.ts`; the wire types are in `src/shared/protocol.ts`. A
-surface that writes a team file does it through here, and nothing in `src/panel/`
-or `src/editor/` opens a team file for writing.
+Every team-file write a surface asks the worker to make goes through
+`src/worker/save-contract.ts`: a proposal is produced by `previewTeamWrite` and
+put on disk by `saveTeamWrite`. This document is the boundary a caller builds
+against, and the wire types are in `src/shared/protocol.ts`. A surface that
+writes a team file does it through here, and nothing in `src/panel/` or
+`src/editor/` opens a team file for writing.
 
 The command line writes team files too, from a process with no worker in it. It is
 not a second set of rules: `src/cli/team-cli.ts` judges its proposal with the same
-`validateTeam` and `gateIssues`, scans it with the same `scrubFields`, writes it
-with the same `saveTeamFile`, and locates a member and sets a field with the same
-`locateMember` and `setField` from `src/shared/proposal.ts`. What differs is how it
+`validateTeam` and `gateIssues`, scans it with the same `scrubFields`, and locates a
+member and sets a field with the same `locateMember` and `setField` from
+`src/shared/proposal.ts`. A change verb writes an existing file with the same
+`saveTeamFile`, temp file and rename; `create` writes with `createTeamFile`, which
+creates the file with `O_EXCL` so a file that appeared after the command looked is
+refused rather than replaced. What differs is how it
 reaches that point: a person types flags instead of sending a `TeamChange`, so the
 edit is built from the flags, and there is no preview round trip to carry a token.
 What it promises about a write is the sentence below, which is the worker's
@@ -45,7 +48,26 @@ no such writer here.
 | Operation | Request name | Writes |
 | --- | --- | --- |
 | `previewTeamWrite(deps, request)` | `agent-profiles.proposalPreview` | never |
-| `saveTeamWrite(deps, request)` | `agent-profiles.proposalSave` | only after an approval |
+| `saveTeamWrite(deps, request)` | `agent-profiles.proposalSave` | only with a preview this worker signed |
+
+For `proposalSave`, the worker trusts callers that can reach its registered
+handler to decide whether to save: it verifies a matching preview issued by this
+worker and checks the file and the proposal, but does not verify that a person
+saw or approved the preview. The registered names are an allowlist of methods,
+not of authenticated callers. Every handler here is registered as a function of the
+input alone and reads no caller identity from the host, and for an approved
+development plugin the documented
+`plugin dev request` reaches the same handler with no panel open and sets the
+reported panel id with `--panel`, which is why no panel-id check stands in this
+contract. A control that can be spoofed without being stated is worth less here
+than the sentence above.
+
+`setMember` writes through the validation and write stages without requiring
+`proposalPreview` or `proposalSave`; the separate team CLI also writes outside
+this worker protocol. Neither is a second set of rules, because both reach the
+checks named in this document, but neither passes through the preview round
+trip. A caller that needs "a preview was answered before this write" gets that
+only from `proposalPreview` and `proposalSave`.
 
 They are listed in `TEAM_WRITE_REQUESTS`, kept apart from `PANEL_REQUESTS` (whose
 exact contents the panel's own tests pin) until a surface asks them.
@@ -55,11 +77,13 @@ someone registers it, and activation fails if a listed name has no handler. The
 list is the boundary rather than a description of one, so a request cannot become
 reachable by someone adding a handler alone.
 
-The member switch (`agent-profiles.setMember`) is not a third path. It composes
-the same two halves, `buildProposal` and `writeProposal`, so there is one set of
-rules about what may be saved. That is the check the switch used to lack: it
-mutated the document and saved it without ever asking whether the result was a
-team, which let it switch off the last member the lead can send work to.
+The member switch (`agent-profiles.setMember`) is not a second set of rules. It
+composes the same two halves, `buildProposal` and `writeProposal`, so there is
+one set of rules about what may be saved, and it skips the preview half: no
+`readToken` is issued for it and none is asked for. That is the check the switch
+used to lack: it mutated the document and saved it without ever asking whether
+the result was a team, which let it switch off the last member the lead can send
+work to.
 
 ## The request
 
@@ -118,7 +142,9 @@ The caller names the file. The worker never picks one:
 ## Tokens, and what a save is bound to
 
 A save is authorized by a credential the worker issued, not by a value the caller
-computed. This is the difference between a check and a courtesy: a digest is
+computed. The credential proves that this worker answered a matching preview; it
+says nothing about who asked for it, who saw it, or whether anyone agreed. This
+is the difference between a check and a courtesy: a digest is
 computable by anyone who can read the file, so a save bound to a caller-supplied
 digest is a save that can arrive with no preview behind it, and a save whose `base`
 is simply left out compares against nothing.
@@ -140,7 +166,7 @@ declares itself without a token, by carrying the whole `document`; the preview r
 the path, finds nothing there, and signs the `{kind: "absent"}` token that makes the
 save refuse to replace a file that appeared in the meantime.
 
-`approved` is the preview the person said yes to: the path and the `sha256:` digest
+`approved` is the preview the save is bound to: the path and the `sha256:` digest
 of the bytes the preview produced. A save recomputes the proposal and refuses unless
 both match, so a save cannot quietly apply the change to newer content. Every answer
 still carries `current.token` and `intended.token` as plain `sha256:` digests, for
@@ -263,8 +289,11 @@ document governs them, and nothing in them may write a team file.
   `warnings`, `hostFindings` and `unverified`, then send the person's action as
   `agent-profiles.proposalSave` with the same `target` and `change`, `base` set to
   the preview's `readToken`, and the preview's `approved`. A save sent without that
-  token is refused by name: there is no way to write that file which does not go
-  through a preview this worker answered.
+  token is refused by name: within this pair, no write reaches the disk without a
+  preview this worker answered. Which preview a person was shown is the panel's
+  business, not the worker's. The two requests carry no evidence that anyone read
+  the first one, so an explicit confirmation is a panel behavior: the worker
+  neither requires one nor has any way to check for one.
 - Print `SAVE_GUARANTEE`, not a sentence of your own about losing an edit.
 - Add the two names to `PANEL_REQUESTS` when a surface starts asking them, so the
   scenario fixtures and the state table cover them as they cover the reads; that

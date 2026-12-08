@@ -30,6 +30,7 @@ import {
   scanText,
   credentialRules,
   gateRules,
+  locatorRules,
   type Rule,
 } from "../dev/privacy-gate.ts";
 
@@ -132,6 +133,38 @@ test("only the repository's own rules file is exempt from the identity rules", (
     assert.ok(
       both.filter((entry) => entry.startsWith("AGENTS.md:")).every((entry) => entry.endsWith(":private key")),
       `the exempt file reports secrets and no identity: ${JSON.stringify(both)}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the exempt file is still checked for a home path, which no rules file has reason to carry", () => {
+  // The exemption says the repository's own rules file may quote the forbidden identity
+  // words, because it names them in order to forbid them. A path into one person's home
+  // directory is not such a word: it is a locator, and a committed file that carries one
+  // tells every reader whose machine this is. So the four account-root classes run in
+  // every file the gate walks, exemption included.
+  const tree = tempTree("agent-profiles-exempt-home-");
+  try {
+    const planted = `# Rules\n\nThe specification is \`${FACTS.home}/notes/plugin-brief.md\`.\n`;
+    tree.write("AGENTS.md", planted);
+    tree.write("guide.md", planted);
+
+    const exempt = scanRepo({ repoRoot: tree.dir, files: ["AGENTS.md"], facts: FACTS }).map((finding) => finding.rule);
+    assert.ok(exempt.includes("home directory"), `the exempt file was never checked for a home path: ${JSON.stringify(exempt)}`);
+
+    const both = scanRepo({ repoRoot: tree.dir, files: ["AGENTS.md", "guide.md"], facts: FACTS }).map((finding) => `${finding.file}:${finding.rule}`);
+    assert.ok(both.includes("guide.md:home directory"), `an ordinary file was not checked either: ${JSON.stringify(both)}`);
+
+    // The widened set is exactly the four account-root classes. `bot folder path` and the
+    // identity words stay exempt, or the file that forbids them could not be committed.
+    assert.deepEqual(
+      locatorRules(FACTS.home)
+        .filter((rule) => rule.kind === "locator" && rule.scope === "everywhere" && rule.folds.includes("spelling"))
+        .map((rule) => rule.name),
+      ["home directory", "windows home path", "macOS home path", "unix home path"],
+      "the rules checked in the exempt file are exactly the four account-root classes",
     );
   } finally {
     tree.remove();

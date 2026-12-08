@@ -96,13 +96,18 @@ export function credentialRules(): Rule[] {
  */
 export function locatorRules(home: string): Rule[] {
   const path = (name: string, pattern: RegExp): Rule => ({ name, pattern, kind: "locator", scope: "identity", folds: ["spelling"] });
+  // A home path is not a word a rules file has reason to quote in order to forbid it, so
+  // the four account-root classes are checked in every file the gate walks, including the
+  // one file exempt from the identity rules. Only the bot's folder stays exemptible,
+  // because naming it is how this repository forbids naming it.
+  const anywhere = (name: string, pattern: RegExp): Rule => ({ name, pattern, kind: "locator", scope: "everywhere", folds: ["spelling"] });
   const raw = (name: string, pattern: RegExp): Rule => ({ name, pattern, kind: "locator", scope: "everywhere", folds: [] });
   const rules: Rule[] = [path("bot folder path", botFolderPathRe(false))];
-  if (home.trim() !== "") rules.push(path("home directory", pathRe(home.trim())));
+  if (home.trim() !== "") rules.push(anywhere("home directory", pathRe(home.trim())));
   rules.push(
-    path("windows home path", windowsHomeRe()),
-    path("macOS home path", macHomeRe()),
-    path("unix home path", unixHomeRe()),
+    anywhere("windows home path", windowsHomeRe()),
+    anywhere("macOS home path", macHomeRe()),
+    anywhere("unix home path", unixHomeRe()),
     raw("url userinfo", urlUserinfoRe()),
     raw("email or ssh target", emailOrSshRe()),
     // A four-part number introduced as a version is not an address here. That is a
