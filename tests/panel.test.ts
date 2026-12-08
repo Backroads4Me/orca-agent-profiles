@@ -781,6 +781,15 @@ test("every check scenario's status line obeys the ruling's table", async () => 
  * what it happens to be called. Reading with the parser is how the ban on a forged default in the
  * editor's tests was settled too, for the same reason: deciding it from text means writing a parser,
  * and a hand-written one drifts quietly.
+ *
+ * Its limit, which a reader who relies on this should know. The check parses a file it names, so it can be
+ * pointed at a byte copy of that file: the copy holds the very literals the live module computed, every
+ * value assertion still passes, and the check certifies a table nobody edits. Nothing inside the check can
+ * see that, because the name it was given is all it has to go on. What stands in the way is the pair of
+ * lines below that name what it reads twice - through the resolver the import goes through, and off this
+ * file's own location - so the attack has to delete a binding rather than redirect a read, which puts it
+ * in a diff somebody reads. Those two lines are the load-bearing part of this check. They deserve the
+ * scrutiny the check itself never gets, and a change to them is not a refactor.
  */
 test("a row states its bar in its own words, and the table cannot reach the rule under another name", () => {
   // The bytes parsed have to be the bytes of the module this suite imported, or the check holds a

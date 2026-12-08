@@ -951,10 +951,11 @@ Status: accepted, amendments 17 and 18.
 The item carries three claims about the owner's disk and all three belong to the row:
 `bar: { text, tone, says }` in `tests/state-table.ts`. `text` is the line, `tone` the light, and
 `says` the clause the tooltip opens with - the sentence about the check itself, and the one the
-`openTeam` command repeats in brackets when there is no file to open (D27). The worker chooses each
-from `answer.state` alone: `barText`, `statusTone` and `barSays` in `src/worker/main.ts` switch on
-the state, and `barSays` reaches `no problems` only under `team`, where a file the worker read with
-nothing left to count against it is the only way in. `tests/worker.test.ts` requires all three to be
+`openTeam` command repeats in brackets when there is no file to open (D27). The worker chooses each:
+`barTextFor` and `statusTone` in `src/shared/protocol.ts` switch on the state, the team arm reading the
+answer's own counts as well (D71), and `barSays` in `src/worker/main.ts` reaches `no problems` only under
+`team`, where a file the worker read with nothing left to count against it is the only way in.
+`tests/worker.test.ts` requires all three to be
 what the row pins, for every row the worker can be driven into, and holds the whole tooltip to the
 row's claim vocabulary, so a state that forbids a class cannot produce a sentence that makes it and
 no state can drift into another state's sentence. `none` says the check ran, the search listed every
@@ -964,6 +965,26 @@ one directory. Both had been reaching `no problems` through an empty problem lis
 verdict about the owner's profiles on two states that forbid it and, for `ambiguous`, contradicted
 the next clause of its own tooltip.
 Status: accepted, the bar's tooltip sentence.
+
+**D71 - the bar names both quantities when it can hold both, and the unverified one leads.**
+
+A team can carry entries the rules reported without refusing and entries this host could not check at the
+same time, and the line named one of them. With 1 reported and 9 unverified it said `Profiles: 1
+reported`, which left a person reading a file they were never told was partly unread, and the figure that
+survived was the one still recoverable from the panel while the one that vanished was the one recoverable
+from nowhere. So the team arm of `barTextFor` states both figures, `Profiles: 9 unverified, 1 reported`,
+and the order is the rule that was decided: the unverified figure leads, because that is the claim with no
+second source. `tests/state-table.ts` pins the line as a hand-written sentence per row under D56, so the
+moment the code reorders the figures a row contradicts it, and the worker's own test holds the printed line
+to the same sentence.
+
+The item's width belongs beside that ranking, which is where it is recorded rather than where it is
+enforced. `BAR_TEXT_LIMIT` is 64, and it is not enforced on this arm because it cannot bind: the prefix and
+two counts reach 64 characters only when the counts run into the trillions, so a length branch would never
+be taken, and a branch nobody can reach is a branch nobody has tested. Adding one would be a change to this
+rule needing approval, not a proof of the rule as written. `barDir` is where the limit does real work,
+because a directory name is the thing long enough to need it.
+Status: accepted, the reviewer's finding that the bar hid one quantity behind the other.
 
 ## Aiming a surface at a team file
 
