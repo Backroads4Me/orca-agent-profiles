@@ -1,13 +1,21 @@
-// The decision record must point at decisions that exist.
+// The decision record must point at decisions that exist, wherever a citation is written and however it
+// is spelled.
 //
 // An entry cites another by number, and a reader who follows a citation that was never written finds
 // nothing and has no way to tell whether the rule is missing or the number is wrong. D54 did exactly
-// that, citing a D53 that lives only on the S8 branch, so the citation is now checked rather than
-// trusted. A number that is not this file's has to say, in its own sentence, which branch it lives on
-// and that it lands with that slice.
+// that, citing a D53 that lives only on the S8 branch, so the citation is checked rather than trusted.
+// A number that is not the record's has to say, in its own sentence, which branch it lives on and that
+// it lands with that slice.
+//
+// Both halves of that check were once narrower than the thing they guard, which is the failure this
+// repository keeps meeting: it read exactly one file, `docs/decisions.md`, and matched exactly one
+// spelling, `\bD(\d+)\b`. A citation in a source comment, and one written `D 71`, both left it green at
+// 670/670. It now walks the repository's own text and admits a space, a hyphen or a dash between the
+// letter and the number, because a reader who sees `D 71` follows it to D71. What it does not read is
+// bytes under a generated or vendored directory, whose contents no author here is citing.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -39,23 +47,81 @@ function exportedString(name: string): string {
   return assert.fail(`src/worker/main.ts exports no ${name}`);
 }
 
-test("every decision an entry cites is a decision this file makes", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
-  const defined = new Set([...record.matchAll(/^\*\*D(\d+) - /gm)].map((match) => match[1]));
+/** Every extension an author of this repository writes in, and so every place a citation can be typed. */
+const TEXT_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json", ".md", ".css", ".yaml", ".yml", ".sh"];
+/** Generated or vendored bytes: nobody cites a decision from them, and their hashes can look like one. */
+const SKIPPED_DIRECTORIES = ["node_modules", "dist", "coverage"];
+/** A lockfile's digests can put `D` and digits between separators by chance, which is not a citation. */
+const SKIPPED_FILES = ["package-lock.json"];
+
+/** The repository's own text, as paths relative to its root. Dot-directories are skipped: `.git` holds
+ *  history and `.orca` holds the types the host generates, neither of which anyone cites from. */
+function textFiles(dir: string, prefix = ""): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith(".") || SKIPPED_DIRECTORIES.includes(entry.name)) continue;
+      found.push(...textFiles(join(dir, entry.name), relative));
+      continue;
+    }
+    if (!entry.isFile() || SKIPPED_FILES.includes(entry.name)) continue;
+    if (!TEXT_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) continue;
+    found.push(relative);
+  }
+  return found;
+}
+
+/**
+ * The citations in one text, however they are spelled. `NFKC` folds fullwidth and other compatibility
+ * forms to ASCII digits, and the separator class admits a space, a hyphen or any of the dashes between
+ * the letter and the number: a reader who sees `D 71` follows it to D71, so a guard that matches only
+ * `D71` verifies the spelling it was written against rather than the thing it guards.
+ */
+function citations(text: string): { readonly value: string; readonly sentence: string }[] {
+  const normalised = text.normalize("NFKC");
+  const found: { value: string; sentence: string }[] = [];
+  for (const match of normalised.matchAll(/\bD[\s\u2010-\u2015\u2212-]*(\d+)\b/g)) {
+    const value = match[1];
+    if (value === undefined) continue;
+    const from = Math.max(normalised.lastIndexOf(". ", match.index), normalised.lastIndexOf("\n", match.index)) + 2;
+    const to = normalised.indexOf(". ", match.index);
+    found.push({
+      value,
+      sentence: normalised.slice(from, to < 0 ? normalised.length : to + 2).replace(/\s+/g, " ").trim(),
+    });
+  }
+  return found;
+}
+
+test("every decision the tree cites is a decision the record makes", () => {
+  const normalisedRecord = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8").normalize("NFKC");
+  const defined = new Set(
+    [...normalisedRecord.matchAll(/^\*\*D[\s\u2010-\u2015\u2212-]*(\d+) - /gm)].map((match) => match[1] ?? ""),
+  );
   assert.ok(defined.size > 40, `the record should hold the decisions it has accrued, found ${defined.size}`);
 
+  const files = textFiles(repoRoot);
+  // A sweep that opened nothing, or matched nothing, would certify every citation in the repository at
+  // once and look exactly like this one passing. Both counts are asserted before the verdict, so the
+  // guard cannot earn its green by checking nothing.
+  assert.ok(files.length > 40, `the sweep read ${String(files.length)} files, which is not this repository's own text`);
   const dangling: string[] = [];
-  for (const match of record.matchAll(/\bD(\d+)\b/g)) {
-    const id = match[1];
-    if (id === undefined || defined.has(id)) continue;
-    const start = Math.max(record.lastIndexOf(". ", match.index), record.lastIndexOf("\n", match.index)) + 2;
-    const next = record.indexOf(". ", match.index);
-    const sentence = record.slice(start, next < 0 ? record.length : next + 2).replace(/\s+/g, " ").trim();
-    // A rule that genuinely lives on a branch that has not merged yet may be named, as long as the
-    // sentence says where it is and that it arrives with that slice.
-    if (/branch\b/.test(sentence) && /\blands with\b|will become\b/.test(sentence)) continue;
-    dangling.push(`${match[0]}: ${sentence}`);
+  let seen = 0;
+  for (const file of files) {
+    for (const citation of citations(readFileSync(join(repoRoot, file), "utf8"))) {
+      seen += 1;
+      if (defined.has(citation.value)) continue;
+      // A rule that genuinely lives on a branch that has not merged yet may be named, as long as the
+      // sentence says where it is and that it arrives with that slice.
+      if (/\bbranch\b/.test(citation.sentence) && /\blands with\b|will become\b/.test(citation.sentence)) continue;
+      dangling.push(`${file}: ${citation.value}: ${citation.sentence}`);
+    }
   }
+  assert.ok(
+    seen > 20,
+    `the sweep read ${String(files.length)} files and found ${String(seen)} citations, which means the pattern matches nothing and certifies nothing`,
+  );
   assert.deepEqual(dangling, [], "a citation a reader cannot follow is a rule this record does not make");
 });
 
