@@ -1790,6 +1790,16 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
  * The mark is checked both ways, because one of these sentences was declared unreachable by a
  * decision while the `profile/absent` page was drawing it, and a mechanism justified by a reason
  * that is false is one edit away from being deleted on the strength of that reason.
+ *
+ * What this list cannot do, stated where it is kept: putting a word on it is an approval, not a
+ * proof. A sentence false about the file, written into the frame's sources *and* onto this list,
+ * passes every test here - the list is held against the frame's words, and a wrong word the frame
+ * agrees to is still a wrong word it agrees to. So the list answers "may the frame say this", never
+ * "is this true": whether a claim about a file is established belongs to the worker's answer and to
+ * `tests/state-table.ts` (D63, D68), and the rules' own messages belong to `CLAIMS`, not here. What
+ * the list does buy is that new prose on a page cannot arrive unannounced, and that the enumeration
+ * cannot be narrowed quietly, because it comes off the mounted page rather than from a list of node
+ * types somebody keeps. D70 holds the whole rule.
  */
 type FrameSentence = {
   /** The words exactly as a source the frame reads writes them, so the readings over sources are exact. */

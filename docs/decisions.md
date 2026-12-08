@@ -1222,43 +1222,71 @@ the pin on a comment's *content* is the assertion the comment describes.
 Status: accepted, the reviewer's finding. The probe the review ran on the shipped frame reproduced
 on the drawn sentences; each one now fails, and D70 holds the rule that fails them.
 
-**D70 - what the frame may say is a closed set of its sentences, not a list of words to forbid.**
-A rule about a screen's language cannot be a list of the words the rule's author thought of. Two such
-lists stood in `tests/team-editor.test.ts`: seven verdict phrases no drawn sentence was allowed to
-contain, and the same list read over the frame's string literals. The frame said `Nothing was counted
-and nothing was reported. 7 values were not checked on this host, so they are shown as unverified.`
-and a reviewer added `It is sound.` to that sentence; every test passed, because `sound` was not on
-the list, and `intact`, `as expected`, `in order`, `error-free` and `valid` were not on it either. A
-list of that shape is a record of past findings, not a rule, and it was replaced by the rule it was
-trying to be. What the frame may say is now data: eleven sentences, each recorded with the source
-that writes it, with `#` where a count goes and `{a|b}` where the answer chooses a word form. The
-frame's prose on a page is three kinds of node - the headline, a card's line for having nothing to
-list, and a section's line for having nothing to show - and every sentence in one has to be in the
-set, while every sentence in the set has to be drawn or marked unreachable. The same set is read
-against the sources, so a sentence in the frame's files is approved or it is exempt with a reason, and
-an exemption that no longer names a sentence in the sources fails. Because matching is verbatim except
-where the answer's own text goes, a clause that grows onto a sentence puts the page outside the set
-and fails without the set ever having to know the word: the cleanliness clause the review appended now
-fails on all eleven, and the six verdict words outside the old list fail too.
+**D70 - what the frame may say is a closed set of its words, held against what the frame draws.**
 
-Three of the eleven are reached by no state this suite can mount, and the reading over the sources is
-the only thing that watches them: `This team has no members yet.`, which needs a team whose `members`
-array is empty and no state in the table has one; `Nothing was counted and nothing was reported.`, the
-quiet reading without its held clause, which needs a file with nothing held; and `Waiting for Orca to
-send this file. Nothing has been read yet.`, the frame's own first screen before a document arrives.
-The count is eleven, not the ten an earlier text here recorded, and the reason recorded there for
-reading the sources was false. It said the held card's line for having nothing to list could never be
-drawn empty by the shipped frame, so no test could reach it: in fact the refused file at
-`profile/absent` draws that card empty today, and `The file is clean.` planted in that line fails the
-suite on its own. What the sources are really for is those three sentences above, and the coverage
-assertion is what stops this claim from going stale the way the last one did - a sentence marked
-unreachable that some page does draw fails the suite, as does an approved sentence nothing draws.
-Rejected: the vocabulary list, in either direction; a hole in an approved sentence that matches any
-text at all, which is how a negation slipped into a reading and left it approved; and a set asserted
-by hand rather than checked against the sources and the pages, which would let the set itself drift
-from the frame.
-Status: accepted, the reviewer's finding. The two reproductions in the review - the reported reading
-stated backwards, and a verdict word no list contained - both fail the suite now.
+A rule about a screen's language cannot be a list of the words the rule's author
+thought of. Two such lists stood in `tests/team-editor.test.ts`: seven verdict
+phrases no drawn sentence was allowed to contain, and the same list read over the
+frame's string literals. The frame said `Nothing was counted and nothing was
+reported. 7 values were not checked on this host, so they are shown as
+unverified.` and a reviewer added `It is sound.` to that sentence; every test
+passed, because `sound` was not on the list, and `intact`, `as expected`, `in
+order`, `error-free` and `valid` were not on it either. A list of that shape is a
+record of past findings, not a rule. What the frame may say is now data: sixty-two
+words, each recorded with the source literal that writes it, with `#` where a
+count goes and `{a|b}` where the answer chooses a word form. Sixteen of them make
+a claim about the file - that it loads, that a value was checked, that a card has
+nothing in it - and each owes its opposite to a probe that also drops a negation
+before every word in turn, so catching a flip needs no reviewer's good wording.
+
+A closed set is worth nothing unless something says what it covers, and a set
+compared against the three kinds of node its author happened to name covers only
+those. `Not checked on this host, the file is fine` stood in the held card's `h2`
+and the suite stayed green, while the same clause in the problems card heading
+failed two tests - not because one heading is watched and the other is trusted,
+but because one of those two sentences happened to be asserted by hand elsewhere.
+The set is therefore derived from the drawing. Every leaf of every mounted page is
+walked and judged by whose voice speaks it: the file's own text, read off the
+fixture that page was mounted from; a rule's line, which has to carry the path the
+rule raised it at; or the frame. Everything the frame speaks has to be on the list,
+named by the element that shows it, and headings, field labels, badges, the fold's
+word, the member placeholder and the refused page are in that walk. A leaf of one
+of those shapes that gets classified as somebody else's voice fails as a broken
+classification, so a node type cannot be lost by being mislabelled. Field values
+are taken apart rather than waved through, because a value is built from three
+sources at once: the file's text, the file's bytes spelled as JSON, and the
+frame's own words for a key the file never carried. Those last words are the
+frame's sentences, and treating them as the file's silence was the second hole -
+`the file says it is blank` carried `and the file is fine` green until it was put
+on the list. Coverage runs the other way too: twelve words are marked `undrawn`
+with the reason nothing draws them and the test that watches them instead, an
+approved word nothing draws fails, and a word marked undrawn that a page does draw
+fails. `Nothing is shown until the file can be read as a team.` is among the drawn,
+which is what stopped an earlier text here from claiming otherwise.
+
+What the set cannot do is named here because a reader will otherwise assume it.
+Adding a word to the list is an approval, not a proof. A sentence that is false
+about the file, written into the frame's sources *and* onto the list, passes every
+test in this file: the set is checked against the frame's words, and a wrong word
+the frame agrees to is still a wrong word it agreed to. The set cannot tell whether
+a sentence is true, only whether a person agreed to it being said. What it buys is
+review visibility and a ratchet: new prose on a page cannot arrive without a name
+appearing in this file's diff, and the enumeration cannot be narrowed quietly,
+because it comes from the mounted page rather than from a list of node types
+somebody keeps. Whether a claim about a file is *established* is a different
+question and lives elsewhere - the answer establishes it (D63), the state table
+holds what each state may say (D62), and the frame states nothing the answer did
+not establish (D68). The rules' own messages are outside this set too: they are the
+rules' claim about the file, held by `tests/state-table.ts` and by `CLAIMS`, and a
+field's value is the file's text, held by the generated declared-field rows.
+Rejected: the vocabulary list, in either direction; a hole in an approved sentence
+that matches any text at all, which is how a negation slipped into a reading and
+left it approved; comparing the set against a chosen subset of the page, which is
+the hole this round fell into; and exempting the words the frame says for a silent
+key as though they were the file's.
+Status: accepted, the reviewer's finding. The reproductions from both rounds - the
+reported reading stated backwards, a verdict word no list contained, and a verdict
+word in a card's heading - all fail the suite now.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
