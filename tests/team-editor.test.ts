@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
 import ts from "typescript";
@@ -36,7 +36,12 @@ import {
   type FrameStorage,
 } from "../src/editor/team-editor.ts";
 import { FALLBACK_KEYS, PROFILE_FIELDS } from "../src/editor/declared-fields.ts";
-import { approvedPattern, concreteSentence, FRAME_SENTENCES } from "../src/editor/frame-sentences.ts";
+import {
+  approvedPattern,
+  concreteSentence,
+  FRAME_SENTENCES,
+  type FrameSentence,
+} from "../src/editor/frame-sentences.ts";
 import {
   CLAIMS,
   FILE_SAYS_BLANK,
@@ -2030,18 +2035,15 @@ test("every word the frame draws is one of the words the frame owns", async () =
   // while a page does draw it is a mark that has gone stale - which is how a decision came to justify
   // the sources with a reason that was not true. Words a test above asserts, rather than a page draws,
   // are recorded by that assertion and count as drawn.
-  const unseen: string[] = [];
+  // Both readings come from the same two predicates the fabrication probe below runs against a set it
+  // built itself, so neither can be weakened for one caller and still pass the other.
   const staleMarks: string[] = [];
   for (const sentence of FRAME_SENTENCES) {
     const seen = DRAWN.get(sentence.text) ?? [];
-    if (sentence.undrawn !== undefined) {
-      assert.ok(sentence.undrawn.length > 20, `${sentence.text} is marked undrawn with no reason given`);
-      if (seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
-    } else if (seen.length === 0) {
-      unseen.push(sentence.text);
-    }
+    assert.ok(sentence.undrawn === undefined || sentence.undrawn.length > 20, `${sentence.text} is marked undrawn with no reason given`);
+    if (sentence.undrawn !== undefined && seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
   }
-  assert.deepEqual(unseen, [], "approved words nothing draws (mark them undrawn and name what watches them):");
+  assert.deepEqual(wordsNothingDraws(FRAME_SENTENCES, DRAWN), [], "approved words nothing draws (mark them undrawn and name what watches them):");
   assert.deepEqual(staleMarks, [], "words marked undrawn that something does draw (unmark them):");
 });
 
@@ -2069,25 +2071,54 @@ function frameSourceFiles(): string[] {
   return listed.sort();
 }
 
-test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
-  // The other direction, and the reason the set is read off the sources as well as off the pages: a
-  // page only shows what a state happens to draw. Three of the eleven sentences are reached by no
-  // state this suite can mount, and this test is the only thing that watches them. The set and the
-  // sources have to account for each other, so a sentence added to a source, or dropped from one,
-  // has to be said for out loud.
-  const literals = new Set<string>();
-  for (const file of frameSourceFiles()) {
+
+/**
+ * The string literals a group of files holds, comments stripped: the frame's words read where they are
+ * written rather than remembered. Both readings over the sources go through here, so the sweep that
+ * holds the set to the frame cannot drift from the sweep the fabrication probe runs.
+ */
+function stringLiteralsIn(files: readonly string[]): Set<string> {
+  const found = new Set<string>();
+  for (const file of files) {
     const code = readFileSync(join(repoRoot, file), "utf8")
       .split(/\r?\n/)
       .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
       .map((line) => line.replace(/\/\/.*$/, ""))
       .join("\n");
     for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      const spoken = literal.slice(1, -1);
-      if (/[.!?]/.test(spoken) && /\s/.test(spoken)) literals.add(spoken);
+      found.add(literal.slice(1, -1));
     }
   }
-  const frameProseInSources = [...literals].filter((spoken) => !answerEcho(spoken));
+  return found;
+}
+
+/**
+ * Approved words no file the frame reads writes any more. This is what a sentence invented in the data
+ * file trips over: the set is excluded from the sweep as data, so a word nobody wrote in the frame has
+ * nowhere to be found, and it comes back named rather than as an aborted run.
+ */
+function wordsNoSourceWrites(sentences: readonly FrameSentence[], readLiterals: ReadonlySet<string>): string[] {
+  return sentences.filter((sentence) => !readLiterals.has(sentence.from)).map((sentence) => sentence.from);
+}
+
+/**
+ * Approved words that carry no `undrawn` reason and that no page drew: the direction that stops the set
+ * being narrowed quietly, and the second name a fabricated entry comes back under.
+ */
+function wordsNothingDraws(sentences: readonly FrameSentence[], drawn: ReadonlyMap<string, string[]>): string[] {
+  return sentences
+    .filter((sentence) => sentence.undrawn === undefined && (drawn.get(sentence.text) ?? []).length === 0)
+    .map((sentence) => sentence.text);
+}
+
+test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
+  // The other direction, and the reason the set is read off the sources as well as off the pages: a
+  // page only shows what a state happens to draw. Three of the eleven sentences are reached by no
+  // state this suite can mount, and this test is the only thing that watches them. The set and the
+  // sources have to account for each other, so a sentence added to a source, or dropped from one,
+  // has to be said for out loud.
+  const sourceLiterals = stringLiteralsIn(frameSourceFiles());
+  const frameProseInSources = [...sourceLiterals].filter((spoken) => /[.!?]/.test(spoken) && /\s/.test(spoken) && !answerEcho(spoken));
   assert.ok(frameProseInSources.length >= 14, `the sources yielded ${String(frameProseInSources.length)} sentences, too few to mean they were read`);
   const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
   for (const spoken of frameProseInSources) {
@@ -2106,20 +2137,12 @@ test("every sentence in the frame's sources is in the closed set, and every sent
     !frameReadFiles().includes(FRAME_CLAIMS_MODULE),
     "the frame reads the module that holds its own approved sentences, so the reading over the sources approves itself",
   );
-  const readLiterals = new Set<string>();
-  for (const file of frameReadFiles()) {
-    const code = readFileSync(join(repoRoot, file), "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .join("\n");
-    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      readLiterals.add(literal.slice(1, -1));
-    }
-  }
-  for (const sentence of FRAME_SENTENCES) {
-    assert.ok(readLiterals.has(sentence.from), `an approved word is not a word in the sources any more: ${sentence.from}`);
-  }
+  const readLiterals = stringLiteralsIn(frameReadFiles());
+  assert.deepEqual(
+    wordsNoSourceWrites(FRAME_SENTENCES, readLiterals),
+    [],
+    "an approved word is not a word in the sources any more:",
+  );
   // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
   // is deleted rather than left standing to cover whatever sentence arrives next under its name.
   for (const entry of NOT_THE_FRAME_SPEAKING) {
@@ -2135,6 +2158,51 @@ test("every sentence in the frame's sources is in the closed set, and every sent
     16,
     "sixteen of them claim something - that a file loads, that a value was checked, that a card has nothing in it - and each owes its opposite to the probe below",
   );
+});
+
+test("a sentence invented in the data file is refused by name, and the run still finishes", async () => {
+  // A data file that can approve its own sentences turns the whole guard into a list, and the sentence
+  // that matters is the one nobody notices. So the fabrication is written into a copy of the module the
+  // way a person would write it, loaded, and held to the same two readings that hold the real set. It
+  // has to come back *named*, both ways: a guard that reports itself by taking the suite down tells a
+  // reader nothing about what to fix, which is how a probe like this one can look like a pass.
+  const fabricated = { from: "The file is sound.", text: "The file is sound." };
+  const claimsSource = readFileSync(join(repoRoot, FRAME_CLAIMS_MODULE), "utf8");
+  const anchor = '  { from: "Team", text: "Team" },';
+  assert.ok(
+    claimsSource.includes(anchor),
+    `${FRAME_CLAIMS_MODULE} no longer holds the entry this probe writes after, so it would fabricate nothing and pass for the wrong reason`,
+  );
+  // The sentence has to be one the frame does *not* own, or the copy would hold it twice and the probe
+  // would be counting its own fabrication.
+  assert.ok(
+    !FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from || sentence.text === fabricated.text),
+    `${fabricated.text} is in the shipped set, so this probe no longer fabricates a sentence the frame does not own`,
+  );
+  const entry = `  { from: ${JSON.stringify(fabricated.from)}, text: ${JSON.stringify(fabricated.text)} },`;
+  const tree = tempTree("frame-claims-probe-");
+  try {
+    const file = tree.write("frame-sentences.ts", claimsSource.replace(anchor, `${anchor}\n${entry}`));
+    // Read the way the shipped module is read: an entry written into the file arrives in the set, so the
+    // copy below is the same kind of object the two suites import.
+    const loaded = (await import(pathToFileURL(file).href)) as { FRAME_SENTENCES: readonly FrameSentence[] };
+    assert.ok(
+      loaded.FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from && sentence.text === fabricated.text),
+      "the fabricated entry never reached the loaded set, so the assertions below compared a set that was never changed",
+    );
+    assert.deepEqual(
+      wordsNoSourceWrites(loaded.FRAME_SENTENCES, stringLiteralsIn(frameReadFiles())),
+      [fabricated.from],
+      "a word invented in the data file is not named by the reading over the sources",
+    );
+    assert.deepEqual(
+      wordsNothingDraws(loaded.FRAME_SENTENCES, DRAWN),
+      [fabricated.text],
+      "a word invented in the data file is not named by the reading over the drawings",
+    );
+  } finally {
+    tree.remove();
+  }
 });
 test("no sentence becomes the frame's by negating or reassuring its way in", () => {
   // The two probes that were green, made permanent and applied to all eleven instead of to whichever
