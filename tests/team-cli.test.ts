@@ -9,7 +9,7 @@
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -648,6 +648,48 @@ test("create never overwrites a file that is already there", () => {
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.equal(each.bytes(), before, "the existing team is untouched");
+  each.tree.remove();
+});
+
+test("a create refuses a file that appeared after the command looked, and leaves it alone", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "race/team.team.json");
+  const sentinel = "written by somebody else while the command was deciding\n";
+  let looked = false;
+  // The race, forced rather than waited for: the outsider's file comes into existence at the
+  // exact moment the command asks whether the name is free, and that one look is answered
+  // "free". Everything after the injection is the real filesystem, so the sequence is fixed -
+  // a check that said absent, a real file appearing, then the write - with nothing scheduled
+  // and nothing to lose. Before the exclusive create this renamed over the sentinel and
+  // reported success; now the write itself meets the name taken.
+  const raced: WriteFs = {
+    ...nodeWriteFs,
+    exists(path) {
+      if (path === into && !looked) {
+        looked = true;
+        nodeWriteFs.mkdir(dirname(into));
+        writeFileSync(into, sentinel);
+        return false;
+      }
+      return nodeWriteFs.exists(path);
+    },
+  };
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: raced });
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /already exists; create never overwrites/);
+  assert.doesNotMatch(run.out, /created /, "a refused create does not report a file created");
+  assert.equal(readFileSync(into, "utf8"), sentinel, "the create overwrote a file that appeared after its check");
+  each.tree.remove();
+});
+
+test("a created team file gets the mode an ordinary write gives it", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "mode/team.team.json");
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  assert.equal(run.code, EXIT_OK, run.err);
+  // The exclusive create asks for 0o600 because it also serves temp files; a team file a
+  // person shares through git is not one of those.
+  assert.equal(statSync(into).mode & 0o777, 0o644);
   each.tree.remove();
 });
 
