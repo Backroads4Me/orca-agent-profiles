@@ -1371,6 +1371,16 @@ slice runs it, because mounting the worker is the thing that can disturb the run
 never passes `--approve`: that flag is the owner's consent to load, and the owner gives it. Likewise
 `plugin dev load`, `plugin install` and `plugin shot` stay with the owner, who is the one person able
 to approve a load; a slice reports what it needs approved and stops there.
+
+`orca-ide plugin check .` reads the manifest and echoes each contribution; it starts nothing. A
+contributed MCP server therefore passes it while being unable to answer a client at all: with the
+server's `command` replaced by `/bin/false` and its `args` by one word no program reads, `plugin
+check` still exits 0 with every `issues` and `warnings` array empty, and the broken command appears
+in its output only as the text it was given. So `plugin check` is not a guarantee about a server a
+person can use. The gate that holds a contributed server up is `tests/mcp-server.test.ts`, which
+launches the built bundle over real stdio the way the manifest says and asserts the `initialize`
+handshake completes without an error and `tools/list` answers with the expected tool names: a server
+that refuses a client's protocol revision, or renames a tool, fails there and passes `plugin check`.
 Status: proposed.
 
 **V2 - tests reach a temp directory and fake executables only.**

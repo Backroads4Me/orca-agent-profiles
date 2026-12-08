@@ -37,10 +37,18 @@ import { SELECTION_DEFAULT } from "../shared/defaults.ts";
 const SERVER_NAME = "agent-profiles";
 const SERVER_VERSION = "0.1.0";
 
-/** The protocol revision this server speaks. */
-const PROTOCOL_VERSION = "2024-11-05";
-/** Revisions it will answer to: anything else is refused with an explicit error. */
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-06-18"]);
+/**
+ * The revisions this server answers to, newest first.
+ *
+ * `2025-11-25` is the revision Orca's own MCP client opens with (its SDK's
+ * `LATEST_PROTOCOL_VERSION`, and the first entry of its `SUPPORTED_PROTOCOL_VERSIONS`). A server
+ * that will not speak it is a server the host cannot use, and the failure is silent: the host
+ * drops the server at `initialize` and shows its tools as simply absent.
+ */
+const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/** The revision answered to when the client asked for nothing usable. */
+const PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 
 const JSONRPC_INTERNAL_ERROR = -32603;
 const JSONRPC_INVALID_PARAMS = -32602;
@@ -429,12 +437,19 @@ function handle(message: RpcMessage, source: TeamSource): RpcReply | undefined {
   switch (message.method) {
     case "initialize": {
       const params = (message.params ?? {}) as { protocolVersion?: unknown };
-      const asked = typeof params.protocolVersion === "string" ? params.protocolVersion : PROTOCOL_VERSION;
-      if (!SUPPORTED_PROTOCOL_VERSIONS.has(asked)) {
-        return err(id, JSONRPC_INVALID_REQUEST, `unsupported protocolVersion "${asked}"; this server speaks ${[...SUPPORTED_PROTOCOL_VERSIONS].join(", ")}`);
-      }
+      const asked = typeof params.protocolVersion === "string" ? params.protocolVersion : undefined;
+      // The lifecycle rule is a MUST, not a preference: a server that does not support the
+      // revision asked for answers with a revision it does support, and the client disconnects
+      // only if that one is unusable to it. Refusing the request instead is what made this
+      // server surface zero tools to Orca: the host's client opens with a revision newer than
+      // anything this file knew, read the error as a failed handshake, and dropped a server whose
+      // tools were there all along. Nothing on screen, and nothing failed at load time.
+      // Specification: MCP basic lifecycle, initialization, "If the server supports the requested
+      // protocol version, it MUST respond with the same version. Otherwise, the server MUST
+      // respond with another protocol version it supports."
+      const agreed = asked !== undefined && SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSION;
       return ok(id, {
-        protocolVersion: asked,
+        protocolVersion: agreed,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, title: "Agent Profiles", version: SERVER_VERSION },
       });

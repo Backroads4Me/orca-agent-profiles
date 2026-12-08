@@ -202,6 +202,69 @@ test("the server answers initialize and tools/list when launched as the manifest
   }
 });
 
+/** The answer to one request id, or `undefined` when the server never answered it. */
+function answerTo(answers: unknown[], id: number): Record<string, unknown> | undefined {
+  return answers.find((each) => (each as { id?: number }).id === id) as Record<string, unknown> | undefined;
+}
+
+/**
+ * The tool names a lead is told to call, spelled here rather than read back from the server: a
+ * guard that imports the server's own list would follow a rename quietly, which is the silence
+ * this test exists to end.
+ */
+const EXPECTED_TOOL_NAMES = ["list_profiles", "get_profile"];
+
+/**
+ * The revisions a client may open `initialize` with.
+ *
+ * `2025-11-25` is what Orca's bundled MCP SDK sends: its `LATEST_PROTOCOL_VERSION`, and the head
+ * of the list it will accept back. The rest are revisions other clients open with, and the final
+ * one is a revision nobody has published yet, which the server must survive by negotiating down
+ * rather than by refusing.
+ */
+const CLIENT_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2099-01-01"];
+
+for (const asked of CLIENT_PROTOCOL_VERSIONS) {
+  test(`the server surfaces both tools to a client that opens at ${asked}, the way Orca does`, async () => {
+    // This is the gate that was missing. The server held its tools the whole time and answered
+    // `tools/list` perfectly, while its `initialize` refused any revision outside a hand-kept list
+    // with a JSON-RPC error. A client that cannot complete the handshake has no server to list, so
+    // Orca showed a declared `mcp__agent_profiles` with zero tools in it: the lead's whole read
+    // path, gone, with nothing failing at load time and nothing on screen. The lifecycle rule is a
+    // MUST: answer with a revision you support; never error the request.
+    const each = world();
+    try {
+      installStableCopy(each.home);
+      const { command, args } = server();
+      const questions = [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: asked, capabilities: {}, clientInfo: { name: "orca", version: "1" } } },
+        { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ];
+      const conversation = await converse({ command, args, world: each }, questions, 2);
+
+      const handshake = answerTo(conversation.answers, 1);
+      assert.ok(handshake !== undefined, `initialize at ${asked} went unanswered: ${conversation.stderr}`);
+      assert.equal(handshake.error, undefined, `a handshake error is how the host loses every tool: ${JSON.stringify(handshake.error)}`);
+      const agreed = (handshake.result as { protocolVersion?: string }).protocolVersion;
+      assert.equal(typeof agreed, "string", `the handshake names the revision agreed to, asked ${asked}`);
+      if (asked !== "2099-01-01") {
+        // A revision the client offered and the server knows is answered back unchanged; only an
+        // unknown one is negotiated down. Answering something else is a different session.
+        assert.equal(agreed, asked, `a supported revision must be agreed to as asked`);
+      }
+
+      const listed = answerTo(conversation.answers, 2);
+      assert.ok(listed !== undefined, `tools/list went unanswered after initialize at ${asked}: ${conversation.stderr}`);
+      const tools = (listed.result as { tools?: { name?: string }[] }).tools;
+      assert.ok(Array.isArray(tools), `tools/list must answer with an array, asked ${asked}: ${JSON.stringify(listed)}`);
+      assert.deepEqual(tools.map((tool) => tool.name), EXPECTED_TOOL_NAMES, `the lead's read path is named by these tools, asked ${asked}`);
+    } finally {
+      each.remove();
+    }
+  });
+}
+
 test("the server answers when launched directly as the process entry, the way a bot registers it", async () => {
   const each = world();
   try {
