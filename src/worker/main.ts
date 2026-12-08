@@ -62,6 +62,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  reportedCount,
   statusTone,
   type Readiness,
   type ReadinessInput,
@@ -261,8 +262,15 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
     case "refused":
       // One problem each, which is what each of the four is: the search, or the file it found.
       return `${plural(count, "problem")}${named}`;
-    case "team":
-      return count === 0 ? `no problems${named}` : `${plural(count, "problem")}${named}`;
+    case "team": {
+      if (count !== 0) return `${plural(count, "problem")}${named}`;
+      // Nothing is counted, and entries the rules raised are still on the page under the line.
+      // `no problems` above them is the same lie a green badge would be, so the clause reports
+      // what the check did and leaves the entries their own number.
+      const reported = reportedCount(answer);
+      if (reported !== 0) return `the check ran and reported ${plural(reported, "entry")} it does not refuse${named}`;
+      return `no problems${named}`;
+    }
   }
 }
 
@@ -306,8 +314,14 @@ function barText(answer: TeamAnswer, count: number): string {
       return "Profiles: choose a team file";
     case "checkFailed":
       return "Profiles: the check failed";
-    case "team":
-      return count === 0 ? "Profiles: OK" : `Profiles: ${String(count)}`;
+    case "team": {
+      if (count !== 0) return `Profiles: ${String(count)}`;
+      // `Profiles: OK` is reserved for a team the rules had nothing to say about. Entries they
+      // reported without refusing are listed on the panel, so the line numbers them instead.
+      const reported = reportedCount(answer);
+      if (reported !== 0) return `Profiles: ${String(reported)} reported`;
+      return "Profiles: OK";
+    }
   }
 }
 

@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 740,498 bytes in the panel's shape and 780,083 in the editor's;
+for `platform: browser` measures 741,125 bytes in the panel's shape and 780,652 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 766,658 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,626 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
@@ -1070,6 +1070,32 @@ to the inventory the build enforces; the panel's own row gates and `dev/check-sc
 same `PAIR_REQUIREMENTS`.
 Status: accepted, coverage that walks the product.
 
+
+**D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count.**
+The validator answers with entries at three layers (`structure`, `host`, `incomplete`) plus the
+`unverified` entries this host could not answer. Before this ruling the surfaces counted only
+`structure` as a problem and printed nothing about the other two, so a file whose lead had no agent
+chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading
+`Profiles: OK`, and a viewer headline reading `Team OK` over `Nothing the validator reported` while
+the member rows carried entries of their own. The number and the list beneath it were two different
+quantities. `src/shared/protocol.ts` now states the grouping once - `COUNTED_LAYERS` is the layer
+that refuses the file, `REPORTED_LAYERS` the layers that report without refusing, and `unverified`
+is neither - and every surface reads its count from `reportedCount` or `reportedIssues` rather than
+filtering layers itself. A team with counted entries keeps the sentence about loading and the
+warning tone. A team with no counted entry but reported entries says how many are reported, on the
+badge, on the line in the bar, and in the viewer's headline, and wears the neutral tone: the
+check ran, it had something to say, and none of it refuses the file. Only a file with neither group
+is called clean, and `S7-team-clean` is the row that proves that reading is still reachable. The
+viewer's `What is wrong with this file` card is the counted layer and nothing else; the reported
+layer is drawn on its own card, so the digit over each list is the length of that list.
+Rejected: counting `incomplete` as a problem, which would refuse a file the loader loads and put a
+save the save gate allows under a headline that says it will not work; and leaving the reported
+entries unnumbered, which is what let a badge say `no problems` over them.
+`S7-team-reported` in `tests/state-table.ts` is the row: a blank lead `agent` on an otherwise
+well-formed file, with `cleanliness` among its forbidden claims. A panel that returns to the old
+badge fails the row's own rule that the badge carries the worker's number, and a worker that returns
+to `Profiles: OK` fails the line the bar is held to.
+Status: accepted, the owner's walkthrough finding 1.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**

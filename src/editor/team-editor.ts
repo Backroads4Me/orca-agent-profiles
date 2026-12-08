@@ -105,7 +105,7 @@ export function createDisplayStateStore(frame: { storage: FrameStorage }): Displ
 /** The heading's tone, so the stylesheet can colour it without reading the text. */
 export function headlineTone(status: TeamStatus): "problem" | "unverified" | "ok" {
   if (status.problems.length > 0) return "problem";
-  if (status.held.length > 0) return "unverified";
+  if (status.reported.length > 0 || status.held.length > 0) return "unverified";
   return "ok";
 }
 
@@ -232,7 +232,7 @@ function memberRow(
 }
 
 /** The two cards that answer two different questions: what is wrong, and what could not be asked. */
-function card(title: string, kind: "problems" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
+function card(title: string, kind: "problems" | "reported" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
   const section = document.createElement("section");
   section.className = `card card-${kind}`;
   const heading = document.createElement("h2");
@@ -280,7 +280,19 @@ export function renderTeamViewer(parts: EditorParts, viewer: TeamViewer, state: 
       "What is wrong with this file",
       "problems",
       status.problems.map((issue) => `${issue.path}: ${issue.message}`),
-      "Nothing the validator reported. It loads as a team.",
+      "Nothing the rules refused about this file; it loads as a team.",
+    ),
+  );
+  // The reported layer gets its own card rather than a line under "What is wrong with this file":
+  // these are entries the rules raised and do not refuse, so folding them into the first card
+  // would let the headline's problem digit claim a list it does not describe. The card's own
+  // heading carries their number, which is the list's length.
+  parts.cards.append(
+    card(
+      "Reported by the rules",
+      "reported",
+      status.reported.map((issue) => `${issue.path}: ${issue.message}`),
+      "Nothing the rules reported without refusing it.",
     ),
   );
   parts.cards.append(

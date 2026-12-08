@@ -18,6 +18,7 @@
 //
 // Browser-safe: it imports no runtime code.
 
+import { entryGroup } from "../shared/protocol.ts";
 import { validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue, type TeamFile } from "../shared/schema.ts";
 import { slotValue } from "../shared/slots.ts";
 
@@ -40,7 +41,10 @@ export type Badge = { tone: BadgeTone; label: string };
 /** The team as the viewer draws it. */
 export type TeamStatus = {
   /** The structure layer: what keeps this file from loading as a team. */
+  /** The counted layer: the entries the rules refuse, which the headline numbers. */
   problems: ValidationIssue[];
+  /** The entries the rules raised and do not refuse: a slot left to choose, a rule turned down. */
+  reported: ValidationIssue[];
   /** Host rules this machine could not answer. Shown, never blocking (amendment 2). */
   held: UnverifiedEntry[];
   /** Every validator entry at the path that names its field, with the layer it was raised at, which is what a badge reads. */
@@ -118,10 +122,14 @@ function belongsTo(path: string, index: number): boolean {
  */
 export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
   const result = validateTeam(team, host);
-  // "What is wrong with this file" is the layers that make it wrong: the structure rules, and the
-  // host rules that came back answered. The unanswered ones belong to the held card, and a row
-  // wearing an amber badge must never sit under a card that says the file is fine.
-  const problems = result.issues.filter((issue) => issue.layer === "structure" || issue.layer === "host");
+  // "What is wrong with this file" is the counted layer: the entries the rules refuse. The
+  // reported layer - a slot the file left for somebody to choose, and a host rule this machine
+  // turned down - is on the page too, under its own heading, so a headline that called the file
+  // fine over it would be a number disagreeing with the list beneath it (ruling S8). The held
+  // entries belong to the held card, and a row wearing a neutral badge never sits under a card
+  // that says the file is fine either.
+  const problems = result.issues.filter((issue) => entryGroup(issue.layer) === "counted");
+  const reported = result.issues.filter((issue) => entryGroup(issue.layer) === "reported");
 
   const members = team.members.map((member, index): MemberStatus => {
     const lines: string[] = [];
@@ -147,15 +155,23 @@ export function teamStatus(team: TeamFile, host?: HostFacts): TeamStatus {
   });
 
   const problemCount = problems.length;
+  const reportedCount = reported.length;
   const heldCount = result.unverified.length;
+  // Three readings, and the digit in each is the length of the list that sits under it. The
+  // counted entries keep the sentence about loading: a refused entry means the loader refuses the
+  // file too. Reported entries are the file's own unfinished business - `loads as a team` is true
+  // of them and is said - so the headline names how many there are rather than calling the file
+  // fine with them on the page. Only a file with neither earns the short `Team OK`.
   const headline =
     problemCount > 0
-      ? `${problemCount} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.`
-      : heldCount > 0
-        ? `Team OK. ${heldCount} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`
-        : "Team OK";
+      ? `${String(problemCount)} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.`
+      : reportedCount > 0
+        ? `${String(reportedCount)} ${reportedCount === 1 ? "entry" : "entries"} reported. The file loads as a team, and each one is listed under the card it belongs to.`
+        : heldCount > 0
+          ? `Team OK. ${String(heldCount)} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.`
+          : "Team OK";
 
-  return { problems, held: result.unverified, entries: slotEntries(result), members, headline };
+  return { problems, reported, held: result.unverified, entries: slotEntries(result), members, headline };
 }
 
 /**
@@ -173,6 +189,7 @@ export function refusedStatus(reason: string): TeamStatus {
   const issue: ValidationIssue = { path: "file", message: reason, layer: "structure" };
   return {
     problems: [issue],
+    reported: [],
     held: [],
     entries: [{ path: issue.path, layer: issue.layer }],
     members: [],
@@ -186,5 +203,5 @@ export function refusedStatus(reason: string): TeamStatus {
  * describe a defect nobody found.
  */
 export function waitingStatus(): TeamStatus {
-  return { problems: [], held: [], entries: [], members: [], headline: "Waiting for Orca to send this file. Nothing has been read yet." };
+  return { problems: [], reported: [], held: [], entries: [], members: [], headline: "Waiting for Orca to send this file. Nothing has been read yet." };
 }

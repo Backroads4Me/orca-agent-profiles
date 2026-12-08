@@ -632,8 +632,8 @@ test("only the validator may call a slot missing, and only when it found the slo
     "a host that answered and turned the value down says so, and does not call it missing",
   );
   assert.ok(
-    notInstalled.problems.some((issue) => issue.path === "members.0.agent" && issue.layer === "host"),
-    "and an answer that turns a value down is a problem in words too, not only an amber badge",
+    notInstalled.reported.some((issue) => issue.path === "members.0.agent" && issue.layer === "host"),
+    "and an answer that turns a value down is said in words too, not only worn as an amber badge",
   );
 
   const unusable = teamStatus({ ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: 7 as unknown as string }] }, ANSWERING_HOST);
@@ -746,6 +746,41 @@ test("the held card lists what this host could not check, and never calls it a p
       assert.ok(
         held.some((line) => /^members\.0\.model:/.test(line) || /^members\.0\.agent:/.test(line)),
         "including the slots the file sets and nobody here can answer for",
+      );
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("the reported card carries what the rules raised without refusing, and the headline numbers it", async () => {
+  // A file whose lead has no agent chosen used to read `Team OK` over `Nothing the validator
+  // reported` while the cards beneath it said otherwise. The digit in the headline is now the
+  // length of the list the reported card draws, and only a file with nothing to report reads
+  // `Team OK` at all.
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer"], { lead: { name: "Lead", bot: "lead-bot", agent: "" } })) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+      const status = editor.viewer.status();
+      const reported = cardLines(root, "reported");
+      assert.deepEqual(status.problems.map((issue) => issue.path), [], "nothing about this file is refused by a rule");
+      assert.ok(reported.length > 0, `the rules reported entries and the card lists them: ${reported.join(" | ")}`);
+      assert.match(
+        headlineText(root),
+        new RegExp(`^${String(reported.length)} (?:entry|entries) reported\\.`),
+        `the headline's digit is the length of the list beneath it, which is ${String(reported.length)}: ${headlineText(root)}`,
+      );
+      assert.doesNotMatch(headlineText(root), /Team OK/i, "a file the rules reported on is not called OK to anyone");
+      assert.equal(headlineTone(status), "unverified", "the reading is the amber of unfinished business, not the green of a clean file");
+      assert.deepEqual(cardLines(root, "problems"), [], "and none of it is drawn under the card that says what is wrong with the file");
+      assert.ok(
+        reported.every((line) => /^[a-z0-9.]+: /.test(line)),
+        `each entry names the path it was raised at: ${reported.join(" | ")}`,
       );
       editor.dispose();
     });
@@ -1523,19 +1558,19 @@ function headlineText(root: FakeElement): string {
   return root.every("p").find((node) => node.className === "headline")?.textContent ?? "";
 }
 
-function card(root: FakeElement, kind: "problems" | "held"): FakeElement | undefined {
+function card(root: FakeElement, kind: "problems" | "reported" | "held"): FakeElement | undefined {
   return root.every("section").find((node) => node.className === `card card-${kind}`);
 }
 
-function cardTitle(root: FakeElement, kind: "problems" | "held"): string {
+function cardTitle(root: FakeElement, kind: "problems" | "reported" | "held"): string {
   return card(root, kind)?.every("h2")[0]?.textContent ?? "";
 }
 
-function cardLines(root: FakeElement, kind: "problems" | "held"): string[] {
+function cardLines(root: FakeElement, kind: "problems" | "reported" | "held"): string[] {
   return (card(root, kind)?.every("li") ?? []).map((node) => node.textContent);
 }
 
-function cardEmpty(root: FakeElement, kind: "problems" | "held"): string | undefined {
+function cardEmpty(root: FakeElement, kind: "problems" | "reported" | "held"): string | undefined {
   return card(root, kind)?.every("p").find((node) => node.className === "card-empty")?.textContent;
 }
 

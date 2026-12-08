@@ -94,7 +94,10 @@ const VALID_TEAM = `${JSON.stringify(
   {
     schemaVersion: 1,
     team: { name: "Test team" },
-    lead: { name: "Lead", bot: "lead-bot", agent: "" },
+    // Every slot its author is asked to fill: this is the fixture that means "a team with nothing
+    // to report", and a blank `agent` is an entry the rules report, which would put this file in
+    // the reported reading instead of the clean one.
+    lead: { name: "Lead", bot: "lead-bot", agent: "pi" },
     members: [
       { name: "Engineer", whenToUse: "Writes the change, runs the tests and pushes the branch.", agent: "pi", writes: true },
       { name: "Verifier", whenToUse: "Runs the whole suite and reports what fails.", agent: "pi", writes: false },

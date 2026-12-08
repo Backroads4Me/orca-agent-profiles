@@ -79,6 +79,10 @@ body {
   border-color: var(--orca-danger-foreground);
 }
 
+.card-reported {
+  border-color: var(--orca-warning-foreground);
+}
+
 .card-held {
   border-color: var(--orca-border);
 }
