@@ -124,7 +124,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   list_profiles:
     "List the team's lead and its enabled members for choosing whom to dispatch: name, whenToUse, notFor, writes and selection only. Call this first to choose a member. It deliberately does not return agent, model, effort or instructions: those belong to the chosen member alone, so call get_profile for one member rather than reading every profile.",
   get_profile:
-    "Read the chosen member's launch settings - agent, model, effort, instructions, fallback - plus writes, folders and selection. Pass the exact name from list_profiles. Copy the returned agent, model and effort into the worker-start call yourself: this server never starts a worker and never writes a team file.",
+    "Read the chosen member's launch settings - agent, model, effort, instructions, fallback - plus writes, folders and selection. Pass the exact name from list_profiles. Copy the returned agent, model and effort into the worker-start call yourself, and put the returned instructions at the top of the --spec, above the task: worker-start has no system-prompt flag, so that is the only place a worker reads them. This server never starts a worker and never writes a team file.",
 };
 
 /** The tools, in the order `tools/list` reports them. */
