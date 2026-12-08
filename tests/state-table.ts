@@ -89,6 +89,12 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   },
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
+  //
+  // `Team OK` is the viewer's headline for a file with nothing counted and nothing reported, and it
+  // is the bare verdict the owner's walkthrough rejected: the slots behind it are host rules this
+  // machine never answered, so two words are a clean bill of health for profiles nobody asked
+  // about. A qualifier in the sentence beneath it does not rescue the verdict, because the
+  // qualifier is a second sentence while the headline is what a person reads first.
   cleanliness: {
     phrases: [
       "Profiles: OK",
@@ -104,6 +110,7 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
       "Nothing the rules reported",
       "This file holds no entry the rules had a word against",
       "the rules had nothing to report about this file",
+      "Team OK",
     ],
   },
   // Nothing in this branch installs, checks, or can check anything, so no surface may use the
@@ -200,25 +207,11 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
-    phrase: "agent missing",
+    phrase: "Team OK",
     file: "src/editor/team-status.ts",
     scope: "spelling",
-    because: "the viewer's mirror of the panel's badge table, which has to answer for the slot it did examine in the same words the panel uses, so an outside reader and the panel do not disagree about one file",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
-  },
-  {
-    phrase: "model missing",
-    file: "src/editor/team-status.ts",
-    scope: "spelling",
-    because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, one row over",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
-  },
-  {
-    phrase: "effort missing",
-    file: "src/editor/team-status.ts",
-    scope: "spelling",
-    because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, two rows over",
-    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+    because: "the viewer's two-word headline for a file with nothing counted and nothing reported, above a sentence naming the host rules this machine could not answer; the owner's walkthrough refuses the bare verdict, and the editor slice owns the replacement",
+    retiresWhen: "the editor slice's headline for a partly-checked file lands, and no file under src/ spells the bare verdict",
   },
 ];
 
@@ -240,6 +233,59 @@ export function exemptPhraseKeys(): ReadonlySet<string> {
       (each) => each.scope === "wording" && listed.has(each.phrase.toLowerCase()),
     ).map((each) => each.phrase.toLowerCase()),
   );
+}
+
+/**
+ * Why a `wording` allowance is a hole in the guard unless three things hold about it, as the faults
+ * of a table, so the check can be run on a table that is not the current one.
+ *
+ * Lifting a phrase out of every row's vocabulary is the widest concession the table can make: after
+ * it, no surface anywhere is caught saying that sentence. So an entry may only be made when
+ *
+ *   - it is the **only** entry naming that phrase, because two files spelling one sentence is a
+ *     convention, not one sentence in one place, and lifting a convention hides it everywhere;
+ *   - its `file` is the **only** file under `src/` that spells it, for the same reason read off the
+ *     tree rather than off the table, which a table entry cannot vouch for itself;
+ *   - some state-table row's own declared text **speaks** it, because that is what makes the
+ *     allowance load-bearing. An allowance for a sentence no checked row says forgives a claim
+ *     nobody makes, and a phrase can only stop being caught by a screen that never said it.
+ *
+ * The third condition is the one no edit to the table can satisfy on its own: an entry whose scope
+ * is widened from `spelling` to `wording` earns nothing unless a row is already being held to the
+ * phrase, so widening is caught rather than rewarded.
+ */
+export function wordingAllowanceFaults(
+  exemptions: readonly ClaimExemption[],
+  options: {
+    /** Every file under `src/` spelling each phrase, keyed by the lowercased phrase. */
+    spellers: ReadonlyMap<string, readonly string[]>;
+    /** Each checked row's own declared text, lowercased and joined per row. */
+    spokenByRows: readonly string[];
+  },
+): string[] {
+  const faults: string[] = [];
+  for (const each of exemptions) {
+    if (each.scope !== "wording") continue;
+    const key = each.phrase.toLowerCase();
+    const naming = exemptions.filter((other) => other.phrase.toLowerCase() === key);
+    if (naming.length !== 1) {
+      faults.push(
+        `"${each.phrase}" is forgiven by ${String(naming.length)} entries, one per spelling file; a wording allowance forgives one sentence in one place, so widen nothing until the sentence itself goes`,
+      );
+    }
+    const spellers = options.spellers.get(key) ?? [];
+    if (spellers.length !== 1 || spellers[0] !== each.file) {
+      faults.push(
+        `"${each.phrase}" is under a wording allowance, ${spellers.length === 0 ? `and no file under src/ still spells it` : `and ${spellers.join(", ")} spell it`}, so lifting it hides the claim from every surface with ${each.file} as the only named excuse`,
+      );
+    }
+    if (!options.spokenByRows.some((text) => text.includes(key))) {
+      faults.push(
+        `"${each.phrase}" is lifted from every row's vocabulary and no row's own text speaks it, so the allowance forgives a sentence no checked surface says`,
+      );
+    }
+  }
+  return faults;
 }
 
 
@@ -867,7 +913,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     origin: "working directory",
     bar: { text: "Profiles: 1 unverified", tone: "warning", says: "the check ran and refused nothing; 1 entry is unverified, for a host that could not be asked" },
     allowed: ["The check ran and refused nothing; 1 entry is unverified, for a host that could not be asked.", "members.0.effort", WORDING.unchecked],
-    forbidden: ["absence", "cleanliness", "installation", "write"],
+    forbidden: ["absence", "cleanliness", "count", "installation", "write"],
     mock: mockFor(HELD_TEAM),
   },
   {
