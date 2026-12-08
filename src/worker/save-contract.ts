@@ -41,7 +41,7 @@
 // words the owner approved, and a surface that displays the guarantee displays
 // those words rather than a stronger sentence of its own.
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, resolve as resolvePath } from "node:path";
 
 import type { Env } from "../shared/cli.ts";
@@ -77,6 +77,12 @@ export type SaveContractDeps = {
   hostFacts(env: Env): ScrubHost & { unavailable: string[] };
   /** Whether this process is Orca checking the plugin, where nothing is written. */
   writesForbidden(env: Env): boolean;
+  /**
+   * The signing key for the read tokens this instance issues. One per worker
+   * process, never sent to a caller: it is what makes a preview's token something
+   * only this worker could have produced.
+   */
+  tokenKey: Uint8Array;
 };
 
 /**
@@ -110,6 +116,89 @@ export const SAVE_GUARANTEE =
 export function proposalToken(bytes: Uint8Array | string): string {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   return `sha256:${createHash("sha256").update(data).digest("hex")}`;
+}
+
+/**
+ * The read token a save has to carry.
+ *
+ * A caller cannot be trusted to name the bytes it saw, because naming them is
+ * free: `proposalToken` is a plain SHA-256, computable by anyone who can read the
+ * file, so a digest proves only that a caller did arithmetic. A save that binds to
+ * a caller-supplied digest is therefore a save that can arrive with no preview
+ * behind it, and a save whose `base` is simply left out compares against nothing.
+ *
+ * So the token below is issued by the worker and signed with a key that never
+ * leaves its process, over the three things a preview actually saw: the file, the
+ * bytes it read there, and the bytes those were previewed into. Three properties
+ * decide whether a write may go through: the signature says this worker issued the
+ * token for this file (a forged, malformed or other-instance token is refused by
+ * name), the byte digest says the file still holds what the preview read (a file
+ * edited since is `stale`, and the token cannot be talked around by omitting it),
+ * and the proposal digest says the change still produces what was approved.
+ *
+ * The key is drawn once per worker process, so a restart retires every token
+ * issued before it instead of honouring them again, and nothing in a request lets a
+ * caller compute one.
+ */
+const TOKEN_PREFIX = "prv1";
+
+/** The hex SHA-256 of a string, without the `sha256:` prefix a reported token carries. */
+function digestHex(value: string): string {
+  return createHash("sha256").update(new TextEncoder().encode(value)).digest("hex");
+}
+
+/** The three things a read token binds a save to. `current` is undefined when the file was absent. */
+export type TokenBinding = { path: string; current: string | undefined; intended: string };
+
+function tokenParts(binding: TokenBinding): { current: string; intended: string } {
+  return {
+    current: binding.current === undefined ? "absent" : digestHex(binding.current),
+    intended: digestHex(binding.intended),
+  };
+}
+
+function tokenMac(key: Uint8Array, path: string, current: string, intended: string): string {
+  return createHmac("sha256", key).update(`${TOKEN_PREFIX}\n${path}\n${current}\n${intended}`).digest("hex");
+}
+
+function macEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a, "hex");
+  const right = Buffer.from(b, "hex");
+  return left.length === right.length && left.length > 0 && timingSafeEqual(left, right);
+}
+
+/** A signing key for one worker instance. Draw it once, at activation, and keep it for the process. */
+export function newTokenKey(): Uint8Array {
+  return randomBytes(32);
+}
+
+/** The read token a preview issues, and the only credential a save will accept for those bytes. */
+export function readToken(deps: SaveContractDeps, binding: TokenBinding): string {
+  const parts = tokenParts(binding);
+  return `${TOKEN_PREFIX}.${parts.current}.${parts.intended}.${tokenMac(deps.tokenKey, binding.path, parts.current, parts.intended)}`;
+}
+
+/** Why a token failed to authorize this write. Each is a different caller fault. */
+export type ReadTokenVerdict = { ok: true } | { ok: false; why: "unknown" | "stale" | "other proposal" };
+
+/**
+ * Verify a read token against the file as it stands and the proposal this call built.
+ *
+ * The signature is checked first and over the token's own claims, so a token that
+ * was not issued here is refused without the check reading anything into the file's
+ * state; only a signature this worker produced can earn a `stale` answer.
+ */
+export function checkReadToken(deps: SaveContractDeps, token: string, binding: TokenBinding): ReadTokenVerdict {
+  const parts = token.split(".");
+  const [, current, intended, mac] = parts;
+  if (parts.length !== 4 || parts[0] !== TOKEN_PREFIX || current === undefined || intended === undefined || mac === undefined) {
+    return { ok: false, why: "unknown" };
+  }
+  if (!macEqual(tokenMac(deps.tokenKey, binding.path, current, intended), mac)) return { ok: false, why: "unknown" };
+  const now = binding.current === undefined ? "absent" : digestHex(binding.current);
+  if (now !== current) return { ok: false, why: "stale" };
+  if (intended !== digestHex(binding.intended)) return { ok: false, why: "other proposal" };
+  return { ok: true };
 }
 
 /** What a surface with no command line tells a person to do when nothing resolved. */
@@ -167,6 +256,7 @@ export type ProposalFindings = {
   issues: ValidationIssue[];
   unknownKeys: string[];
   hostFindings: ValidationIssue[];
+  incomplete: ValidationIssue[];
   unverified: UnverifiedEntry[];
   warnings: WriteAnswer["warnings"];
   unavailable: string[];
@@ -176,11 +266,11 @@ const noFindings = (): ProposalFindings => ({
   issues: [],
   unknownKeys: [],
   hostFindings: [],
+  incomplete: [],
   unverified: [],
   warnings: [],
   unavailable: [],
 });
-
 /** A proposal that passed every check and is ready to be written. */
 export type ValidatedProposal = {
   path: string;
@@ -244,7 +334,10 @@ function settle(
   // a second spelling of "there is no readable file at" would be a second claim about the
   // owner's disk that could drift from the first.
   const loaded = loadTeamFile(path, deps.readFs);
-  const creating = request.base?.kind === "absent";
+  // A create is declared by carrying the document it would write, not by a token: the
+  // token that proves the file was read and found absent is issued by the preview, so
+  // the preview cannot be required to already hold one. The save then has to bring it.
+  const creating = request.document !== undefined || request.base?.kind === "absent";
   if (!loaded.ok) {
     if (loaded.kind === "unreadable") {
       const cause = loaded.cause;
@@ -268,23 +361,10 @@ function settle(
   }
   const current = loaded.text;
 
-  // The stale check, on the bytes this call just read rather than on a timestamp. The
-  // caller says what it saw; a file that no longer holds those bytes is refused with the
-  // bytes and the token it holds now, so the screen can reload or merge instead of guessing
-  // what it lost. Nothing has been written at this point, which is what makes `stale` a
-  // refusal rather than a report about a write.
-  if (request.base !== undefined && request.base.kind === "bytes" && request.base.token !== proposalToken(current)) {
-    return {
-      answer: {
-        outcome: "stale",
-        path,
-        origin,
-        wrote: false,
-        reason: `${path} has changed since it was read. ${FILE_LEFT_AS_IT_IS}`,
-        current: { text: current, token: proposalToken(current) },
-      },
-    };
-  }
+  // What the caller says it read is verified in `saveTeamWrite`, once the proposal
+  // exists: the read token is signed over the file, the bytes and the bytes they were
+  // previewed into, so it can only be checked against all three. Nothing is written
+  // before that check, which is what makes `stale` a refusal rather than a report.
   if (creating === true) {
     return {
       answer: refused(
@@ -394,6 +474,7 @@ export function buildProposal(
     return { ok: false, answer: invalid(path, origin, findings, `${path} would not be a valid team`) };
   }
   findings.hostFindings = proposal.issues.filter((issue) => issue.layer === "host");
+  findings.incomplete = proposal.issues.filter((issue) => issue.layer === "incomplete");
   findings.unverified = proposal.unverified;
 
   // The privacy scan. A definite match is refused, because the plugin may not put a private
@@ -494,6 +575,7 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     issues: proposal.findings.issues,
     unknownKeys: proposal.findings.unknownKeys,
     hostFindings: proposal.findings.hostFindings,
+    incompleteFindings: proposal.findings.incomplete,
     unverified: proposal.findings.unverified,
     warnings: proposal.findings.warnings,
     unavailable: proposal.findings.unavailable,
@@ -574,10 +656,19 @@ export function previewTeamWrite(deps: SaveContractDeps, request: ProposalReques
     wrote: false,
     current: { text: proposal.current, token: proposalToken(proposal.current) },
     intended: { text: proposal.intended, token: proposalToken(proposal.intended) },
+    // The credential a save has to carry back. It is signed by this worker over
+    // this file, these bytes and these intended bytes, which is what a digest on its
+    // own cannot be: a digest anyone can read the file can compute.
+    readToken: readToken(deps, {
+      path: proposal.path,
+      current: proposal.creating ? undefined : proposal.current,
+      intended: proposal.intended,
+    }),
     summary: proposal.summary,
     issues: proposal.findings.issues,
     unknownKeys: proposal.findings.unknownKeys,
     hostFindings: proposal.findings.hostFindings,
+    incompleteFindings: proposal.findings.incomplete,
     unverified: proposal.findings.unverified,
     warnings: proposal.findings.warnings,
     unavailable: proposal.findings.unavailable,
@@ -597,6 +688,44 @@ export function saveTeamWrite(deps: SaveContractDeps, request: ProposalRequest):
   if ("answer" in settled) return settled.answer;
   const built = buildProposal(deps, settled, request);
   if (!built.ok) return built.answer;
+
+  // The read token is what says a preview happened here, on this file, on these
+  // bytes. It is verified over the proposal this call just built, so a save cannot
+  // arrive with no preview behind it, cannot carry a token from another file or for
+  // another change, and cannot dodge the stale check by leaving the token out. That
+  // last part is the whole point: a check a caller may omit is a courtesy, not a
+  // guarantee, and the guarantee the plan prints is only true if omitting it is
+  // refused.
+  const binding: TokenBinding = {
+    path: built.proposal.path,
+    current: built.proposal.creating ? undefined : built.proposal.current,
+    intended: built.proposal.intended,
+  };
+  if (request.base === undefined) {
+    return refusedWithFindings(
+      built.proposal,
+      "no read token",
+      `${built.proposal.path} was never previewed by this worker, so nothing here can say which bytes this change was approved against`,
+    );
+  }
+  const verdict = checkReadToken(deps, request.base.token, binding);
+  if (!verdict.ok && verdict.why === "stale") {
+    return staleAnswer(built.proposal, binding.current, `${built.proposal.path} has changed since it was read`);
+  }
+  if (!verdict.ok && verdict.why === "unknown") {
+    return refusedWithFindings(
+      built.proposal,
+      "unknown read token",
+      `the read token for ${built.proposal.path} was not issued by this worker for that file, so there is no preview here to save against`,
+    );
+  }
+  if (!verdict.ok) {
+    return refusedWithFindings(
+      built.proposal,
+      "approval is not for this write",
+      `the read token for ${built.proposal.path} belongs to a different proposal than the change now produces`,
+    );
+  }
 
   const approval = request.approved;
   if (approval === undefined || approval.path !== built.proposal.path || approval.digest !== proposalToken(built.proposal.intended)) {
@@ -650,6 +779,43 @@ function invalid(path: string, origin: TeamTargetOrigin, findings: ProposalFindi
     unverified: findings.unverified,
     warnings: findings.warnings,
     unavailable: findings.unavailable,
+  };
+}
+
+/**
+ * A refusal that still owes the caller what the checks found: the issues, the keys
+ * it did not recognise, and everything that travels beside a save rather than
+ * gating it. A refusal that answers only with a name sends a person to a file they
+ * cannot read and cannot fix.
+ */
+function refusedWithFindings(proposal: ValidatedProposal, refusal: SaveRefusalName, reason: string): WriteAnswer {
+  const findings = proposal.findings;
+  return {
+    outcome: "refused",
+    path: proposal.path,
+    origin: proposal.origin,
+    wrote: false,
+    refusal,
+    reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`,
+    issues: findings.issues,
+    unknownKeys: findings.unknownKeys,
+    hostFindings: findings.hostFindings,
+    incompleteFindings: findings.incomplete,
+    unverified: findings.unverified,
+    warnings: findings.warnings,
+    unavailable: findings.unavailable,
+  };
+}
+
+/** The answer for bytes that are no longer the ones a preview read. Nothing was written. */
+function staleAnswer(proposal: ValidatedProposal, current: string | undefined, reason: string): SaveAnswer {
+  return {
+    outcome: "stale",
+    path: proposal.path,
+    origin: proposal.origin,
+    wrote: false,
+    reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`,
+    ...(current === undefined ? {} : { current: { text: current, token: proposalToken(current) } }),
   };
 }
 

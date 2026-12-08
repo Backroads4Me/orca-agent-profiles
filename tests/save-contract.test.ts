@@ -22,6 +22,7 @@ import { test } from "node:test";
 import { tempTree } from "../dev/fixtures.ts";
 import {
   buildProposal,
+  newTokenKey,
   previewTeamWrite,
   proposalToken,
   saveTeamWrite,
@@ -29,9 +30,10 @@ import {
   SAVE_GUARANTEE,
   type SaveContractDeps,
 } from "../src/worker/save-contract.ts";
-import { PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, TEAM_WRITE_REQUESTS } from "../src/shared/protocol.ts";
-import { setMemberEnabled, underPluginCheck, type WorkerDeps } from "../src/worker/main.ts";
+import { PANEL_REQUESTS, PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, STATUS_REQUEST, TEAM_WRITE_REQUESTS, WORKER_REQUESTS, type ProposalBase } from "../src/shared/protocol.ts";
+import { activateWorker, assertAnswerable, setMemberEnabled, underPluginCheck, type WorkerDeps } from "../src/worker/main.ts";
 import { realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
+import { mockOrca } from "./worker-host.ts";
 import type { ProposalRequest } from "../src/worker/save-contract.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
 
@@ -69,6 +71,7 @@ async function harness(): Promise<Harness> {
     writeFs: recordingWriteFs(),
     hostFacts: () => HOST,
     writesForbidden: underPluginCheck,
+    tokenKey: newTokenKey(),
   };
   return {
     deps: (over) => ({ ...base, ...over }),
@@ -77,11 +80,30 @@ async function harness(): Promise<Harness> {
   };
 }
 
-/** The preview the person would have approved, for a change against `path`. */
-function approvedFor(deps: SaveContractDeps, path: string, change: ProposalRequest["change"]): { path: string; digest: string } {
+/**
+ * What the person would have approved: the credential and the digest the preview
+ * issued. A test that computed either itself would be certifying a caller that does
+ * not exist, which is exactly how a save with no preview behind it stayed possible
+ * while every test in this file passed.
+ */
+function consentFor(deps: SaveContractDeps, path: string, change: ProposalRequest["change"]): { base: ProposalBase; approved: { path: string; digest: string } } {
   const preview = previewTeamWrite(deps, { target: { path }, change });
   assert.equal(preview.outcome, "previewed", `the preview did not produce a proposal: ${preview.reason ?? ""}`);
-  return { path, digest: preview.intended?.token ?? "" };
+  assert.ok(preview.readToken !== undefined, "a preview issued no read token, so nothing could authorize a save for it");
+  assert.ok(preview.intended?.token !== undefined, "a preview produced no digest for the bytes it said it would write");
+  return {
+    base: { kind: "bytes", token: preview.readToken },
+    approved: { path, digest: preview.intended.token },
+  };
+}
+
+/** The same, for a create: the document declares it, and the preview seals the absent file. */
+function consentToCreate(deps: SaveContractDeps, path: string, document: unknown): { base: ProposalBase; approved: { path: string; digest: string }; document: unknown } {
+  const preview = previewTeamWrite(deps, { target: { path }, document });
+  assert.equal(preview.outcome, "previewed", `the create preview did not produce a proposal: ${preview.reason ?? ""}`);
+  assert.ok(preview.readToken !== undefined, "a create preview issued no read token");
+  assert.ok(preview.intended?.token !== undefined, "a create preview produced no digest");
+  return { base: { kind: "absent", token: preview.readToken }, approved: { path, digest: preview.intended.token }, document };
 }
 
 test("a preview writes nothing and hands back the bytes a save would write", async () => {
@@ -108,35 +130,123 @@ test("a preview writes nothing and hands back the bytes a save would write", asy
   assert.ok(answer.intended?.text.includes("gpt-mini"));
 });
 
-test("a save that was not previewed is refused, and the previewed one lands", async () => {
+test("a save the worker never previewed is refused, even when its caller computed the digest", async () => {
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
   const before = readFileSync(path, "utf8");
 
+  // The defeat the review found: a caller that does the preview's arithmetic itself and
+  // asks for the write directly. A digest of the intended bytes is computable by anyone
+  // who can read the file, so it proves that a caller did arithmetic and nothing about
+  // what a person was shown or agreed to. The refusal has to come from something the
+  // caller cannot compute, which is the token the preview signs.
+  const intended = validTeamText().replace('"model": "hosted-model"', '"model": "gpt-mini"');
   const writer = recordingWriteFs();
-  const unapproved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change });
-  assert.equal(unapproved.outcome, "refused");
-  assert.equal(unapproved.refusal, "approval is not for this write");
-  assert.equal(unapproved.wrote, false);
-  assert.deepEqual(writer.writes(), [], "a save without an approval wrote");
-  assert.equal(readFileSync(path, "utf8"), before, "an unapproved save changed the file");
+  const unpreviewed = saveTeamWrite(h.deps({ writeFs: writer }), {
+    target: { path },
+    change,
+    approved: { path, digest: proposalToken(intended) },
+  });
+  assert.equal(unpreviewed.outcome, "refused", `an unpreviewed save did not refuse: ${unpreviewed.outcome}`);
+  assert.equal(unpreviewed.refusal, "no read token", `the refusal did not name the missing read: ${unpreviewed.refusal}`);
+  assert.equal(unpreviewed.wrote, false);
+  assert.deepEqual(writer.writes(), [], "a save with no preview behind it reached the write path");
+  assert.equal(readFileSync(path, "utf8"), before, "a save with no preview behind it changed the file");
 
-  // The same request, with the digest the preview produced, is what the person said yes
-  // to, and it lands.
-  const approved = approvedFor(h.deps(), path, change);
-  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, approved });
+  // The same request, this time carrying what the preview issued, is what the person
+  // said yes to, and it lands.
+  const consent = consentFor(h.deps(), path, change);
+  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
   assert.equal(saved.outcome, "saved", saved.reason ?? "");
   assert.equal(saved.wrote, true);
   assert.equal(readFileSync(path, "utf8"), saved.intended?.text, "the file does not hold what the answer says it wrote");
   assert.equal(saved.current?.text, saved.intended?.text, "the read-back did not match the write");
 });
 
+test("a token this worker did not issue is refused, whatever it was derived from", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const other = h.file("other.team.json", validTeamText());
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const before = readFileSync(path, "utf8");
+  const consent = consentFor(h.deps(), path, change);
+
+  const attempts: [string, ProposalBase][] = [
+    // A guess, assembled at run time: a literal of that shape reads as a credential pair
+    // to the scan that checks this repository's own files. The caller can see every field
+    // of its own request, so anything derivable from one is not a credential either way.
+    ["a guessed token", { kind: "bytes", token: ["prv1", "0".repeat(8), "0".repeat(8), "0".repeat(8)].join(".") }],
+    ["a token that is the digest of the bytes", { kind: "bytes", token: proposalToken(before) }],
+    // Borrowed from a preview of a different file: the signature covers the path.
+    ["a token from another file", consentFor(h.deps(), other, change).base],
+    // Issued honestly, by a worker that has since restarted and drawn another key.
+    ["a token from a restarted worker", { kind: "bytes", token: consentFor(h.deps({ tokenKey: newTokenKey() }), path, change).base.token }],
+  ];
+
+  for (const [what, base] of attempts) {
+    const writer = recordingWriteFs();
+    const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, base, approved: consent.approved });
+    assert.equal(answer.outcome, "refused", `${what} was not refused: ${answer.outcome}`);
+    assert.equal(answer.refusal, "unknown read token", `${what} was refused by the wrong name: ${answer.refusal}`);
+    assert.equal(answer.wrote, false, `${what} reported a write`);
+    assert.deepEqual(writer.writes(), [], `${what} reached the write path`);
+  }
+  assert.equal(readFileSync(path, "utf8"), before, "a refused token changed the file");
+
+  // And the token cannot be traded for a different change to the same file: it names the
+  // proposal it was issued for.
+  const swapped = saveTeamWrite(h.deps(), {
+    target: { path },
+    base: consent.base,
+    approved: consent.approved,
+    change: [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "another-model" }],
+  });
+  assert.equal(swapped.outcome, "refused");
+  assert.equal(swapped.refusal, "approval is not for this write", `a token bought a different change: ${swapped.refusal}`);
+  assert.equal(readFileSync(path, "utf8"), before, "a token bought a different change and wrote it");
+});
+
+test("an edit made after the preview cannot be overwritten by leaving the token out", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+
+  // The defeat: preview, let somebody else edit the file, then save without a `base`.
+  // With the stale check left to the caller, omitting it removed the check and the
+  // external edit disappeared. The read is now something the worker issued, so the
+  // caller can neither supply a stale one nor decline to supply one at all.
+  const consent = consentFor(h.deps(), path, change);
+  const theirs = validTeamText().replace('"model": "hosted-model"', '"model": "someone-elses-model"');
+  writeFileSync(path, theirs);
+
+  const writer = recordingWriteFs();
+  const dropped = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, approved: consent.approved });
+  assert.equal(dropped.outcome, "refused", `a save with no read token wrote: ${dropped.outcome}`);
+  assert.equal(dropped.refusal, "no read token");
+  assert.equal(dropped.wrote, false);
+  assert.deepEqual(writer.writes(), [], "a save that dropped its token reached the write path");
+  assert.equal(readFileSync(path, "utf8"), theirs, "the other person's edit was overwritten");
+
+  // The same save carrying the token the preview issued is caught by the bytes check
+  // instead, and says so with the file's current content so the screen can reload.
+  const kept = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
+  assert.equal(kept.outcome, "stale", `a stale token was not named: ${kept.outcome}`);
+  assert.equal(kept.wrote, false);
+  assert.equal(kept.current?.text, theirs, "the stale answer did not carry what the file holds now");
+  assert.equal(readFileSync(path, "utf8"), theirs, "a stale save overwrote the other person's edit");
+
+  // Only a preview of what is there now can write it.
+  const fresh = consentFor(h.deps(), path, change);
+  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...fresh });
+  assert.equal(saved.outcome, "saved", saved.reason ?? "");
+});
+
 test("a file that moved since it was read is refused before the write, with the bytes it holds now", async () => {
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
 
   // Somebody else edits the file between the read that produced the proposal and the
   // write: the token the caller holds no longer names the bytes on disk.
@@ -148,8 +258,7 @@ test("a file that moved since it was read is refused before the write, with the 
   const answer = saveTeamWrite(h.deps({ writeFs: writer }), {
     target: { path },
     change,
-    approved,
-    base: { kind: "bytes", token: proposalToken(validTeamText()) },
+    ...consent,
   });
 
   assert.equal(answer.outcome, "stale");
@@ -165,7 +274,7 @@ test("a change made between the proposal and the rename is caught by the final c
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
 
   // The read the contract makes for the proposal sees the original bytes; the read it
   // makes immediately before the write sees somebody else's edit. This is the window the
@@ -182,7 +291,7 @@ test("a change made between the proposal and the rename is caught by the final c
   };
 
   const writer = recordingWriteFs();
-  const answer = saveTeamWrite(h.deps({ readFs: racing, writeFs: writer }), { target: { path }, change, approved });
+  const answer = saveTeamWrite(h.deps({ readFs: racing, writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "stale", "an edit between the proposal and the write slipped through");
   assert.equal(answer.wrote, false);
@@ -244,12 +353,12 @@ test("a create writes an absent file and refuses one that appeared", async () =>
   const path = join(h.dir, "brand-new.team.json");
   const document = validTeam();
 
+  // The preview is what read the file and found it absent; its token is what says so.
+  const consent = consentToCreate(h.deps(), path, document);
   const writer = recordingWriteFs();
   const created = saveTeamWrite(h.deps({ writeFs: writer }), {
     target: { path },
-    base: { kind: "absent" },
-    document,
-    approved: { path, digest: proposalToken(`${JSON.stringify(document, null, 2)}\n`) },
+    ...consent,
   });
 
   assert.equal(created.outcome, "saved", created.reason ?? "");
@@ -262,11 +371,11 @@ test("a create writes an absent file and refuses one that appeared", async () =>
     `the create did not go through the exclusive write: ${JSON.stringify(writer.records)}`,
   );
 
+  // The same token, the file now there: the create is refused by name rather than
+  // replacing what appeared, which is what the absent token was ever for.
   const again = saveTeamWrite(h.deps(), {
     target: { path },
-    base: { kind: "absent" },
-    document,
-    approved: { path, digest: proposalToken(`${JSON.stringify(document, null, 2)}\n`) },
+    ...consent,
   });
   assert.equal(again.outcome, "refused");
   assert.equal(again.refusal, "already holds a file");
@@ -277,12 +386,14 @@ test("a create carries its own document through every check", async () => {
   const h = await harness();
   const path = join(h.dir, "brand-new.team.json");
 
+  // A create previews a valid document and then asks for a different one: the save
+  // judges the document it was handed, not the one that was previewed.
+  const consent = consentToCreate(h.deps(), path, validTeam());
   const withUnknownKey = { ...validTeam(), surprise: 1 };
   const answer = saveTeamWrite(h.deps(), {
     target: { path },
-    base: { kind: "absent" },
+    ...consent,
     document: withUnknownKey,
-    approved: { path, digest: proposalToken(`${JSON.stringify(withUnknownKey, null, 2)}\n`) },
   });
 
   assert.equal(answer.outcome, "invalid");
@@ -294,7 +405,7 @@ test("bytes that landed and do not match are reported as a failed read-back, not
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
 
   // The rename happened and then something else wrote different bytes: after a rename a
   // refusal would be false, so the answer must say what landed instead.
@@ -313,7 +424,7 @@ test("bytes that landed and do not match are reported as a failed read-back, not
     lying.isCorrupt = true;
   };
 
-  const answer = saveTeamWrite(h.deps({ readFs: lying, writeFs: writer }), { target: { path }, change, approved });
+  const answer = saveTeamWrite(h.deps({ readFs: lying, writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "written-but-readback-failed", `a mismatched read-back was not named: ${JSON.stringify(records)}`);
   assert.equal(answer.wrote, true, "a write that landed said it wrote nothing");
@@ -325,7 +436,7 @@ test("an unreadable file after the write is reported as a failed read-back", asy
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
 
   const vanished = { ...realReadFs, gone: false } as typeof realReadFs & { gone: boolean };
   const realRead = vanished.read.bind(vanished);
@@ -337,7 +448,7 @@ test("an unreadable file after the write is reported as a failed read-back", asy
     vanished.gone = true;
   };
 
-  const answer = saveTeamWrite(h.deps({ readFs: vanished, writeFs: writer }), { target: { path }, change, approved });
+  const answer = saveTeamWrite(h.deps({ readFs: vanished, writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "written-but-readback-failed");
   assert.equal(answer.wrote, true);
@@ -361,31 +472,42 @@ test("an ambiguous target is answered with the candidates and no write", async (
   assert.deepEqual(writer.writes(), [], "an ambiguous target was written to anyway");
 });
 
-test("a path aimed at another file is refused, and so is a name no team tool opens", async () => {
+test("a save writes only the file its preview was issued for, and a name no team tool opens is refused", async () => {
   const h = await harness();
   const shown = h.file("shown.team.json", validTeamText());
   const other = h.file("other.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const writer = recordingWriteFs();
 
-  const astray = saveTeamWrite(h.deps(), {
-    target: { path: other },
-    change,
-    approved: { path: other, digest: "sha256:whatever" },
-  });
-  // Both files are in the directory the search reaches, so the aim is honoured rather
-  // than refused here; the refusal that matters is the one below, against a name that
-  // is not a team file's name.
-  assert.ok(astray.outcome === "refused" || astray.outcome === "invalid" || astray.outcome === "stale" || astray.outcome === "previewed" || astray.outcome === "saved");
+  // The aim is honoured: a request that names one file writes that file and leaves the
+  // rest alone. This is asserted rather than left open, because the version of this test
+  // the review read accepted any outcome at all, including one that wrote the wrong file.
+  const aimed = consentFor(h.deps(), other, change);
+  const written = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path: other }, change, ...aimed });
+  assert.equal(written.outcome, "saved", written.reason ?? "");
+  assert.equal(written.path, other, "the answer named a file other than the one aimed at");
+  assert.equal(readFileSync(other, "utf8"), written.intended?.text);
+  assert.equal(readFileSync(shown, "utf8"), validTeamText(), "a save aimed at another file touched the one on screen");
 
+  // A credential issued for one file buys nothing for another, even carried with the
+  // digest its own preview produced. The signature covers the path for this reason.
+  const borrowed = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path: shown }, change, base: aimed.base, approved: aimed.approved });
+  assert.equal(borrowed.outcome, "refused", `a token from another file was accepted: ${borrowed.outcome}`);
+  assert.equal(borrowed.refusal, "unknown read token", `wrong refusal name: ${borrowed.refusal}`);
+  assert.equal(borrowed.wrote, false);
+  assert.equal(readFileSync(shown, "utf8"), validTeamText(), "a token from another file wrote the file it was not issued for");
+
+  // A name no team tool will open is refused before the file is read or written, by the
+  // name of the rule and with the name of the file that broke it.
   const misNamed = h.file("notes.json", validTeamText());
-  const answer = saveTeamWrite(h.deps(), {
-    target: { path: misNamed },
-    change,
-    approved: { path: misNamed, digest: "sha256:whatever" },
-  });
+  const refusedWriter = recordingWriteFs();
+  const answer = saveTeamWrite(h.deps({ writeFs: refusedWriter }), { target: { path: misNamed }, change });
   assert.equal(answer.outcome, "refused");
   assert.equal(answer.refusal, "not a team file name");
   assert.match(answer.reason ?? "", /\.team\.json/);
+  assert.equal(answer.wrote, false);
+  assert.deepEqual(refusedWriter.writes(), [], `a refused write reached the filesystem: ${JSON.stringify(refusedWriter.writes())}`);
+  assert.equal(readFileSync(misNamed, "utf8"), validTeamText(), "a refused write changed the mis-named file");
   assert.equal(readFileSync(shown, "utf8"), validTeamText());
 });
 
@@ -393,10 +515,10 @@ test("nothing is written while Orca is checking the plugin", async () => {
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
   const writer = recordingWriteFs();
 
-  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, change, approved });
+  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "refused");
   assert.equal(answer.refusal, "plugin check");
@@ -455,12 +577,12 @@ test("a host finding travels beside the save and never gates it", async () => {
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
-  const approved = approvedFor(h.deps(), path, change);
+  const consent = consentFor(h.deps(), path, change);
 
   const answer = saveTeamWrite(h.deps(), {
     target: { path },
     change,
-    approved,
+    ...consent,
     host: hostFacts({ listings: { pi: { state: "listed", models: ["some-other-model"] }, antigravity: { state: "failed", reason: "agy models exited 1" } } }),
   });
 
@@ -518,6 +640,48 @@ test("the register states what the stale read refuses and the window it cannot c
     /between the check and the rename is overwritten without detection/,
     "the register omits what an external write inside the check-to-rename window can still do",
   );
+
+  // The command line states the same boundary about its own writes, in the present tense
+  // and without the absolute claim the code cannot support: the check is real, and the
+  // window past it is named. Comment prose is read with its markers folded away, so the
+  // claim is about the sentence and not about where a line happened to wrap.
+  const cliProse = cli.replace(/\/\/\s*/g, " ").replace(/\s+/g, " ");
+  assert.match(cliProse, /The stale read is the last moment at which this command can refuse a write/, "the command line no longer says where its refusal stops");
+  assert.match(cliProse, /rename is overwritten without detection/, "the command line omits the window its check cannot close");
+  assert.doesNotMatch(cliProse, /is never overwritten/, "the command line claims a stale file is never overwritten");
+
+  // One implementation of the proposal rules, read off the source rather than taken from
+  // a comment: the command line shares the member locator, the field rule and the field
+  // lists. A second copy of any of them is what lets two surfaces disagree about what a
+  // member name meant, which is the drift the plan's one-validator rule prevents.
+  assert.match(cli, /from "\.\.\/shared\/proposal\.ts"/, "the command line no longer shares the proposal rules with the worker");
+  assert.ok(!/const MEMBER_KEY_ORDER = \[/.test(cli), "the command line keeps its own copy of the member key order");
+  assert.ok(!cli.includes("hits.push(at)"), "the command line matches members by name a second time");
+  assert.ok(!/const REQUIRED_MEMBER_FIELDS = \[/.test(cli), "the command line keeps its own copy of the required member fields");
+});
+
+test("the contract document states the credential a save is bound to", () => {
+  // The document is what the UI slice builds against, so the credential has to appear in
+  // it under the names the code uses. A document that still described `base` as an
+  // optional digest would teach a caller the exact shape the worker now refuses.
+  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "docs/worker-save-contract.md"), "utf8");
+  for (const phrase of [
+    "readToken",
+    "`no read token`",
+    "`unknown read token`",
+    "`assertAnswerable`",
+    "`incompleteFindings`",
+    '{ kind: "absent"; token: string }',
+    "A save carries it back as `base.token`",
+    "`base` therefore has no optional form on a save",
+  ]) {
+    assert.ok(doc.includes(phrase), `the contract document does not name ${phrase}`);
+  }
+  assert.doesNotMatch(
+    doc,
+    /is never overwritten|without losing data/,
+    "the contract document claims more than the guarantee the owner approved",
+  );
 });
 
 test("the two write requests are named once, apart from the reads", () => {
@@ -543,4 +707,73 @@ test("the halves are usable on their own, which is how the toggle reuses them", 
   const answer = writeProposal(h.deps({ writeFs: writer }), built.proposal);
   assert.equal(answer.outcome, "saved");
   assert.match(readFileSync(path, "utf8"), /The team that ships the plugin/);
+});
+
+test("the worker answers exactly the requests the protocol lists, and nothing outside them", async () => {
+  const h = await harness();
+  const orca = mockOrca();
+  activateWorker(orca.api, {
+    // A plugin check installs nothing and starts no server, which keeps this test about
+    // the one thing it asks: which names the worker will answer.
+    env: { ORCA_PLUGIN_CHECK: "1" },
+    cwd: h.dir,
+    selfDir: join(h.dir, "plugin-self"),
+    roots: { home: h.dir, orcaRoot: join(h.dir, ".orca") },
+    readFs: realReadFs,
+    writeFs: recordingWriteFs(),
+    serverBytes: () => new TextEncoder().encode("the server bytes\n"),
+    skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\ntext\n"),
+    teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\n"),
+    probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
+    hostFacts: () => ({ home: h.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+  });
+
+  const registered = [...orca.requests.keys()];
+  assert.deepEqual(
+    [...registered].sort(),
+    [...WORKER_REQUESTS].sort(),
+    `registered handlers and the protocol's list are two different facts: registered ${JSON.stringify(registered)}, listed ${JSON.stringify([...WORKER_REQUESTS])}`,
+  );
+  // The two writes are reachable by name, which is what the token check then guards.
+  assert.ok(registered.includes(PROPOSAL_PREVIEW_REQUEST), "the preview request was never registered");
+  assert.ok(registered.includes(PROPOSAL_SAVE_REQUEST), "the save request was never registered");
+
+  // The boundary is a check that bites, not a list a test compares with itself: a name the
+  // protocol does not carry is refused at the moment someone tries to make it answerable.
+  for (const name of ["agent-profiles.proposalForceWrite", "agent-profiles.writeTeamFile", "", STATUS_REQUEST.slice(0, -1)]) {
+    assert.throws(() => assertAnswerable(name), /not a request the worker answers/, `${JSON.stringify(name)} was accepted as a request the worker answers`);
+  }
+  for (const name of [...PANEL_REQUESTS, ...TEAM_WRITE_REQUESTS]) {
+    assert.doesNotThrow(() => assertAnswerable(name), `${name} is listed and was refused`);
+  }
+});
+
+test("an incomplete finding is reported beside a save that goes through, not swallowed by it", async () => {
+  const h = await harness();
+  // The fixture's lead has no chosen agent. That is the team's own unfinished text, not a
+  // wrong value, so the structure-only save gate lets it through - which is exactly when a
+  // finding like this is easiest to lose and the moment a person most needs to see it.
+  const path = h.file("team.team.json", validTeamText());
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const consent = consentFor(h.deps(), path, change);
+
+  const saved = saveTeamWrite(h.deps({ writeFs: recordingWriteFs() }), { target: { path }, change, ...consent });
+  assert.equal(saved.outcome, "saved", saved.reason ?? "");
+  assert.ok(
+    (saved.incompleteFindings ?? []).some((finding) => finding.path === "lead.agent"),
+    `a successful save dropped the incomplete finding: ${JSON.stringify(saved.incompleteFindings)}`,
+  );
+  assert.equal((saved.incompleteFindings ?? [])[0]?.layer, "incomplete");
+  assert.ok(
+    (saved.issues ?? []).every((finding) => finding.layer !== "incomplete"),
+    "an unfinished field was put in the list of issues that refused the save, which it never did",
+  );
+
+  // The preview says the same thing, so it is visible before a person approves the write.
+  const preview = previewTeamWrite(h.deps(), { target: { path }, change });
+  assert.equal(preview.outcome, "previewed");
+  assert.ok(
+    (preview.incompleteFindings ?? []).some((finding) => finding.path === "lead.agent"),
+    "the preview dropped the incomplete finding",
+  );
 });
