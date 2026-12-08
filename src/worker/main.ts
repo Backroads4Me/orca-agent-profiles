@@ -56,6 +56,8 @@ import { gateIssues } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
+  PROPOSAL_PREVIEW_REQUEST,
+  PROPOSAL_SAVE_REQUEST,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -67,6 +69,7 @@ import {
   barTextFor,
   heldCount,
   reportedCount,
+  type ProposalRequest,
   statusTone,
   UNVERIFIED_WORD,
   type Readiness,
@@ -78,18 +81,18 @@ import {
   type TeamList,
   type TargetedRequest,
   type WorkerStatus,
+  type WriteAnswer,
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
+import { buildProposal, saveTeamWrite, previewTeamWrite, writeProposal, type SaveContractDeps } from "./save-contract.ts";
 import {
   loadTeamFile,
   listTeamFiles,
   nodeReadFs,
   resolveTeamTarget,
-  saveTeamFile,
-  teamFileText,
   type ReadableTeamFile,
   type ReadFs,
   type TeamTarget,
@@ -823,20 +826,57 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   if (!loaded.ok) return loaded.cause === "no file at this path" ? noFile(loaded.failure) : refused(loaded.failure);
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
+  // The switch and the command line read the one `enabled` rule through
+  // `shared/proposal.ts`, where absent means enabled. Anything else, and the two surfaces
+  // could drift into disagreeing about what the key means.
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
-  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
 
-  const document = JSON.parse(loaded.text) as { members?: Record<string, unknown>[] };
-  const member = document.members?.[index];
-  if (member === undefined) return refused(`${loaded.path} does not hold a member at position ${String(index)}`);
-  if (input.enabled) delete member["enabled"];
-  else member["enabled"] = false;
-  const outcome = saveTeamFile(loaded.path, teamFileText(document), deps.writeFs);
-  return {
-    status: outcome.status,
-    ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-    team: teamAnswer(deps, target),
-  };
+  // The write itself is the save contract's, and so is every check that precedes it: the
+  // change is applied to the file's own document, the whole proposed file is validated at
+  // the save gate, and the bytes are read back after the rename. This used to mutate the
+  // document and save it without ever asking whether the result was a team, which let the
+  // switch switch off the last member the lead can send work to and call it a save.
+  const built = buildProposal(saveDeps(deps), { path: loaded.path, origin: located.origin, current: loaded.text, creating: false }, {
+    change: [{ kind: "member enabled", member: { index }, enabled: input.enabled }],
+  });
+  if (!built.ok) {
+    // Which refusal it was decides whose sentence is shown. A member the file does not hold
+    // is the worker's own words about this file; anything else the contract refused on is
+    // reported in the contract's words, because that is the check that fired.
+    const named = built.answer.refusal === "no member of that name" || built.answer.refusal === "member index out of range";
+    return refused(named ? `${input.name} is not a member of ${loaded.path}` : contractReason(built.answer));
+  }
+
+  const answer = writeProposal(saveDeps(deps), built.proposal);
+  if (answer.outcome === "saved" || answer.outcome === "unchanged") {
+    return { status: answer.outcome, team: teamAnswer(deps, target) };
+  }
+  // A write that landed and could not be read back is not a refusal, and saying it left the
+  // file as it is would be false; it is reported under its own name, which is the one thing
+  // a surface must not smooth over into `saved`.
+  if (answer.outcome === "written-but-readback-failed") {
+    return { status: answer.outcome, ...(answer.reason === undefined ? {} : { reason: answer.reason }), team: teamAnswer(deps, target) };
+  }
+  return refused(contractReason(answer));
+}
+
+/**
+ * A save contract refusal in the switch's words, with the rule that fired.
+ *
+ * The contract's own reason already carries the closing clause the worker owes a person
+ * who has just been told their file is unusable, so it is taken back off before `refused`
+ * adds it; saying it twice reads as a bug in the screen. The validator's lines come along
+ * because "would not be a valid team" names no rule, and a person cannot act on that.
+ */
+function contractReason(answer: WriteAnswer): string {
+  const head = (answer.reason ?? "the change was refused").replace(`. ${FILE_LEFT_AS_IT_IS}`, "");
+  const lines = (answer.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`);
+  return lines.length === 0 ? head : `${head}: ${lines.join("; ")}`;
+}
+
+/** The worker's deps as the save contract asks for them, guard included. */
+function saveDeps(deps: WorkerDeps): SaveContractDeps {
+  return { ...deps, writesForbidden: underPluginCheck };
 }
 
 /**
@@ -1031,6 +1071,20 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
     }
     return result;
+  });
+  // The two write requests of the save contract. They sit beside the switch rather than
+  // under it because a surface that edits more than one member's field sends a change the
+  // switch cannot express, and both go through the same preview-then-save pair so no
+  // surface grows a write path of its own.
+  orca.panels.handle(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined) => previewTeamWrite(saveDeps(deps), input ?? {}));
+  orca.panels.handle(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined) => {
+    const answer = saveTeamWrite(saveDeps(deps), input ?? {});
+    // The same rule as the switch: only a write that landed on a readable file is a change
+    // to announce, so the event can never name a file the worker did not read back.
+    if (answer.wrote && answer.path !== undefined) {
+      orca.panels.post(TEAM_CHANGED_EVENT, { path: answer.path, reason: answer.outcome });
+    }
+    return answer;
   });
 
   orca.log(
