@@ -232,7 +232,7 @@ function memberRow(
   return rowElement;
 }
 
-/** The two cards that answer two different questions: what is wrong, and what could not be asked. */
+/** The three cards answer three questions: what is wrong with the file, what the rules reported without refusing it, and what this host could not check. */
 function card(title: string, kind: "problems" | "reported" | "held", lines: readonly string[], nothingToSay: string): HTMLElement {
   const section = document.createElement("section");
   section.className = `card card-${kind}`;

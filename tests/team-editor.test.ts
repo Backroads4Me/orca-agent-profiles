@@ -617,7 +617,7 @@ test("a member's badge is its own, and the lead's is the lead's", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The two cards, the headline, and how a refused file is described.
+// The cards, the headline, and how a refused file is described.
 // ---------------------------------------------------------------------------
 
 test("the problems card names what is wrong and the headline sends the person to their agent", async () => {
