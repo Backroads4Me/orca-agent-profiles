@@ -712,15 +712,32 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         `${JSON.stringify(phrase)} claims row ${authority.screenedBy} screens it, and that row does not speak it`,
       );
     } else if ("retiredBy" in authority) {
-      const cited = /^D(\d+) - .{20,}, in docs\/decisions\.md$/.exec(authority.retiredBy);
-      assert.ok(
-        cited !== null,
-        `${JSON.stringify(phrase)} cites ${JSON.stringify(authority.retiredBy)}; a retirement has to give the D-number, the decision's title, and the file holding it, so it can be checked rather than believed`,
-      );
+      const { decision, title, because } = authority.retiredBy;
       const decisions = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
+      const start = decisions.indexOf(`**${decision} - `);
       assert.ok(
-        decisions.includes(`**D${cited[1]}`),
-        `${JSON.stringify(phrase)} is retired by D${cited[1]}, which docs/decisions.md does not contain`,
+        start >= 0,
+        `${JSON.stringify(phrase)} is retired by ${decision}, which docs/decisions.md carries no heading for`,
+      );
+      const next = decisions.indexOf("\n**D", start + 1);
+      const body = decisions.slice(start + `**${decision} - `.length, next < 0 ? decisions.length : next);
+      // Emphasis markers and line wrapping are layout, not wording, so both sides are read the same way
+      // before comparing. What is not normalised away is which decision the words come from.
+      const key = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+      assert.ok(
+        key(body).startsWith(key(title)),
+        `${JSON.stringify(phrase)} cites ${decision} as "${title}", which is not the heading that decision carries`,
+      );
+      // The quote is required to be found inside that decision's own body, so a citation pointing at a
+      // real decision that never mentioned the rule it is cited for - the failure this repo has already
+      // had twice - reads here as a failure rather than as a documented refusal.
+      assert.ok(
+        because.trim().length > 20,
+        `${JSON.stringify(phrase)} cites ${decision} without quoting it, and a bare citation is a rumour`,
+      );
+      assert.ok(
+        key(body).includes(key(because)),
+        `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, and that decision's own body does not say it`,
       );
     } else {
       assert.ok(

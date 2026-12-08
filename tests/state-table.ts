@@ -141,9 +141,12 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
  * - `spokenIn` - a file under `src/` spells the phrase, so the list is refusing live text.
  * - `screenedBy` - a row's own declared strings contain it, so the list and that row disagree about a
  *   screen the row approves, which is the case a render-derived guard cannot see.
- * - `retiredBy` - a decision retired the wording, given as its D-number and the file holding it. A
- *   phrase in this shape is usually spelled by nothing anywhere, and it exists to keep the wording from
- *   coming back: `Team OK` is refused today by this list and by nothing else.
+ * - `retiredBy` - a decision retired the wording, and the entry quotes the words that do it. A bare
+ *   citation is a rumour: this repo has already carried two citations pointing at decisions that never
+ *   mentioned the rule they were cited for, so the check reads that decision's own body and requires the
+ *   quote to be found inside it, next to nothing else. A phrase in this shape is usually spelled by
+ *   nothing anywhere, and it exists to keep the wording from coming back: `Team OK` is refused today by
+ *   this list and by nothing else.
  * - `refusedShape` - no decision names the wording, and what is refused is a shape of sentence. This is
  *   the weakest shape and is marked as such, so it is the first place to look when a phrase needs a
  *   decision rather than a description.
@@ -151,7 +154,7 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
 export type ClaimAuthority =
   | { readonly spokenIn: string }
   | { readonly screenedBy: string }
-  | { readonly retiredBy: string }
+  | { readonly retiredBy: { readonly decision: string; readonly title: string; readonly because: string } }
   | { readonly refusedShape: string };
 
 /** Keyed by the phrase exactly as `CLAIMS` lists it. Both directions are checked; an orphan fails. */
@@ -160,8 +163,8 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   "no team file was found": { spokenIn: "src/worker/main.ts" },
   // D61 gives the absence sentence to the search surface alone, so these two are what keeps a check
   // that never listed anything from reporting an empty disk.
-  "no team file could be resolved": { retiredBy: "D61 - advice belongs to the surface that gives it, and only a search may say there is no team file, in docs/decisions.md" },
-  "no *.team.json": { retiredBy: "D61 - advice belongs to the surface that gives it, and only a search may say there is no team file, in docs/decisions.md" },
+  "no team file could be resolved": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none`, `unlistable` and `ambiguous` are endings a walk produces and `none` is the only state that may say there is no team file" } },
+  "no *.team.json": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none` is the only state that may say there is no team file" } },
   "agent missing": { spokenIn: "src/panel/panel.tsx" },
   "model missing": { spokenIn: "src/panel/panel.tsx" },
   "effort missing": { spokenIn: "src/panel/panel.tsx" },
@@ -170,26 +173,26 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // it, which is exactly the disagreement the row's own vocabulary has to settle.
   "Profiles: OK": { screenedBy: "S7-team-spotless" },
   "no problems": { spokenIn: "src/worker/main.ts" },
-  "nothing the validator reported": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
-  "The structure rules found nothing": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a viewer headline reading `Team OK` over `Nothing the validator reported`" } },
+  "The structure rules found nothing": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Only a file with neither group is called clean" } },
   // Spelled by nothing under src/ since the viewer's replacement headline landed. This entry is the
   // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
   // no opinion about.
-  "Team OK": { retiredBy: "D63 - the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count, in docs/decisions.md" },
+  "Team OK": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a viewer headline reading `Team OK` over `Nothing the validator reported`" } },
   // All four are refused by D71, which settles what each write surface can observe and therefore what its
   // screen may say. The notes below gloss that decision rather than restating it: if D71 is ever amended
   // and a note no longer matches it, the decision governs and the note changes.
   //
   // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
   // `src/panel/panel.tsx`, so no screen draws it and this was always a ban rather than a live spelling.
-  "the lead will now see": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  "the lead will now see": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "no surface of this plugin may promise an outcome that depends on a person pressing a button later, or on an agent choosing to act afterwards" } },
   // The same claim in another tense: the lead's attention, where the save established bytes.
-  "the lead now sees": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  "the lead now sees": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
   // Nothing here queues, sends or notifies anybody, so a delivery after a save is an act nobody performed.
-  "will now receive": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  "will now receive": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
   // The shape sits in two classes at once and D71 refuses it in both. The plugin may still say it installed
   // its own server copy, skill set and team CLI at activation, which is a different and provable claim.
-  "installed for the lead": { retiredBy: "D71 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards, in docs/decisions.md" },
+  "installed for the lead": { retiredBy: { decision: "D71", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`installed for the lead` belongs to the `installation` class as well and is refused in both" } },
 };
 
 /**
