@@ -12,8 +12,9 @@
 //
 // What it does have to get right is what it says. A slot this host could not check is labelled
 // `not checked here` and never `missing`; a file the validator refuses is named by key and sent
-// to the person's agent, not described as fine; and the two lists - what is wrong and what could
-// not be checked - are drawn apart, because they mean different things.
+// to the person's agent, not described as fine; and the three lists - what is wrong, what the rules
+// reported without refusing it, and what could not be checked - are drawn apart, because they mean
+// different things.
 //
 // Collapsed sections are display state and live in the plugin's own storage, so opening a team and
 // folding a section leaves the file alone (brief 304-306). Storage is the plugin's own key-value

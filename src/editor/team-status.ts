@@ -1,10 +1,14 @@
 // What the team viewer says about the file it is showing.
 //
-// Two lists, kept apart because they answer different questions. `problems` is the structure
-// layer: the file is written in a way that will not load, and it is the reason the viewer says
-// plainly that the team is not OK. `held` is every host rule this machine could not answer,
-// which stays non-blocking and is never allowed to read as a defect (amendment 2): the frame has
-// no filesystem and no CLI, so in the shipped editor every host rule arrives there.
+// Three lists, kept apart because they answer different questions, and grouped by the shared
+// `entryGroup` so no surface invents its own division. `problems` is the counted layer - the
+// structure entries, a file written a way that will not load - and it is the reason the viewer says
+// the file will not load as a team. `reported` is what the rules raised without refusing it: a host
+// rule this machine's facts turned down, or a slot the file left for somebody to choose. `held` is
+// every host rule this machine could not answer at all, which stays non-blocking and is never
+// allowed to read as a defect (amendment 2): the frame has no filesystem and no CLI, so in the
+// shipped editor every host rule arrives there. `entries` is the same entries once more, each with
+// the layer it was raised at, which is what a badge reads.
 //
 // Badges are read from the one table in `src/shared/badges.ts`, which the panel reads too. A badge
 // reports one slot at one layer, and the layer is half of the fact: labelling from the slot alone
