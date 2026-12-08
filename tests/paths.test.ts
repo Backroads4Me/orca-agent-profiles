@@ -7,13 +7,14 @@
 // nothing else notices until a panel build breaks in a later slice.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { buildSync } from "esbuild";
-import { BROWSER_FILE_LIMIT_BYTES, EDITOR_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
+import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, editorBrowserOptions, panelBrowserOptions, sharedCommon } from "../dev/browser-targets.ts";
 
 import { tempTree } from "../dev/fixtures.ts";
 import {
@@ -125,6 +126,11 @@ function shapeBundleText(shape: BrowserShape): string {
   return outputs[0]?.text ?? "";
 }
 
+/** The sha256 of built bytes, which is what a build's output is compared by. */
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 test("the size figures D37 quotes are the ones this build produces", () => {
   // D37 promises its figures come off the build rather than being carried along by hand, and a number
   // copied into prose is exactly the kind that goes stale while the gate stays green. Each figure is
@@ -158,6 +164,36 @@ test("the size figures D37 quotes are the ones this build produces", () => {
       `D37 says ${claim.what} measures ${stated} bytes, and the build says ${claim.bytes} (a figure has to stay within ${claim.slack} of it): fix the record or fix the build`,
     );
   }
+
+  // The claim that the build repeats itself names a digest, so the digest is read back out of the
+  // record exactly as the figures are and compared with the artifact on disk. Until now that number
+  // lived only in the conversation that measured it, which made the sentence a reader cannot check:
+  // nothing in the repository could tell a stale digest from a true one.
+  const recorded = /same sha256 \(`([0-9a-f]{64})`\)/.exec(record)?.[1];
+  assert.notEqual(recorded, undefined, "D37 no longer names the digest the frame came back with, so the reproducibility claim has lost the number it can be checked against");
+  const digest = createHash("sha256").update(readFileSync(framePath)).digest("hex");
+  assert.equal(
+    digest,
+    recorded,
+    `the artifact D37 says repeats itself is not the artifact this build made: the record names ${recorded ?? "no digest"} and ${EDITOR_OUT} hashes to ${digest}`,
+  );
+  // And that esbuild repeats itself is measured here rather than remembered from a run somebody did
+  // elsewhere: the frame's own script, built twice in memory with the build's own options, has to come
+  // out byte for byte the same, or nothing about a shipped artifact can be called reproducible.
+  const frameScript = (): string =>
+    buildSync({
+      ...editorBrowserOptions,
+      bundle: true,
+      write: false,
+      logLevel: "silent",
+      absWorkingDir: repoRoot,
+      entryPoints: [join(repoRoot, EDITOR_ENTRY)],
+    }).outputFiles[0]?.text ?? "";
+  assert.equal(
+    digestOf(frameScript()),
+    digestOf(frameScript()),
+    "esbuild returned different bytes for the frame's own sources on two runs, so no figure or digest quoted for this artifact is stable",
+  );
 
   // The two shapes are measured over `src/shared`, so a label that drops those words invites exactly
   // the misreading this record had: a reader taking the editor shape's figure for the artifact's. The

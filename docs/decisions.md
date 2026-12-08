@@ -119,7 +119,7 @@ deleted. What the host loads for the editor is measured separately, at 767,680 b
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the three figures exactly, because none of them measures something that jitters. The two shapes are the
 shared modules bundled from the sources, and the frame is esbuild output with nothing host-specific in
-it, which is why `dist/team-editor.html` came back with the same sha256 and the same 767,680 bytes
+it, which is why `dist/team-editor.html` came back with the same sha256 (`9f04b156eccd8ce5a64ea37c09f7386f301f16ad3995e42effb64a82c57c7ec9`) and the same 767,680 bytes
 across three clean rebuilds of one commit. A figure that differs by a single byte fails the suite, so an
 editor change moves the prose figure in the same commit. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
