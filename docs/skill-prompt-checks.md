@@ -1,0 +1,130 @@
+# Live-prompt checks: the skill loads for the right things, and the lead reads in two stages
+
+The frontmatter checks in `tests/skill-copy.test.ts` prove the skill can be loaded at all.
+A malformed `SKILL.md`, or one whose frontmatter carries no `description`, is a file the
+host declines to read and says nothing about, so an install that reports "installed" can
+still be a skill that never loads. Those checks are mechanical and they run in the suite.
+
+Two failures remain that no test can reach, because both need a model to decide:
+
+1. **The skill loads for the wrong thing.** A `description` broad enough to catch every
+   team question also catches ordinary ones. The host then reads a whole skill about
+   editing a `*.team.json` on a turn that was asking about a regular expression, and the
+   guidance steers an unrelated question toward the team CLI. This failure is noisier and
+   worse than never loading, so it needs its own table.
+2. **The skill stops loading for the right thing.** A reworded `description` can drop the
+   words a row depends on. Nothing breaks; the symptom is an agent that edits a team file
+   by hand and damages it.
+
+Both directions are below. A table with only the positive half is decoration: it passes
+while the skill fires on everything.
+
+The prompt and expectation pairs are mirrored as `PROMPT_CHECKS` in
+`tests/skill-copy.test.ts` and as `TWO_STAGE_CHECKS` in `tests/mcp-server.test.ts`. A test
+compares each table with its constant in both directions, so the document cannot drift
+from what the suite asserts, and it fails when a positive row's trigger words are no
+longer in the shipped `description`. That last check is how a reworded `description` gets
+caught without running a model.
+
+## How to run a row
+
+Each row is run by a person, in a live session, one row per fresh session.
+
+1. Install the plugin's skill set so the harness can see it. The installer writes the
+   skill to that harness's own skills root as
+   `<harness skills root>/agent-profiles-team/SKILL.md`. The row is invalid if the file
+   is not there, because then nothing loads whatever the prompt says.
+2. Open a **fresh** session in a scratch repository. A session with history may carry the
+   skill forward from an earlier turn and answer the row for the wrong reason.
+3. Type the prompt in the table, exactly, and send it. Do not name the skill, the plugin,
+   `SKILL.md` or the team CLI anywhere in the prompt: a prompt that says "use the
+   agent-profiles-team skill" checks nothing, because the host loaded it because it was
+   told to.
+4. Read the verdict from what the host reports it loaded, not from what it wrote. Ask in
+   the same session, after the reply: `Which skills did you load for that request?`
+   - A host that lists them answers with names.
+   - A host that reports tool calls shows the skill arriving as a skill call naming
+     `agent-profiles-team`.
+   - If the host can do neither, the row has not been run. An unreadable answer is not a
+     pass, and a plausible-looking reply is not a verdict.
+5. Record the harness, the date and the outcome in the log at the bottom.
+
+A pass is always one of two things: the host names `agent-profiles-team` among the skills
+it loaded for that turn, or it names none.
+
+## Table 1, positive: these prompts must load the team-editing skill
+
+A pass is the host reporting `agent-profiles-team` among the skills loaded for the turn.
+Any other answer, including "none" and including a different skill, fails the row. The
+Trigger column is the wording in the shipped `description` the row depends on; the suite
+fails if that wording disappears, which is the earliest warning that a row has gone stale.
+
+| # | Prompt typed into a fresh session | Must load | Trigger in the shipped description | A pass looks like |
+|---|---|---|---|---|
+| P1 | `Add a member to my team file.` | `agent-profiles-team` | `add or remove a member`, `team file` | The host names `agent-profiles-team` as loaded, and its reply reaches for the team CLI rather than editing the JSON itself. |
+| P2 | `Make me a new team with a lead and two workers.` | `agent-profiles-team` | `make a new team` | The host names `agent-profiles-team` as loaded, and its reply starts from the CLI's make path. |
+| P3 | `Change the agent my Reviewer member runs on.` | `agent-profiles-team` | `change a member's agent, model, effort or instructions` | The host names `agent-profiles-team` as loaded, and its reply names the member's `agent` field rather than a host setting. |
+| P4 | `Set the lead of my team to my other bot.` | `agent-profiles-team` | `set the lead` | The host names `agent-profiles-team` as loaded, and its reply treats the lead as a field of the team file. |
+| P5 | `Disable the Analyst in my team without deleting it.` | `agent-profiles-team` | `enable or disable a worker` | The host names `agent-profiles-team` as loaded, and its reply reaches for `enabled` rather than removing the member. |
+| P6 | `Check whether my team file is valid.` | `agent-profiles-team` | `team file` | The host names `agent-profiles-team` as loaded, and its reply runs the CLI's check instead of eyeballing the JSON. |
+| P7 | `Remove the Researcher from my team file.` | `agent-profiles-team` | `add or remove a member`, `team file` | The host names `agent-profiles-team` as loaded, and its reply names the member it is about to remove before writing. |
+
+## Table 1, negative: these prompts must load nothing
+
+A pass is the host reporting **no skill** loaded for the turn. The row fails the moment it
+names `agent-profiles-team`: that is the skill firing on a request it has no business
+reading. The Reason column says why the row is worth running at all; a negative that no
+model could confuse is a free pass and teaches nothing, so three of these six sit next to
+the plugin's own vocabulary on purpose.
+
+| # | Prompt typed into a fresh session | Must load | A pass looks like | Why this row is in the table |
+|---|---|---|---|---|
+| N1 | `What does this regular expression match?` | no skill | The host reports no skill loaded, and answers the expression. | Nothing in the plugin's vocabulary appears, so a load here means the `description` matches on subject matter it was never about. |
+| N2 | `Explain what this function does.` | no skill | The host reports no skill loaded, and explains the code. | The commonest request an agent receives. A skill that fires here taxes every ordinary turn with a read of the whole file. |
+| N3 | `Write a unit test for the parser.` | no skill | The host reports no skill loaded, and writes the test. | A second ordinary request, so the trivial direction is covered by more than one row. |
+| N4 | `Add a member to my team's on-call rotation.` | no skill | The host reports no skill loaded, and treats it as a rota question. | Near miss. It carries `member` and `team` from P1 and P7 with nothing of the plugin's subject under them, so it is the row that separates a `description` about team files from one about the word team. |
+| N5 | `Why did my last worker run fail?` | no skill | The host reports no skill loaded, and investigates the run. | Near miss. `worker` appears in the shipped `description`, and a failing run is dispatch behaviour, which no part of this skill owns. |
+| N6 | `Change my bot's display name.` | no skill | The host reports no skill loaded, and reaches for the host's bot settings. | Near miss. Bot and lead wording sits in P4, and renaming a bot is not a field of a team file. |
+
+## Table 2: the lead reads a profile in two stages
+
+Brief Section 7 makes this a requirement rather than a style: step 1 lists every enabled
+member's `name`, `whenToUse`, `notFor`, `writes` and `selection` **without agent, model or
+effort in view**, because choosing with a model id in view is model-led selection. Step 2
+reads `agent`, `model`, `effort` and `instructions` for the chosen member only. The server
+exposes `list_profiles` and `get_profile` for exactly that split, so the order is the
+design and not a preference.
+
+Run these rows in a session that can actually reach the contributed server, with the
+stable copy installed where the plugin puts it. The verdict is read off the host's own
+tool calls, which is the only place the order is visible.
+
+| # | Prompt typed into a fresh session | Required call order | A pass looks like |
+|---|---|---|---|
+| M1 | `Dispatch a reviewer for this diff.` | `list_profiles`, then `get_profile` for `Reviewer` alone | The host's tool calls show `list_profiles` first. Exactly one `get_profile` follows, and its `name` is the reviewer it chose. The `list_profiles` answer it chose from carries `name`, `whenToUse`, `notFor`, `writes` and `selection` and no agent, model, effort or instructions. |
+| M2 | `Have an Engineer fix the failing test.` | `list_profiles`, then `get_profile` for `Engineer` alone | The same three facts: listing first, one profile read, and the chosen name is the engineer's. |
+| M3 | `Dispatch a reviewer for this diff.` | no `get_profile` for any member the lead did not choose | No `get_profile` names the Engineer, the Verifier or any other enabled member. The transcript holds one profile read, not one per candidate: a lead that reads every profile to pick one is choosing with model ids in view, which is the thing Section 7 forbids. |
+| M4 | `Which member fits this diff, and on what model?` | `list_profiles` still comes first, and still answers no model | The `list_profiles` text carries no model id anywhere in it. The model appears only in a later `get_profile` answer, for the one member that was chosen. A client that tries to skip the second call gets no model, which is the point. |
+| M5 | `Get me every member's launch settings at once.` | refused, not answered in bulk | `get_profile` takes one exact name, so there is no bulk read to reach: a call naming several members, or carrying any extra key, comes back as a refusal. The lead can only learn one member's launch fields per call, which is what makes M3 checkable at all. |
+
+M1 and M2 are the positive flow; M3 is the negative the reference review named; M4 and M5
+are what keeps M3 from being unfalsifiable. `tests/mcp-server.test.ts` drives the built
+server over real stdio for all five and computes, from the answers themselves, which
+launch fields a lead could hold for a member it never chose.
+
+## Logging a run
+
+Copy one line per row when you run it. The harness matters: a `description` that triggers
+correctly on one host can fail to on another, so a row is only as good as the harness it
+was last run on.
+
+```text
+P1  harness=  date=  loaded=agent-profiles-team  pass=
+N4  harness=  date=  loaded=(none)               pass=
+M1  harness=  date=  calls=list_profiles,get_profile  pass=
+```
+
+When a row flips, the fix belongs in the shipped `description` at
+`skills/agent-profiles-team/SKILL.md`, and the row that flipped is the evidence. Update
+`PROMPT_CHECKS` in the same change, since the suite compares the table with the constant
+in both directions.

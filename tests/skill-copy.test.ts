@@ -580,3 +580,146 @@ test("one harness holding a copy does not stop the other reaching the skill", ()
     tree.remove();
   }
 });
+
+
+// ---------------------------------------------------------------------------
+// The live-prompt checklist, mirrored from `docs/skill-prompt-checks.md`.
+//
+// The frontmatter checks above prove the host is *able* to load the skill: a missing
+// `description` means it silently never does. The other failure is that it loads for a
+// request it has no business reading, and no test can decide that, because triggering is
+// a model's judgement. So the pairs live here as data, and what the suite asserts is that
+// the document and this constant name the same rows, that a positive row's trigger words
+// are still in the shipped `description`, and that no row is able to pass for the wrong
+// reason. A row that names the skill would load it by being told, not by triggering.
+// ---------------------------------------------------------------------------
+
+/** One row of the checklist: what a person types, and what the host must report loading. */
+type PromptCheck = {
+  readonly id: string;
+  readonly prompt: string;
+  /** The skill the host must name as loaded, or `null` when nothing may load. */
+  readonly expect: string | null;
+  /** Wording in the shipped `description` this row triggers on; positive rows only. */
+  readonly triggers?: readonly string[];
+};
+
+/** The same rows, in the same order, as `docs/skill-prompt-checks.md` tables them. */
+const PROMPT_CHECKS: readonly PromptCheck[] = [
+  { id: "P1", prompt: "Add a member to my team file.", expect: SKILL_NAME, triggers: ["add or remove a member", "team file"] },
+  { id: "P2", prompt: "Make me a new team with a lead and two workers.", expect: SKILL_NAME, triggers: ["make a new team"] },
+  { id: "P3", prompt: "Change the agent my Reviewer member runs on.", expect: SKILL_NAME, triggers: ["change a member's agent, model, effort or instructions"] },
+  { id: "P4", prompt: "Set the lead of my team to my other bot.", expect: SKILL_NAME, triggers: ["set the lead"] },
+  { id: "P5", prompt: "Disable the Analyst in my team without deleting it.", expect: SKILL_NAME, triggers: ["enable or disable a worker"] },
+  { id: "P6", prompt: "Check whether my team file is valid.", expect: SKILL_NAME, triggers: ["team file"] },
+  { id: "P7", prompt: "Remove the Researcher from my team file.", expect: SKILL_NAME, triggers: ["add or remove a member", "team file"] },
+  { id: "N1", prompt: "What does this regular expression match?", expect: null },
+  { id: "N2", prompt: "Explain what this function does.", expect: null },
+  { id: "N3", prompt: "Write a unit test for the parser.", expect: null },
+  { id: "N4", prompt: "Add a member to my team's on-call rotation.", expect: null },
+  { id: "N5", prompt: "Why did my last worker run fail?", expect: null },
+  { id: "N6", prompt: "Change my bot's display name.", expect: null },
+];
+
+const CHECKLIST_DOC = join(repoRoot, "docs", "skill-prompt-checks.md");
+
+/** The frontmatter `description`, which is the only thing the host reads to decide. */
+function shippedDescription(): string {
+  const lines = shipped().split("\n");
+  assert.equal(lines[0], "---", "the frontmatter opens the file");
+  const closing = lines.indexOf("---", 1);
+  assert.ok(closing > 0, "and it closes");
+  const line = lines.slice(1, closing).find((entry) => entry.startsWith("description:"));
+  assert.ok(line !== undefined, "the shipped frontmatter carries a description");
+  return line.slice("description:".length).trim();
+}
+
+/** The rows of one checklist table, read out of the document's markdown. */
+function checklistRows(doc: string, prefix: string): { id: string; prompt: string; row: string }[] {
+  return doc
+    .split("\n")
+    .filter((line) => new RegExp(`^\\| ${prefix}\\d+ \\|`).test(line))
+    .map((line) => {
+      const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+      const quoted = /^`(.*)`$/.exec(cells[1] ?? "");
+      assert.ok(quoted !== null, `a checklist row quotes its prompt in backticks: ${line}`);
+      return { id: cells[0] ?? "", prompt: quoted?.[1] ?? "", row: line };
+    });
+}
+
+test("the checklist document and this suite's constant name the same rows", () => {
+  const doc = readFileSync(CHECKLIST_DOC, "utf8");
+  const documented = [...checklistRows(doc, "P"), ...checklistRows(doc, "N")];
+  assert.deepEqual(
+    documented.map((row) => `${row.id} ${row.prompt}`),
+    PROMPT_CHECKS.map((check) => `${check.id} ${check.prompt}`),
+    "the tables and PROMPT_CHECKS hold the same rows in the same order, so neither can drift from the other",
+  );
+});
+
+test("every positive row still triggers on wording the shipped description carries", () => {
+  const description = shippedDescription();
+  for (const check of PROMPT_CHECKS) {
+    if (check.expect !== SKILL_NAME) continue;
+    assert.ok(check.triggers !== undefined && check.triggers.length > 0, `${check.id}: a positive row must say what it triggers on`);
+    for (const trigger of check.triggers ?? []) {
+      assert.ok(
+        description.includes(trigger),
+        `${check.id}: the shipped description no longer says "${trigger}", so this prompt has nothing to trigger on and the row is stale`,
+      );
+    }
+  }
+});
+
+test("no positive row can pass by naming the thing it is meant to trigger", () => {
+  for (const check of PROMPT_CHECKS) {
+    if (check.expect !== SKILL_NAME) continue;
+    for (const giveaway of [SKILL_NAME, "SKILL.md", "skill", "team CLI", "team-cli", "plugin"]) {
+      assert.ok(
+        !check.prompt.toLowerCase().includes(giveaway.toLowerCase()),
+        `${check.id}: a prompt that says "${giveaway}" loads the skill because it was told to, which checks nothing`,
+      );
+    }
+  }
+});
+
+test("the negative table covers an ordinary request and one beside the plugin's own words", () => {
+  const negatives = PROMPT_CHECKS.filter((check) => check.expect === null);
+  assert.ok(negatives.length >= 4, `a checklist with ${negatives.length} negative rows cannot show the skill stays quiet`);
+  // A negative that shares no vocabulary with the skill is a free pass: any description
+  // clears it. The informative rows are the ones that use the plugin's own nouns and are
+  // still wrong, so the table must carry both kinds.
+  const noun = /\bteam\b|\bmember\b|\bworker\b|\bbot\b|\bagent\b|\bmodel\b/i;
+  const near = negatives.filter((check) => noun.test(check.prompt));
+  const unrelated = negatives.filter((check) => !noun.test(check.prompt));
+  assert.ok(near.length >= 3, `${near.length} negative rows touch the plugin's vocabulary; the rest would pass under any description`);
+  assert.ok(unrelated.length >= 2, `${unrelated.length} rows are ordinary requests; the trivial direction is what taxes every turn`);
+  for (const check of negatives) {
+    for (const subject of ["team.json", "team file", "team CLI"]) {
+      assert.ok(!check.prompt.toLowerCase().includes(subject), `${check.id}: a prompt about a "${subject}" is a positive, not a negative`);
+    }
+  }
+});
+
+test("each row states observably which skill a pass reports", () => {
+  const doc = readFileSync(CHECKLIST_DOC, "utf8");
+  const documented = new Map([...checklistRows(doc, "P"), ...checklistRows(doc, "N")].map((row) => [row.id, row.row]));
+  for (const check of PROMPT_CHECKS) {
+    const row = documented.get(check.id);
+    assert.ok(row !== undefined, `${check.id}: the row is not in the document`);
+    if (check.expect === null) {
+      assert.match(row ?? "", /\bno skill\b/i, `${check.id}: a negative row must say a pass reports no skill, got: ${row}`);
+    } else {
+      assert.match(row ?? "", new RegExp(check.expect), `${check.id}: a positive row must name the skill a pass reports, got: ${row}`);
+    }
+  }
+});
+
+test("the checklist says how to run a row, not just to verify a trigger", () => {
+  const doc = readFileSync(CHECKLIST_DOC, "utf8");
+  assert.match(doc, /fresh/, "a row is run in a fresh session, or history can carry the skill forward");
+  assert.match(doc, /scratch repos/i, "a row is run in a scratch repository, not in the plugin's own checkout");
+  assert.match(doc, /Which\s+skills\s+did\s+you\s+load/i, "the reader is given the words that make the host report what it loaded");
+  assert.match(doc, /unreadable\s+answer\s+is\s+not\s+a\s+pass/i, "an answer the reader cannot read is recorded as unrun, not as a pass");
+  assert.match(doc, /Do\s+not\s+name\s+the\s+skill/i, "a prompt that names the skill checks nothing");
+});
