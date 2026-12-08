@@ -1757,6 +1757,64 @@ for (const row of STATE_ROWS) {
           );
         }
       }
+      // A row's screen and a row's status line are two renderings of one answer, and until now
+      // nothing compared them: slicing one copy of an answer from ten entries to nine left all 666
+      // tests green while the bar said ten and the list held nine. Every quantity below has exactly
+      // one source - the answer the row carries - and every mock row is held to it, including rows
+      // written after this sentence was.
+      const carried = row.mock?.detail;
+      if (carried !== undefined && row.mock?.status !== undefined) {
+        const held = heldOf(carried);
+        const reported = reportedOf(carried);
+        const listed = (prefix: string): number =>
+          run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith(prefix)).length;
+        assert.equal(
+          listed("held."),
+          held,
+          `${row.id}: the held list holds ${String(listed("held."))} row(s) while the answer carries ${String(held)} unverified entries; the list and its heading are one quantity`,
+        );
+        assert.equal(
+          listed("reported."),
+          reported,
+          `${row.id}: the reported list holds ${String(listed("reported."))} row(s) while the answer carries ${String(reported)} entries the rules reported without refusing; the list and its heading are one quantity`,
+        );
+        const quantities = onScreen.flatMap((each) => {
+          const entries = /^(\d+) (?:entry|entries) (?:is|are) unverified\b/.exec(each);
+          if (entries !== null) return [{ word: entries[0] ?? "", value: Number(entries[1] ?? "0") }];
+          const host = /^(\d+) this host could not answer\b/.exec(each);
+          if (host !== null) return [{ word: host[0] ?? "", value: Number(host[1] ?? "0") }];
+          return [];
+        });
+        for (const digit of quantities) {
+          assert.equal(
+            digit.value,
+            held,
+            `${row.id}: the screen prints "${digit.word}" while the answer it is drawn from carries ${String(held)} unverified entries; a screen and a bar line are not allowed two quantities`,
+          );
+        }
+        // The status line is the same reading at the other end of the screen, so its digit is held to
+        // the same answer rather than to a number somebody typed beside it.
+        const tooltip = run.said()?.bar.tooltip ?? "";
+        const numbered = /(\d+) (?:entry|entries) (?:is|are) unverified/.exec(tooltip)?.[1];
+        if (numbered !== undefined) {
+          assert.equal(
+            Number(numbered),
+            held,
+            `${row.id}: the status line says "${numbered} unverified" while the answer the screen draws carries ${String(held)}; one of the two is wrong about the same file`,
+          );
+        }
+        // And the two renderings have to be the same object, not two objects that happen to agree:
+        // that is what lets a row revise one of them alone. A row that names a different answer for
+        // its status - the roster from before the file went bad - is exempt by shape, not by list.
+        const statusTeam = run.said()?.team;
+        if (carried.state === "team" && statusTeam?.state === "team") {
+          assert.equal(
+            statusTeam,
+            carried,
+            `${row.id}: its screen and its status line were built from two answers that merely look alike, so either can be revised alone; use mockFor so they are one value`,
+          );
+        }
+      }
       assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
       assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
     } finally {

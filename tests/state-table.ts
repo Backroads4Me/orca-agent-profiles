@@ -481,6 +481,43 @@ export function mockStatus(team: TeamAnswer, problems: readonly string[] = [], h
 }
 
 /**
+ * A mock row's surfaces, all read off the one answer the row stands for.
+ *
+ * The panel draws its cards from the answer and its digits from the status, so a row that writes the
+ * two of them as siblings on one line can put ten entries on the bar and nine on the screen: slicing
+ * one copy of an answer from ten entries to nine left the whole suite green, because nothing compared
+ * the pair. Deriving every surface from one value is what makes that disagreement impossible rather
+ * than unlikely, and it keeps `listingFor` and `mockStatus` from being handed two different answers by
+ * the time a third surface is added to the row.
+ *
+ * `problems` and `hostFactsUnavailable` are the worker's readings of the same file, so they travel
+ * with the answer rather than beside it. `statusFrom` is the one deliberate exception, for the rows
+ * whose roster belongs to the moment before the file went bad: naming it here keeps the divergence
+ * something a reader is told about instead of something two sibling fields happen to do.
+ */
+export function mockFor(
+  answer: TeamAnswer,
+  options: { problems?: readonly string[]; hostFactsUnavailable?: readonly string[]; listing?: TeamList | false; statusFrom?: TeamAnswer } = {},
+): NonNullable<StateRow["mock"]> {
+  const mock: NonNullable<StateRow["mock"]> = {
+    detail: answer,
+    status: mockStatus(options.statusFrom ?? answer, [...(options.problems ?? [])], [...(options.hostFactsUnavailable ?? [])]),
+  };
+  if (options.listing !== false) mock.listing = options.listing ?? listingFor(answer);
+  return mock;
+}
+
+/**
+ * The clean file with one entry this host could not answer for. Held as a single value because the
+ * screen that lists the entry and the bar that numbers it have to be reading one answer, which is the
+ * disagreement this row exists to make impossible.
+ */
+const HELD_TEAM: TeamAnswer = { ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] };
+
+/** The file a person named in the panel's Team file box, as the answer that arrives from it. */
+const AIMED_TEAM: TeamAnswer = { ...CLEAN_ANSWER, origin: "argument" };
+
+/**
  * What a check that threw leaves behind. No file on disk produces this on its own - it is what the
  * worker knows about its own last attempt - so the panel row for it is a declared answer while the
  * worker row makes the check really die.
@@ -534,7 +571,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     bar: { text: "Profiles: checking", tone: "neutral", says: "the first check is still running" },
     allowed: ["checking"],
     forbidden: EVERY_CLAIM,
-    mock: { detail: { state: "unchecked" }, status: mockStatus({ state: "unchecked" }) },
+    mock: mockFor({ state: "unchecked" }, { listing: false }),
   },
   {
     id: "S1-none",
@@ -673,7 +710,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
     allowed: ["no problems", "Nothing is waiting on a fact this host cannot supply."],
     forbidden: ["absence", "installation", "write"],
-    mock: { detail: CLEAN_ANSWER, status: mockStatus(CLEAN_ANSWER), listing: listingFor(CLEAN_ANSWER) },
+    mock: mockFor(CLEAN_ANSWER),
   },
   {
     id: "S7-team-held",
@@ -684,11 +721,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     bar: { text: "Profiles: 1 unverified", tone: "warning", says: "the check ran and refused nothing; 1 entry is unverified, for a host that could not be asked" },
     allowed: ["The check ran and refused nothing; 1 entry is unverified, for a host that could not be asked.", "members.0.effort", WORDING.unchecked],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: { ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] },
-      status: mockStatus({ ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] }),
-      listing: listingFor({ ...CLEAN_ANSWER, issues: [UNVERIFIED_ISSUE] }),
-    },
+    mock: mockFor(HELD_TEAM),
   },
   {
     id: "S8-check-failed",
@@ -701,7 +734,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "checkFailed",
     allowed: ["the check failed"],
     forbidden: ["absence", "cleanliness", "installation", "count", "write"],
-    mock: { detail: DEAD_CHECK, status: mockStatus(DEAD_CHECK) },
+    mock: mockFor(DEAD_CHECK, { listing: false }),
   },
   {
     id: "T1-toggle-saved",
@@ -756,7 +789,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     // read as a team: the panel is holding the roster it was given, and the worker, asked now,
     // refuses. The roster is the stale one; the refusal is this minute's, and it is the worker's own
     // line rather than one this table typed.
-    mock: { detail: CLEAN_ANSWER, listing: listingFor(CLEAN_ANSWER), status: mockStatus(REFUSED_ANSWER, [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`]) },
+    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
     // The value the switch is not already at, so the press is a real request. What the worker
     // answers does not depend on it: the file it resolved is the refused one, and it declines.
     write: { name: "Reviewer", enabled: false, expect: "refused", fileUnchanged: '"futureField": true' },
@@ -868,11 +901,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "team",
     allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_TEAM,
-      listing: listingFor(BESIDE_TEAM),
-      status: mockStatus(BESIDE_TEAM),
-    },
+    mock: mockFor(BESIDE_TEAM),
   },
   {
     id: "S10-argument-team",
@@ -888,11 +917,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "team",
     allowed: ["agent-profiles-clean.team.json"],
     forbidden: ["absence", "installation", "write"],
-    mock: {
-      detail: { ...CLEAN_ANSWER, origin: "argument" },
-      listing: listingFor({ ...CLEAN_ANSWER, origin: "argument" }),
-      status: mockStatus({ ...CLEAN_ANSWER, origin: "argument" }),
-    },
+    mock: mockFor(AIMED_TEAM),
   },
   // ---------------------------------------------------------------------------
   // The pairs the two coverage gates cannot see on their own. The per-state gate asks
@@ -969,11 +994,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "unreadable",
     allowed: ["team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_UNREADABLE,
-      listing: listingFor(BESIDE_UNREADABLE),
-      status: mockStatus(BESIDE_UNREADABLE, [`${BESIDE_UNREADABLE.path}: ${BESIDE_UNREADABLE.failure}`]),
-    },
+    mock: mockFor(BESIDE_UNREADABLE, { problems: [`${BESIDE_UNREADABLE.path}: ${BESIDE_UNREADABLE.failure}`] }),
   },
   {
     id: "B2-invalid-beside",
@@ -989,11 +1010,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "invalid",
     allowed: ["is not valid JSON"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_INVALID,
-      listing: listingFor(BESIDE_INVALID),
-      status: mockStatus(BESIDE_INVALID, [`${BESIDE_INVALID.path}: ${BESIDE_INVALID.failure}`]),
-    },
+    mock: mockFor(BESIDE_INVALID, { problems: [`${BESIDE_INVALID.path}: ${BESIDE_INVALID.failure}`] }),
   },
   {
     id: "B3-refused-beside",
@@ -1009,11 +1026,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: BESIDE_REFUSED,
-      listing: listingFor(BESIDE_REFUSED),
-      status: mockStatus(BESIDE_REFUSED, [`${BESIDE_REFUSED.path}: ${BESIDE_REFUSED.failure}`]),
-    },
+    mock: mockFor(BESIDE_REFUSED, { problems: [`${BESIDE_REFUSED.path}: ${BESIDE_REFUSED.failure}`] }),
   },
   {
     id: "F1-unreadable-argument",
@@ -1029,11 +1042,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "unreadable",
     allowed: ["agent-profiles-flagged.team.json"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_UNREADABLE,
-      listing: listingFor(FLAGGED_UNREADABLE),
-      status: mockStatus(FLAGGED_UNREADABLE, [`${FLAGGED_UNREADABLE.path}: ${FLAGGED_UNREADABLE.failure}`]),
-    },
+    mock: mockFor(FLAGGED_UNREADABLE, { problems: [`${FLAGGED_UNREADABLE.path}: ${FLAGGED_UNREADABLE.failure}`] }),
   },
   {
     id: "F2-invalid-argument",
@@ -1047,11 +1056,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "invalid",
     allowed: ["agent-profiles-flagged.team.json", "is not valid JSON"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_INVALID,
-      listing: listingFor(FLAGGED_INVALID),
-      status: mockStatus(FLAGGED_INVALID, [`${FLAGGED_INVALID.path}: ${FLAGGED_INVALID.failure}`]),
-    },
+    mock: mockFor(FLAGGED_INVALID, { problems: [`${FLAGGED_INVALID.path}: ${FLAGGED_INVALID.failure}`] }),
   },
   {
     id: "F3-refused-argument",
@@ -1065,11 +1070,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["agent-profiles-flagged.team.json", "futureField", "unrecognized key"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: FLAGGED_REFUSED,
-      listing: listingFor(FLAGGED_REFUSED),
-      status: mockStatus(FLAGGED_REFUSED, [`${FLAGGED_REFUSED.path}: ${FLAGGED_REFUSED.failure}`]),
-    },
+    mock: mockFor(FLAGGED_REFUSED, { problems: [`${FLAGGED_REFUSED.path}: ${FLAGGED_REFUSED.failure}`] }),
   },
   {
     id: "A4-aimed-invalid",
@@ -1148,11 +1149,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     answer: "refused",
     allowed: ["future.team.json", "futureField", "unrecognized key", WORDING.refusedChange.title],
     forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: {
-      detail: CLEAN_ANSWER,
-      listing: listingFor(CLEAN_ANSWER),
-      status: mockStatus(REFUSED_ANSWER, [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`]),
-    },
+    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
     write: {
       name: "Reviewer",
       enabled: false,
