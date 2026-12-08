@@ -903,6 +903,58 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         0,
         `${JSON.stringify(phrase)} quotes ${decision} as saying ${JSON.stringify(because)}, but ${alsoSpokenBy.join(" and ")} ${alsoSpokenBy.length === 1 ? "says" : "say"} the same words, so the citation does not identify one decision`,
       );
+      // Which sentence of the decision is the whole question, and nothing above this answers it. A
+      // quote that occurs in the right body, belongs to no other decision, carries eight words and
+      // names a rule is still accepted when it is that decision's *other* sentence: the retirement
+      // of a different phrase, or the decision's own account of how it is tested. A citation whose
+      // number is right and whose sentence is wrong is what this branch exists to refuse, so the
+      // words are tied to the phrase three ways.
+      //
+      //   - one sentence: a full stop followed by the start of another sentence inside the quote
+      //     means two clauses were glued together to say what neither of them says alone.
+      //   - it names what it refuses: a word of the phrase has to appear in it. "having the label
+      //     table answer for slots the validator never reports" is a true sentence of D66 and says
+      //     nothing about `effort`, so an entry holding it was leaning on the number, not the quote.
+      //   - one quote per pair: two phrases never carry the same words, because where one sentence
+      //     refuses two claims each entry owes the words that carry its own.
+      const stitched = key(because).match(/(?<=[.!?])\s+(?=[^a-z0-9])/);
+      assert.ok(
+        stitched === null,
+        `${JSON.stringify(phrase)} quotes ${decision} across a sentence boundary, which stitches two clauses into a quote neither of them says: ${JSON.stringify(because)}`,
+      );
+      const SUBJECT_STOPS = new Set([
+        "that", "this", "with", "from", "have", "been", "were", "which", "their", "about", "would",
+        "could", "should", "because", "before", "after", "them", "they", "there", "here", "what",
+        "when", "where", "into", "over", "under", "than", "then", "only", "also", "such", "very",
+        "most", "while", "whose", "whom", "will", "must", "may", "might", "shall", "does", "did",
+        "done", "each", "other", "same", "onto", "upon", "nothing", "everything", "being", "both",
+      ]);
+      const refusedWords = phrase
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .filter((word) => word.length >= 4 && !SUBJECT_STOPS.has(word));
+      assert.ok(
+        refusedWords.length > 0,
+        `${JSON.stringify(phrase)} carries no word a quote could point at, so no decision can be named as the thing that retired it`,
+      );
+      assert.ok(
+        refusedWords.some((word) => spoken.includes(word)),
+        `${JSON.stringify(phrase)} quotes ${decision} as ${JSON.stringify(because)}, which says none of the words that make this phrase the claim it is (${refusedWords.join(", ")}); the right decision with the wrong sentence is still the wrong citation`,
+      );
+      const sameWords = Object.entries(CLAIM_AUTHORITIES)
+        .filter(
+          ([other, entry]) =>
+            other.toLowerCase() !== phrase.toLowerCase() &&
+            "retiredBy" in entry &&
+            entry.retiredBy.decision === decision &&
+            key(entry.retiredBy.because) === spoken,
+        )
+        .map(([other]) => other);
+      assert.deepEqual(
+        sameWords,
+        [],
+        `${JSON.stringify(phrase)} quotes ${decision} in the same words as ${sameWords.join(" and ")}, so one of the two entries carries a quote it did not choose`,
+      );
     } else {
       assert.ok(
         authority.refusedShape.length > 60,

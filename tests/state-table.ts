@@ -168,7 +168,7 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   "no *.team.json": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none` is the only state that may say there is no team file" } },
   "agent missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "`missing`, which is absence wording for a key the frame has seen, and not `not chosen`" } },
   "model missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "a `model` or `effort` the file omits is not a finding at all" } },
-  "effort missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "having the label table answer for slots the validator never reports" } },
+  "effort missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "`effort` the file omits is not a finding at all, because the agent's own default and its own effort go with it" } },
   "there is no readable file at": { spokenIn: "src/worker/teams.ts" },
   "Nothing the rules reported": { spokenIn: "src/panel/panel.tsx" },
   "This file holds no entry the rules had a word against": { spokenIn: "src/panel/panel.tsx" },
@@ -177,7 +177,7 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   // it, which is exactly the disagreement the row's own vocabulary has to settle.
   "Profiles: OK": { screenedBy: "S7-team-spotless" },
   "no problems": { spokenIn: "src/worker/main.ts" },
-  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Only a file with neither group is called clean" } },
+  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Before this ruling the surfaces counted only `structure` as a problem and printed nothing about the other two, so a file whose lead had no agent chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading `Profiles: OK`, and a viewer headline reading `Team OK` over `Nothing the validator reported` while the member rows carried entries of their own" } },
   "The structure rules found nothing": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Before this ruling the surfaces counted only `structure` as a problem and printed nothing about the other two" } },
   // Spelled by nothing under src/ since the viewer's replacement headline landed. This entry is the
   // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
@@ -190,11 +190,11 @@ export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
   //
   // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
   // `src/panel/panel.tsx`, so no screen draws it and this was always a ban rather than a live spelling.
-  "the lead will now see": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "no surface of this plugin may promise an outcome that depends on a person pressing a button later, or on an agent choosing to act afterwards" } },
+  "the lead will now see": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
   // The same claim in another tense: the lead's attention, where the save established bytes.
-  "the lead now sees": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
+  "the lead now sees": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
   // Nothing here queues, sends or notifies anybody, so a delivery after a save is an act nobody performed.
-  "will now receive": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
+  "will now receive": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "the plugin writes bytes and receives no acknowledgement about who reads them" } },
   // The shape sits in two classes at once and D73 refuses it in both. The plugin may still say it installed
   // its own server copy, skill set and team CLI at activation, which is a different and provable claim.
   "installed for the lead": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`installed for the lead` belongs to the `installation` class as well and is refused in both" } },
