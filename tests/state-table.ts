@@ -64,8 +64,28 @@ export type ClaimSet = { phrases: readonly string[]; words?: readonly string[] }
 export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Absence is established by exactly one state: the walk listed every directory it could and
   // found nothing. Anywhere else it is a claim about the owner's disk that nobody made.
+  //
+  // The last four are the owner's two walkthrough findings about the words a surface reaches for
+  // when it has no answer. `agent missing`, `model missing` and `effort missing` are the member
+  // and lead badges: a slot the file leaves blank is a blank in the file, and only the layer that
+  // examined it may say which, so a badge that calls the agent, the model or the effort `missing`
+  // states an absence nobody looked for. `there is no readable file at` is the `unreadable`
+  // failure sentence, an absence verdict about a path the plugin did reach - including a path
+  // that is a directory, and a file blocked by its own mode. Both are the same class of sentence:
+  // one that speaks about what is not there when the only thing established is that this surface
+  // could not say.
   absence: {
-    phrases: ["No team file", "no team file was found", "No team file was found", "no team file could be resolved", "no *.team.json"],
+    phrases: [
+      "No team file",
+      "no team file was found",
+      "No team file was found",
+      "no team file could be resolved",
+      "no *.team.json",
+      "agent missing",
+      "model missing",
+      "effort missing",
+      "there is no readable file at",
+    ],
   },
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
@@ -105,6 +125,99 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   write: { phrases: ["the lead will now see", "the lead now sees", "will now receive", "installed for the lead"] },
 };
 
+/**
+ * A phrase this list forbids that one named file is still allowed to spell, with the reason it is
+ * allowed and the change that retires the allowance.
+ *
+ * An allowance is the only way a forbidden phrase may stay in the tree, so it is written down
+ * rather than left out of the list: `tests/walkthrough-claims.test.ts` reads the strings every
+ * file under `src/` spells and fails on any spelling no allowance covers, fails an allowance
+ * whose file has stopped spelling the phrase, and fails one with no reason or no retirement. The
+ * shape is the one `tests/team-editor.test.ts` already uses for who may spell a schema default,
+ * where an exemption nobody needs is a hole with paperwork.
+ *
+ * An allowance suspends the guard for its phrase everywhere the row vocabulary is applied, so a
+ * surface that quotes the exempted sentence is not caught either. That is the cost of keeping the
+ * suite green while another slice owns the wording, and it is the reason each entry names the
+ * change that ends it rather than a ruling that the wording is right.
+ */
+export type ClaimExemption = {
+  /** The forbidden phrase, as `CLAIMS` spells it. */
+  phrase: string;
+  /** The one file allowed to spell it, repo-relative. */
+  file: string;
+  /** Why this file's spelling is not the claim the list forbids. */
+  because: string;
+  /** The change that makes the allowance unnecessary, named so a reader can go and look. */
+  retiresWhen: string;
+};
+
+/**
+ * The allowances in force. Every entry is one of the owner's walkthrough findings that another
+ * slice owns the wording for: findings 10 and 11 rewrite the `unreadable` sentence to name the
+ * cause, and findings 4 and 16 choose one phrase for a slot the file leaves blank. Neither is
+ * settled here; these entries are their deadline, and each goes the day its wording lands.
+ */
+export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
+  {
+    phrase: "there is no readable file at",
+    file: "src/worker/teams.ts",
+    because: "the loader's own `unreadable` failure sentence. The panel, the status bar, the CLI and the MCP server each quote it and none of them holds a copy of its own, so the one file named is the one file that writes it",
+    retiresWhen: "findings 10 and 11 make a named path name the cause it failed for instead of answering with an absence verdict",
+  },
+  {
+    phrase: "agent missing",
+    file: "src/panel/panel.tsx",
+    because: "the badge table's `incomplete` layer, the one layer the validator establishes, where what is missing is a value in the file rather than an agent on the host; the wording is the panel slice's to change and the owner's ruling is one phrase for a blank slot",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+  {
+    phrase: "model missing",
+    file: "src/panel/panel.tsx",
+    because: "the same badge table and the same `incomplete` layer as `agent missing`, one row over",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+  {
+    phrase: "effort missing",
+    file: "src/panel/panel.tsx",
+    because: "the same badge table and the same `incomplete` layer as `agent missing`, two rows over",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+  {
+    phrase: "agent missing",
+    file: "src/editor/team-status.ts",
+    because: "the viewer's mirror of the panel's badge table, which has to answer for the slot it did examine in the same words the panel uses, so an outside reader and the panel do not disagree about one file",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+  {
+    phrase: "model missing",
+    file: "src/editor/team-status.ts",
+    because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, one row over",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+  {
+    phrase: "effort missing",
+    file: "src/editor/team-status.ts",
+    because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, two rows over",
+    retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
+  },
+];
+
+/**
+ * The exempted phrases, lowercased the way the list matches them.
+ *
+ * This is the only place an allowance reaches a check. It is read off `CLAIMS` rather than
+ * written beside it, so a phrase that leaves the list takes its allowance with it.
+ */
+export function exemptPhraseKeys(): ReadonlySet<string> {
+  const listed = new Set(
+    (Object.keys(CLAIMS) as ClaimClass[]).flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase())),
+  );
+  return new Set(
+    CLAIM_EXEMPTIONS.filter((each) => listed.has(each.phrase.toLowerCase())).map((each) => each.phrase.toLowerCase()),
+  );
+}
+
 
 /**
  * One row by id, so a suite outside the panel can ask the table what a state may not say instead
@@ -128,8 +241,15 @@ export function stateRow(id: string): StateRow {
  * report an unlistable directory as a directory with nothing in it while every test stayed green.
  */
 export function forbiddenVocabulary(row: StateRow): { phrases: string[]; words: string[] } {
+  // A phrase under allowance is read off the row's vocabulary here and nowhere else, which is what
+  // lets the suites keep running while another slice owns the wording. `CLAIMS` keeps the phrase,
+  // so the list still says it is a claim; `tests/walkthrough-claims.test.ts` is what bounds the
+  // allowance to the one file that spells it.
+  const exempt = exemptPhraseKeys();
   return {
-    phrases: [...new Set(row.forbidden.flatMap((kind) => [...CLAIMS[kind].phrases]))],
+    phrases: [...new Set(row.forbidden.flatMap((kind) => [...CLAIMS[kind].phrases]))].filter(
+      (phrase) => !exempt.has(phrase.toLowerCase()),
+    ),
     words: [...new Set(row.forbidden.flatMap((kind) => CLAIMS[kind].words ?? []))],
   };
 }
