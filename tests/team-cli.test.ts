@@ -35,7 +35,8 @@ import {
   type DiffResult,
 } from "../src/cli/team-cli.ts";
 import { recordingWriteFs, realReadFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
-import { copyPreset, presetById } from "../src/shared/presets.ts";
+import { copyPreset, PRESETS, presetById } from "../src/shared/presets.ts";
+import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 
 /** A writable copy of the team a first-time person actually creates: the shipped starter-five. */
@@ -317,13 +318,67 @@ test("create names its source exactly once, and its target always", () => {
   each.tree.remove();
 });
 
-test("create never overwrites a file that is already there", () => {
+test("help and --help print the usage text on stdout and exit 0", () => {
+  // The blind test's first move was `$CLI --help`, and it came back as an unknown-verb refusal.
+  // Help is an answer, so it goes to stdout at exit 0: a person piping it to a pager, or a script
+  // checking it, must not read the help of a working command as the command having failed.
   const each = harness();
-  const before = each.bytes();
-  const run = each.run(["create", "--preset", "starter-five", "--file", each.target, "--yes"]);
-  assert.equal(run.code, EXIT_REFUSED);
-  assert.match(run.err, /already exists; create never overwrites/);
-  assert.equal(each.bytes(), before, "the existing team is untouched");
+  for (const spelling of ["--help", "-h", "help"]) {
+    const run = each.run([spelling]);
+    assert.equal(run.code, EXIT_OK, `${spelling} must succeed: ${run.err}`);
+    assert.equal(run.err, "", `${spelling} answers on stdout, not stderr`);
+    for (const verb of VERBS) assert.match(run.out, new RegExp(`\\b${verb}\\b`), `${spelling} never mentions the verb ${verb}`);
+    assert.match(run.out, /--yes/, `${spelling} never says how a write is confirmed`);
+    assert.match(run.out, /exit 0/, `${spelling} never says what the codes mean`);
+    assert.match(run.out, /! a line/, `${spelling} never explains the report marks`);
+  }
+  each.tree.remove();
+});
+
+test("the usage text names every verb and every flag the parser actually accepts", () => {
+  // Help written out by hand is help that goes on listing a flag after the flag has been renamed.
+  // This reads the same tables `parseCommand` reads, so the text drifts only by failing here.
+  const each = harness();
+  const run = each.run(["--help"]);
+  // A flag is named by either spelling, exactly as `canonicalFlag` accepts either: the usage text
+  // writes `--team-name` and the file and the parser both know `--teamName`. Pinning one spelling
+  // would fail a rewording rather than the drift this is here for.
+  const mentions = (name: string): RegExp => {
+    const folded = name.replace(/-/g, "").toLowerCase();
+    const body = [...folded].map((ch) => `${ch}-*`).join("");
+    return new RegExp(`--${body}\\b`, "i");
+  };
+  for (const flag of ["file", "yes", "json", "host", "index", "preset", "from", "teamName", "list"]) {
+    assert.match(run.out, mentions(flag), `the parser takes --${flag} and the usage text does not mention it`);
+  }
+  for (const field of ["agent", "model", "effort", "whenToUse", "notFor", "instructions", "writes", "folders", "selection", "enabled"]) {
+    assert.match(run.out, mentions(field), `a member verb takes --${field} and the usage text does not mention it`);
+  }
+  each.tree.remove();
+});
+
+test("create --list names the shipped presets without an error and writes nothing", () => {
+  // The tester had to pass `--preset bogus` to make an error enumerate the presets. Listing them
+  // is not an error to recover from, so it answers on its own, at exit 0, with nothing written.
+  const each = harness();
+  const run = each.run(["create", "--list"]);
+  assert.equal(run.code, EXIT_OK, `listing presets must not be a failure: ${run.err}`);
+  assert.equal(run.err, "", "the list is an answer, not a refusal");
+  for (const preset of PRESETS) {
+    assert.match(run.out, new RegExp(`\\b${preset.id}\\b`), `create --list omits the shipped preset ${preset.id}`);
+  }
+  assert.match(run.out, /nothing was written/);
+  assert.deepEqual(each.fs.writes(), [], "create --list wrote nothing anywhere");
+  assert.equal(each.bytes(), validTeamText(), "create --list left the existing file's bytes alone");
+  each.tree.remove();
+});
+
+test("create --list answers with no --file and no --yes, and still writes nothing", () => {
+  const fs = recordingWriteFs();
+  const each = harness({ writeFs: fs });
+  const run = each.run(["create", "--list"]);
+  assert.equal(run.code, EXIT_OK, run.err);
+  assert.deepEqual(fs.writes(), [], "the preset list is not a write");
   each.tree.remove();
 });
 

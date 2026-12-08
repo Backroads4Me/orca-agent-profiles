@@ -89,6 +89,10 @@ type FlagSpec = { kind: FlagKind; choices?: readonly string[] };
 export type FlagValue = string | boolean | string[] | number;
 
 /** What a member verb can do to the member list. */
+/** The verbs the command takes, in the order help and every refusal lists them. */
+export const VERBS = ["validate", "show", "create", "member", "lead"] as const;
+
+
 export const MEMBER_ACTIONS = ["add", "set", "remove", "enable", "disable"] as const;
 
 /** One member action, or nothing when the argument named something else. */
@@ -133,12 +137,62 @@ const CONTROL_FLAGS: Record<string, FlagSpec> = {
   preset: { kind: "text" },
   from: { kind: "text" },
   teamName: { kind: "text" },
+  list: { kind: "boolean-text" },
 };
+/** The member fields a `member` or `lead` verb sets, in the order help lists them. */
+const FIELD_FLAG_NAMES = Object.keys(MEMBER_FLAGS);
+
+/**
+ * The command's own usage text, which `--help` prints.
+ *
+ * Every name in it is read from the table that actually parses the arguments (`VERBS`,
+ * `MEMBER_ACTIONS`, `CONTROL_FLAGS`, `FIELD_FLAG_NAMES`) rather than being written out again,
+ * because a second list of the same vocabulary is a list that goes on saying `--enabled` after
+ * the flag has been renamed. `tests/team-cli.test.ts` pins that each verb and each flag the
+ * parser accepts appears here, so the drift fails a test instead of misleading a person.
+ */
+export function usageText(): string[] {
+  const bin = "team-cli";
+  return [
+    `${bin} reads and edits one team file, the JSON document that names a lead and the members it dispatches.`,
+    "",
+    "Usage:",
+    `  ${bin} validate [--file <path>] [--host] [--json]`,
+    `  ${bin} show [--file <path>] [--json]`,
+    `  ${bin} create --list`,
+    `  ${bin} create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]`,
+    `  ${bin} member add <name> --agent <id> --whenToUse <text> --writes <true|false> [fields] [--file <path>] [--yes]`,
+    `  ${bin} member set <name> [fields] [--file <path>] [--yes]`,
+    `  ${bin} member remove <name> [--index <n>] [--file <path>] [--yes]`,
+    `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
+    `  ${bin} lead set [--name <n>] [--bot <slug>] [--agent <id>] [--model <id>] [--instructions <t>] [--file <path>] [--yes]`,
+    `  ${bin} help`,
+    "",
+    "Every verb but `create --list` and `help` names its file with --file, or is answered from the",
+    "location above. `create` and the editing verbs show their change and write nothing until the",
+    "same command is re-run with --yes; a file they do write is backed up beside itself first.",
+    "",
+    "Fields a member verb takes:",
+    `  ${FIELD_FLAG_NAMES.map((f) => `--${f}`).join(", ")}.`,
+    "  Naming an optional one with an empty value clears it; --folders takes a comma-separated list.",
+    "  An agent id comes from `orca agent installed`, which lists the agent CLIs on this host.",
+    "",
+    "What the lines mean, and what the command returns:",
+    "  a plain line    a failure of the file's own shape: it fails the run.",
+    "  ! a line        a value the team leaves unchosen, such as a blank agent: reported, never failed.",
+    "  ? a line        a host rule this machine could not answer: reported, never failed.",
+    "  exit 0          nothing refused the file. Not a claim that the team can run: read the",
+    "                  verdict line for that, or `dispatch.runnable` with --json.",
+    "  exit 1          the file or the proposal fails the validator.",
+    "  exit 2          a refusal: no file found, two candidates, a stale read, or a usage error.",
+  ];
+}
 
 /** A command the argument list named. */
 export type Command =
   | { verb: "validate"; file?: string; host: boolean; json: boolean }
   | { verb: "show"; file?: string; json: boolean }
+  | { verb: "create"; list: true }
   | { verb: "create"; preset?: string; from?: string; file?: string; teamName?: string; yes: boolean }
   | {
       verb: "member";
@@ -149,12 +203,18 @@ export type Command =
       file?: string;
       yes: boolean;
     }
-  | { verb: "lead"; action: "set"; fields: Record<string, FlagValue>; file?: string; yes: boolean };
+  | { verb: "lead"; action: "set"; fields: Record<string, FlagValue>; file?: string; yes: boolean }
+  | { verb: "help" };
 
+/** `create --list`: name the shipped presets, reading and writing nothing. */
+export type CreatePresets = { verb: "create"; list: true };
+
+/** The verb that builds a team file, and the only `create` that can put bytes on disk. */
+export type WriteTeam = { verb: "create"; preset?: string; from?: string; file?: string; teamName?: string; yes: boolean };
 /** What the argument list said instead of a command. */
 export type UsageFailure = { usage: string };
 
-function fieldFlagsFor(verb: Command["verb"]): Record<string, FlagSpec> {
+function fieldFlagsFor(verb: string): Record<string, FlagSpec> {
   if (verb === "member") return MEMBER_FLAGS;
   if (verb === "lead") return LEAD_FLAGS;
   return {};
@@ -214,9 +274,12 @@ function readFlagValue(raw: string, spec: FlagSpec): FlagValue {
  */
 export function parseCommand(argv: readonly string[]): Command | UsageFailure {
   const verb = argv[0];
-  if (verb === undefined) return { usage: "name a verb: validate, show, create, member or lead" };
-  if (verb !== "validate" && verb !== "show" && verb !== "create" && verb !== "member" && verb !== "lead") {
-    return { usage: `unknown verb "${verb}"; try validate, show, create, member or lead` };
+  if (verb === undefined) return { usage: `name a verb: ${VERBS.join(", ")} or help` };
+  // `--help`, `-h` and `help` all reach the same usage text. A person with no idea what the
+  // command takes types the first two; `help` is what they type when they have given up on flags.
+  if (verb === "--help" || verb === "-h" || verb === "help") return { verb: "help" };
+  if (!(VERBS as readonly string[]).includes(verb)) {
+    return { usage: `unknown verb "${verb}"; try ${VERBS.join(", ")} or help` };
   }
 
   const fieldFlags = fieldFlagsFor(verb);
@@ -278,6 +341,10 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
   if (verb === "show") return { verb, ...fileField, json: bool("json") };
   if (verb === "create") {
     if (positionals.length > 0) return { usage: "create takes no argument; its source is --preset or --from" };
+    // `--list` answers on its own, before the source is asked for: a person choosing a preset
+    // cannot name one yet, which is the whole reason they are asking. It reads nothing and writes
+    // nothing, so it needs no `--file` and no `--yes`.
+    if (bool("list")) return { verb, list: true };
     const preset = text("preset");
     const from = text("from");
     if ((preset === undefined) === (from === undefined)) {
@@ -316,7 +383,7 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
 
   if (rawAction !== "set") return { usage: `lead has no "${rawAction ?? ""}" action; try set` };
   if (positionals.length > 0) return { usage: "lead set takes no argument" };
-  return { verb, action: "set", fields, ...fileField, yes };
+  return { verb: "lead", action: "set", fields, ...fileField, yes };
 }
 
 /** What a diff runner answered: a patch, or why there is none. */
@@ -580,7 +647,7 @@ function parseSource(text: string, path: string): { value: Record<string, unknow
 }
 
 /** The proposal `create` builds, from a preset or a copy of another team. */
-function buildCreation(command: Extract<Command, { verb: "create" }>, deps: CliDeps): Edit {
+function buildCreation(command: WriteTeam, deps: CliDeps): Edit {
   if (command.preset !== undefined) {
     const preset = presetById(command.preset);
     if (preset === undefined) {
@@ -879,7 +946,7 @@ function writeNameRefusal(command: Command, path: string): string | undefined {
   return "file" in command && command.file !== undefined && !isTeamFileName(path) ? notATeamFileName(path) : undefined;
 }
 
-function runCreate(command: Extract<Command, { verb: "create" }>, deps: CliDeps): number {
+function runCreate(command: WriteTeam, deps: CliDeps): number {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
   }
@@ -1001,8 +1068,34 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
 export function run(command: Command, deps: CliDeps): number {
   if (command.verb === "validate") return runValidate(command, deps);
   if (command.verb === "show") return runShow(command, deps);
-  if (command.verb === "create") return runCreate(command, deps);
+  if (command.verb === "create") return "list" in command ? runListPresets(deps) : runCreate(command, deps);
+  if (command.verb === "help") return runHelp(deps);
   return runEdit(command, deps);
+}
+
+/**
+ * The usage text, on stdout, exiting 0.
+ *
+ * Help is an answer rather than a refusal, so it goes to stdout with the thing a person asked for
+ * and not to stderr with the errors: `team-cli --help` in a script should produce text a pager or
+ * a pipe can read, and exiting nonzero would read as a failed command to anything that ran it.
+ */
+function runHelp(deps: CliDeps): number {
+  for (const line of usageText()) deps.out(line);
+  return EXIT_OK;
+}
+
+/**
+ * The shipped presets, named and described, with nothing written.
+ *
+ * A person choosing a preset cannot name one yet, so this cannot be an error to recover from; the
+ * ids and their one-line descriptions have to be reachable on their own. The ids come from
+ * `PRESETS` itself, the same list `--preset` resolves against, so the two cannot disagree.
+ */
+function runListPresets(deps: CliDeps): number {
+  for (const preset of PRESETS) deps.out(`  ${preset.id}  ${preset.name}: ${preset.team.team.description ?? "no description"}`);
+  deps.out(`${MESSAGE_PREFIX} create one of these with create --preset <id> --file <path>; nothing was written`);
+  return EXIT_OK;
 }
 
 /** Parse and run one command, answering with the process exit code. */

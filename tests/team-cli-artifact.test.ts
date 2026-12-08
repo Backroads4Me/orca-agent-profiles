@@ -21,6 +21,7 @@ import { test } from "node:test";
 import { tempTree } from "../dev/fixtures.ts";
 import { HARNESS_SKILL_ROOT_SEGMENTS, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, harnessSkillDir, sharedSkillDir, teamCliPath } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
+import { VERBS } from "../src/cli/team-cli.ts";
 import { PLUGIN_OWNERSHIP, productionDeps, runCheck, type WorkerDeps } from "../src/worker/main.ts";
 import { skillBytesWithHeader } from "../src/worker/skill-copy.ts";
 import { assertInstalledBundle } from "./install-invariants.ts";
@@ -120,7 +121,13 @@ test("the CLI bundle is recognisably the agent-profiles CLI", () => {
   // ship, so a bundle of something else cannot pass for it.
   const bundled = readFileSync(BUILT_CLI, "utf8");
   assert.match(bundled, /agent-profiles:/, "the report prefix is in the bundle");
-  assert.match(bundled, /validate, show, create, member or lead/, "the verbs are in the bundle");
+  // Each verb is checked as the string that ships, not as one joined sentence the source happens
+  // to contain: the refusal and the help text now build that sentence from VERBS, and a check on
+  // the joined form would fail for a rewording rather than for the thing it means to catch.
+  for (const verb of VERBS) {
+    assert.ok(bundled.includes(`"${verb}"`), `the verb ${verb} is not in the bundle`);
+  }
+  assert.ok(bundled.includes('"help"'), "the help verb is not in the bundle");
   // Three sentences only this program says, so a bundle of the worker or the server cannot
   // satisfy the two checks above by coincidence.
   for (const said of ["create never overwrites", "holds more than one team file", "re-run with --yes"]) {
