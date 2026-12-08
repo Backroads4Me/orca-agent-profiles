@@ -56,7 +56,7 @@ import {
 } from "../shared/team-target.ts";
 import { applyChange } from "../shared/proposal.ts";
 import { createTeamFile, loadTeamFile, teamFileText, type CreateOutcome } from "./teams.ts";
-import { equalBytes, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
+import { describeCreateWrite, equalBytes, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 import {
   FILE_LEFT_AS_IT_IS,
   type ProposalRequest as WireProposalRequest,
@@ -616,29 +616,16 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
         );
       case "not-created":
         return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not created (${created.reason}). Nothing stands at the path.`);
-      case "written-then-removed":
-        // Bytes reached the path, so `wrote` says they did. The file was this worker's own and
-        // came back out, which is what the reason says instead of the sentence about a file left
-        // alone - there was no file to leave alone.
-        return reported(
-          "written-then-removed",
-          true,
-          deps.readFs.read(proposal.path),
-          `${proposal.path} was written and the create then failed (${created.reason}). The file this worker made was removed, so nothing stands at the path.`,
-        );
       case "written-and-left":
-        return reported(
-          "written-but-unfinished",
-          true,
-          deps.readFs.read(proposal.path),
-          `${proposal.path} was left holding ${created.holdsIntendedBytes ? "the bytes this write asked for" : "an incomplete file"} after the create failed (${created.reason}). This worker cannot prove it made that file, so it left it where a person can see it.`,
-        );
       case "written-but-unfinished":
+        // Bytes reached the path, so `wrote` says they did. The words are the writer's, the same
+        // ones the command line prints, because one failed create cannot be given two stories:
+        // which file stands there, whether this worker made it, and what a person does next.
         return reported(
           "written-but-unfinished",
           true,
           deps.readFs.read(proposal.path),
-          `${proposal.path} holds the bytes this write asked for, but the create did not finish (${created.reason}): its permission bits were not set.`,
+          describeCreateWrite(proposal.path, created, { actor: "this worker" }),
         );
     }
   };
