@@ -33,6 +33,7 @@ import "../dev/fixtures.ts";
 
 import {
   CLAIMS,
+  CLAIM_AUTHORITIES,
   CLAIM_EXEMPTIONS,
   assertNoForbiddenClaims,
   forbiddenPhraseHits,
@@ -526,37 +527,60 @@ test("what the scan cannot see is named, and the rendered screen is the guard fo
 });
 
 /**
- * Where a row's own declared bar wording breaks the vocabulary the row forbids.
+ * Where a row's own approved wording breaks the vocabulary the row forbids.
  *
  * The suites compare a row's `bar.text` and `bar.says` against what the worker renders, so those two
- * strings are held to the worker's choices and never to the row's own claims. That leaves a row able
- * to forbid a cleanliness verdict while its own declared bar carries one, which is the same defect
- * arriving from the other side: a check that passes because it stopped reading. The condition costs
- * nothing today because no row's bar breaks its own list.
+ * strings are held to the worker's choices and never to the row's own claims, and a row's `allowed`
+ * strings are compared against nothing at all. That leaves a row able to forbid a claim while its own
+ * declared bar or its own approved screen carries it, which is the same defect arriving from the other
+ * side: a check that passes because it stopped reading. It costs nothing today because no row's
+ * approved wording breaks its own list.
+ *
+ * `approvedVocabularyFaults` is the same rule with the surface detached, and it is the call site the
+ * frame's approved-prose set plugs into once that set is a module both suites import: an approved
+ * sentence and a forbidden phrase must not meet, whichever surface the approved sentence belongs to.
  */
-function declaredBarFaults(row: StateRow): string[] {
-  const lifted = wordingScopedPhrases();
-  const phrases = row.forbidden.flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase()));
+function approvedVocabularyFaults(
+  approved: readonly (readonly [string, string])[],
+  forbiddenPhrases: readonly string[],
+  lifted: ReadonlySet<string>,
+  source: string,
+): string[] {
   const faults: string[] = [];
-  for (const [field, value] of [["bar.text", row.bar?.text], ["bar.says", row.bar?.says]] as const) {
+  for (const [field, value] of approved) {
     if (typeof value !== "string") continue;
     const spoken = value.toLowerCase();
-    for (const phrase of phrases) {
+    for (const phrase of forbiddenPhrases) {
       if (lifted.has(phrase)) continue;
       if (spoken.includes(phrase)) {
-        faults.push(`${row.id} forbids ${String(row.forbidden.length)} claim classes and its own ${field} says "${value}", which contains "${phrase}"`);
+        faults.push(`${source} approves ${field} ${JSON.stringify(value)}, which contains the forbidden phrase ${JSON.stringify(phrase)}`);
       }
     }
   }
   return faults;
 }
 
-test("a row's declared bar wording satisfies the vocabulary the row itself forbids", () => {
-  const faults = STATE_ROWS.flatMap(declaredBarFaults);
-  assert.deepEqual(faults, [], "a row's own bar is making a claim the row forbids, and no suite is reading it");
-  // The rule has to be capable of failing, or it is a sentence and not a check. A row that forbids
-  // cleanliness while declaring the clean bar is exactly what the hole let through.
-  const synthetic: StateRow = {
+function rowVocabulary(row: StateRow): string[] {
+  return row.forbidden.flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase()));
+}
+
+function declaredWordingFaults(row: StateRow): string[] {
+  const approved: [string, string][] = [
+    ["bar.text", row.bar?.text ?? ""],
+    ["bar.says", row.bar?.says ?? ""],
+    ...(row.allowed ?? []).map((text, index): [string, string] => [`allowed[${String(index)}]`, text]),
+  ];
+  return approvedVocabularyFaults(approved, rowVocabulary(row), wordingScopedPhrases(), row.id);
+}
+
+const CLAIM_CLASSES = Object.keys(CLAIMS) as ClaimClass[];
+
+test("a row's own approved wording satisfies the vocabulary the row itself forbids", () => {
+  const faults = STATE_ROWS.flatMap(declaredWordingFaults);
+  assert.deepEqual(faults, [], "a row is approving wording its own claim classes forbid, and no suite is reading it");
+  // Each shape of approved wording is proved to bite on its own, so the condition cannot be narrowed
+  // away field by field the way a single combined assertion could be.
+  const cleanBar: StateRow = {
     id: "synthetic-clean-bar",
     state: "team",
     drive: "mock",
@@ -565,12 +589,124 @@ test("a row's declared bar wording satisfies the vocabulary the row itself forbi
     forbidden: ["cleanliness"],
     bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
   };
-  const bites = declaredBarFaults(synthetic);
-  assert.ok(bites.length > 0, "the rule does not bite on a clean bar under a row that forbids cleanliness, so the hole is still open");
+  const barFaults = declaredWordingFaults(cleanBar);
+  assert.ok(barFaults.length > 0, "the rule does not bite on a clean bar under a row that forbids cleanliness, so the hole is still open");
   for (const field of ["bar.text", "bar.says"]) {
+    assert.ok(barFaults.some((fault) => fault.includes(field)), `the rule ignores a row's own ${field}, so that half of the hole stays open`);
+  }
+  const allowedFaults = declaredWordingFaults({
+    ...cleanBar,
+    bar: { text: "Profiles: 1 unverified", tone: "warning", says: "1 entry is for a host that could not be asked" },
+    allowed: ["nothing the validator reported"],
+  });
+  assert.ok(
+    allowedFaults.some((fault) => fault.includes("allowed[0]")),
+    "the rule ignores a row's own allowed strings, so an approved screen can still carry a claim",
+  );
+});
+
+/**
+ * Where a vocabulary guard would reach for a corpus, and the module of that name is not one.
+ *
+ * `tests/prose-corpus.ts` is not the approved prose of any surface. It is the scrubber's adversarial
+ * near-miss strings, the guidance text that seeds the P1 generator and the word list in
+ * `tests/prose-language.ts`, written to sit as close to a secret class as ordinary English gets. Nothing
+ * in it is approved or forbidden, so a cross-check between a forbidden vocabulary and that module comes
+ * back clean and means nothing, which is exactly how a guard in this file would pass for the wrong
+ * reason. The frame's approved sentences are the editor's to own, and `approvedVocabularyFaults` is the
+ * call site that consumes them once they are a module with an owner.
+ */
+test("an approved sentence and a forbidden phrase never meet", () => {
+  const forbidden = CLAIMS.cleanliness.phrases.map((phrase) => phrase.toLowerCase());
+  const lifted = wordingScopedPhrases();
+  assert.deepEqual(
+    approvedVocabularyFaults(
+      [["card", "The check ran and refused nothing; 1 entry is for a host that could not be asked."]],
+      forbidden,
+      lifted,
+      "synthetic frame",
+    ),
+    [],
+    "the helper refuses approved prose that carries no claim, so it cannot be trusted to find one",
+  );
+  const planted = approvedVocabularyFaults(
+    [["card", `The rules were run, and ${CLAIMS.cleanliness.phrases[0]}`]],
+    forbidden,
+    new Set<string>(),
+    "synthetic frame",
+  );
+  assert.ok(
+    planted.length > 0,
+    "the helper let an approved sentence carry a forbidden phrase, so the cross-check would pass for the wrong reason",
+  );
+});
+
+test("every forbidden phrase names what makes it a word that matters", () => {
+  const listed = new Set<string>();
+  for (const kind of CLAIM_CLASSES) {
+    for (const phrase of CLAIMS[kind].phrases) listed.add(phrase.toLowerCase());
+  }
+  const keyed = Object.keys(CLAIM_AUTHORITIES);
+  assert.equal(
+    keyed.length,
+    new Set(keyed.map((key) => key.toLowerCase())).size,
+    "two authorities account for the same phrase in different spellings, so one of them is dead weight",
+  );
+  for (const phrase of listed) {
     assert.ok(
-      bites.some((fault) => fault.includes(field)),
-      `the rule ignores a row's own ${field}, so that half of the hole stays open`,
+      keyed.some((key) => key.toLowerCase() === phrase),
+      `CLAIMS forbids ${JSON.stringify(phrase)} and no authority accounts for it: name what speaks it, or drop it`,
     );
+  }
+  for (const [phrase, authority] of Object.entries(CLAIM_AUTHORITIES)) {
+    const lower = phrase.toLowerCase();
+    assert.ok(listed.has(lower), `an authority accounts for ${JSON.stringify(phrase)}, which the list does not forbid`);
+    if ("spokenIn" in authority) {
+      assert.ok(
+        spellingsOf(authority.spokenIn, phrase).length > 0,
+        `${JSON.stringify(phrase)} claims ${authority.spokenIn} spells it, and that file spells no such thing in any string a screen can draw: a ban is a legitimate authority, so say so instead`,
+      );
+    } else if ("screenedBy" in authority) {
+      const row = STATE_ROWS.find((each) => each.id === authority.screenedBy);
+      assert.ok(row !== undefined, `${JSON.stringify(phrase)} names row ${authority.screenedBy}, which the table does not have`);
+      assert.ok(
+        JSON.stringify(row).toLowerCase().includes(lower),
+        `${JSON.stringify(phrase)} claims row ${authority.screenedBy} screens it, and that row does not speak it`,
+      );
+    } else if ("retiredBy" in authority) {
+      const cited = /^D(\d+) - .{20,}, in docs\/decisions\.md$/.exec(authority.retiredBy);
+      assert.ok(
+        cited !== null,
+        `${JSON.stringify(phrase)} cites ${JSON.stringify(authority.retiredBy)}; a retirement has to give the D-number, the decision's title, and the file holding it, so it can be checked rather than believed`,
+      );
+      const decisions = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
+      assert.ok(
+        decisions.includes(`**D${cited[1]}`),
+        `${JSON.stringify(phrase)} is retired by D${cited[1]}, which docs/decisions.md does not contain`,
+      );
+    } else {
+      assert.ok(
+        authority.refusedShape.length > 60,
+        `${JSON.stringify(phrase)} is refused as a shape, so the shape has to be described well enough to argue with`,
+      );
+    }
+  }
+});
+
+test("every forbidden phrase is refused on a screen that forbids its class", () => {
+  const suspended = wordingScopedPhrases();
+  for (const kind of CLAIM_CLASSES) {
+    const row = STATE_ROWS.find((each) => each.forbidden.includes(kind));
+    for (const phrase of CLAIMS[kind].phrases) {
+      // An allowance suspends its phrase for every surface, so a suspended phrase is refused by the
+      // allowance's own three conditions rather than here. Anything else has to be caught saying it.
+      if (suspended.has(phrase.toLowerCase())) continue;
+      assert.ok(row !== undefined, `no row forbids the ${kind} class, so its phrases forbid nothing`);
+      assert.throws(
+        () => assertNoForbiddenClaims(row as StateRow, "a planted screen", [phrase]),
+        /does not establish/,
+        `${kind} lists ${JSON.stringify(phrase)} and no screen is refused for drawing it, which makes the phrase decoration rather than a guard`,
+      );
+    }
   }
 });
