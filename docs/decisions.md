@@ -114,7 +114,7 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 767,398 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 767,519 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the two shape figures exactly, and the frame's within plus or minus 2,048 bytes, because the artifact
@@ -1199,28 +1199,66 @@ Status: accepted, the reviewer's finding. Bringing `Team OK` under the forbidden
 `tests/state-table.ts` is the manifest worker's edit, sequenced after this one so the guard never
 forgives wording that has already gone.
 
-**D69 - a headline is pinned by what it establishes, and a bill of health is one vocabulary.**
-Three claims about the frame's sentences, and the tests that hold each one. A headline is not a
-string the suite recites: `assertHeadlineEstablishes` requires that the numbers in the sentence are
-the counts it numbers, that it says the state's own facts, and that it makes no bill of health. A
-reword that keeps all three passes with the test untouched; a reword that drops one fails with the
-missing fact named. The one literal pin left is the refusal sentence in the blocked state, where the
-exact words are the contract (D61) - it says the file will not load, names the agent as the party
-who can act, and says this view cannot. Second, a screen may report counts and never a bill of
-health: `CLEANLINESS_CLAIMS` is the single list of the words that would be one (`OK`, `clean`,
-`fine`, `no problems`, `nothing to report`, `all good`, `looks good`), read twice - once over every
-page the frame can be drawn into, and once over every string literal in the frame's own sources,
-because the frame holds a sentence no test can reach: the held card's quiet line needs a team with
-nothing held, and the shipped frame never has host facts, so it is unreachable on a page and must be
-read off the file. Third, comments describe the frame as it stands: a header naming two lists over a
-status of three, or a test comment claiming a word the frame no longer prints, is a defect, and the
-sweep that catches a hanging doc comment covers `src/editor` and adjacency only, so the pin on a
-comment's *content* is the assertion it describes. Rejected: pinning whole headlines verbatim, which
-a reword satisfies by being updated alongside, and forbidding only drawn pages, which leaves an
-unreachable sentence unwatched.
-Status: accepted, the reviewer's finding. The probe that prompted it - a cleanliness clause appended
-to a sentence the viewer draws, green across the suite - reproduced on seven of the ten sentences the
-frame draws, and all ten now fail.
+**D69 - a headline is pinned by the words of its claim and by the numbers of its counts.**
+A headline carries two kinds of thing and each is held the way its own kind can be. The claim a
+reading makes about the file is a contract in words, so it is matched word for word against the
+sentence the frame writes: that the file will not load as a team and the person's agent is the party
+who can fix it (D61), that the file loads as a team with entries reported and each listed under the
+card it belongs to, that nothing was counted and nothing was reported. The numbers beside that claim
+are behaviour, so they are not written into an expectation: each digit in the sentence has to be one
+of the counts the answer carries, and the reported reading is drawn at two lengths so a digit cannot
+be a character in the test. Neither half covers the other. A pattern over a sentence's facts is no
+test of its claim, because a negation leaves the facts standing: with `The file never loads as a
+team, and none of them is listed under a card it belongs to` in place of the reported reading, every
+pattern still matched and the suite stayed green, which is the finding that brought the claim back
+into the test. And a literal pin of the whole sentence makes numbers into text, which is how a
+`1` came to sit in an expectation beside a list of any length. That a reading cannot be produced by
+negating it is tested both ways: by the opposite of each reading, named, and by a probe that drops a
+negation before every word of every sentence in turn, so catching the flip needs no reviewer's good
+wording. Comments belong to this decision too, because they are prose the suite reads: a header
+naming two lists over a status of three, or two cards over a frame that draws three, is a defect, and
+the sweep that catches a doc comment hanging over nothing covers `src/editor` and adjacency only, so
+the pin on a comment's *content* is the assertion the comment describes.
+Status: accepted, the reviewer's finding. The probe the review ran on the shipped frame reproduced
+on the drawn sentences; each one now fails, and D70 holds the rule that fails them.
+
+**D70 - what the frame may say is a closed set of its sentences, not a list of words to forbid.**
+A rule about a screen's language cannot be a list of the words the rule's author thought of. Two such
+lists stood in `tests/team-editor.test.ts`: seven verdict phrases no drawn sentence was allowed to
+contain, and the same list read over the frame's string literals. The frame said `Nothing was counted
+and nothing was reported. 7 values were not checked on this host, so they are shown as unverified.`
+and a reviewer added `It is sound.` to that sentence; every test passed, because `sound` was not on
+the list, and `intact`, `as expected`, `in order`, `error-free` and `valid` were not on it either. A
+list of that shape is a record of past findings, not a rule, and it was replaced by the rule it was
+trying to be. What the frame may say is now data: eleven sentences, each recorded with the source
+that writes it, with `#` where a count goes and `{a|b}` where the answer chooses a word form. The
+frame's prose on a page is three kinds of node - the headline, a card's line for having nothing to
+list, and a section's line for having nothing to show - and every sentence in one has to be in the
+set, while every sentence in the set has to be drawn or marked unreachable. The same set is read
+against the sources, so a sentence in the frame's files is approved or it is exempt with a reason, and
+an exemption that no longer names a sentence in the sources fails. Because matching is verbatim except
+where the answer's own text goes, a clause that grows onto a sentence puts the page outside the set
+and fails without the set ever having to know the word: the cleanliness clause the review appended now
+fails on all eleven, and the six verdict words outside the old list fail too.
+
+Three of the eleven are reached by no state this suite can mount, and the reading over the sources is
+the only thing that watches them: `This team has no members yet.`, which needs a team whose `members`
+array is empty and no state in the table has one; `Nothing was counted and nothing was reported.`, the
+quiet reading without its held clause, which needs a file with nothing held; and `Waiting for Orca to
+send this file. Nothing has been read yet.`, the frame's own first screen before a document arrives.
+The count is eleven, not the ten an earlier text here recorded, and the reason recorded there for
+reading the sources was false. It said the held card's line for having nothing to list could never be
+drawn empty by the shipped frame, so no test could reach it: in fact the refused file at
+`profile/absent` draws that card empty today, and `The file is clean.` planted in that line fails the
+suite on its own. What the sources are really for is those three sentences above, and the coverage
+assertion is what stops this claim from going stale the way the last one did - a sentence marked
+unreachable that some page does draw fails the suite, as does an approved sentence nothing draws.
+Rejected: the vocabulary list, in either direction; a hole in an approved sentence that matches any
+text at all, which is how a negation slipped into a reading and left it approved; and a set asserted
+by hand rather than checked against the sources and the pages, which would let the set itself drift
+from the frame.
+Status: accepted, the reviewer's finding. The two reproductions in the review - the reported reading
+stated backwards, and a verdict word no list contained - both fail the suite now.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
