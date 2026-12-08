@@ -14,7 +14,7 @@
 // the other is the test this file exists to prevent.
 
 import assert from "node:assert/strict";
-import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -611,20 +611,34 @@ const GUARANTEE_CARRIERS: readonly string[] = [
   "tests/save-contract.test.ts",
 ];
 
-/** The tracked-looking text files under the named directories, plus the repository's own markdown. */
-function textFilesUnder(root: string, dirs: readonly string[]): string[] {
+/** Generated and vendored trees: a copy of a sentence there is a copy of a carrier, not a record. */
+const SCAN_SKIP = new Set(["node_modules", ".git", "dist", "build", ".orca", "local", "coverage", ".pi-lens", "tmp"]);
+
+/**
+ * Every text file in the repository, whatever its extension and wherever it sits.
+ *
+ * This scan exists to catch a second copy of a sentence the owner approved, and a second copy is
+ * most likely to turn up where a narrower walk never looked: a JSON fixture, a skill file, a
+ * top-level note. So the walk covers the whole tree rather than the three directories that happen
+ * to hold code, and decides "text" by what the bytes are rather than by what the file is called -
+ * no NUL byte, and small enough to be a document rather than an artifact.
+ */
+function textFilesUnder(root: string): string[] {
   const found: string[] = [];
   const walk = (relative: string): void => {
     for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
       const path = relative === "" ? entry.name : `${relative}/${entry.name}`;
-      if (entry.isDirectory()) walk(path);
-      else if (/\.(?:ts|tsx|md)$/.test(entry.name)) found.push(path);
+      if (entry.isDirectory()) {
+        if (!SCAN_SKIP.has(entry.name)) walk(path);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const bytes = readFileSync(join(root, path));
+      if (bytes.byteLength > 1_000_000 || bytes.includes(0)) continue;
+      found.push(path);
     }
   };
-  for (const dir of dirs) walk(dir);
-  for (const entry of readdirSync(root)) {
-    if (entry.endsWith(".md")) found.push(entry);
-  }
+  walk("");
   return found;
 }
 
@@ -652,7 +666,7 @@ test("the guarantee the surfaces print is the one the owner approved", () => {
 
   // And nothing else carries it. Read out of the tree rather than taken on trust, so the number
   // of records is something this suite knows instead of something the documentation hopes.
-  const carriers = textFilesUnder(root, ["docs", "src", "tests"])
+  const carriers = textFilesUnder(root)
     .filter((file) => readFileSync(join(root, file), "utf8").includes(SAVE_GUARANTEE))
     .sort();
   assert.deepEqual(
@@ -734,10 +748,10 @@ type CitedClaim = {
 const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:788-791`", file: "src/cli/team-cli.ts", from: 788, to: 791, holds: "nothing was written; re-run with --yes" },
   { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at ", citation: "`:1054`", file: "src/cli/team-cli.ts", from: 1054, to: 1054, holds: "dryRunStop(deps, path)" },
-  { claim: "reached at `:1054` and ", citation: "`:1127`", file: "src/cli/team-cli.ts", from: 1127, to: 1127, holds: "dryRunStop(deps, path)" },
-  { claim: "refused with or without `--yes` (", citation: "`:1103-1110`", file: "src/cli/team-cli.ts", from: 1103, to: 1110, holds: 'gateIssues(answer, "save")' },
-  { claim: "refused with or without `--yes` (`:1103-1110` and ", citation: "`:1038-1043`", file: "src/cli/team-cli.ts", from: 1038, to: 1043, holds: 'gateIssues(answer, "save")' },
-  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1136-1138`", file: "src/cli/team-cli.ts", from: 1136, to: 1138, holds: "changed since it was read" },
+  { claim: "reached at `:1054` and ", citation: "`:1154`", file: "src/cli/team-cli.ts", from: 1154, to: 1154, holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`:1130-1137`", file: "src/cli/team-cli.ts", from: 1130, to: 1137, holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`:1130-1137` and ", citation: "`:1038-1043`", file: "src/cli/team-cli.ts", from: 1038, to: 1043, holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1163-1165`", file: "src/cli/team-cli.ts", from: 1163, to: 1165, holds: "changed since it was read" },
   { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
   { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
   { claim: "`validate` gathers them only when `--host` is given (", citation: "`:891-895`", file: "src/cli/team-cli.ts", from: 891, to: 895, holds: "if (command.host)" },
@@ -745,7 +759,7 @@ const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
   { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:723-738`", file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
   { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1044`", file: "src/cli/team-cli.ts", from: 1044, to: 1044, holds: "scanProposal(built.proposed" },
-  { claim: "called at `:1044` and ", citation: "`:1112`", file: "src/cli/team-cli.ts", from: 1112, to: 1112, holds: "scanProposal(edit.proposed" },
+  { claim: "called at `:1044` and ", citation: "`:1139`", file: "src/cli/team-cli.ts", from: 1139, to: 1139, holds: "scanProposal(edit.proposed" },
   { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:678-681`", file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
   { claim: "(`src/cli/team-cli.ts:678-681`, ", citation: "`src/shared/team-target.ts:351-400`", file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
 ];
@@ -1297,4 +1311,92 @@ test("a team file the worker creates gets the mode the command line gives one", 
     writer.records.some((record) => record.op === "createExclusive" && record.path === path),
     `the worker's create did not go through the exclusive write: ${JSON.stringify(writer.records)}`,
   );
+});
+
+test("a file swapped in between the write and the read-back is not answered as a save", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const consent = consentFor(h.deps(), path, change);
+  // A rival file with a name of its own, moved to the team file's name at the moment the read-back
+  // asks what stands there. It is a valid team file on purpose: the check this route used to be
+  // satisfied by was the bytes it had already read, and a parse would have been satisfied too.
+  const rival = h.file("someone-elses.team.json", validTeamText({ team: { name: "A rival's team" } }));
+  const rivalBytes = readFileSync(rival, "utf8");
+  const writer = recordingWriteFs();
+  const realEntry = writer.entry.bind(writer);
+  let swapped = false;
+  writer.entry = (at: string) => {
+    if (at === path && !swapped && writer.records.some((record) => record.op === "rename" && record.path === path)) {
+      swapped = true;
+      unlinkSync(path);
+      renameSync(rival, path);
+    }
+    return realEntry(at);
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
+
+  assert.ok(swapped, "the test never reached the swap, so it proves nothing about the read-back");
+  assert.equal(answer.outcome, "written-but-readback-failed", `a file swapped in after the write was answered as ${answer.outcome}: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, true, "the rename happened, so the answer may not claim nothing was written");
+  assert.equal(readFileSync(path, "utf8"), rivalBytes, "the bytes standing at the name are not the rival's, so the test's premise moved");
+  assert.ok(!(answer.reason ?? "").includes("left as it is"), "a file this worker no longer controls was called left as it is");
+});
+
+test("a write that fails leaves its temp file where it is and names it, rather than clearing a name it does not own", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const consent = consentFor(h.deps(), path, change);
+  // A rival moves its only copy to the temp name and the rename then fails. A cleanup that
+  // resolved that name would delete the rival's file, which is the finding the create path had
+  // taken out two rounds ago and the temp path kept.
+  const rival = h.file("rival-notes.txt", "the rival's only copy\n");
+  const writer = recordingWriteFs();
+  const realCreate = writer.createExclusive.bind(writer);
+  let temp = "";
+  writer.createExclusive = (at: string, bytes: Uint8Array, mode: number) => {
+    realCreate(at, bytes, mode);
+    if (at.endsWith(".tmp")) temp = at;
+  };
+  writer.rename = () => {
+    unlinkSync(temp);
+    renameSync(rival, temp);
+    throw new Error("rename refused by the test");
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
+
+  assert.ok(temp !== "", "the write never reached its temp file, so the test proves nothing");
+  assert.equal(answer.outcome, "write-failed", `a rename that failed was answered as ${answer.outcome}: ${answer.reason ?? ""}`);
+  assert.equal(answer.wrote, false, "the rename never landed, so nothing reached the team file");
+  assert.ok(existsSync(temp), `the worker removed a file at the temp name it cannot prove it owns: ${temp}`);
+  assert.equal(readFileSync(temp, "utf8"), "the rival's only copy\n", "the file behind the temp name was changed");
+  assert.ok((answer.reason ?? "").includes(temp), `the answer did not name the temp file it left behind: ${answer.reason ?? ""}`);
+  assert.ok((answer.reason ?? "").includes("rename refused by the test"), `the answer lost the filesystem's own words: ${answer.reason ?? ""}`);
+  assert.equal(readFileSync(path, "utf8"), validTeamText(), "a write that failed changed the team file");
+  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === temp), `the worker asked for the temp name to be removed: ${JSON.stringify(writer.records)}`);
+});
+
+test("the whole-tree scan finds a second copy of the approved sentence in any file type at any depth", () => {
+  // The scan that pins how many records carry the owner's sentence used to walk three directories
+  // and only files named .ts, .tsx or .md, so a copy planted in a JSON fixture or a top-level note
+  // was invisible to it. What it covers is now decided by the bytes, so it is checked here on a
+  // tree of the shapes the old walk skipped.
+  const tree = tempTree("agent-profiles-carriers-");
+  try {
+    const sentinel = "the sentence the owner approved, quoted nowhere else";
+    tree.write("notes.txt", `${sentinel}\n`);
+    tree.write("dev/fixture.json", JSON.stringify({ claim: sentinel }));
+    tree.write("deep/er/still/code.tsx", `// ${sentinel}\n`);
+    tree.write("build/generated.json", JSON.stringify({ claim: sentinel }));
+    const found = textFilesUnder(tree.dir);
+    for (const name of ["notes.txt", "dev/fixture.json", "deep/er/still/code.tsx"]) {
+      assert.ok(found.includes(name), `the scan does not look at ${name}: ${JSON.stringify(found)}`);
+    }
+    assert.ok(!found.includes("build/generated.json"), "the scan reads a generated tree as if it were a record");
+  } finally {
+    tree.remove();
+  }
 });

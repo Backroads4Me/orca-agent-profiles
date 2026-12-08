@@ -16,7 +16,7 @@
 // because the spy above only means something while nothing else can write (amendment 50).
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,7 @@ import { test } from "node:test";
 import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
+import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
 import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_SENTENCE,
@@ -1243,6 +1243,37 @@ test("a refusal to change anything still answers for the file that was aimed at"
       "and the answer drawn beside the refusal is the aimed file's, not the one the search reached",
     );
     assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a path this worker cannot look at is never reported as an empty path", () => {
+  // `absent` is a claim about the disk, not a catch-all for a failed look: it is what a create
+  // answers "nothing stands at the path" from. So the mapping has one home, and the two answers
+  // are checked there rather than in each caller that once read an `lstat` failure its own way.
+  assert.equal(entryKindOfLstatError({ code: "ENOENT" }), "absent", "no such name is the filesystem's own absence");
+  assert.equal(entryKindOfLstatError({ code: "ENOTDIR" }), "absent", "a parent that is not a directory leaves no name below it");
+  assert.equal(entryKindOfLstatError({ code: "EACCES" }), "unreadable", "a refusal to look was called an empty path");
+  assert.equal(entryKindOfLstatError({ code: "EIO" }), "unreadable", "a failed read of the disk was called an empty path");
+  assert.equal(entryKindOfLstatError("the filesystem said something else"), "unreadable", "an error with no code was called an empty path");
+
+  // And on a real disk: a directory nobody may enter holds a file that is very much there.
+  const tree = tempTree("agent-profiles-writer-");
+  try {
+    const locked = join(tree.dir, "locked");
+    mkdirSync(locked);
+    const hidden = tree.write("locked/team.team.json", validTeamText());
+    chmodSync(locked, 0o000);
+    try {
+      lstatSync(hidden);
+      // Running where the refusal cannot be arranged (as root, say); the mapping above still holds.
+    } catch {
+      assert.equal(nodeWriteFs.entry(hidden).kind, "unreadable", `an unreadable entry was answered as ${nodeWriteFs.entry(hidden).kind}`);
+      assert.equal(nodeWriteFs.read(hidden), undefined, "an unreadable entry was answered as readable");
+    }
+    chmodSync(locked, 0o700);
+    assert.equal(nodeWriteFs.entry(hidden).kind, "file", "the same path was not a file once it could be seen again");
   } finally {
     tree.remove();
   }
