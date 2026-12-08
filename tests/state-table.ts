@@ -413,10 +413,17 @@ export const WORDING = {
  * Sentences the status bar owns. They name a place a person can only be standing in one surface,
  * so they are forbidden strings in every panel row: a person already inside the panel must not be
  * told to open the panel.
+ *
+ * The second pair is the bar's navigation sentence now that pressing the item opens nothing, and the
+ * short clause above is a substring of it, so a panel drawing the long sentence is matched by the
+ * short one today. The long pair is listed so the bar can reword its own sentence without the panel
+ * quietly stopping being forbidden from printing it.
  */
 export const BAR_ONLY: readonly string[] = [
   "Open the Agent Profiles panel in the right sidebar",
   "open the Agent Profiles panel in the right sidebar",
+  "Open the Agent Profiles panel in the right sidebar; its Team file box names the file",
+  "open the Agent Profiles panel in the right sidebar; its Team file box names the file",
 ];
 
 /**
