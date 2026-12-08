@@ -1458,7 +1458,7 @@ frame or in Source. The owner's ruling, as this slice's brief records it, is tha
 opt-in view, not the way a team file opens", so `orca-plugin.json` carries `priority: "option"`: a
 `*.team.json` file opens in Source like any other file, and the tab's view toggle offers `Team` beside
 `Source`, where the entry's `title` is the word the toggle and the tab show.
-`tests/walkthrough-manifest.test.ts:93` pins the value and that file's remaining tests pin the selector
+`tests/walkthrough-manifest.test.ts:94` pins the value and that file's remaining tests pin the selector
 beside it.
 
 **Who decides, under each value.** `default` means matching files open in this editor, and Orca 1.4.286's
