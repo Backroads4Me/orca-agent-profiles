@@ -18,9 +18,12 @@
 //
 //   - Nothing is written without `--yes`. Without it the run is a dry run: it prints the diff it
 //     would apply and writes nothing, so a person reads the change before it exists.
-//   - A file that changed since it was read is never overwritten. The bytes read at the start of
-//     the run are compared with the bytes on disk immediately before the write, so a save from
-//     the panel that landed in between stops this run rather than being lost under it.
+//   - The stale read is the last moment at which this command can refuse a write. The bytes read at
+//     the start of the run are compared with the bytes on disk immediately before the write, so a
+//     save from the panel that landed in between stops this run rather than being lost under it.
+//     Past that check the write is a rename, so a write by another process between the check and the
+//     rename is overwritten without detection: the boundary `SAVE_GUARANTEE` in
+//     `src/worker/save-contract.ts` states for every team-file write, this command's included.
 //   - A directory holding two team files is a refusal, not a pick. Resolution comes from
 //     `resolveTeamTarget`, which the MCP server and the worker resolve with the same five steps.
 //     One walk means one folder cannot be answered differently by two surfaces.
@@ -65,6 +68,13 @@ import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
 import { nameKey, slotValue } from "../shared/slots.ts";
+import {
+  MEMBER_KEY_ORDER,
+  REQUIRED_LEAD_FIELDS,
+  REQUIRED_MEMBER_FIELDS,
+  locateMember as findSharedMember,
+  setField as setSharedField,
+} from "../shared/proposal.ts";
 import {
   isTeamFileName,
   nodeReadFs,
@@ -525,25 +535,31 @@ type Edit = { ok: true; proposed: Record<string, unknown>; summary: string } | {
  * which one the lead loses.
  */
 function locateMember(team: TeamFile, name: string | undefined, index: number | undefined): { at: number } | { refusal: string } {
-  const members = team.members;
-  if (index !== undefined) {
-    if (!Number.isInteger(index) || index < 0 || index >= members.length) {
-      return { refusal: `there is no member at index ${index}; the team holds ${members.length}. Nothing was written.` };
-    }
-    return { at: index };
-  }
-  const key = nameKey(name ?? "");
-  if (key === undefined) return { refusal: "no member name was given" };
-  const hits: number[] = [];
-  members.forEach((member, at) => {
-    if (nameKey(asRecord(member)["name"]) === key) hits.push(at);
+  // Which member a name or a position means is decided once, in `src/shared/proposal.ts`,
+  // for the panel, the roster and this command alike. What this function adds is the
+  // sentence: a person reads it to decide what to type next, so it names the members the
+  // team holds and the position to fall back on.
+  const found = findSharedMember(team.members, {
+    ...(name === undefined ? {} : { name }),
+    ...(index === undefined ? {} : { index }),
   });
-  if (hits.length === 1) return { at: hits[0] ?? -1 };
-  if (hits.length === 0) {
-    const names = members.map((member) => String(asRecord(member)["name"] ?? ""));
-    return { refusal: `no member is named ${name}; the team holds: ${names.length === 0 ? "(none)" : names.join(", ")}. Nothing was written.` };
+  if ("at" in found) return found;
+  const detail = found.detail;
+  const listed = detail.names.length === 0 ? "(none)" : detail.names.join(", ");
+  switch (found.refusal) {
+    case "member index out of range":
+      return { refusal: `there is no member at index ${String(detail.index)}; the team holds ${String(detail.count)}. Nothing was written.` };
+    case "no member name given":
+      return { refusal: "no member name was given" };
+    case "no member of that name":
+      return { refusal: `no member is named ${detail.name}; the team holds: ${listed}. Nothing was written.` };
+    case "several members hold that name":
+      return {
+        refusal: `${detail.name} is held by ${String(detail.indexes?.length ?? 0)} members (indexes ${(detail.indexes ?? []).join(", ")}). Name the member with --index; nothing was written.`,
+      };
+    default:
+      return { refusal: `${found.reason}. Nothing was written.` };
   }
-  return { refusal: `${name} is held by ${hits.length} members (indexes ${hits.join(", ")}). Name the member with --index; nothing was written.` };
 }
 
 /**
@@ -555,37 +571,12 @@ function locateMember(team: TeamFile, name: string | undefined, index: number | 
  * two implementations of "enabled" could drift into disagreeing about it.
  */
 function setField(target: Record<string, unknown>, name: string, value: FlagValue, required: readonly string[]): void {
-  if (name === "enabled") {
-    if (value === false) target["enabled"] = false;
-    else delete target["enabled"];
-    return;
-  }
-  if (value === "" && !required.includes(name)) {
-    delete target[name];
-    return;
-  }
-  target[name] = value;
+  // A whole number is what `--index` parses and no team-file field holds one, so a field is
+  // never set from a number; the shared rule takes the values a team file can carry.
+  if (typeof value === "number") return;
+  setSharedField(target, name, value, required);
 }
 
-/** The member keys a new member is written with, in the order the schema declares them. */
-const MEMBER_KEY_ORDER = [
-  "name",
-  "whenToUse",
-  "notFor",
-  "agent",
-  "model",
-  "effort",
-  "instructions",
-  "writes",
-  "folders",
-  "selection",
-  "enabled",
-  "icon",
-  "color",
-] as const;
-
-const REQUIRED_MEMBER_FIELDS = ["name", "whenToUse", "agent", "writes"];
-const REQUIRED_LEAD_FIELDS = ["name", "bot", "agent"];
 
 /** Apply one verb's edit to the file's own parsed object. */
 function applyEdit(command: Command, team: TeamFile, source: Record<string, unknown>): Edit {

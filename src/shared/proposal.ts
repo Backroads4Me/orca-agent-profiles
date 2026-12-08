@@ -121,36 +121,60 @@ export function asRecord(value: unknown): Record<string, unknown> {
  * broken file, and picking one of two indistinguishable members by position would be a coin
  * toss on which one the lead loses.
  */
+/**
+ * What a caller needs in order to say why a member was not found, in its own words:
+ * the name and the position as they were given, how many members there are, the names
+ * the team holds, and the positions that hold the ambiguous one. The `reason` above is
+ * the worker's sentence; a surface with pinned wording composes its own from this.
+ */
+export type MemberLocateDetail = {
+  name: string;
+  index?: number;
+  count: number;
+  names: readonly string[];
+  indexes?: readonly number[];
+};
+
 export function locateMember(
   members: readonly unknown[],
   selector: MemberSelector,
-): { at: number } | { refusal: EditRefusal; reason: string } {
+): { at: number } | { refusal: EditRefusal; reason: string; detail: MemberLocateDetail } {
+  const names = members.map((member) => String(asRecord(member)["name"] ?? ""));
   if (selector.index !== undefined) {
+    const detail: MemberLocateDetail = { name: selector.name ?? "", index: selector.index, count: members.length, names };
     if (!Number.isInteger(selector.index) || selector.index < 0 || selector.index >= members.length) {
       return {
         refusal: "member index out of range",
         reason: `there is no member at index ${String(selector.index)}; the team holds ${String(members.length)}`,
+        detail,
       };
     }
     return { at: selector.index };
   }
   const key = nameKey(selector.name ?? "");
-  if (key === undefined) return { refusal: "no member name given", reason: "the change names no member to change" };
+  if (key === undefined) {
+    return {
+      refusal: "no member name given",
+      reason: "the change names no member to change",
+      detail: { name: selector.name ?? "", count: members.length, names },
+    };
+  }
   const hits: number[] = [];
   members.forEach((member, at) => {
     if (nameKey(asRecord(member)["name"]) === key) hits.push(at);
   });
   if (hits.length === 1) return { at: hits[0] ?? -1 };
   if (hits.length === 0) {
-    const names = members.map((member) => String(asRecord(member)["name"] ?? ""));
     return {
       refusal: "no member of that name",
       reason: `no member is named ${JSON.stringify(selector.name ?? "")}; the team holds: ${names.length === 0 ? "(none)" : names.join(", ")}`,
+      detail: { name: selector.name ?? "", count: members.length, names },
     };
   }
   return {
     refusal: "several members hold that name",
     reason: `${JSON.stringify(selector.name ?? "")} is held by ${String(hits.length)} members (indexes ${hits.join(", ")}); name the member by index`,
+    detail: { name: selector.name ?? "", count: members.length, names, indexes: hits },
   };
 }
 

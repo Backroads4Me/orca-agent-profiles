@@ -1037,7 +1037,7 @@ test("a write that fails halfway leaves the original file intact", () => {
   each.tree.remove();
 });
 
-test("a file that changed since it was read is never overwritten", () => {
+test("a file that changed since it was read is refused at the check before the write", () => {
   const each = harness();
   const before = each.bytes();
   // One read answers the file as it was when the run started, the next answers the outside
