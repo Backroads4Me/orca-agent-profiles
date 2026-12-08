@@ -13,10 +13,13 @@
 // open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
 // both printing one string - two surfaces that share a sentence can still disagree about where
 // a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
-import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
+import type { ProjectMode, Selection, UnverifiedEntry, ValidationIssue, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
 import type { TeamTargetOrigin } from "./team-target.ts";
+// `TeamChange` is type-only for the same reason: the change is data a screen builds and the
+// worker applies, and the module that applies it pulls in the validator.
+import type { EditRefusal, TeamChange } from "./proposal.ts";
 
 /**
  * The four answers a filesystem gives when reading a path fails, named once so every surface that
@@ -428,7 +431,7 @@ export type SetMemberInput = { name: string; enabled: boolean } & TargetedReques
  * the team answer is the file as it stands.
  */
 export type SetMemberResult = {
-  status: "saved" | "unchanged" | "refused";
+  status: "saved" | "unchanged" | "refused" | "written-but-readback-failed";
   reason?: string;
   /** The team file re-read from disk, so the panel draws what the worker found after the write. */
   team: TeamAnswer;
@@ -498,6 +501,164 @@ export type TeamList = {
   aimed?: { path: string; listed: boolean; reason?: AimedPathRefusal };
 };
 
+
+// ---------------------------------------------------------------------------
+// The proposal and save contract.
+//
+// Every team-file write in this plugin goes through one pair of worker
+// operations: `previewTeamWrite`, then `saveTeamWrite`. A caller never sends
+// whole file bytes and never resolves a path of its own; it names a target and
+// a change, and the worker reads, applies, validates, writes and reads back.
+// The types below are that boundary, and `docs/worker-save-contract.md` is the
+// prose a caller builds against.
+// ---------------------------------------------------------------------------
+
+/** The preview request: nothing is written, and the answer carries the proposal. */
+export const PROPOSAL_PREVIEW_REQUEST = "agent-profiles.proposalPreview" as const;
+/** The confirmed write: the same target, change and tokens, and the caller's action behind it. */
+export const PROPOSAL_SAVE_REQUEST = "agent-profiles.proposalSave" as const;
+
+/** The two write requests, kept apart from `PANEL_REQUESTS` until a surface asks them. */
+export const TEAM_WRITE_REQUESTS: readonly (typeof PROPOSAL_PREVIEW_REQUEST | typeof PROPOSAL_SAVE_REQUEST)[] = [
+  PROPOSAL_PREVIEW_REQUEST,
+  PROPOSAL_SAVE_REQUEST,
+];
+
+/**
+ * What the caller holds about the bytes it read, echoed back unchanged.
+ *
+ * It is an opaque token, not a version number the caller computes: a save is
+ * refused when the file no longer holds the bytes the token names, which is how
+ * a file edited in another window or by a git checkout is caught before a byte
+ * is written. `absent` is the token for a file the caller read and found not
+ * there, and it is what makes a create refuse to overwrite a file that appeared
+ * in the meantime.
+ */
+export type ProposalBase = { kind: "bytes"; token: string } | { kind: "absent" };
+
+/** The file a write is aimed at, named by the caller. The worker never picks one. */
+export type ProposalTarget = { path: string };
+
+/** What the caller approved in the preview, echoed back so the save can bind to it. */
+export type ProposalApproval = { path: string; digest: string };
+
+/** One request, in the shape the panel sends it. */
+export type ProposalRequest = {
+  /** The file to write, as the person named it on the surface. */
+  target?: ProposalTarget;
+  /** The change to apply. The worker applies it to the file's own document. */
+  change?: TeamChange;
+  /** What the caller read. A save without it has nothing to compare the file against. */
+  base?: ProposalBase;
+  /** The whole document a create would write. Required when `base` says the file is absent. */
+  document?: unknown;
+  /** The preview the person approved. Required for a save; it binds approval to the bytes. */
+  approved?: ProposalApproval;
+  /** Findings the owner already decided are not private, carried from the scrubber. */
+  accepted?: readonly ScrubAcceptance[];
+};
+
+/** Every outcome one of the two write operations can report, by name. */
+export const SAVE_OUTCOMES = [
+  "previewed",
+  "saved",
+  "unchanged",
+  "stale",
+  "invalid",
+  "ambiguous",
+  "unreadable",
+  "missing",
+  "refused",
+  "write-failed",
+  "written-but-readback-failed",
+] as const;
+
+export type SaveOutcome = (typeof SAVE_OUTCOMES)[number];
+
+/** Whether a value is one of the outcomes a write may report. */
+export function isSaveOutcome(value: unknown): value is SaveOutcome {
+  return typeof value === "string" && (SAVE_OUTCOMES as readonly string[]).includes(value);
+}
+
+/**
+ * The names a `refused` answer carries, so a caller branches on a name rather
+ * than on a sentence.
+ *
+ * These are the refusals that are neither a stale read, an invalid proposal, nor
+ * an ambiguous target, and each is a different next step for the person: aim at
+ * a file, choose between candidates, fix a name, get an approval, decide a
+ * finding, or wait for the owner.
+ */
+export const SAVE_REFUSAL_NAMES = [
+  "no target",
+  "not a team file name",
+  "target is not the file on screen",
+  "already holds a file",
+  "approval is not for this write",
+  "privacy finding is unresolved",
+  "plugin check",
+  "no document",
+  "nothing to change",
+  "not a team object",
+] as const;
+
+export type SaveRefusalName = (typeof SAVE_REFUSAL_NAMES)[number];
+
+/** Whether a value is one of the named refusals. */
+export function isSaveRefusalName(value: unknown): value is SaveRefusalName {
+  return typeof value === "string" && (SAVE_REFUSAL_NAMES as readonly string[]).includes(value);
+}
+
+/** The bytes an answer reports about a file: what is on disk, or what was to be. */
+export type ProposalBytes = { text: string; token: string };
+
+/** What one write operation answered. `outcome` is the discriminator. */
+export type WriteAnswer = {
+  outcome: SaveOutcome;
+  /** The file the answer is about, once one was settled on. */
+  path?: string;
+  /** How that file was arrived at, when one was. */
+  origin?: TeamTargetOrigin;
+  /**
+   * Whether this call put bytes on disk. It is stated on every answer, because
+   * the question a refusal leaves is exactly that; only `saved` and
+   * `written-but-readback-failed` can say true, and the second says it because a
+   * rename already happened.
+   */
+  wrote: boolean;
+  /** The refusal's name, when `outcome` is `refused`. */
+  refusal?: SaveRefusalName | EditRefusal;
+  /** One sentence for a surface to show, in the worker's words. */
+  reason?: string;
+  /** The structure issues the save gate refused on: what `invalid` carries. */
+  issues?: ValidationIssue[];
+  /** The unrecognized keys, by name, which strict schema refusals report. */
+  unknownKeys?: string[];
+  /** The candidates a person must choose between: what `ambiguous` carries. */
+  candidates?: { dir: string; names: string[] };
+  /** What the filesystem said, when the answer is `unreadable`. */
+  cause?: ReadCause;
+  /** The bytes the file holds now, with the token to pass back on the next save. */
+  current?: ProposalBytes;
+  /** The bytes this call wrote or would write, with their digest. */
+  intended?: ProposalBytes;
+  /** What the change does, in one clause. The preview shows it; the save repeats it. */
+  summary?: string;
+  /** Host findings beside the save. They never gate it (plan, Owner decisions 1). */
+  hostFindings?: ValidationIssue[];
+  /** Host rules the host could not answer, so a surface says unverified rather than clean. */
+  unverified?: UnverifiedEntry[];
+  /** Possible privacy findings: reported beside the save, decided by a person. */
+  warnings?: ScrubFinding[];
+  /** The classes the scrubber could not check here, named on both surfaces. */
+  unavailable?: string[];
+};
+
+/** The answer to a preview, which is a `WriteAnswer` that wrote nothing. */
+export type PreviewAnswer = WriteAnswer & { outcome: "previewed" };
+
+/** The answer to a confirmed save. */
+export type SaveAnswer = WriteAnswer;
 // The two declarations below are the whole reason this module is shared rather than one file
 // per side. They tell TypeScript the names in this file are real, so `plugin.request` and
 // `plugin.on` type-check against the payloads above. A panel or worker that asks for a name
@@ -515,6 +676,11 @@ declare module "orca" {
     [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
     [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };
     [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
+    // The two write requests. A preview takes the same request as the save and answers
+    // without writing, so one shape travels both ways and a save cannot be aimed at a
+    // different change than the one a person saw.
+    [PROPOSAL_PREVIEW_REQUEST]: { input: ProposalRequest | undefined; output: WriteAnswer };
+    [PROPOSAL_SAVE_REQUEST]: { input: ProposalRequest | undefined; output: WriteAnswer };
   }
 
   interface PluginPanelEvents {

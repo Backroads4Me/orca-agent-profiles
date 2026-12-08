@@ -76,7 +76,7 @@ Add the team actions promised by the brief: new from blank or preset, duplicate,
 
 Do not build a second write path or duplicate schema validation in the renderer. Prefer the CLI's shared edit operations where the UI can call them safely; otherwise extract shared proposal logic rather than copying it.
 
-**Acceptance:** a concurrent file edit is refused without data loss; invalid edits are refused; optional fields clear predictably; import requires resolution of host-specific choices; export scans for private locators; every displayed success matches the worker's read-back answer.
+**Acceptance:** Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection. Invalid edits are refused; optional fields clear predictably; import requires resolution of host-specific choices; export scans for private locators; every displayed success matches the worker's read-back answer.
 
 ### Phase 4: finish install and dispatch
 
