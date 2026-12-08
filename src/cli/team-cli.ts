@@ -25,9 +25,13 @@
 //     `resolveTeamTarget`, which the MCP server and the worker resolve with the same five steps.
 //     One walk means one folder cannot be answered differently by two surfaces.
 //
-// Exit codes: 0 clean, 1 the file or the proposal fails the validator, 2 a refusal (a missing
-// target, an ambiguous one, a stale read, a private locator, a usage error). Report lines go to
-// stdout; the one-line reason for a refusal goes to stderr.
+// Exit codes: 0 nothing refused the file, 1 the file or the proposal fails the validator, 2 a
+// refusal (a missing target, an ambiguous one, a stale read, a private locator, a usage error).
+// Report lines go to stdout; the one-line reason for a refusal goes to stderr.
+// 0 is not a claim that the team can run. A team whose lead and members all have a blank `agent`
+// is well-formed and is refused by nothing, so it exits 0; the runnability verdict is the
+// sentence `validate` prints, and the field `dispatch.runnable` in its JSON, both of which say
+// the lead can dispatch nothing from such a file. A caller that needs "usable" reads those.
 //
 // Usage:
 //   team-cli validate [--file <path>] [--host] [--json]
@@ -60,12 +64,12 @@ import { PRESETS, copyPreset, presetById } from "../shared/presets.ts";
 import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
-import { nameKey } from "../shared/slots.ts";
+import { nameKey, slotValue } from "../shared/slots.ts";
 import { isTeamFileName, nodeReadFs, notATeamFileName, resolveTeamTarget, type LoadedTeamFile, type ReadFs } from "../shared/team-target.ts";
 import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
 import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
 
-/** The run was clean. */
+/** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
 export const EXIT_OK = 0;
 /** The file, or the proposal, fails the validator. */
 export const EXIT_INVALID = 1;
@@ -726,6 +730,63 @@ function confirmWrite(deps: CliDeps, path: string): number {
   return gateIssues(after.validation, "save").length > 0 ? EXIT_INVALID : EXIT_OK;
 }
 
+/**
+ * Whether a lead could dispatch a single worker from this team, and what stops it.
+ *
+ * A profile runs only under a named agent, so a blank `agent` is a profile that exists on paper
+ * and nowhere else. Structure cannot answer this: a file can satisfy every shape rule, be refused
+ * by no gate, and still leave the lead with nobody to send. `reportParts` counts the unchosen
+ * values; this says who they are, because the verdict of clean has to be withholdable on the fact
+ * and the sentence that withholds it has to name a number rather than gesture.
+ *
+ * Two separate failures are kept apart: a lead with no agent cannot start, and a lead whose
+ * switched-on members all lack an agent has nobody to start. A member with `enabled: false` is
+ * not counted as available, and its blank agent is not counted as a gap either, since the lead
+ * cannot reach it either way.
+ */
+export type Dispatchability = {
+  /** True when the lead can start and at least one switched-on member can be started. */
+  runnable: boolean;
+  /** True when the lead's own `agent` is blank. */
+  leadBlank: boolean;
+  /** The members switched on: the pool the lead may choose from. */
+  enabledMembers: number;
+  /** How many of that pool carry a blank `agent`. */
+  enabledMembersBlank: number;
+};
+
+/** Read a team for whether the lead can dispatch anything from it. */
+export function dispatchability(team: TeamFile): Dispatchability {
+  const enabled = team.members.filter((member) => member.enabled !== false);
+  const leadBlank = slotValue("agent", team.lead.agent) === undefined;
+  const enabledMembersBlank = enabled.filter((member) => slotValue("agent", member.agent) === undefined).length;
+  return {
+    runnable: !leadBlank && enabled.length > 0 && enabledMembersBlank < enabled.length,
+    leadBlank,
+    enabledMembers: enabled.length,
+    enabledMembersBlank,
+  };
+}
+
+/**
+ * The sentence `validate` prints where a runnable team would have heard "is clean".
+ *
+ * It names the blanks and counts them, because the count is what tells a person whether they are
+ * fixing one line or six, and it says in plain words that the lead can dispatch nothing, so the
+ * absence of a failure is never read as permission to hand the file to a lead.
+ */
+export function unrunnableVerdict(answer: Dispatchability): string {
+  const parts: string[] = [];
+  if (answer.leadBlank) parts.push("the lead has no agent");
+  if (answer.enabledMembers === 0) {
+    parts.push("the team has no member switched on");
+  } else if (answer.enabledMembersBlank > 0) {
+    parts.push(`${answer.enabledMembersBlank} of its ${answer.enabledMembers} switched-on member(s) have no agent`);
+  }
+  const what = parts.length === 0 ? "no profile is ready to run" : parts.join(", and ");
+  return `is not clean: ${what}, so the lead can dispatch nothing from it`;
+}
+
 function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliDeps): number {
   const target = targetOf(command, deps);
   if ("refusal" in target) return refuse(deps, target.refusal);
@@ -745,6 +806,7 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
     else hostReason = gathered.reason;
   }
   const blocking = [...gateIssues(answer, "save"), ...(command.host ? answer.issues.filter((issue) => issue.layer === "host") : [])];
+  const ready = dispatchability(loaded.team);
   if (command.json) {
     deps.out(
       JSON.stringify(
@@ -753,7 +815,11 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
           origin: target.origin,
           gate: "save",
           host: command.host,
-          clean: blocking.length === 0,
+          // The same verdict the text branch prints, so a machine reading `clean` is not handed
+          // the structure-only answer a person is no longer given. `dispatch` carries the counts
+          // behind it and the reason, so a caller can tell a dead team from an unasked check.
+          clean: blocking.length === 0 && ready.runnable,
+          dispatch: ready,
           issues: answer.issues,
           unverified: answer.unverified,
         },
@@ -764,11 +830,26 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
   } else {
     deps.out(`${MESSAGE_PREFIX} ${target.path} (${target.origin})`);
     printReport(deps, answer);
-    if (blocking.length === 0) deps.out(`${MESSAGE_PREFIX} ${target.path} is clean`);
+    // "is clean" is a verdict, not the absence of a failure, so it is withheld from a team that
+    // cannot dispatch anyone: `blocking.length === 0` is equally true when every profile checked
+    // out and when there was no profile to check. Exit code answers a separate question and is
+    // decided at the end of this function, beside the rule that states what 0 means.
+    if (blocking.length === 0) {
+      deps.out(`${MESSAGE_PREFIX} ${target.path} ${ready.runnable ? "is clean" : unrunnableVerdict(ready)}`);
+    }
   }
   if (hostReason !== undefined) {
     deps.err(`${MESSAGE_PREFIX} host facts could not be read (${hostReason}); every host rule is unverified`);
   }
+  // The exit-code rule, as implemented here: `validate` exits 1 when something refuses the file
+  // and 0 when nothing does. A team whose profiles have no agent is well-formed and unchosen, and
+  // the save gate refuses unchosen values never (amendment 5), so it stays exit 0 with the
+  // non-clean verdict above, and `npm run teams` keeps passing on the shipped starter presets,
+  // which ship blank on purpose. Exit 0 therefore means "nothing refused this file" and never
+  // "this team can run": the two are deliberately different answers, and the only claim of
+  // runnability a caller may read is `is clean` or `dispatch.runnable`, both of which withhold
+  // it. Nothing in the plugin treats this 0 as usable; the caller that reads 0 as a verdict is
+  // `confirmWrite` after its own write, and it checks the same save gate, not this line.
   return blocking.length > 0 ? EXIT_INVALID : EXIT_OK;
 }
 
