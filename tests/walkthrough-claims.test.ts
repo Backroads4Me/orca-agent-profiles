@@ -32,6 +32,7 @@ import ts from "typescript";
 import "../dev/fixtures.ts";
 
 import {
+  BAR_ONLY,
   CLAIMS,
   CLAIM_AUTHORITIES,
   CLAIM_EXEMPTIONS,
@@ -843,6 +844,19 @@ test("every forbidden phrase names what makes it a word that matters", () => {
       );
     }
   }
+});
+
+test("every sentence the bar forgives is a sentence the code actually speaks", () => {
+  // An allowlist is data rather than an assertion, so an entry nobody draws fails nothing on its own and
+  // keeps forgiving its phrase after the wording has moved on. Two entries reached this list by being typed
+  // from a ruling about a sentence this tree did not yet contain, which is why presence in the source, and
+  // not anyone's memory of an approval, is what earns a place here.
+  const unspoken = BAR_ONLY.filter((sentence) => !srcFiles().some((file) => spellingsOf(file, sentence).length > 0));
+  assert.deepEqual(
+    unspoken,
+    [],
+    `the bar forgives ${String(unspoken.length)} sentence(s) no file under src/ spells: ${unspoken.join(" | ")}`,
+  );
 });
 
 test("every forbidden phrase is refused on a screen that forbids its class", () => {

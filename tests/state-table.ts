@@ -477,16 +477,15 @@ export const WORDING = {
  * so they are forbidden strings in every panel row: a person already inside the panel must not be
  * told to open the panel.
  *
- * The second pair is the bar's navigation sentence now that pressing the item opens nothing, and the
- * short clause above is a substring of it, so a panel drawing the long sentence is matched by the
- * short one today. The long pair is listed so the bar can reword its own sentence without the panel
- * quietly stopping being forbidden from printing it.
+ * Each entry is a sentence a file under `src/` actually spells, and
+ * `tests/walkthrough-claims.test.ts` refuses an entry that no file spells: an allowlist entry nobody draws
+ * is not inert, because it goes on forgiving its phrase after the wording moves on, and nothing fails
+ * while it does. So presence in the code is what earns a place here, the same standard the badges and
+ * `CLAIMS` are held to.
  */
 export const BAR_ONLY: readonly string[] = [
   "Open the Agent Profiles panel in the right sidebar",
   "open the Agent Profiles panel in the right sidebar",
-  "Open the Agent Profiles panel in the right sidebar; its Team file box names the file",
-  "open the Agent Profiles panel in the right sidebar; its Team file box names the file",
 ];
 
 /**
