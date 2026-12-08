@@ -136,16 +136,28 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
  * shape is the one `tests/team-editor.test.ts` already uses for who may spell a schema default,
  * where an exemption nobody needs is a hole with paperwork.
  *
- * An allowance suspends the guard for its phrase everywhere the row vocabulary is applied, so a
- * surface that quotes the exempted sentence is not caught either. That is the cost of keeping the
- * suite green while another slice owns the wording, and it is the reason each entry names the
- * change that ends it rather than a ruling that the wording is right.
+ * Two scopes decide how far an allowance reaches, and the difference is the whole of the guard.
+ *
+ * A `spelling` allowance lets the named file keep the words in its source and nothing more: every
+ * surface is still held to the phrase, so a screen that draws it fails. This is the scope for a
+ * table of labels no row renders yet, where the file has to keep compiling while its owner changes
+ * the wording.
+ *
+ * A `wording` allowance additionally reads the phrase off the row vocabulary, so no surface is
+ * caught saying it. That is the wider hole, and it is only for a sentence a surface genuinely
+ * speaks today, which the suites would otherwise fail on for wording another slice owns. Each such
+ * entry names the change that ends it rather than a ruling that the wording is right.
  */
 export type ClaimExemption = {
   /** The forbidden phrase, as `CLAIMS` spells it. */
   phrase: string;
   /** The one file allowed to spell it, repo-relative. */
   file: string;
+  /**
+   * How far the allowance reaches. `spelling` forgives the file's source only; `wording` also
+   * lifts the phrase out of what any surface is checked against, which is the wider concession.
+   */
+  scope: "spelling" | "wording";
   /** Why this file's spelling is not the claim the list forbids. */
   because: string;
   /** The change that makes the allowance unnecessary, named so a reader can go and look. */
@@ -162,59 +174,71 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
   {
     phrase: "there is no readable file at",
     file: "src/worker/teams.ts",
+    scope: "wording",
     because: "the loader's own `unreadable` failure sentence. The panel, the status bar, the CLI and the MCP server each quote it and none of them holds a copy of its own, so the one file named is the one file that writes it",
     retiresWhen: "findings 10 and 11 make a named path name the cause it failed for instead of answering with an absence verdict",
   },
   {
     phrase: "agent missing",
     file: "src/panel/panel.tsx",
+    scope: "spelling",
     because: "the badge table's `incomplete` layer, the one layer the validator establishes, where what is missing is a value in the file rather than an agent on the host; the wording is the panel slice's to change and the owner's ruling is one phrase for a blank slot",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
     phrase: "model missing",
     file: "src/panel/panel.tsx",
+    scope: "spelling",
     because: "the same badge table and the same `incomplete` layer as `agent missing`, one row over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
     phrase: "effort missing",
     file: "src/panel/panel.tsx",
+    scope: "spelling",
     because: "the same badge table and the same `incomplete` layer as `agent missing`, two rows over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
     phrase: "agent missing",
     file: "src/editor/team-status.ts",
+    scope: "spelling",
     because: "the viewer's mirror of the panel's badge table, which has to answer for the slot it did examine in the same words the panel uses, so an outside reader and the panel do not disagree about one file",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
     phrase: "model missing",
     file: "src/editor/team-status.ts",
+    scope: "spelling",
     because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, one row over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
   {
     phrase: "effort missing",
     file: "src/editor/team-status.ts",
+    scope: "spelling",
     because: "the same viewer badge table and the same `incomplete` layer as `agent missing`, two rows over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
 ];
 
 /**
- * The exempted phrases, lowercased the way the list matches them.
+ * The phrases a `wording` allowance lifts out of every surface's check, lowercased the way the list
+ * matches them.
  *
- * This is the only place an allowance reaches a check. It is read off `CLAIMS` rather than
- * written beside it, so a phrase that leaves the list takes its allowance with it.
+ * This is the only place an allowance reaches a check, and it reads `scope` as well as the phrase:
+ * a `spelling` allowance forgives one file's source and leaves the phrase in every row's
+ * vocabulary, so only a phrase a surface genuinely speaks today is lifted. Both are read off
+ * `CLAIMS`, so a phrase that leaves the list takes its allowance with it.
  */
 export function exemptPhraseKeys(): ReadonlySet<string> {
   const listed = new Set(
     (Object.keys(CLAIMS) as ClaimClass[]).flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase())),
   );
   return new Set(
-    CLAIM_EXEMPTIONS.filter((each) => listed.has(each.phrase.toLowerCase())).map((each) => each.phrase.toLowerCase()),
+    CLAIM_EXEMPTIONS.filter(
+      (each) => each.scope === "wording" && listed.has(each.phrase.toLowerCase()),
+    ).map((each) => each.phrase.toLowerCase()),
   );
 }
 

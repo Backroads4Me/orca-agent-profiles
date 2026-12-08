@@ -117,6 +117,19 @@ function coveredBy(file: string, phrase: string): boolean {
   );
 }
 
+/** The phrases a `wording` allowance lifts out of every surface's check, lowercased. */
+function wordingScopedPhrases(): Set<string> {
+  return new Set(
+    CLAIM_EXEMPTIONS.filter((each) => each.scope === "wording").map((each) => each.phrase.toLowerCase()),
+  );
+}
+
+/** Whether a `wording` allowance covers what this piece of text says. */
+function liftedByWordingAllowance(text: string): boolean {
+  const spoken = text.toLowerCase();
+  return [...wordingScopedPhrases()].some((phrase) => spoken.includes(phrase));
+}
+
 /** A row that forbids absence and establishes nothing about anybody's disk. */
 const UNREADABLE_ROW = stateRow("S3-unreadable-named");
 
@@ -172,16 +185,33 @@ test("a row that forbids absence is refused for saying either finding", () => {
     ["the effort badge", "Engineer: effort missing"],
     ["the unreadable card", "there is no readable file at /tmp/aps-check/locked/hidden.team.json"],
   ];
+  // A `spelling` allowance forgives a file's source and nothing else, so a screen that draws one of
+  // the badge words is refused by the row's own vocabulary today, before the slice that owns the
+  // wording lands. The `wording` allowance is the wider concession, and the next test is what
+  // proves it, and only it, is what stands between that sentence and this failure.
   for (const [surface, text] of said) {
-    // Read against the list itself rather than through `assertNoForbiddenClaims`, because an
-    // allowance suspends its phrase for every surface and these four are under allowance until the
-    // slices that own the wording land. The next test is what proves the allowance, and only the
-    // allowance, is what stands between these surfaces and this failure.
-    const hits = forbiddenPhraseHits(text, CLAIMS.absence.phrases);
-    assert.notDeepEqual(hits, [], `${surface} says "${text}" and the list lets it through`);
+    const lifted = liftedByWordingAllowance(text);
+    if (lifted) {
+      assert.deepEqual(
+        forbiddenPhraseHits(text, forbiddenVocabulary(UNREADABLE_ROW).phrases),
+        [],
+        `${surface} is under a wording allowance and is still being checked against it`,
+      );
+      assert.notDeepEqual(
+        forbiddenPhraseHits(text, CLAIMS.absence.phrases),
+        [],
+        `${surface} says "${text}" and the list itself does not forbid it`,
+      );
+      continue;
+    }
+    assert.throws(
+      () => assertNoForbiddenClaims(UNREADABLE_ROW, surface, [text]),
+      /does not establish/,
+      `${surface} says "${text}" over a row that forbids absence and the guard lets it through`,
+    );
   }
-  // The wiring is proved end to end on a phrase no allowance covers, so this file is not checking
-  // a matcher nobody calls.
+  // The wiring is proved end to end on a phrase no allowance covers at all, so this file is not
+  // checking a matcher nobody calls.
   assert.throws(
     () => assertNoForbiddenClaims(UNREADABLE_ROW, "a surface inventing an absence", ["No team file was found here"]),
     /does not establish/,
@@ -190,10 +220,11 @@ test("a row that forbids absence is refused for saying either finding", () => {
 });
 
 test("an allowance is what stands between the guard and the wording it forgives", () => {
-  // A row's vocabulary is what the panel and the worker suites check their sentences against, so
-  // an allowance is worth its paperwork only if taking it away puts the phrase back. Each exempted
-  // phrase has to be present with the allowances ignored and absent with them applied, on the same
-  // call the suites make; an allowance that suspended nothing would be a note beside a guard that
+  // A row's vocabulary is what the panel and the worker suites check their sentences against, so an
+  // allowance is worth its paperwork only if taking it away puts the phrase back. Each `wording`
+  // allowance has to be load-bearing on the very call the suites make, and each `spelling`
+  // allowance has to leave its phrase in place, forgone in one file's source and still caught on
+  // every screen. An allowance that changed nothing either way would be a note beside a guard that
   // was never going to bite.
   assert.ok(UNREADABLE_ROW.forbidden.includes("absence"), "the row this test speaks through has to forbid absence");
   const unguarded = rowPhrases(UNREADABLE_ROW);
@@ -202,11 +233,22 @@ test("an allowance is what stands between the guard and the wording it forgives"
     list.some((each) => each.toLowerCase() === phrase.toLowerCase());
   for (const each of CLAIM_EXEMPTIONS) {
     assert.ok(held(unguarded, each.phrase), `"${each.phrase}" is not in the list, so its allowance forgives nothing`);
+    if (each.scope === "wording") {
+      assert.ok(
+        !held(guarded, each.phrase),
+        `"${each.phrase}" is under a wording allowance and still reaches a row's vocabulary, so no surface is caught saying it`,
+      );
+      continue;
+    }
     assert.ok(
-      !held(guarded, each.phrase),
-      `"${each.phrase}" is under an allowance and still reaches a row's vocabulary, so no surface is caught saying it`,
+      held(guarded, each.phrase),
+      `"${each.phrase}" is under a spelling allowance only, so a screen drawing it must still be refused`,
     );
   }
+  assert.ok(
+    CLAIM_EXEMPTIONS.some((each) => each.scope === "spelling") && CLAIM_EXEMPTIONS.some((each) => each.scope === "wording"),
+    "both allowance scopes have to be in use, or the narrower one is untested",
+  );
   // The filter is narrow: a forbidden sentence nobody was forgiven for is still there to be caught.
   assert.ok(
     guarded.some((phrase) => phrase.toLowerCase() === "no team file"),
