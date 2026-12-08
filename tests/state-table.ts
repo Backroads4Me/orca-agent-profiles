@@ -219,14 +219,6 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     because: "the same badge table and the same `incomplete` layer as `agent missing`, two rows over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
-  {
-    phrase: "Team OK",
-    file: "src/editor/team-status.ts",
-    scope: "spelling",
-    forgives: ["Team OK", "Team OK. "],
-    because: "the viewer's two-word headline for a file with nothing counted and nothing reported, above a sentence naming the host rules this machine could not answer; the owner's walkthrough refuses the bare verdict, and the editor slice owns the replacement",
-    retiresWhen: "the editor slice's headline for a partly-checked file lands, and no file under src/ spells the bare verdict",
-  },
 ];
 
 /**
