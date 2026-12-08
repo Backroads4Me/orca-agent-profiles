@@ -356,6 +356,55 @@ export function describeCreateWrite(path: string, created: WrittenAndLeft, voice
   }
 }
 
+/**
+ * What a path reports about the bytes a write has just put there.
+ *
+ * Two of these end a write and one does not, which is the only distinction the caller needs: the
+ * bytes are where they were put, they are not, or the path cannot be asked.
+ */
+export type ReadBack = "holds-these-bytes" | "holds-other-bytes" | "cannot-read";
+
+/** The two filesystem questions a read-back asks, so the decision below has one home. */
+export type PathProbe = {
+  /** What stands at the path, the entry itself, with no link followed. */
+  entry(path: string): FsEntry;
+  /** The bytes behind the path, or `undefined` when they cannot be read. */
+  read(path: string): Uint8Array | undefined;
+};
+
+/**
+ * Look at `path` after a write and say whether it holds `intended`.
+ *
+ * The entry is asked first, and without following a link, because the write went to a descriptor
+ * and nothing proves the name still points at that file: a process that can write the directory
+ * can put a link or a directory in its place, and the bytes behind such a name belong to whoever
+ * put it there. So anything that is not a plain file is `cannot-read` rather than whatever it
+ * happens to point at, and a match says the path holds these bytes - not that this call wrote them.
+ */
+export function readBack(path: string, intended: Uint8Array, probe: PathProbe): ReadBack {
+  if (probe.entry(path).kind !== "file") return "cannot-read";
+  const found = probe.read(path);
+  if (found === undefined) return "cannot-read";
+  return equalBytes(found, intended) ? "holds-these-bytes" : "holds-other-bytes";
+}
+
+/**
+ * What a create says when the name was created and only the read-back is left in doubt.
+ *
+ * The line never reads as a plain success: the name going in is a fact about the open, and this
+ * sentence is about what the path gives back. As with a failed write, nothing is deleted and the
+ * person is told the two ways out.
+ */
+export function describeCreateReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, voice: CreateVoice): string {
+  const who = voice.actor;
+  const Capital = who.charAt(0).toUpperCase() + who.slice(1);
+  const remedy = `Remove ${path}, or create the team under another name, and run create again`;
+  if (back === "cannot-read") {
+    return `${path} was created and nothing readable stands at it now, so ${who} cannot say what is there. ${Capital} removes nothing. Remove ${path} if it is still there, or create the team under another name, and run create again`;
+  }
+  return `${path} was created and does not hold the bytes ${who} wrote. ${Capital} does not delete a file by name, so whatever stands at the path is still there. ${remedy}`;
+}
+
 /** Whether an error is the filesystem refusing because the name is taken. */
 function isExists(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "EEXIST";

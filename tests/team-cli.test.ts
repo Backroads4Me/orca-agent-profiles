@@ -9,7 +9,7 @@
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
 
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -886,6 +886,94 @@ test("every answer that leaves a file behind names the path, says what to do, an
     assert.doesNotMatch(run.err, /incomplete/, `${each.name}: the answer called bytes it never promised incomplete: ${run.err}`);
     harnessFor.tree.remove();
   }
+});
+
+test("a create reads the file back and says it reads back with the bytes it was given", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "readback/team.team.json");
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+
+  assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.out.includes(`agent-profiles: created ${into}, and it reads back with the bytes that were written to it`),
+    `the success line claimed the create without saying the file was read back: ${run.out}`,
+  );
+  assert.ok(statSync(into).size > 100, "the file the command read back as written is not on the disk");
+  each.tree.remove();
+});
+
+test("a create whose name is swapped between the write and the read says it did not read back, and touches nobody's file", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "swap/team.team.json");
+  const rival = join(each.tree.dir, "swap/someone-elses.team.json");
+  mkdirSync(join(each.tree.dir, "swap"), { recursive: true });
+  // The rival file exists under its own name before the command runs, and the swap gives the team
+  // file's name to it once the exclusive create has returned. "Created" stays true of the open;
+  // the read-back is the only look at what the name holds now, and a person who reads the success
+  // line believes a team file is standing there.
+  writeFileSync(rival, "not the team this command wrote\n", { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        linkSync(rival, p);
+      }
+    },
+  };
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`created ${into}, and it reads back`), `the command printed a plain success for a file it could not verify: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${into} was created and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say the read-back failed, or give the way out: ${run.err}`,
+  );
+  assert.equal(readFileSync(rival, "utf8"), "not the team this command wrote\n", "the command changed the file under its own name");
+  assert.equal(readFileSync(into, "utf8"), "not the team this command wrote\n", "the command removed the rival from the team file's name");
+  assert.ok(!writer.records.some((record) => record.op === "remove"), `the command removed an entry it did not make: ${JSON.stringify(writer.records)}`);
+  each.tree.remove();
+});
+
+test("a create does not read a team file back through a link somebody else put in its place", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "linked/team.team.json");
+  const victim = join(each.tree.dir, "linked/someone-elses-notes.txt");
+  mkdirSync(join(each.tree.dir, "linked"), { recursive: true });
+  // Bytes the command would have written, taken from the same command writing one successfully
+  // next door. A read that follows the name would find exactly these bytes behind the link and
+  // call the create verified; the entry question, asked without following anything, is what stops
+  // a file nobody made from being read as the team file.
+  const whole = join(each.tree.dir, "whole/team.team.json");
+  assert.equal(each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]).code, EXIT_OK);
+  const intended = readFileSync(whole, "utf8");
+  writeFileSync(victim, intended, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        symlinkSync(victim, p);
+      }
+    },
+  };
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`created ${into}, and it reads back`), `a link was read as the created team file: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${into} was created and nothing readable stands at it now, so this command cannot say what is there. This command removes nothing. Remove ${into} if it is still there, or create the team under another name, and run create again`),
+    `the command trusted the bytes behind a link: ${run.err}`,
+  );
+  assert.equal(readFileSync(victim, "utf8"), intended, "the command changed the file the link led to");
+  each.tree.remove();
 });
 
 test("create --from keeps the copied team's bytes and its key order, and renames only the team", () => {
