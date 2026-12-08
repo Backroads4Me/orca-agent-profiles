@@ -346,6 +346,7 @@ test("a file the shape rules refuse is refused the same way by the worker and by
   );
 });
 
+
 test("the naming rule is one rule with one sentence, and reads are not its business", () => {
   assert.equal(isTeamFileName("a/team.team.json"), true);
   assert.equal(isTeamFileName("a/notteam.json"), false);
