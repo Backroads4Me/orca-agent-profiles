@@ -1203,7 +1203,7 @@ forgives wording that has already gone.
 A headline carries two kinds of thing and each is held the way its own kind can be. The claim a
 reading makes about the file is a contract in words, so it is matched word for word against the
 sentence the frame writes: that the file will not load as a team and the person's agent is the party
-who can fix it (D61), that the file loads as a team with entries reported and each listed under the
+who can fix it (D54), that the file loads as a team with entries reported and each listed under the
 card it belongs to, that nothing was counted and nothing was reported. The numbers beside that claim
 are behaviour, so they are not written into an expectation: each digit in the sentence has to be one
 of the counts the answer carries, and the reported reading is drawn at two lengths so a digit cannot
