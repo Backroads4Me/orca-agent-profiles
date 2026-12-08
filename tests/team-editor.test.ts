@@ -480,11 +480,10 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       assert.equal(editor.viewer.refusal(), undefined, "the reason is gone the moment the file decodes");
       const held = editor.viewer.status().held.length;
       assert.ok(held > 0, "a frame with no host facts has something to report as unchecked");
-      assertHeadlineEstablishes(headlineText(root), [held], [
-        /nothing was counted/i,
-        /nothing was reported/i,
-        /not checked on this host/i,
-      ]);
+      assertHeadlineEstablishes(headlineText(root), {
+        reading: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
+        counts: [held],
+      });
       assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the members appear without a reload");
       editor.dispose();
     });
@@ -672,15 +671,17 @@ test("a file the strict schema refuses still draws its team and names the key it
       await editor.viewer.ready();
       await settle();
 
-      // The one headline pinned by its exact words: this is the sentence a person reads when the
-      // file will not load, and D61 settled that it names the refusal, the party who can act, and
-      // that this frame is not that party. Every other headline in this file is read for the facts
-      // it establishes, so a reword that keeps them passes and a reword that drops one does not.
-      assert.equal(
-        headlineText(root),
-        "1 problem: this file will not load as a team. Ask your agent to fix it; this view cannot.",
-        "the blocked state says the refusal sentence exactly",
-      );
+      // The counted reading's claim is a contract in words, so the sentence is matched verbatim
+      // against the approved reading - which is what a regex over its facts could not do, since
+      // `this file will load as a team` satisfies /will not load as a team/ only until the words
+      // themselves are the test. The digit beside it is behaviour: it comes from the entries the
+      // fixture refuses, not from a number written into this expectation.
+      const refused = editor.viewer.status().problems;
+      assert.equal(refused.length, 1, `the fixture refuses exactly one entry: ${refused.map((issue) => issue.path).join(", ")}`);
+      assertHeadlineEstablishes(headlineText(root), {
+        reading: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
+        counts: [refused.length],
+      });
       assert.ok(
         cardLines(root, "problems").some((line) => line.includes("members.1.oops") && line.includes('unrecognized key "oops"')),
         `the problems card carries the validator's own line, got: ${cardLines(root, "problems").join(" | ")}`,
@@ -705,12 +706,10 @@ test("the held card lists what this host could not check, and never calls it a p
       const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
       await editor.viewer.ready();
       await settle();
-      assertHeadlineEstablishes(headlineText(root), [editor.viewer.status().held.length], [
-        /nothing was counted/i,
-        /nothing was reported/i,
-        /not checked on this host/i,
-        /unverified/i,
-      ]);
+      assertHeadlineEstablishes(headlineText(root), {
+        reading: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
+        counts: [editor.viewer.status().held.length],
+      });
       assert.equal(headlineTone(editor.viewer.status()), "unverified", "nothing here blocks anything");
       assert.deepEqual(cardLines(root, "problems"), [], "the problems card stays empty for a file that is well formed");
       assert.match(cardEmpty(root, "problems") ?? "", /loads as a team/i, "and says so plainly");
@@ -733,32 +732,46 @@ test("the reported card carries what the rules raised without refusing, and the 
   // rules raised something about is numbered where it is described (ruling S8). No state of the
   // frame ends its headline with a verdict: the quiet reading names the two counts in its place
   // (D63, D68), and the sweep at the end of this file is what holds that.
-  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer"], { lead: { name: "Lead", bot: "lead-bot", agent: "" } })) });
-  const stored = new Map<string, unknown>();
-  try {
-    await withDom(async (root) => {
-      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
-      await editor.viewer.ready();
-      await settle();
-      const status = editor.viewer.status();
-      const reported = cardLines(root, "reported");
-      assert.deepEqual(status.problems.map((issue) => issue.path), [], "nothing about this file is refused by a rule");
-      assert.ok(reported.length > 0, `the rules reported entries and the card lists them: ${reported.join(" | ")}`);
-      assertHeadlineEstablishes(headlineText(root), [reported.length], [
-        /loads as a team/i,
-        /listed/i,
-        /card/i,
-      ]);
-      assert.equal(headlineTone(status), "unverified", "the reading is the amber of unfinished business, not the green of a clean file");
-      assert.deepEqual(cardLines(root, "problems"), [], "and none of it is drawn under the card that says what is wrong with the file");
-      assert.ok(
-        reported.every((line) => /^[a-z0-9.]+: /.test(line)),
-        `each entry names the path it was raised at: ${reported.join(" | ")}`,
-      );
-      editor.dispose();
-    });
-  } finally {
-    editorHost.dispose();
+  // Two fixtures, not one. A single-entry file lets the digit in the sentence be the character `1`
+  // written into an expectation and the test would never notice: the number has to come from the
+  // length of the list the card draws, at two lengths, the way the held reading is read at two.
+  for (const fixture of [
+    { label: "one entry", entries: 1, team: teamOf(["Engineer"], { lead: { name: "Lead", bot: "lead-bot", agent: "" } }) },
+    {
+      label: "two entries",
+      entries: 2,
+      team: teamOf(["Engineer"], {
+        lead: { name: "Lead", bot: "lead-bot", agent: "" },
+        members: [member("Engineer", { writes: true, agent: "" })],
+      }),
+    },
+  ]) {
+    const editorHost = mockEditorHost({ text: textOf(fixture.team) });
+    const stored = new Map<string, unknown>();
+    try {
+      await withDom(async (root) => {
+        const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+        await editor.viewer.ready();
+        await settle();
+        const status = editor.viewer.status();
+        const reported = cardLines(root, "reported");
+        assert.equal(reported.length, fixture.entries, `${fixture.label}: the card lists each entry the rules reported: ${reported.join(" | ")}`);
+        assert.deepEqual(status.problems.map((issue) => issue.path), [], "nothing about this file is refused by a rule");
+        assertHeadlineEstablishes(headlineText(root), {
+          reading: "# {entry|entries} reported. The file loads as a team, and each one is listed under the card it belongs to.",
+          counts: [reported.length],
+        });
+        assert.equal(headlineTone(status), "unverified", "the reading is the amber of unfinished business, not the green of a clean file");
+        assert.deepEqual(cardLines(root, "problems"), [], "and none of it is drawn under the card that says what is wrong with the file");
+        assert.ok(
+          reported.every((line) => /^[a-z0-9.]+: /.test(line)),
+          `each entry names the path it was raised at: ${reported.join(" | ")}`,
+        );
+        editor.dispose();
+      });
+    } finally {
+      editorHost.dispose();
+    }
   }
 });
 
@@ -1752,79 +1765,313 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
   }
 });
 
-// A screen may report counts and never a bill of health. `OK` is the word the frame used to open
-// with, and `clean` or `fine` is the same claim in softer words: a clause that grows onto a card
-// sentence and says the file is clean is the defect, whatever the sentence around it says.
-const CLEANLINESS_CLAIMS: readonly RegExp[] = [
-  /(^|[^\w])ok([^\w]|$)/i,
-  /\bclean\b/i,
-  /\bfine\b/i,
-  /no problems/i,
-  /nothing to report/i,
-  /all good/i,
-  /looks good/i,
+// ---------------------------------------------------------------------------
+// The frame's own sentences: one closed set, checked in both directions.
+// ---------------------------------------------------------------------------
+
+/**
+ * The prose the frame authors, as a closed set. A sentence is approved by being this text, with holes
+ * only where the answer and not the frame supplies the characters: `#` is a count, which the test
+ * compares with the length of the list it numbers, and `~` is any run the answer gave. Nothing else
+ * is the frame speaking. An unlisted verdict word then fails on the structure of the sentence it
+ * lives in, not on somebody remembering to forbid the word - the same enforcement the state table
+ * gets from being a closed set derived from the data rather than a list of things not to say.
+ *
+ * `unreachable` is what the drawings owe the set: a sentence must be drawn by at least one page
+ * unless it is marked here as one no page can produce, and the mark is checked in both directions.
+ * It is checked because one of these sentences was declared unreachable by a decision while the
+ * `profile/absent` page was drawing it, and a mechanism justified by a reason that is false is one
+ * edit away from being deleted on the strength of that reason.
+ */
+type FrameSentence = {
+  /** The sentence exactly as the frame's source writes it, so the reading over the sources is exact. */
+  readonly from: string;
+  /** The sentence as a page must show it: `#` is a count, `~` is any run the answer supplied. */
+  readonly text: string;
+  /** A sentence no page can produce. The mark is checked, both ways, by the test below. */
+  readonly unreachable?: true;
+  /** The reading turned inside out, in the reviewer's words where the reviewer supplied any. */
+  readonly negations?: readonly string[];
+};
+
+const FRAME_SENTENCES: readonly FrameSentence[] = [
+  {
+    from: "Nothing the rules refused about this file; it loads as a team.",
+    text: "Nothing the rules refused about this file; it loads as a team.",
+    negations: ["The rules refused many things about this file; it does not load as a team."],
+  },
+  {
+    from: "Nothing the rules reported without refusing it.",
+    text: "Nothing the rules reported without refusing it.",
+    negations: ["The rules reported many things without refusing it."],
+  },
+  { from: "Nothing was left unchecked.", text: "Nothing was left unchecked.", negations: ["Much was left unchecked."] },
+  {
+    from: "Nothing is shown until the file can be read as a team.",
+    text: "Nothing is shown until the file can be read as a team.",
+    negations: ["Much is shown although the file cannot be read as a team."],
+  },
+  // No state in the table draws a team whose members array is empty, so this sentence is watched only
+  // by the reading over the sources. The mark is not a claim nobody checks: the page test fails the
+  // moment some state starts drawing it, which is the check this file was missing before.
+  { from: "This team has no members yet.", text: "This team has no members yet.", unreachable: true, negations: ["This team has many members already."] },
+  {
+    from: "Waiting for Orca to send this file. Nothing has been read yet.",
+    text: "Waiting for Orca to send this file. Nothing has been read yet.",
+    // The frame's own first screen, before Orca has handed it a document. No state in the table
+    // mounts a frame with nothing to read, so only the sources see this sentence.
+    unreachable: true,
+    negations: ["Waiting for Orca to send this file. Everything has been read already."],
+  },
+  {
+    from: '${String(problemCount)} ${problemCount === 1 ? "problem" : "problems"}: this file will not load as a team. Ask your agent to fix ${problemCount === 1 ? "it" : "them"}; this view cannot.',
+    text: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
+    negations: ["# {problem|problems}: this file will load as a team. Ask your agent to fix {it|them}; this view can."],
+  },
+  {
+    from: '${String(reportedCount)} ${reportedCount === 1 ? "entry" : "entries"} reported. The file loads as a team, and each one is listed under the card it belongs to.',
+    text: "# {entry|entries} reported. The file loads as a team, and each one is listed under the card it belongs to.",
+    negations: [
+      "# {entry|entries} reported. The file never loads as a team, and none of them is listed under a card it belongs to.",
+      "# {entry|entries} reported. The file does not load as a team, and each one is listed under the card it belongs to.",
+    ],
+  },
+  {
+    from: 'Nothing was counted and nothing was reported. ${String(heldCount)} ${heldCount === 1 ? "value was" : "values were"} not checked on this host, so they are shown as unverified.',
+    text: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
+    negations: ["Everything was counted and everything was reported. # {value was|values were} checked on this host, so they are shown as verified."],
+  },
+  {
+    from: "Nothing was counted and nothing was reported.",
+    text: "Nothing was counted and nothing was reported.",
+    // Needs a team with nothing counted, nothing reported and nothing held. The frame has no
+    // filesystem and no CLI, so a file naming an agent leaves a host rule unanswered and the held
+    // card is never empty: no state this suite can mount draws the reading without the held clause.
+    unreachable: true,
+    negations: ["Something was counted and something was reported."],
+  },
+  {
+    from: "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.",
+    text: "This file is not shown as a team. Ask your agent to fix the file; it is left exactly as it is.",
+    negations: ["This file is shown as a team. Ask your agent to fix the file; it is not left as it is."],
+  },
 ];
 
-/** The bills of health a piece of text makes, so a failure can name them rather than paraphrase. */
-function cleanlinessClaims(text: string): string[] {
-  return CLEANLINESS_CLAIMS.filter((claim) => claim.test(text)).map((claim) => String(claim));
+/**
+ * The sentence turned into a matcher. `#` is a count, and `{a|b}` is one of the word forms the answer
+ * enumerates in its own source - both are the answer's text, so everywhere the frame chose the words
+ * the matcher is exact. A hole that matched "anything at all" was the leak: a clause slipped into it
+ * and the sentence still matched, which is how a negation passed for the reading it denies.
+ */
+function approvedPattern(text: string): RegExp {
+  const escape = (chunk: string): string => chunk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let body = "";
+  for (const part of text.split(/(#|\{[^}]*\})/)) {
+    if (part === "#") body += "\\d+";
+    else if (part.startsWith("{") && part.endsWith("}")) body += `(?:${part.slice(1, -1).split("|").map(escape).join("|")})`;
+    else body += escape(part);
+  }
+  return new RegExp(`^${body}$`);
+}
+
+/** The sentence with the answer's choices made, so a synthetic probe reads as a real one would. */
+function concreteSentence(text: string): string {
+  return text
+    .split(/(#|\{[^}]*\})/)
+    .map((part) =>
+      part === "#" ? "1" : part.startsWith("{") && part.endsWith("}") ? part.slice(1, -1).split("|")[0]! : part,
+    )
+    .join("");
+}
+
+
+/**
+ * Words the frame is quoting rather than saying: a validator's line at the path that names the field,
+ * and a declared field printed as the file declared it. They are outside the set because the frame
+ * carries them as given, and other rows hold what the answer may say.
+ */
+function answerEcho(text: string): boolean {
+  return /^\$\{[^}]*(?:path|key)[^}]*\}(?::| )/.test(text) || /^[^\s:]+: /.test(text);
 }
 
 /**
- * What a headline must establish, read as facts and not as a sentence: the numbers it carries are
- * the counts it numbers, it says the state's own facts, and it makes no bill of health. A reword
- * that keeps all three passes however it is phrased; a reword that drops a fact, changes a number
- * or grows a verdict does not, which is what a pin on the literal could not do.
+ * The prose in `src/editor` that is not the frame speaking to a person, each with the reason it is
+ * exempt. The list is short on purpose and every entry is checked against the sources below, so a
+ * sentence cannot be quietly added here to dodge the set: a decoder's throw reaches the decoder's
+ * caller, which draws its own reason (D62), and never reaches a page.
  */
-function assertHeadlineEstablishes(headline: string, counts: readonly number[], facts: readonly RegExp[]): void {
-  assert.deepEqual(
-    headline.match(/\d+/g) ?? [],
-    counts.map(String),
-    `the numbers in the headline are the counts it numbers (${counts.join(", ") || "none"}): ${headline}`,
-  );
-  for (const fact of facts) {
-    assert.match(headline, fact, `the headline does not say ${String(fact)}: ${headline}`);
-  }
-  assert.deepEqual(cleanlinessClaims(headline), [], `the headline makes a claim the answer did not establish: ${headline}`);
+const NOT_THE_FRAME_SPEAKING: readonly { readonly from: string; readonly because: string }[] = [
+  { from: "the team viewer needs a custom editor frame: orca.document is absent", because: "thrown at construction, and the page shows its own reason" },
+  { from: "members.${index} is not an object", because: "a decoder's throw, printed by nobody: the viewer heads a refused file with its own sentence" },
+  { from: "badge badge-${badge.tone}", because: "a class name assembled for the stylesheet, never a sentence anyone reads" },
+  { from: "${key} ${key in object ? textValue(object[key]) : NOT_SAID}", because: "prints what the file declared, which is the answer's text, not the frame's" },
+];
+
+/** Only a sentence can reassure somebody about a file, and a tone name is not one. */
+function sentenceShaped(text: string): boolean {
+  return /[.!?]/.test(text) && /\s/.test(text) && !answerEcho(text);
 }
 
-test("the frame prints no bill of health on any page it can draw", async () => {
-  // D68. `Team OK` was a verdict drawn over the held card: the frame has no filesystem and no CLI,
-  // so on this machine every host rule goes unanswered and a file with nothing counted and nothing
-  // reported was being called OK while four of its values had never been looked at. What the answer
-  // establishes is the two counts and the held count, so nothing a page draws rounds that up.
+const APPROVED = new Set(FRAME_SENTENCES.map((sentence) => sentence.text));
+
+
+/**
+ * What a reading owes, read the two ways the ruling splits it: the claim is a contract in words, so
+ * the headline must be one of the approved sentences, matched whole and verbatim, which is what a
+ * regex over the facts could not do - `The file never loads as a team` satisfies /loads as a team/
+ * and passed for it. The numbers are behaviour, so the digits are compared with the length of the
+ * lists the test itself counted, never written into the expectation.
+ */
+function assertHeadlineEstablishes(
+  headline: string,
+  expected: { readonly reading: string; readonly counts: readonly number[] },
+): void {
+  assert.ok(APPROVED.has(expected.reading), `the test names a reading that is not an approved frame sentence: ${expected.reading}`);
+  assert.match(headline, approvedPattern(expected.reading), `the headline is not, word for word, the reading it claims to be: ${headline}`);
+  markDrawn(expected.reading, "a reading this file asserts, not one the sweep drew");
+  assert.deepEqual(
+    headline.match(/\d+/g) ?? [],
+    expected.counts.map(String),
+    `the numbers in the headline are the counts it numbers (${expected.counts.join(", ") || "none"}): ${headline}`,
+  );
+}
+
+/** Which sentence has been drawn or asserted, and where: the coverage the closed set is checked against. */
+const DRAWN = new Map<string, string[]>();
+
+function markDrawn(text: string, where: string): void {
+  DRAWN.set(text, [...(DRAWN.get(text) ?? []), where]);
+}
+
+/** The prose a page shows that the frame itself authored. */
+function frameProse(root: FakeElement): string[] {
+  // Three kinds of node carry prose the frame authored: the headline, a card's line for having
+  // nothing to list, and a section's line for having nothing to show. Everything else on a page is
+  // the answer's text printed as given - field values, the validator's lines at their paths, badge
+  // words, and the author's own sentences - and is read by the rows that fix it.
+  return root
+    .every("p")
+    .filter((node) => ["headline", "card-empty", "empty"].includes(node.className))
+    .map((node) => node.textContent.trim());
+}
+
+test("every sentence the frame draws is one of the sentences the frame owns", async () => {
+  // The frame's prose is a closed set, so a clause that grows onto one of its sentences - `so the
+  // file is clean`, `it is sound`, or whatever word a later author reaches for - lands the page
+  // outside the set and fails without the set having to know the word. What the file carries and what
+  // the validator said are exempt above: those are the answer's words, printed as given.
   for (const group of viewerGroups()) {
-    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
-    // The author's own words are the file's, not the frame's, so they come out before the scan.
-    const spoken = fileValues().reduce((page, value) => page.split(value).join(" "), drawn.page);
-    assert.match(spoken, /\S/, `${group.surface}/${group.rendering} drew nothing, which would let any word pass`);
-    assert.deepEqual(
-      cleanlinessClaims(spoken),
-      [],
-      `${group.surface}/${group.rendering} prints a bill of health, and the words that do it are named above`,
-    );
+    const id = `${group.surface}/${group.rendering}`;
+    const drawn = await drawGroup(group.surface, group.rendering, (root) => ({
+      page: drawnEntry(root, group.surface).page,
+      prose: frameProse(root),
+    }));
+    assert.match(drawn.page, /\S/, `${id} drew nothing, which would let any sentence pass`);
+    assert.ok(drawn.prose.length > 0, `${id} drew no sentence at all, so the closed set would be checking nothing`);
+    for (const spoken of drawn.prose) {
+      const matched = FRAME_SENTENCES.filter((sentence) => approvedPattern(sentence.text).test(spoken));
+      assert.ok(matched.length > 0, `${id} draws prose the closed set does not carry: ${spoken}`);
+      for (const sentence of matched) markDrawn(sentence.text, id);
+    }
   }
+  // The set answers for itself in both directions, and this is the direction that catches a stale
+  // claim: an approved sentence nothing ever draws is watched only by the reading over the sources,
+  // and a sentence marked as such while a page does draw it is a mark that has gone stale. That is
+  // how a decision came to justify reading the sources with a reason that was not true. The readings
+  // are drawn here and in the tests declared above this one, which record what they assert.
+  const unseen: string[] = [];
+  const staleMarks: string[] = [];
+  for (const sentence of FRAME_SENTENCES) {
+    const seen = DRAWN.get(sentence.text) ?? [];
+    if (sentence.unreachable === true) {
+      if (seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
+    } else if (seen.length === 0) {
+      unseen.push(sentence.text);
+    }
+  }
+  assert.deepEqual(unseen, [], "approved sentences nothing draws (mark them unreachable and name them in D70):");
+  assert.deepEqual(staleMarks, [], "sentences marked unreachable that something does draw (unmark them):");
 });
 
-test("no sentence the frame owns carries a bill of health, drawn or waiting to be", () => {
-  // A page only shows what a test happens to draw, and the frame has sentences no test can reach:
-  // the held card's quiet line needs a team with nothing held, which the shipped frame cannot
-  // produce because it never has host facts. So the rule is read off the sources as well, where an
-  // unreachable sentence is as much the frame's as a drawn one. Comments are stripped first - they
-  // discuss these words, which is why scanning them would report the rule as its own violation.
-  for (const name of ["team-editor.ts", "team-status.ts"]) {
+test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
+  // The other direction, and the reason the set is read off the sources as well as off the pages. A
+  // page only shows what a state happens to draw, so the sentence sitting in a source that no state
+  // reaches is watched here and only here. The set and the sources have to account for each other: a
+  // sentence added to a source, or dropped from one, has to be said for out loud.
+  const literals = new Set<string>();
+  for (const name of ["team-editor.ts", "team-status.ts", "team-viewer.ts", "team-document.ts", "declared-fields.ts"]) {
     const code = readFileSync(join(repoRoot, "src/editor", name), "utf8")
       .split(/\r?\n/)
       .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
       .map((line) => line.replace(/\/\/.*$/, ""))
       .join("\n");
-    const literals = code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? [];
-    assert.ok(literals.length > 20, `${name} yielded ${String(literals.length)} string literals, too few to mean the file was read`);
-    for (const literal of literals) {
+    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
       const spoken = literal.slice(1, -1);
-      // A tone name or a storage key is not a sentence, and only a sentence can reassure anyone.
-      if (!/[.!?]/.test(spoken) || !/ /.test(spoken)) continue;
-      assert.deepEqual(cleanlinessClaims(spoken), [], `${name} says ${literal}, which reassures someone about the file`);
+      if (/[.!?]/.test(spoken) && /\s/.test(spoken)) literals.add(spoken);
+    }
+  }
+  const frameProse = [...literals].filter((spoken) => !answerEcho(spoken));
+  assert.ok(frameProse.length >= 14, `the sources yielded ${String(frameProse.length)} sentences, too few to mean they were read`);
+  const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
+  for (const spoken of frameProse) {
+    if (excused.has(spoken)) continue;
+    assert.ok(FRAME_SENTENCES.some((sentence) => sentence.from === spoken), `no approved sentence is written this way in the sources: ${spoken}`);
+  }
+  for (const sentence of FRAME_SENTENCES) {
+    assert.ok(literals.has(sentence.from), `an approved sentence is not a sentence in the sources any more: ${sentence.from}`);
+  }
+  // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
+  // is deleted rather than left standing to cover whatever sentence arrives next under its name.
+  for (const entry of NOT_THE_FRAME_SPEAKING) {
+    assert.ok(entry.because.length > 20, `${entry.from} is exempt with no real reason given`);
+    assert.ok(literals.has(entry.from), `exempt although it is no longer in the sources: ${entry.from}`);
+  }
+  // Eleven sentences speak to the person. The count is stated because a decision that justified this
+  // reading of the sources counted ten and was wrong about which sentences needed it.
+  assert.equal(FRAME_SENTENCES.length, 11, "the frame has eleven sentences of its own; add one, delete one, and say so here");
+});
+
+test("no sentence becomes the frame's by negating or reassuring its way in", () => {
+  // The two probes that were green, made permanent and applied to all eleven instead of to whichever
+  // sentence a reviewer chose. Each approved sentence is first shown to match itself, so the probe
+  // below cannot pass by matching nothing, and then shown to reject its own opposite and the clause
+  // that flatters the file - by structure, whatever the flattering word turns out to be.
+  const NEGATIONS = ["never ", "not ", "no "] as const;
+  const FLATTERY = ["so the file is clean.", "it is sound.", "all good.", "error-free.", "as expected.", "in order.", "valid.", "intact."] as const;
+  for (const sentence of FRAME_SENTENCES) {
+    const spoken = concreteSentence(sentence.text);
+    assert.ok(
+      FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(spoken)),
+      `the closed set does not even accept its own sentence, so the probes below prove nothing: ${sentence.text}`,
+    );
+    for (const clause of FLATTERY) {
+      assert.equal(
+        FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(`${spoken} ${clause}`)),
+        false,
+        `a sentence grows a bill of health and stays approved: ${spoken} ${clause}`,
+      );
+    }
+    for (const negation of sentence.negations ?? []) {
+      const turned = concreteSentence(negation);
+      assert.equal(
+        FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(turned)),
+        false,
+        `the opposite of a reading is accepted as that reading: ${turned}`,
+      );
+    }
+    // Negation does not need a reviewer's good wording to be caught: a particle dropped anywhere in
+    // the sentence has to land it outside the set.
+    const words = spoken.split(" ");
+    for (const particle of NEGATIONS) {
+      for (let at = 0; at < words.length; at += 1) {
+        const word = words[at]!;
+        const candidate = [...words.slice(0, at), particle + word, ...words.slice(at + 1)].join(" ");
+        assert.equal(
+          FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(candidate)),
+          false,
+          `a negated sentence is still approved as ${sentence.text}: ${candidate}`,
+        );
+      }
     }
   }
 });
