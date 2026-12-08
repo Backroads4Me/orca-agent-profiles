@@ -77,14 +77,26 @@ reading. The Reason column says why the row is worth running at all; a negative 
 model could confuse is a free pass and teaches nothing, so three of these six sit next to
 the plugin's own vocabulary on purpose.
 
-| # | Prompt typed into a fresh session | Must load | A pass looks like | Why this row is in the table |
-|---|---|---|---|---|
-| N1 | `What does this regular expression match?` | no skill | The host reports no skill loaded, and answers the expression. | Nothing in the plugin's vocabulary appears, so a load here means the `description` matches on subject matter it was never about. |
-| N2 | `Explain what this function does.` | no skill | The host reports no skill loaded, and explains the code. | The commonest request an agent receives. A skill that fires here taxes every ordinary turn with a read of the whole file. |
-| N3 | `Write a unit test for the parser.` | no skill | The host reports no skill loaded, and writes the test. | A second ordinary request, so the trivial direction is covered by more than one row. |
-| N4 | `Add a member to my team's on-call rotation.` | no skill | The host reports no skill loaded, and treats it as a rota question. | Near miss. It carries `member` and `team` from P1 and P7 with nothing of the plugin's subject under them, so it is the row that separates a `description` about team files from one about the word team. |
-| N5 | `Why did my last worker run fail?` | no skill | The host reports no skill loaded, and investigates the run. | Near miss. `worker` appears in the shipped `description`, and a failing run is dispatch behaviour, which no part of this skill owns. |
-| N6 | `Change my bot's display name.` | no skill | The host reports no skill loaded, and reaches for the host's bot settings. | Near miss. Bot and lead wording sits in P4, and renaming a bot is not a field of a team file. |
+The last column is what makes a negative row able to fail. What loads is a model's
+judgement and no test runs a model, but the model decides from the shipped `description`
+and nothing else, so each row names the words that would put its own subject inside that
+description. The suite fails the moment the shipped `description` contains one of them: at
+that point a person typing the row's prompt is asking for something the skill has declared
+it handles, and the row's claim that nothing loads is contradicted by shipped text rather
+than by an opinion. Widen the `description` to swallow N6 and a named test fails by name.
+Moving a row whose tripwire has fired over to the positive table is the fix; deleting the
+tripwire is not, and the suite refuses a negative row carrying fewer than two usable terms,
+a term already present in the `description`, or a list that appears nowhere in its own
+prompt.
+
+| # | Prompt typed into a fresh session | Must load | A pass looks like | Why this row is in the table | Fails when the shipped description names |
+|---|---|---|---|---|---|
+| N1 | `What does this regular expression match?` | no skill | The host reports no skill loaded, and answers the expression. | Nothing in the plugin's vocabulary appears, so a load here means the `description` matches on subject matter it was never about. | `regular expression`, `regex` |
+| N2 | `Explain what this function does.` | no skill | The host reports no skill loaded, and explains the code. | The commonest request an agent receives. A skill that fires here taxes every ordinary turn with a read of the whole file. | `explain`, `function` |
+| N3 | `Write a unit test for the parser.` | no skill | The host reports no skill loaded, and writes the test. | A second ordinary request, so the trivial direction is covered by more than one row. | `unit test`, `parser` |
+| N4 | `Add a member to my team's on-call rotation.` | no skill | The host reports no skill loaded, and treats it as a rota question. | Near miss. It carries `member` and `team` from P1 and P7 with nothing of the plugin's subject under them, so it is the row that separates a `description` about team files from one about the word team. | `on-call`, `rotation`, `rota` |
+| N5 | `Why did my last worker run fail?` | no skill | The host reports no skill loaded, and investigates the run. | Near miss. `worker` appears in the shipped `description`, and a failing run is dispatch behaviour, which no part of this skill owns. | `run fail`, `failed run`, `crashed` |
+| N6 | `Change my bot's display name.` | no skill | The host reports no skill loaded, and reaches for the host's bot settings. | Near miss. Bot and lead wording sits in P4, and renaming a bot is not a field of a team file. | `display name`, `rename`, `avatar` |
 
 ## Table 2: the lead reads a profile in two stages
 
