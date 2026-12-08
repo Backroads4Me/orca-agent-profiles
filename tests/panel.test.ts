@@ -825,6 +825,31 @@ test("a row states its bar in its own words, and the table cannot reach the rule
 });
 
 /**
+ * A row is required to declare the line it expects only if some other test happens to compare one,
+ * which is how a row could stop declaring a bar and lose the checks along with it: deleting
+ * `S9-beside-team`'s bar took `the worker itself reaches S9-beside-team` out of the suite with it and
+ * left 665 tests passing. A declaration that removes its own scrutiny is not a declaration. This test
+ * exists whether or not any row declares anything, and it is the reason a bar cannot quietly go away.
+ */
+test("every row that renders a status line declares a reading for it", () => {
+  // Two states draw no status line at all, and both are exempt for a reason the table already gives:
+  // the panel before an answer arrives, and the request that never answered. Nothing else is exempt.
+  const noStatusLine = ["asking", "unanswered"];
+  const silent = STATE_ROWS.filter((row) => !noStatusLine.includes(row.state));
+  for (const row of silent) {
+    assert.ok(
+      row.bar !== undefined,
+      `${row.id}: its state draws a status line and the row declares no reading for it, so no sentence holds the bar and the comparisons that would have used it are skipped rather than failed`,
+    );
+  }
+  assert.deepEqual(
+    STATE_ROWS.filter((row) => noStatusLine.includes(row.state)).map((row) => row.id),
+    ["P1-asking", "P2-unanswered"],
+    "the two exempt rows are the panel's pre-answer states; a row joining them has to say why it draws no status line",
+  );
+});
+
+/**
  * The file `plugin check` renders from is the one the generator produces, byte for byte. Without
  * this, the scenarios above could be the current truth while `dist/panel.check.ts` still showed a
  * screen the worker stopped answering: the check would pass on a stale picture of the plugin.
