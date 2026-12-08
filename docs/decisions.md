@@ -797,14 +797,17 @@ file it was asked to touch, and each is held where it runs:
   validator's save layer refuses is refused with or without `--yes` (`:842-848`).
 - The stale read is the last moment at which a write can be refused. Immediately before the write the
   command reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:871-877`), so a save that landed from the panel while the command was deciding
+  (`src/cli/team-cli.ts:1076-1081`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
   file that went away in the meantime is refused the same way. Each of those sentences is true of the
   refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
   another process between the check and the rename is overwritten without detection, which is the
   boundary `SAVE_GUARANTEE` in `src/worker/save-contract.ts` states for every team-file write, this
   command's included. The write itself is `saveTeamFile`
-  (`src/worker/teams.ts:84`): atomic, and a byte-equal no-op when the bytes already match. The module
+  (`src/worker/teams.ts:115-118`), which is what a change verb writes with: atomic, and a
+  byte-equal no-op when the bytes already match. `create` writes with `createTeamFile`
+  (`src/worker/teams.ts:137-140`) instead, which creates the file with `O_EXCL` so a file
+  that appeared after the command looked is refused rather than replaced. The module
   imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
 - Host facts are opt-in. `validate` gathers them only when `--host` is given (`:742`), and only then
   does a host-layer issue join `blocking` (`:747`); a write is gated by the structure layer alone
