@@ -1579,3 +1579,72 @@ test("the CLI writes only through the one writer", () => {
   }
   assert.match(source, /from "\.\.\/worker\/fs-writer\.ts"/, "and it reaches the disk through the single writer");
 });
+
+test("a backup whose mode step failed says what failed, not that the name was taken", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      // The backup's bytes all land, and the step that sets its permission bits is what fails:
+      // a different fact from a name that was already taken, and the person's next step differs.
+      real.createExclusive(p, data, mode);
+      if (p === backup) throw new Error("fchmod failed: operation not permitted");
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.doesNotMatch(run.err, /already exists, so no backup could be taken/, `a mode failure was reported as a name already taken: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${backup} could not be taken (fchmod failed: operation not permitted).`),
+    `the answer did not carry what the filesystem said: ${run.err}`,
+  );
+  assert.ok(
+    run.err.includes(`Its bytes read back as the copy of ${each.target} this command tried to leave, so the bytes landed and the step after them failed`),
+    `the answer did not say the backup's bytes had already landed: ${run.err}`,
+  );
+  assert.ok(run.err.includes(`Nothing was written to ${each.target}.`), `the answer left the team file's state unclear: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${backup}, and run the edit again`), `the answer gave no way out: ${run.err}`);
+  assert.equal(each.bytes(), before, "the team file was changed by an edit refused at its backup");
+  each.tree.remove();
+});
+
+test("a recovery copy that does not read back is refused before the team file is touched", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === backup) {
+        // Somebody else's bytes end up behind the name the person would restore from. Before this
+        // was checked, the command printed a line promising exactly that copy.
+        unlinkSync(p);
+        writeFileSync(p, "not the team's bytes at all\n");
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command promised a backup it could not vouch for: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${backup} does not read back as the copy of ${each.target} this command left`),
+    `the command did not say the recovery copy failed its read-back: ${run.err}`,
+  );
+  assert.ok(
+    run.err.includes("It holds bytes that are not the copy this command promised, and this command has not touched that file"),
+    `the answer called somebody else's bytes the person's own copy: ${run.err}`,
+  );
+  assert.equal(each.bytes(), before, "the team file was edited behind an unverifiable recovery copy");
+  assert.equal(readFileSync(backup, "utf8"), "not the team's bytes at all\n", "the command removed the file at the backup name");
+  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === backup), `the command cleared the backup name: ${JSON.stringify(writer.records)}`);
+  each.tree.remove();
+});

@@ -223,7 +223,7 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `missing` | false | Nothing is at that path. |
 | `unreadable` | false | The path is there and could not be read. Carries `cause`. |
 | `refused` | false | A rule declined the write. Carries `refusal`, one of `SAVE_REFUSAL_NAMES`. |
-| `write-failed` | false | The write threw. The old file is whole: the temp file is removed on the way out. A create belongs here only when the path never got its bytes. |
+| `write-failed` | false | The write threw. The old file is whole: a rename that failed replaced nothing. The temp file stays where it is and the answer names it, because clearing that name means resolving it, and a name this call does not own may hold somebody else's file. A create belongs here only when the path never got its bytes. |
 | `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` with what is actually there. |
 | `written-but-unfinished` | true | A create put bytes on the file and then failed. The entry stays: a create removes nothing. The answer says what the path holds - the promised bytes, other bytes, or nothing readable - and tells the person to remove that file or create the team under another name. |
 
