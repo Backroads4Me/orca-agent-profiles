@@ -139,3 +139,34 @@ test("the badge table's words belong to entries the rules can actually raise", (
   );
 });
 
+test("nothing to report is no badge, and the shared vocabulary has no word for a clean member", () => {
+  // D67. A badge is a thing the rules raised, so the honest rendering of nothing having been raised
+  // about a member is no badge at all: the name and the enable switch carry the row. A green `OK` on
+  // an enabled member with nothing to report states a cleanliness no worker answer established, and
+  // a green badge beside a member whose agent nobody chose is the mixed signal that started this
+  // round. Nothing in the shared path can produce either one, because no entries is no badge and the
+  // vocabulary holds no word and no colour for a member being fine.
+  assert.equal(badgeFor("members.0", []), undefined, "a member with no entries wears no badge");
+  assert.equal(
+    badgeFor("members.0", [{ path: "members.1.agent", layer: "incomplete" }]),
+    undefined,
+    "another member's entry is not this member's badge, whichever way its switch sits",
+  );
+  assert.equal(
+    badgeFor("members.0", [{ path: "lead.agent", layer: "structure" }]),
+    undefined,
+    "nor is the lead's entry, and an entry nobody raised for this row cannot be coloured at all",
+  );
+
+  const words = BADGE_SLOTS.flatMap((slot) => Object.values(BADGE_LABEL[slot]));
+  assert.ok(words.length > 0, `the vocabulary has words worth checking: ${String(words.length)}`);
+  for (const word of words) {
+    assert.doesNotMatch(word, /^(?:ok|fine|clean|clean member|no problems|all good)$/i, `"${word}" is a badge for nothing having been raised`);
+  }
+  assert.deepEqual(
+    [...new Set(Object.values(BADGE_TONE))].sort(),
+    ["neutral", "problem", "warning"],
+    "the shared vocabulary colours an entry the rules raised and knows no colour for a member being fine",
+  );
+});
+

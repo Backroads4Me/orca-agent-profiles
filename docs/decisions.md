@@ -1160,6 +1160,26 @@ The set is not asserted, it is derived: `tests/team-editor.test.ts` runs one fil
 through `validateTeam`, requires the entry the case is for, and requires the table's labelled pairs to
 be exactly the pairs the rules raised. A label nothing can earn, or an entry with no word, fails it.
 Status: accepted, the owner's walkthrough finding 16.
+
+**D67 - nothing to report is no badge.**
+A badge is a thing the rules raised. An enabled member with no entries has had nothing raised about
+it, and the honest rendering of that is no badge: the name and the enable switch carry the row, so
+nothing is lost. The panel's own copy of the badge vocabulary draws `{ tone: "success", label: "OK" }`
+there, which is a cleanliness claim that no worker answer established, and the build's rule is that a
+surface states no cleanliness the answer did not establish; a green badge beside a member whose agent
+nobody chose is also precisely the mixed signal this round began with. `badgeFor` returns `undefined`
+for an empty list, and the shared vocabulary carries no word and no colour for a member being fine, so
+an `OK` badge cannot arrive through the shared path; `tests/badges.test.ts` pins the empty list, an
+entry belonging to another member, an entry belonging to the lead, and the absence of any
+cleanliness word or tone.
+The panel's copy is the file owner's edit to make: the two local constants go, the `hidden from the
+lead` case for a disabled member stays in the panel wrapped around the shared call because it is a
+panel state rather than a validator entry, Orca's `Tone` is mapped at the panel's own edge rather
+than in the shared table, and `tests/panel.test.ts:215-226` moves with that deletion since it pins
+the panel's own label list, `agent missing` among it. None of the five labels the rules cannot raise
+crosses into `src/shared/badges.ts`; a state that genuinely needs one of those words comes as a
+ruling first.
+Status: accepted, the coordinator's ruling on the fourth difference between the two copies.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
