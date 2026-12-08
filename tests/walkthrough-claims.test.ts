@@ -730,6 +730,30 @@ test("the frame's approved sentences and this list's forbidden phrases never mee
   const exempts = (phrase: string) => drawn.some((said) => said.includes(phrase.toLowerCase()));
   const unexempted = phrases.filter((phrase) => !exempts(phrase));
   const exempted = phrases.filter(exempts);
+  // Containment proposes an exemption; the collision is what grants it. A phrase the frame never says
+  // excuses nothing: `frameClaimViolations` has no rendering of it to report, so dropping it from the
+  // compared list would be a label rather than an exemption, and it would keep its quiet cover the day a
+  // rendering of it does arrive. So every exempted phrase has to be one the cross-check itself reports
+  // when handed it alone, by a rendering of an entry the editor marks no `undrawn` reason. The second
+  // reading is what stops the exemption being earned off a word no page draws, which is the same lie the
+  // editor's own suite refuses from the other side.
+  const unearned = exempted.filter((phrase) => frameClaimViolations([phrase]).length === 0);
+  assert.deepEqual(
+    unearned,
+    [],
+    `the cross-check exempts ${String(unearned.length)} phrase(s) no approved rendering says (${unearned.join(" | ")}), so the exemption is a label and not a collision the frame has to answer for`,
+  );
+  const drawnOnly = exempted.filter(
+    (phrase) =>
+      FRAME_SENTENCES.filter((entry) =>
+        sentenceRenderings(entry.text).some((said) => said.toLowerCase().includes(phrase.toLowerCase())),
+      ).every((entry) => entry.undrawn !== undefined),
+  );
+  assert.deepEqual(
+    drawnOnly,
+    [],
+    `the cross-check exempts ${String(drawnOnly.length)} phrase(s) (${drawnOnly.join(" | ")}) only from entries the editor marks undrawn, which no page draws`,
+  );
   // The ceiling is what keeps this an exemption rather than a quiet widening: the frame drawing more of the
   // banned vocabulary is a ruling to be made, not a fact to be discovered by an edit.
   assert.ok(
