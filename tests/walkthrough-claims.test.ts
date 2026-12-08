@@ -524,3 +524,53 @@ test("what the scan cannot see is named, and the rendered screen is the guard fo
     "the rendered screen is not held to the phrase either, so nothing catches the assembled spelling",
   );
 });
+
+/**
+ * Where a row's own declared bar wording breaks the vocabulary the row forbids.
+ *
+ * The suites compare a row's `bar.text` and `bar.says` against what the worker renders, so those two
+ * strings are held to the worker's choices and never to the row's own claims. That leaves a row able
+ * to forbid a cleanliness verdict while its own declared bar carries one, which is the same defect
+ * arriving from the other side: a check that passes because it stopped reading. The condition costs
+ * nothing today because no row's bar breaks its own list.
+ */
+function declaredBarFaults(row: StateRow): string[] {
+  const lifted = wordingScopedPhrases();
+  const phrases = row.forbidden.flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase()));
+  const faults: string[] = [];
+  for (const [field, value] of [["bar.text", row.bar?.text], ["bar.says", row.bar?.says]] as const) {
+    if (typeof value !== "string") continue;
+    const spoken = value.toLowerCase();
+    for (const phrase of phrases) {
+      if (lifted.has(phrase)) continue;
+      if (spoken.includes(phrase)) {
+        faults.push(`${row.id} forbids ${String(row.forbidden.length)} claim classes and its own ${field} says "${value}", which contains "${phrase}"`);
+      }
+    }
+  }
+  return faults;
+}
+
+test("a row's declared bar wording satisfies the vocabulary the row itself forbids", () => {
+  const faults = STATE_ROWS.flatMap(declaredBarFaults);
+  assert.deepEqual(faults, [], "a row's own bar is making a claim the row forbids, and no suite is reading it");
+  // The rule has to be capable of failing, or it is a sentence and not a check. A row that forbids
+  // cleanliness while declaring the clean bar is exactly what the hole let through.
+  const synthetic: StateRow = {
+    id: "synthetic-clean-bar",
+    state: "team",
+    drive: "mock",
+    note: "A row built to prove the rule can fail: it forbids cleanliness and declares the clean bar.",
+    allowed: [],
+    forbidden: ["cleanliness"],
+    bar: { text: "Profiles: OK", tone: "success", says: "no problems" },
+  };
+  const bites = declaredBarFaults(synthetic);
+  assert.ok(bites.length > 0, "the rule does not bite on a clean bar under a row that forbids cleanliness, so the hole is still open");
+  for (const field of ["bar.text", "bar.says"]) {
+    assert.ok(
+      bites.some((fault) => fault.includes(field)),
+      `the rule ignores a row's own ${field}, so that half of the hole stays open`,
+    );
+  }
+});
