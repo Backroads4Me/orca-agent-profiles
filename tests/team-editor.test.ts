@@ -50,9 +50,9 @@ import {
   type ViewerRendering,
   type ViewerSurface,
 } from "./state-table.ts";
-import { BADGE_SLOTS, badgeFor, teamStatus, type BadgeLayer, type BadgeSlot, type BadgeTone } from "../src/editor/team-status.ts";
+import { BADGE_LABEL, BADGE_SLOTS, BADGE_TONE, badgeFor, teamStatus, type BadgeLayer, type BadgeSlot, type BadgeTone } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
-import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
+import { gateIssues, leadSchema, memberSchema, validateTeam, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
 import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { TEAM_FILE_ENVIRONMENT_VARIABLE, nodeReadFs } from "../src/shared/team-target.ts";
 import { teamAnswer } from "../src/worker/main.ts";
@@ -548,19 +548,14 @@ test("each slot at each layer earns the label the table rules", () => {
   const EXPECTED: [BadgeSlot, BadgeLayer, BadgeTone, string][] = [
     ["agent", "structure", "problem", "agent unusable"],
     ["agent", "host", "warning", "agent not offered"],
-    ["agent", "incomplete", "warning", "agent missing"],
+    ["agent", "incomplete", "warning", "agent left blank"],
     ["agent", "unverified", "neutral", "agent not checked here"],
     ["whenToUse", "structure", "problem", "whenToUse empty"],
-    ["whenToUse", "host", "warning", "whenToUse refused"],
-    ["whenToUse", "incomplete", "warning", "whenToUse empty"],
-    ["whenToUse", "unverified", "neutral", "whenToUse not checked here"],
     ["model", "structure", "problem", "model unusable"],
     ["model", "host", "warning", "model not offered"],
-    ["model", "incomplete", "warning", "model missing"],
     ["model", "unverified", "neutral", "model not checked here"],
     ["effort", "structure", "problem", "effort unusable"],
     ["effort", "host", "warning", "effort refused"],
-    ["effort", "incomplete", "warning", "effort missing"],
     ["effort", "unverified", "neutral", "effort not checked here"],
   ];
   for (const [slot, layer, tone, label] of EXPECTED) {
@@ -571,12 +566,74 @@ test("each slot at each layer earns the label the table rules", () => {
     );
   }
 
+  // A slot at a layer the rules cannot raise it at has no word of its own. `model` and `effort` are
+  // legitimately absent - the agent's own default runs - and `whenToUse` is nobody's host rule, so
+  // a label for them there was a word for a finding nobody can make, which a row is free to wear.
+  for (const [slot, layer] of [
+    ["whenToUse", "host"],
+    ["whenToUse", "incomplete"],
+    ["whenToUse", "unverified"],
+    ["model", "incomplete"],
+    ["effort", "incomplete"],
+  ] as [BadgeSlot, BadgeLayer][]) {
+    assert.equal(BADGE_LABEL[slot][layer], undefined, `${slot} earns nothing at ${layer}, so it has no word there`);
+    assert.deepEqual(
+      badgeFor("members.0", [{ path: `members.0.${slot}`, layer }]),
+      { tone: BADGE_TONE[layer], label: "read the list" },
+      `and an entry raised there anyway sends the person to the list rather than wearing a word`,
+    );
+  }
+
   const quiet = badgeFor("members.0", [
     { path: "members.1.agent", layer: "structure" },
     { path: "members.0", layer: "structure" },
   ]);
   assert.deepEqual(quiet, { tone: "problem", label: "read the list" }, "an entry with no slot of its own still sends the person to the list");
   assert.equal(badgeFor("members.0", []), undefined, "and a member with nothing to report carries no badge");
+});
+
+test("the badge table's words belong to entries the rules can actually raise", () => {
+  // The table used to carry `model missing`, `effort missing` and three `whenToUse` labels although
+  // the rules raise an incomplete entry at `agent` alone and hold no host rule for `whenToUse` at
+  // all. A word nothing on any disk can earn is a word waiting for a row to wear, so the set comes
+  // from the validator's own answer: one file per pair, the pair is in the table only if that file
+  // makes the rules raise it, and every pair the table names has such a file.
+  const pair = (slot: BadgeSlot, layer: BadgeLayer): string => `members.0.${slot}/${layer}`;
+  const cases: [BadgeSlot, BadgeLayer, TeamFile, HostFacts | undefined][] = [
+    ["agent", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: 7 as unknown as string }] }, ANSWERING_HOST],
+    ["agent", "host", teamOf(["Ghost"]), MISSING_AGENT_HOST],
+    ["agent", "incomplete", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: "  " }] }, ANSWERING_HOST],
+    ["agent", "unverified", teamOf(["Engineer"]), undefined],
+    ["whenToUse", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), whenToUse: "tbd" }] }, ANSWERING_HOST],
+    ["model", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: 7 as unknown as string }] }, ANSWERING_HOST],
+    ["model", "host", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "no-such-model" }] }, ANSWERING_HOST],
+    ["model", "unverified", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "low" }] }, undefined],
+    ["effort", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), effort: 7 as unknown as string }] }, ANSWERING_HOST],
+    ["effort", "host", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "ultra" }] }, ANSWERING_HOST],
+    ["effort", "unverified", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: "gpt-test", effort: "low" }] }, undefined],
+  ];
+
+  const raised = new Set<string>();
+  for (const [slot, layer, team, host] of cases) {
+    const result = validateTeam(team, host);
+    const paths = [...result.issues.map((issue) => `${issue.path}/${issue.layer}`), ...result.unverified.map((entry) => `${entry.path}/unverified`)];
+    assert.ok(paths.includes(pair(slot, layer)), `${pair(slot, layer)} is what this case is for, and the rules raised ${JSON.stringify(paths)}`);
+    for (const p of paths) if (p.startsWith("members.0.")) raised.add(p);
+  }
+
+  const labelled = new Set<string>();
+  for (const slot of BADGE_SLOTS) {
+    for (const [layer, label] of Object.entries(BADGE_LABEL[slot]) as [BadgeLayer, string][]) {
+      assert.ok(label.startsWith(`${slot} `), `"${label}" is the ${slot} slot's badge and says so`);
+      assert.ok(!/missing|no such|not installed|absent|not set|not chosen/i.test(label), `"${label}" at ${pair(slot, layer)} speaks of a slot's absence`);
+      labelled.add(pair(slot, layer));
+    }
+  }
+  assert.deepEqual(
+    [...labelled].sort(),
+    [...raised].sort(),
+    "the table holds a word for exactly the entries the rules can raise at a member's slot",
+  );
 });
 
 test("a slot nobody could check reads not checked here, never missing", async () => {
@@ -615,14 +672,14 @@ test("a slot nobody could check reads not checked here, never missing", async ()
   }
 });
 
-test("only the validator may call a slot missing, and only when it found the slot empty", () => {
+test("only a slot the file carries blank wears left blank, and no other answer borrows the word", () => {
   const empty = teamOf(["Engineer"]);
   empty.members[0].agent = "";
   const status = teamStatus(empty, ANSWERING_HOST);
   assert.deepEqual(
     badgeFor("members.0", status.entries),
-    { tone: "warning", label: "agent missing" },
-    "a host that answered, and found the slot empty: that is the one case `missing` is owed",
+    { tone: "warning", label: "agent left blank" },
+    "the file carries the key and leaves it blank: that is the one case the word belongs to",
   );
 
   const notInstalled = teamStatus(teamOf(["Engineer"]), MISSING_AGENT_HOST);
@@ -649,11 +706,11 @@ test("a member's badge is its own, and the lead's is the lead's", () => {
   team.members[1].agent = "";
   const status = teamStatus(team, ANSWERING_HOST);
   assert.equal(badgeFor("members.0", status.entries), undefined, "the member with nothing to report wears nothing");
-  assert.equal(badgeFor("members.1", status.entries)?.label, "agent missing");
+  assert.equal(badgeFor("members.1", status.entries)?.label, "agent left blank");
   assert.equal(badgeFor("lead", status.entries), undefined, "and the lead is reported at its own path");
 
   const leadless = teamStatus({ ...teamOf(["Engineer"]), lead: { name: "Lead", bot: "lead-bot", agent: "" } }, ANSWERING_HOST);
-  assert.equal(badgeFor("lead", leadless.entries)?.label, "agent missing", "a lead with no agent is the lead's own problem");
+  assert.equal(badgeFor("lead", leadless.entries)?.label, "agent left blank", "a lead with no agent is the lead's own problem");
 });
 
 // ---------------------------------------------------------------------------
@@ -1778,6 +1835,7 @@ test("the frame prints no 'not set' anywhere, in any state", async () => {
     assert.ok(!drawn.page.includes("not set"), `${group.surface}/${group.rendering} still prints "not set"`);
   }
 });
+
 
 test("the refused fixture is the file the refused rows describe", () => {
   // The rows fix the three sentences, so the fixture has to be the file that earns them. A fixture

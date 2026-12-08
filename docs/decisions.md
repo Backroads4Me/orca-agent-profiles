@@ -1140,6 +1140,26 @@ The tie is now tested rather than assumed: one file is read by the worker's `tea
 frame, and the entries the frame lists have to be the worker's entries at the same paths in the same
 words, with the member's own list equal to the worker's entries belonging to that member.
 Status: accepted, the owner's walkthrough finding 14.
+
+**D66 - a badge carries a word only for what the rules can raise.**
+`BADGE_LABEL` gave all four slots a word at all four layers. The rules do not work that way.
+`incomplete` is raised at `agent` alone: an `agent` the file omits altogether is refused by the shape
+rules, and a `model` or `effort` the file omits is not a finding at all, because the agent's own
+default and its own effort go with it. `whenToUse` is nobody's host rule, so it is raised at
+`structure` alone. A label for a combination nobody can raise is a word waiting for a row to wear, so
+each slot carries labels only at the layers its entries can arrive at, and an entry at a layer the
+table has no word for sends the person to the list rather than borrowing one.
+The one fact the incomplete layer raises is a key the file carries and leaves blank, and the frame's
+word for it is `left blank`, the word the field row already uses (`FILE_SAYS_BLANK`). It is not
+`missing`, which is absence wording for a key the frame has seen, and not `not chosen`, because
+choosing is what the lead does with a member and says nothing about what the author wrote.
+Rejected: keeping a label per layer for every slot "in case", which is what let three of the four
+`missing` labels sit in the file unnoticed; and having the label table answer for slots the validator
+never reports, which puts the frame back in the business of deciding what is a finding.
+The set is not asserted, it is derived: `tests/team-editor.test.ts` runs one file per slot and layer
+through `validateTeam`, requires the entry the case is for, and requires the table's labelled pairs to
+be exactly the pairs the rules raised. A label nothing can earn, or an entry with no word, fails it.
+Status: accepted, the owner's walkthrough finding 16.
 ## Verification rule
 
 **V1 - the slice gates, in this order.**
