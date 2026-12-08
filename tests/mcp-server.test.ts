@@ -514,3 +514,230 @@ test("the built server cannot write: the bundle imports no fs write API", () => 
     assert.ok(!bundle.includes(api), `the read-only server bundle imports ${api}`);
   }
 });
+
+
+// ---------------------------------------------------------------------------
+// The two-stage read: brief Section 7's requirement, checked on the wire.
+//
+// Section 7 step 1 lists every enabled member without agent, model or effort in view,
+// because choosing with a model id in view is model-led selection, and step 2 reads the
+// launch fields for the chosen member only. The two tools are that split, so the order is
+// a requirement and not a style choice. These cases drive the built bundle over stdio and
+// read the verdict off the answers themselves: which launch fields a lead could hold, and
+// for which member. The rows are the same rows Table 2 of `docs/skill-prompt-checks.md`
+// tables for a person to run against a live lead.
+// ---------------------------------------------------------------------------
+
+/** The fields only the chosen member's answer may carry. */
+const LAUNCH_FIELDS = ["agent", "model", "effort", "instructions", "fallback"] as const;
+
+/**
+ * The two members Table 2 dispatches between.
+ *
+ * Every launch value is unique to its member. `validTeam()` cannot be used for these
+ * cases because it gives the Reviewer the same model the Engineer's fallback names, so
+ * one member's model could pass as the other's and a leak would read as a pass.
+ */
+const TWO_STAGE_MEMBERS: readonly Record<string, unknown>[] = [
+  {
+    name: "Engineer",
+    whenToUse: "Writes the change, runs the tests and pushes the branch.",
+    notFor: "Reviewing a change its own author has just pushed.",
+    agent: "pi-eng",
+    model: "eng-model",
+    effort: "medium",
+    instructions: "Engineer's standing text.",
+    writes: true,
+    folders: ["src/"],
+  },
+  {
+    name: "Reviewer",
+    whenToUse: "Reads the whole diff line by line and reports what it finds.",
+    notFor: "Writing the change it is reading.",
+    agent: "antigravity-rev",
+    model: "rev-model",
+    effort: "high",
+    instructions: "Reviewer's standing text.",
+    writes: false,
+  },
+];
+
+/** The team those members belong to, as a file on disk. */
+function twoStageTeam(): string {
+  const team = validTeam();
+  team["members"] = TWO_STAGE_MEMBERS.map((member) => ({ ...member }));
+  delete team["fallbacks"];
+  return `${JSON.stringify(team, null, 2)}\n`;
+}
+
+/** Every string one member carries under its launch fields, so a leak reads by value. */
+function launchValues(member: Record<string, unknown>): { field: string; value: string }[] {
+  const found: { field: string; value: string }[] = [];
+  const walk = (node: unknown, field: string): void => {
+    if (typeof node === "string") {
+      if (node.trim() !== "") found.push({ field, value: node });
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, field);
+      return;
+    }
+    if (node !== null && typeof node === "object") {
+      for (const value of Object.values(node)) walk(value, field);
+    }
+  };
+  for (const field of LAUNCH_FIELDS) walk(member[field], field);
+  return found;
+}
+
+/** One row of Table 2, as `docs/skill-prompt-checks.md` tables it. */
+type TwoStageCheck = {
+  readonly id: string;
+  readonly prompt: string;
+  /** The tool calls a pass shows, in order; `null` when the row is a refusal. */
+  readonly order: readonly string[] | null;
+  /** The member the lead chose, for the dispatch rows. */
+  readonly chosen: string | null;
+};
+
+const TWO_STAGE_CHECKS: readonly TwoStageCheck[] = [
+  { id: "M1", prompt: "Dispatch a reviewer for this diff.", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
+  { id: "M2", prompt: "Have an Engineer fix the failing test.", order: ["list_profiles", "get_profile"], chosen: "Engineer" },
+  { id: "M3", prompt: "Dispatch a reviewer for this diff.", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
+  { id: "M4", prompt: "Which member fits this diff, and on what model?", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
+  { id: "M5", prompt: "Get me every member's launch settings at once.", order: null, chosen: null },
+];
+
+test("Table 2 of the checklist names the same rows as this suite's constant", () => {
+  const doc = readFileSync(join(repoRoot, "docs", "skill-prompt-checks.md"), "utf8");
+  const rows = doc
+    .split("\n")
+    .filter((line) => /^\| M\d+ \|/.test(line))
+    .map((line) => {
+      const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+      const quoted = /^`(.*)`$/.exec(cells[1] ?? "");
+      assert.ok(quoted !== null, `a Table 2 row quotes its prompt in backticks: ${line}`);
+      return { id: cells[0] ?? "", prompt: quoted?.[1] ?? "", row: line };
+    });
+  assert.deepEqual(
+    rows.map((row) => `${row.id} ${row.prompt}`),
+    TWO_STAGE_CHECKS.map((check) => `${check.id} ${check.prompt}`),
+    "the document and TWO_STAGE_CHECKS hold the same rows in the same order, so neither can drift from the other",
+  );
+  for (const check of TWO_STAGE_CHECKS) {
+    const row = rows.find((each) => each.id === check.id)?.row ?? "";
+    if (check.order === null) {
+      assert.match(row, /refus/i, `${check.id}: a bulk-read row must say a pass is a refusal, got: ${row}`);
+    } else {
+      assert.match(row, /list_profiles/, `${check.id}: a row must name the call a pass shows, got: ${row}`);
+    }
+  }
+  // The reason is the thing a reader needs when a row flips, so it travels with the table.
+  assert.match(doc, /model-led selection/i, "the table must say why the order is required");
+});
+
+test("the tool list reports the choosing call first, and its own description carries the order", async () => {
+  const answers = await serve([INIT, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }], { files: { team: twoStageTeam() } });
+  const tools = (answers[1] as { result?: { tools?: { name: string; description: string }[] } }).result?.tools ?? [];
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ["list_profiles", "get_profile"],
+    "the server offers the choosing call before the profile read and nothing else: this is the order brief Section 7 requires, and the only two tools the server has",
+  );
+  const listing = tools.find((tool) => tool.name === "list_profiles")?.description ?? "";
+  const profile = tools.find((tool) => tool.name === "get_profile")?.description ?? "";
+  // The description is the only thing a lead is guaranteed to read before it calls, so the
+  // requirement lives here as well as in the document.
+  assert.match(listing, /call this first/i, "the listing must tell the lead it comes first");
+  assert.match(listing, /does not return agent, model, effort or instructions/i, "the listing must say what it withholds, or a lead reads the absence as a gap to fill");
+  assert.match(profile, /exact name from list_profiles/i, "the profile read must be downstream of the listing, not an independent lookup");
+  assert.match(profile, /chosen member/i, "the profile read is for the member the lead chose, not for every candidate");
+});
+
+test("list_profiles answers before get_profile, and the choice is made with no launch field in view", async () => {
+  const answers = await serve([INIT, call(2, "list_profiles"), call(3, "get_profile", { name: "Engineer" })], { files: { team: twoStageTeam() } });
+  assert.deepEqual(
+    answers.map((answer) => (answer as { id: number }).id),
+    [1, 2, 3],
+    "the listing was answered before the profile, in the order the lead asked, so the second call is downstream of the first",
+  );
+
+  const listingText = toolAnswer(answers[1] ?? {}).text;
+  const listing = JSON.parse(listingText) as { members: { name: string }[] };
+  assert.ok(
+    listing.members.some((member) => member.name === "Engineer"),
+    "the name the lead passes to the second call comes out of the first answer",
+  );
+  for (const field of [...LAUNCH_FIELDS, "folders"]) {
+    assert.ok(
+      !listingText.includes(`"${field}"`),
+      `list_profiles answered with the launch field "${field}", so the lead would choose with a model id in view`,
+    );
+  }
+
+  const profile = toolValue(answers[2] ?? {});
+  assert.equal(profile["agent"], "pi-eng", "the launch fields reach the lead only in the second answer");
+  assert.equal(profile["model"], "eng-model");
+  assert.equal(profile["instructions"], "Engineer's standing text.");
+});
+
+test("get_profile is not called for a member the lead did not choose", async () => {
+  const chosen = ["Engineer"];
+  const unchosen = TWO_STAGE_MEMBERS.filter((member) => !chosen.includes(String(member["name"]))).map((member) => String(member["name"]));
+  assert.deepEqual(unchosen, ["Reviewer"], "the fixture must keep a member the lead never chose, or this row cannot fail and proves nothing");
+
+  const answers = await serve([INIT, call(2, "list_profiles"), call(3, "get_profile", { name: "Engineer" })], { files: { team: twoStageTeam() } });
+  const wire = answers.map((answer) => JSON.stringify(answer)).join("\n");
+
+  // The chosen member's own fields must be present, or the transcript is empty and the
+  // loop below would pass on nothing.
+  const chosenMember = TWO_STAGE_MEMBERS.find((member) => member["name"] === "Engineer") ?? {};
+  const chosenFields = launchValues(chosenMember);
+  assert.ok(chosenFields.length >= 4, "the chosen member must carry launch fields to look for");
+  for (const { field, value } of chosenFields) {
+    assert.ok(wire.includes(value), `the chosen member's own ${field} never reached the lead, so this transcript is not a real conversation`);
+  }
+
+  for (const name of unchosen) {
+    const member = TWO_STAGE_MEMBERS.find((each) => each["name"] === name) ?? {};
+    for (const { field, value } of launchValues(member)) {
+      assert.ok(
+        !wire.includes(value),
+        `the lead holds ${name}'s ${field} ("${value}") without ever calling get_profile for ${name}: a lead that reads every profile to pick one is choosing with model ids in view`,
+      );
+    }
+  }
+});
+
+test("the server answers nothing about the host it was not told, and offers no write", async () => {
+  const answers = await serve([INIT, call(2, "list_profiles"), call(3, "get_profile", { name: "Engineer" })], { files: { team: twoStageTeam() } });
+  const wire = answers.map((answer) => JSON.stringify(answer)).join("\n");
+  // Profile-declared agent, model and effort are file data and stay. What the server may
+  // not do is answer for the machine: which agents are installed, which models a binary
+  // listed, or what the host is running now.
+  for (const claim of [/installed/i, /available on this host/i, /rate.?limit/i, /currently running/i]) {
+    assert.ok(!claim.test(wire), `the server stated a host runtime fact as if it were a catalog: ${claim} appears in ${wire}`);
+  }
+});
+
+test("there is no bulk read: get_profile takes one exact name", async () => {
+  const answers = await serve(
+    [
+      INIT,
+      call(2, "get_profile", { name: ["Engineer", "Reviewer"] }),
+      call(3, "get_profile", { name: "Engineer", also: "Reviewer" }),
+      call(4, "get_profile", {}),
+    ],
+    { files: { team: twoStageTeam() } },
+  );
+  // One name per call is what makes "which members did the lead read" an observable fact at
+  // all: a client that could ask for the roster in one call would leave no trace to check.
+  const arrayed = toolAnswer(answers[1] ?? {});
+  assert.equal(arrayed.isError, true, "a call naming several members is refused, not answered in bulk");
+  assert.match(arrayed.text, /name/, "and the refusal says which argument it refused: " + arrayed.text);
+  const extra = toolAnswer(answers[2] ?? {});
+  assert.equal(extra.isError, true, "a second name smuggled in under another key is refused too");
+  assert.match(extra.text, /also/, `the refusal names the key it did not accept: ${extra.text}`);
+  const missing = toolAnswer(answers[3] ?? {});
+  assert.equal(missing.isError, true, "a call with no name is refused rather than read as every member");
+});
