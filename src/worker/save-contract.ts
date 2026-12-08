@@ -56,7 +56,7 @@ import {
 } from "../shared/team-target.ts";
 import { applyChange } from "../shared/proposal.ts";
 import { createTeamFile, loadTeamFile, teamFileText, type CreateOutcome } from "./teams.ts";
-import { describeCreateWrite, equalBytes, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, readBack, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
 import {
   FILE_LEFT_AS_IT_IS,
   type ProposalRequest as WireProposalRequest,
@@ -657,11 +657,25 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // actually there under a name that says they were not verified.
   const disk = deps.readFs.read(proposal.path);
   const wanted = new TextEncoder().encode(proposal.intended);
-  if (disk === undefined) {
-    return reported("written-but-readback-failed", true, undefined, `${proposal.path} was written and could not be read back`);
-  }
-  if (!equalBytes(new TextEncoder().encode(disk), wanted)) {
-    return reported("written-but-readback-failed", true, disk, `${proposal.path} does not hold the bytes that were written to it`);
+  // The entry question goes to the writer, which asks the path itself rather than whatever a link
+  // at that name leads to; the bytes come from the reader, which is the surface every other read
+  // of this file goes through.
+  const back = readBack(proposal.path, wanted, {
+    entry: (at) => deps.writeFs.entry(at),
+    read: () => (disk === undefined ? undefined : new TextEncoder().encode(disk)),
+  });
+  if (back !== "holds-these-bytes") {
+    let reason: string;
+    if (proposal.creating) {
+      // The person is holding a name they were told was a new team file, so this is the case
+      // where the way out has to be in the sentence.
+      reason = describeCreateReadBack(proposal.path, back, { actor: "this worker" });
+    } else if (back === "cannot-read") {
+      reason = `${proposal.path} was written and could not be read back`;
+    } else {
+      reason = `${proposal.path} does not hold the bytes that were written to it`;
+    }
+    return reported("written-but-readback-failed", true, disk, reason);
   }
 
   const unchanged = equalBytes(new TextEncoder().encode(proposal.current), wanted);
