@@ -1239,6 +1239,19 @@ a claim about the file - that it loads, that a value was checked, that a card ha
 nothing in it - and each owes its opposite to a probe that also drops a negation
 before every word in turn, so catching a flip needs no reviewer's good wording.
 
+The set is data in `src/editor/frame-sentences.ts`, beside the frame it describes, because a second
+suite has to read it: the manifest suite holds the frame's words against the shared claim vocabulary
+through `frameClaimViolations`, which takes the forbidden phrases as an argument so neither side of
+that comparison is built inside the other. The entries keep their shape - `from`, `text`, `undrawn`,
+`negations` - and the check stays in `tests/team-editor.test.ts`, because a set is closed only by the
+walk that compares it with what the mounted page draws; a data file cannot check itself. Two guards
+hold that seam: the frame's sources test fails if any frame module imports the set, since a frame
+carrying its own approval list would approve itself, and an approved word is still required to be a
+literal in the frame's own sources, so an entry invented in the data file fails as the unapproved
+sentence it is. The module is not `tests/prose-corpus.ts`, which is the export scrubber's adversarial
+corpus of near-miss guidance strings that seed the P1 generator; a claim list compared against that
+returns zero hits for a reason that means nothing, and the module says so at its top.
+
 A closed set is worth nothing unless something says what it covers, and a set
 compared against the three kinds of node its author happened to name covers only
 those. `Not checked on this host, the file is fine` stood in the held card's `h2`
