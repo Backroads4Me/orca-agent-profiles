@@ -57,7 +57,7 @@ Status: proposed.
 the build, and `zod` 4.6.7. `package-lock.json` is committed so a reviewer reviews a pinned
 dependency tree. `npm install` records the tree once; a fifth dependency needs its own decision.
 Vendoring zod's published tree is rejected (840 files, 8.4 MB, and split `.d.ts` files the guide
-warns "rarely resolve once copied"), and hand-rolling a validator is rejected because brief 334
+warns "rarely resolve once copied"), and hand-rolling a validator is rejected because brief 336
 names zod and wants one shared schema.
 Status: proposed.
 
@@ -212,7 +212,7 @@ Status: proposed.
 **D34 - the host layer checks every agent, and no lead model.**
 Amendment 4 puts `lead.agent`, `members.i.fallback.*` and `fallbacks.i.*` beside a member's own triple, so each is a slot the host answers. The lead's `model` is not a slot:
 brief 93-99 has the plugin never set or confirm what a bot chat runs on, so an intended model is neither refused nor left unverified. A member with `enabled: false` is
-exempt from the host layer, because brief 150-151 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
+exempt from the host layer, because brief 152-153 settles an unresolved profile by remapping it or disabling it; `checkDisabledMembers` turns those checks back on for a surface
 that wants them. Structure rules run on every member whatever `enabled` says.
 Status: accepted, amendments 3, 4 and 5.
 
@@ -251,7 +251,7 @@ A list of efforts is an assertion about a model, and a wrong one refuses a valid
 Import and Install, so the plugin offers only lists a binary printed at run time (amendment 60).
 `pi` efforts come from the `--thinking` line of `pi --help`, for a model the table marks as
 thinking. An antigravity model's efforts are the `-low`, `-medium`, `-high` and `-xhigh` suffixes
-its listed ids carry (brief 297-299); a bare id listed among suffixed ones answers `"unknown"`,
+its listed ids carry (brief 299-301); a bare id listed among suffixed ones answers `"unknown"`,
 because the listing encodes efforts as suffixes and gave it none. When no listed id carries a
 suffix at all, the `--effort` levels `agy --help` prints answer, asked once. `claude` efforts are
 the `--effort` levels `claude --help` prints, asked once; listing never runs it. `parseEffortNames`
@@ -332,7 +332,7 @@ Status: accepted, the owner's decision of 2026-12-07 ("ship strict as is").
 ## MCP server and stable copy
 
 **D13 - the MCP server is one bundled file with zod inlined.**
-That satisfies brief 225, "one dependency-free Node file, no install step", and brief 334, "one
+That satisfies brief 227, "one dependency-free Node file, no install step", and brief 336, "one
 schema shared by the editor, the MCP server and import", which a literal reading keeps apart. Its
 own imports are node: builtins only.
 Status: proposed.
@@ -1382,3 +1382,107 @@ every argument of a call, the tenth and later included; a bare answer repeats, w
 queue at any length and a call past its end exits 127; and rewriting a command's table restarts its
 queues. `tests/fake-cli.test.ts` pins each of these.
 Status: proposed.
+
+**D73 - a write screen reports what it did to the file, and promises nothing a person has to do afterwards.**
+Four surfaces touch a team file and each can prove a different amount, so what each may say follows from
+what it can observe rather than from how the sentence would read.
+
+The one change a person can start from the page is the panel's member enable switch
+(`src/panel/panel.tsx`, `setMemberEnabled` in `src/worker/main.ts`). It edits the file as its own text
+rather than as the validator's normalised team, so the keys the person wrote and the order they wrote
+them in come back out and no default the validator invented is written in; it changes one key, writing
+`"enabled": false` or removing the key when the member is shown; `saveTeamFile` writes atomically and
+reports `unchanged` when the file already held exactly those bytes, so a repeated press is a no-op and
+not a rewrite. It refuses rather than writing when the request named a path that is not the file the
+plugin reads, when the file does not parse, when no member holds that name, and under the plugin-check
+guard; D53 keeps it from rewriting a file carrying a key this version does not know. So what this save
+establishes is four things: the value asked for was the value written, the write landed, the file still
+parses, and the roster now on disk. A screen may show those and nothing beyond them. The panel's
+press-and-answer test is what holds this: `tests/panel.test.ts`, "the enabled toggle is one request, and
+the panel draws the answer it gets back" (`:421`), mounts the roster, presses the `Switch` labelled
+`Verifier`, and keeps the redrawn screen to the answer the worker sent back - one request naming the
+member and the value it should become, and the toggle showing what the file now holds rather than what
+was clicked.
+A refusal carries its reason in the worker's answer, which is where a reason for a refusal belongs.
+Whether a screen renders that reason is a separate matter, held by no test, so no sentence of this
+decision depends on it, and none of them describes the words a refusal answers with.
+
+Every other change to a team file goes through the owner's agent and the bundled team CLI, which proposes
+before it saves: an edit yields a proposed document and a reviewable diff, or the whole proposed file when
+a diff cannot be produced, and the current bytes are backed up before the save. The CLI's gate is that
+proposal and that backup; `--approve` is Orca's plugin-install flag and belongs to no CLI command here, so
+no screen should describe a save as approved in the sense that flag carries.
+
+The plugin also writes three of its own artefacts at activation, the stable server copy, the skill set and
+the team CLI (`src/worker/main.ts`), each ownership-guarded so a hand-edited file is not overwritten. Those
+are named here because "the agent is the only writer" is true of team files, which is what D54 and D36
+govern, and false as a general statement, and a rule with a false premise in it gets broken the first time
+somebody checks. The MCP server's two tools are read-only: it never starts a worker and never writes a
+team file.
+
+Therefore **no surface of this plugin may promise an outcome that depends on a person pressing a button
+later, or on an agent choosing to act afterwards.** `the lead will now see`, `the lead now sees`,
+`will now receive` and `installed for the lead` are refused because each asserts a future consequence of an
+act that has not happened: the plugin writes bytes and receives no acknowledgement about who reads them, so
+neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can
+confirm. The tense a write screen may use is the one it can prove, about the file: which path, whether the
+bytes changed or already were those bytes, and the roster re-read from disk after the write. This rule
+already existed as the doc comment on `setMemberEnabled` and as `WORDING.writeSays` beside the write class
+in `tests/state-table.ts`; a comment on the function doing the refusing is a rule citing itself, and that
+is what this decision replaces.
+
+Each refused phrase belongs to the **`write`** class, and a fifth phrase is argued against this decision
+rather than against a comment. `installed for the lead` belongs to the **`installation`** class as well and
+is refused in both: the plugin installs nothing for a person, and the sentence it may say about its own
+activation, that it installed its own server copy, skill set and CLI, is a different and provable claim.
+Rejected: confirming the lead's attention because the file now names the member, which mistakes a byte
+change for somebody reading it; leaving the four phrases resting on the list's own description of a refused
+shape, which is policy by taste; and moving them into the `installation` class only, which would leave write
+screens free to promise a delivery. If this decision and a phrase's authority ever disagree, the decision
+governs and the phrase changes.
+Status: accepted for the half the suite holds. The tense a write screen may use is held by the press and
+its drawn answer (`tests/panel.test.ts:421`), and by the rows of `tests/state-table.ts` that forbid the
+promising readings. What is *not* held is the wording a refusal answers with: the three reasons this
+decision names - the mismatched path (`the change named <target>, which is not the file the plugin reads
+(<path>)`), the file that does not parse (`<path> is not valid JSON: <reason>`) and the absent member
+(`<name> is not a member of <path>`) - are spelled by `src/worker/main.ts` and `src/worker/teams.ts` and
+asserted by no test, and the panel's one refusal render hands the screen a synthetic plugin-check reason
+(`panel.test.ts:445`) rather than any of these. So this ruling governs what a screen may promise about the
+file, not the sentence a refusal carries, and those three unasserted reasons stand as a named debt against
+the worker's suite.
+
+**D74 - a team file opens in Source, and the Team view is opt-in from the tab's toggle.**
+The plugin contributes one custom editor, for the `*.team.json` suffix, and its `priority` settles a
+question the plugin would otherwise answer for everybody: whether a team file arrives in the plugin's own
+frame or in Source. The owner's ruling, as this slice's brief records it, is that the team editor is "an
+opt-in view, not the way a team file opens", so `orca-plugin.json` carries `priority: "option"`: a
+`*.team.json` file opens in Source like any other file, and the tab's view toggle offers `Team` beside
+`Source`, where the entry's `title` is the word the toggle and the tab show.
+`tests/walkthrough-manifest.test.ts:94` pins the value and that file's remaining tests pin the selector
+beside it.
+
+**Who decides, under each value.** `default` means matching files open in this editor, and Orca 1.4.286's
+`out/shared/plugins/contributions/plugin-custom-editor-contribution.js` holds the rule that makes the
+choice a real one rather than a label: files the host opens itself (`.json`, `.ts`, `.md`, `.csv`,
+`.yaml`, lockfiles, `.env`) always behave as `option`, while "a longer suffix such as `.sketch.json` is
+not one of them and opens by default". `.team.json` is exactly such a longer suffix, so under `default`
+this plugin decides, in every repository on the machine, that a person's team file is read in its frame.
+Under `option` the host opens Source and the person decides, one file at a time, from the toggle. The cost
+is measured at the tab: reaching the Team view spends one click that opening Source does not, and reaching
+Source spends nothing it did not spend before. That one click per file is the cost the owner accepted, and
+what it buys is that the plugin no longer decides how a file in somebody else's repository is read.
+
+brief 127 gives the naming rule (`<team>.team.json`) and brief 128-131 states this ruling as shipped
+behaviour: the editor is registered for the suffix, a team file opens in Source, the tab's toggle offers
+`Team` beside it, and one click per file is the cost. The spec says what a person sees. What this
+register alone carries is who decided it, that `priority` is the field deciding it, and what the click
+buys.
+
+Rejected: `default`, which reaches into every repository's file openings to put this plugin's frame in
+front of a team file; a `filenames` entry to narrow the selector, which the host's shared matcher ranks
+above every suffix match host-wide while its schema refuses `* ? / \ < > : " |`, so it can state only a
+wider selector than the naming rule and never a narrower one; and dropping the selector altogether, which
+the `CustomEditorContribution` schema refuses, since an editor "must list at least one extension or file
+name", and which `dev/browser-targets.ts` and `tests/team-editor.test.ts` both resolve the editor by.
+Status: accepted, the owner's ruling on how a team file opens, landed by `57a101a` and pinned by
+`tests/walkthrough-manifest.test.ts`.

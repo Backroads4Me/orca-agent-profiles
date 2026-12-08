@@ -22,6 +22,7 @@
 // panel, the worker's own sentences, the MCP server's refusal and the CLI's refusal to the one
 // `CLAIMS` list, so a claim is banned once rather than once per surface.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type {
   Readiness,
   ScrubAnswer,
@@ -64,16 +65,40 @@ export type ClaimSet = { phrases: readonly string[]; words?: readonly string[] }
 export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // Absence is established by exactly one state: the walk listed every directory it could and
   // found nothing. Anywhere else it is a claim about the owner's disk that nobody made.
+  //
+  // The last four are the owner's two walkthrough findings about the words a surface reaches for
+  // when it has no answer. `agent missing`, `model missing` and `effort missing` are the member
+  // and lead badges: a slot the file leaves blank is a blank in the file, and only the layer that
+  // examined it may say which, so a badge that calls the agent, the model or the effort `missing`
+  // states an absence nobody looked for. `there is no readable file at` is the `unreadable`
+  // failure sentence, an absence verdict about a path the plugin did reach - including a path
+  // that is a directory, and a file blocked by its own mode. Both are the same class of sentence:
+  // one that speaks about what is not there when the only thing established is that this surface
+  // could not say.
   absence: {
-    phrases: ["No team file", "no team file was found", "No team file was found", "no team file could be resolved", "no *.team.json"],
+    phrases: [
+      "No team file",
+      "no team file was found",
+      "no team file could be resolved",
+      "no *.team.json",
+      "agent missing",
+      "model missing",
+      "effort missing",
+      "there is no readable file at",
+    ],
   },
   // Cleanliness needs a file that was read *and* a count of zero; a check that never ran, or a
   // file nobody could read, earns neither.
+  //
+  // `Team OK` is the viewer's headline for a file with nothing counted and nothing reported, and it
+  // is the bare verdict the owner's walkthrough rejected: the slots behind it are host rules this
+  // machine never answered, so two words are a clean bill of health for profiles nobody asked
+  // about. A qualifier in the sentence beneath it does not rescue the verdict, because the
+  // qualifier is a second sentence while the headline is what a person reads first.
   cleanliness: {
     phrases: [
       "Profiles: OK",
       "no problems",
-      "No problems",
       "nothing the validator reported",
       "The structure rules found nothing",
       // The panel's own Problems card, written out because a class that forbids a neighbour of the
@@ -84,6 +109,7 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
       "Nothing the rules reported",
       "This file holds no entry the rules had a word against",
       "the rules had nothing to report about this file",
+      "Team OK",
     ],
   },
   // Nothing in this branch installs, checks, or can check anything, so no surface may use the
@@ -104,6 +130,213 @@ export const CLAIMS: Record<ClaimClass, ClaimSet> = {
   // file holds the value. No surface may promise what the lead will see.
   write: { phrases: ["the lead will now see", "the lead now sees", "will now receive", "installed for the lead"] },
 };
+
+/**
+ * What makes a forbidden phrase a word that matters, rather than a word kept on faith.
+ *
+ * A phrase in `CLAIMS` is either spoken by something real or is a ban on a wording that is gone or
+ * refused. Both are legitimate; neither may be unnamed, because the difference between them is only
+ * visible when it is written down, and a list nobody can account for is edited by memory. Four shapes,
+ * and `tests/walkthrough-claims.test.ts` checks each against the tree rather than trusting the text:
+ *
+ * - `spokenIn` - a file under `src/` spells the phrase, so the list is refusing live text.
+ * - `screenedBy` - a row's own declared strings contain it, so the list and that row disagree about a
+ *   screen the row approves, which is the case a render-derived guard cannot see.
+ * - `retiredBy` - a decision retired the wording, and the entry quotes the words that do it. A bare
+ *   citation is a rumour: this repo has already carried two citations pointing at decisions that never
+ *   mentioned the rule they were cited for, so the check reads that decision's own body and requires the
+ *   quote to be found inside it, next to nothing else. A phrase in this shape is usually spelled by
+ *   nothing anywhere, and it exists to keep the wording from coming back: `Team OK` is refused today by
+ *   this list and by nothing else.
+ * - `refusedShape` - no decision names the wording, and what is refused is a shape of sentence. This is
+ *   the weakest shape and is marked as such, so it is the first place to look when a phrase needs a
+ *   decision rather than a description.
+ */
+export type ClaimAuthority =
+  | { readonly spokenIn: string }
+  | { readonly screenedBy: string }
+  | { readonly retiredBy: { readonly decision: string; readonly title: string; readonly because: string } }
+  | { readonly refusedShape: string };
+
+/** Keyed by the phrase exactly as `CLAIMS` lists it. Both directions are checked; an orphan fails. */
+export const CLAIM_AUTHORITIES: Readonly<Record<string, ClaimAuthority>> = {
+  "No team file": { spokenIn: "src/worker/main.ts" },
+  "no team file was found": { spokenIn: "src/worker/main.ts" },
+  // D61 gives the absence sentence to the search surface alone, so these two are what keeps a check
+  // that never listed anything from reporting an empty disk.
+  "no team file could be resolved": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none`, `unlistable` and `ambiguous` are endings a walk produces and `none` is the only state that may say there is no team file" } },
+  "no *.team.json": { retiredBy: { decision: "D61", title: "advice belongs to the surface that gives it, and only a search may say there is no team file", because: "`none` is the only state that may say there is no team file" } },
+  "agent missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "`missing`, which is absence wording for a key the frame has seen, and not `not chosen`" } },
+  "model missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "a `model` or `effort` the file omits is not a finding at all" } },
+  "effort missing": { retiredBy: { decision: "D66", title: "a badge carries a word only for what the rules can raise", because: "`effort` the file omits is not a finding at all, because the agent's own default and its own effort go with it" } },
+  "there is no readable file at": { spokenIn: "src/worker/teams.ts" },
+  "Nothing the rules reported": { spokenIn: "src/panel/panel.tsx" },
+  "This file holds no entry the rules had a word against": { spokenIn: "src/panel/panel.tsx" },
+  "the rules had nothing to report about this file": { spokenIn: "src/panel/panel.tsx" },
+  // A row that declares this bar text is the list disagreeing with itself unless the row also exempts
+  // it, which is exactly the disagreement the row's own vocabulary has to settle.
+  "Profiles: OK": { screenedBy: "S7-team-spotless" },
+  "no problems": { spokenIn: "src/worker/main.ts" },
+  "nothing the validator reported": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Before this ruling the surfaces counted only `structure` as a problem and printed nothing about the other two, so a file whose lead had no agent chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading `Profiles: OK`, and a viewer headline reading `Team OK` over `Nothing the validator reported` while the member rows carried entries of their own" } },
+  "The structure rules found nothing": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "Before this ruling the surfaces counted only `structure` as a problem and printed nothing about the other two" } },
+  // Spelled by nothing under src/ since the viewer's replacement headline landed. This entry is the
+  // only thing refusing the bare verdict's return, which is what a set derived from drawn pages has
+  // no opinion about.
+  "Team OK": { retiredBy: { decision: "D63", title: "the rules' entries are counted in two groups, and a screen never calls a file clean over the group it does not count", because: "a file whose lead had no agent chosen showed a green badge reading `no problems` above a card listing that entry, a bar reading `Profiles: OK`, and a viewer headline reading `Team OK`" } },
+  // All four are refused by D73, which settles what each write surface can observe and therefore what its
+  // screen may say. The notes beneath gloss that decision rather than restating it, and a gloss is the
+  // kind of text that outlives what it glossed: where a note and D73 disagree, the decision governs and
+  // the note is what changes.
+  //
+  // Spelled only inside two comments that argue for the refusal, in `src/worker/main.ts` and
+  // `src/panel/panel.tsx`, so no screen draws it and this was always a ban rather than a live spelling.
+  "the lead will now see": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`the lead will now see`, `the lead now sees`, `will now receive` and `installed for the lead` are refused because each asserts a future consequence of an act that has not happened" } },
+  // The same claim in another tense: the lead's attention, where the save established bytes.
+  "the lead now sees": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "neither the lead's attention, nor a delivery, nor a person's installation is anything a screen here can confirm" } },
+  // Nothing here queues, sends or notifies anybody, so a delivery after a save is an act nobody performed.
+  "will now receive": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "the plugin writes bytes and receives no acknowledgement about who reads them" } },
+  // The shape sits in two classes at once and D73 refuses it in both. The plugin may still say it installed
+  // its own server copy, skill set and team CLI at activation, which is a different and provable claim.
+  "installed for the lead": { retiredBy: { decision: "D73", title: "a write screen reports what it did to the file, and promises nothing a person has to do afterwards", because: "`installed for the lead` belongs to the `installation` class as well and is refused in both" } },
+};
+
+/**
+ * A phrase this list forbids that one named file is still allowed to spell, with the reason it is
+ * allowed and the change that retires the allowance.
+ *
+ * An allowance is the only way a forbidden phrase may stay in the tree, so it is written down
+ * rather than left out of the list: `tests/walkthrough-claims.test.ts` reads the strings every
+ * file under `src/` spells and fails on any spelling no allowance covers, fails an allowance
+ * whose file has stopped spelling the phrase, and fails one with no reason or no retirement. The
+ * shape is the one `tests/team-editor.test.ts` already uses for who may spell a schema default,
+ * where an exemption nobody needs is a hole with paperwork.
+ *
+ * Two scopes decide how far an allowance reaches, and the difference is the whole of the guard.
+ *
+ * A `spelling` allowance lets the named file keep the words in its source and nothing more: every
+ * surface is still held to the phrase, so a screen that draws it fails. This is the scope for a
+ * table of labels no row renders yet, where the file has to keep compiling while its owner changes
+ * the wording.
+ *
+ * A `wording` allowance additionally reads the phrase off the row vocabulary, so no surface is
+ * caught saying it. That is the wider hole, and it is only for a sentence a surface genuinely
+ * speaks today, which the suites would otherwise fail on for wording another slice owns. Each such
+ * entry names the change that ends it rather than a ruling that the wording is right.
+ */
+export type ClaimExemption = {
+  /** The forbidden phrase, as `CLAIMS` spells it. */
+  phrase: string;
+  /** The one file allowed to spell it, repo-relative. */
+  file: string;
+  /**
+   * How far the allowance reaches. `spelling` forgives the file's source only; `wording` also
+   * lifts the phrase out of what any surface is checked against, which is the wider concession.
+   */
+  scope: "spelling" | "wording";
+  /**
+   * The exact strings this entry forgives inside `file`, one list item per spelling.
+   *
+   * An allowance forgives these strings, not the file's whole vocabulary. Without this, a file named
+   * by one allowance could write the forbidden phrase again in a new place and the guard would read
+   * the file as forgiven rather than as holding a second claim, which is the same failure the repo
+   * keeps meeting: a check that passes because it stopped looking.
+   */
+  forgives: readonly string[];
+  /** Why this file's spelling is not the claim the list forbids. */
+  because: string;
+  /** The change that makes the allowance unnecessary, named so a reader can go and look. */
+  retiresWhen: string;
+};
+
+/**
+ * The allowances in force. Every entry is one of the owner's walkthrough findings that another
+ * slice owns the wording for: findings 10 and 11 rewrite the `unreadable` sentence to name the
+ * cause, and findings 4 and 16 choose one phrase for a slot the file leaves blank. Neither is
+ * settled here; these entries are their deadline, and each goes the day its wording lands.
+ */
+export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
+  {
+    phrase: "there is no readable file at",
+    file: "src/worker/teams.ts",
+    scope: "wording",
+    forgives: ["there is no readable file at "],
+    because: "the loader's own `unreadable` failure sentence. The panel, the status bar, the CLI and the MCP server each quote it and none of them holds a copy of its own, so the one file named is the one file that writes it",
+    retiresWhen: "findings 10 and 11 make a named path name the cause it failed for instead of answering with an absence verdict",
+  },
+];
+
+/**
+ * The phrases a `wording` allowance lifts out of every surface's check, lowercased the way the list
+ * matches them.
+ *
+ * This is the only place an allowance reaches a check, and it reads `scope` as well as the phrase:
+ * a `spelling` allowance forgives one file's source and leaves the phrase in every row's
+ * vocabulary, so only a phrase a surface genuinely speaks today is lifted. Both are read off
+ * `CLAIMS`, so a phrase that leaves the list takes its allowance with it.
+ */
+export function exemptPhraseKeys(): ReadonlySet<string> {
+  const listed = new Set(
+    (Object.keys(CLAIMS) as ClaimClass[]).flatMap((kind) => CLAIMS[kind].phrases.map((phrase) => phrase.toLowerCase())),
+  );
+  return new Set(
+    CLAIM_EXEMPTIONS.filter(
+      (each) => each.scope === "wording" && listed.has(each.phrase.toLowerCase()),
+    ).map((each) => each.phrase.toLowerCase()),
+  );
+}
+
+/**
+ * Why a `wording` allowance is a hole in the guard unless three things hold about it, as the faults
+ * of a table, so the check can be run on a table that is not the current one.
+ *
+ * Lifting a phrase out of every row's vocabulary is the widest concession the table can make: after
+ * it, no surface anywhere is caught saying that sentence. So an entry may only be made when
+ *
+ *   - it is the **only** entry naming that phrase, because two files spelling one sentence is a
+ *     convention, not one sentence in one place, and lifting a convention hides it everywhere;
+ *   - its `file` is the **only** file under `src/` that spells it, for the same reason read off the
+ *     tree rather than off the table, which a table entry cannot vouch for itself;
+ *   - some state-table row's own declared text **speaks** it, because that is what makes the
+ *     allowance load-bearing. An allowance for a sentence no checked row says forgives a claim
+ *     nobody makes, and a phrase can only stop being caught by a screen that never said it.
+ *
+ * The third condition is the one no edit to the table can satisfy on its own: an entry whose scope
+ * is widened from `spelling` to `wording` earns nothing unless a row is already being held to the
+ * phrase, so widening is caught rather than rewarded.
+ */
+export function wordingAllowanceFaults(
+  exemptions: readonly ClaimExemption[],
+  options: {
+    /** Every file under `src/` spelling each phrase, keyed by the lowercased phrase. */
+    spellers: ReadonlyMap<string, readonly string[]>;
+    /** Each checked row's own declared text, lowercased and joined per row. */
+    spokenByRows: readonly string[];
+  },
+): string[] {
+  const faults: string[] = [];
+  for (const each of exemptions) {
+    if (each.scope !== "wording") continue;
+    const key = each.phrase.toLowerCase();
+    const naming = exemptions.filter((other) => other.phrase.toLowerCase() === key);
+    if (naming.length !== 1) {
+      faults.push(
+        `"${each.phrase}" is forgiven by ${String(naming.length)} entries, one per spelling file; a wording allowance forgives one sentence in one place, so widen nothing until the sentence itself goes`,
+      );
+    }
+    const spellers = options.spellers.get(key) ?? [];
+    if (spellers.length !== 1 || spellers[0] !== each.file) {
+      faults.push(
+        `"${each.phrase}" is under a wording allowance, ${spellers.length === 0 ? `and no file under src/ still spells it` : `and ${spellers.join(", ")} spell it`}, so lifting it hides the claim from every surface with ${each.file} as the only named excuse`,
+      );
+    }
+    if (!options.spokenByRows.some((text) => text.includes(key))) {
+      faults.push(
+        `"${each.phrase}" is lifted from every row's vocabulary and no row's own text speaks it, so the allowance forgives a sentence no checked surface says`,
+      );
+    }
+  }
+  return faults;
+}
 
 
 /**
@@ -128,8 +361,15 @@ export function stateRow(id: string): StateRow {
  * report an unlistable directory as a directory with nothing in it while every test stayed green.
  */
 export function forbiddenVocabulary(row: StateRow): { phrases: string[]; words: string[] } {
+  // A phrase under allowance is read off the row's vocabulary here and nowhere else, which is what
+  // lets the suites keep running while another slice owns the wording. `CLAIMS` keeps the phrase,
+  // so the list still says it is a claim; `tests/walkthrough-claims.test.ts` is what bounds the
+  // allowance to the one file that spells it.
+  const exempt = exemptPhraseKeys();
   return {
-    phrases: [...new Set(row.forbidden.flatMap((kind) => [...CLAIMS[kind].phrases]))],
+    phrases: [...new Set(row.forbidden.flatMap((kind) => [...CLAIMS[kind].phrases]))].filter(
+      (phrase) => !exempt.has(phrase.toLowerCase()),
+    ),
     words: [...new Set(row.forbidden.flatMap((kind) => CLAIMS[kind].words ?? []))],
   };
 }
@@ -217,11 +457,52 @@ export const WORDING = {
  * Sentences the status bar owns. They name a place a person can only be standing in one surface,
  * so they are forbidden strings in every panel row: a person already inside the panel must not be
  * told to open the panel.
+ *
+ * Each entry is a sentence a file under `src/` actually spells, and
+ * `tests/walkthrough-claims.test.ts` refuses an entry that no file spells: an allowlist entry nobody draws
+ * is not inert, because it goes on forgiving its phrase after the wording moves on, and nothing fails
+ * while it does. So presence in the code is what earns a place here, the same standard the badges and
+ * `CLAIMS` are held to.
  */
-export const BAR_ONLY: readonly string[] = [
-  "Open the Agent Profiles panel in the right sidebar",
-  "open the Agent Profiles panel in the right sidebar",
-];
+const PLUGIN_PREFIX = "Agent Profiles: ";
+
+/**
+ * The item's command sentence, read off the worker's source rather than retyped here.
+ * `tests/decisions.test.ts` holds the record's prose to those words by equality, so a transcription kept
+ * beside it would be free to drift from the thing it is compared with. The module is read as text rather
+ * than imported for the reason that guard gives: a table of expected wordings has no business dragging the
+ * worker's module graph - zod, the CLI layer, the Node halves - into a comparison that wants one string.
+ */
+function openTeamSentence(): string {
+  const source = readFileSync(new URL("../src/worker/main.ts", import.meta.url), "utf8");
+  const literal = /^export const OPEN_TEAM_SENTENCE = "([^"]+)";$/m.exec(source)?.[1];
+  if (literal === undefined) {
+    throw new Error(
+      'src/worker/main.ts no longer exports OPEN_TEAM_SENTENCE as a plain string literal, so the bar has no fixed wording to derive and this table would be forgiving a sentence nobody speaks',
+    );
+  }
+  return literal;
+}
+
+/**
+ * That sentence in every shape the bar can draw it: whole, without the plugin's own prefix, and cut at the
+ * clause naming the box, each in both cases. Derived rather than listed, so what this table forgives is
+ * always a rendering of the code's wording and the set is settled by the constant rather than by which
+ * spelling its author remembers. Which of these the bar actually needs is the earning check's question.
+ */
+function openTeamSpellings(): string[] {
+  const whole = openTeamSentence();
+  const bare = whole.startsWith(PLUGIN_PREFIX) ? whole.slice(PLUGIN_PREFIX.length) : whole;
+  const stem = bare.includes(";") ? bare.slice(0, bare.indexOf(";")) : bare;
+  const capital = (value: string) => `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
+  // The order is a contract, not a detail: `tests/panel.test.ts` and `tests/worker.test.ts` both read
+  // BAR_ONLY[0] to build the navigation clause they expect a tooltip to carry, and the bar's own clause is
+  // the short form, capitalised and with no full stop of its own. So the set leads with that reading
+  // rather than leaving the first entry to fall out of the constant's shape.
+  return [...new Set([capital(stem), stem, whole, capital(whole), bare, capital(bare)])];
+}
+
+export const BAR_ONLY: readonly string[] = [...openTeamSpellings()];
 
 /**
  * Sentences the panel owns, forbidden in every bar tooltip for the same reason the other direction
@@ -723,7 +1004,7 @@ export const STATE_ROWS: readonly StateRow[] = [
     origin: "working directory",
     bar: { text: "Profiles: 1 unverified", tone: "warning", says: "the check ran and refused nothing; 1 entry is unverified, for a host that could not be asked" },
     allowed: ["The check ran and refused nothing; 1 entry is unverified, for a host that could not be asked.", "members.0.effort", WORDING.unchecked],
-    forbidden: ["absence", "cleanliness", "installation", "write"],
+    forbidden: ["absence", "cleanliness", "count", "installation", "write"],
     mock: mockFor(HELD_TEAM),
   },
   {
