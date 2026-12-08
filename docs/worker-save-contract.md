@@ -1,11 +1,22 @@
 # The worker save contract
 
-Every team-file write in this plugin goes through one pair of worker operations:
-`previewTeamWrite`, then `saveTeamWrite`. This document is the boundary a caller
-builds against. The implementation is `src/worker/save-contract.ts`; the wire
-types are in `src/shared/protocol.ts`. A surface that writes a team file does it
-through here, and nothing in `src/panel/` or `src/editor/` opens a team file for
-writing.
+Every team-file write a surface asks the worker to make goes through one pair of
+worker operations: `previewTeamWrite`, then `saveTeamWrite`. This document is the
+boundary a caller builds against. The implementation is
+`src/worker/save-contract.ts`; the wire types are in `src/shared/protocol.ts`. A
+surface that writes a team file does it through here, and nothing in `src/panel/`
+or `src/editor/` opens a team file for writing.
+
+The command line writes team files too, from a process with no worker in it. It is
+not a second set of rules: `src/cli/team-cli.ts` judges its proposal with the same
+`validateTeam` and `gateIssues`, scans it with the same `scrubFields`, writes it
+with the same `saveTeamFile`, and locates a member and sets a field with the same
+`locateMember` and `setField` from `src/shared/proposal.ts`. What differs is how it
+reaches that point: a person types flags instead of sending a `TeamChange`, so the
+edit is built from the flags, and there is no preview round trip to carry a token.
+What it promises about a write is the sentence below, which is the worker's
+sentence; where it needs a refusal of its own, it prints the scoped one that says
+the command wrote nothing.
 
 ## The guarantee
 
@@ -36,9 +47,13 @@ no such writer here.
 | `previewTeamWrite(deps, request)` | `agent-profiles.proposalPreview` | never |
 | `saveTeamWrite(deps, request)` | `agent-profiles.proposalSave` | only after an approval |
 
-They are registered with the worker and are listed in `TEAM_WRITE_REQUESTS`, kept
-apart from `PANEL_REQUESTS` (whose exact contents the panel's own tests pin) until
-a surface asks them.
+They are listed in `TEAM_WRITE_REQUESTS`, kept apart from `PANEL_REQUESTS` (whose
+exact contents the panel's own tests pin) until a surface asks them.
+`WORKER_REQUESTS` joins the two into the whole vocabulary, and worker registration is
+driven from it: `assertAnswerable` refuses a name outside the list at the moment
+someone registers it, and activation fails if a listed name has no handler. The
+list is the boundary rather than a description of one, so a request cannot become
+reachable by someone adding a handler alone.
 
 The member switch (`agent-profiles.setMember`) is not a third path. It composes
 the same two halves, `buildProposal` and `writeProposal`, so there is one set of
@@ -53,7 +68,7 @@ type ProposalRequest = {
   target?: { path: string };              // the file, named by the caller
   change?: TeamChange;                    // an edit to the file on disk
   document?: unknown;                     // a create: the whole document
-  base?: { kind: "bytes"; token: string } | { kind: "absent" };
+  base?: { kind: "bytes"; token: string } | { kind: "absent"; token: string };  // the preview's readToken; a save needs it
   approved?: { path: string; digest: string };
   accepted?: readonly ScrubAcceptance[];  // findings the owner decided are not private
   host?: HostFacts;                       // findings beside the save, never a gate
@@ -102,26 +117,41 @@ The caller names the file. The worker never picks one:
 
 ## Tokens, and what a save is bound to
 
-Two opaque values carry what the caller saw. Both are `sha256:<hex>` over the
-exact bytes; neither is a version number a caller computes.
+A save is authorized by a credential the worker issued, not by a value the caller
+computed. This is the difference between a check and a courtesy: a digest is
+computable by anyone who can read the file, so a save bound to a caller-supplied
+digest is a save that can arrive with no preview behind it, and a save whose `base`
+is simply left out compares against nothing.
 
-- `base` says what the caller read. `{kind: "bytes", token}` is the token from a
-  preview or an earlier read; `{kind: "absent"}` is the token for a file the
-  caller read and found not there, and it is what makes a create refuse to
-  overwrite a file that appeared in the meantime.
-- `approved` is the preview the person said yes to: the path and the digest of
-  the bytes the preview produced. A save recomputes the proposal and refuses
-  with `approval is not for this write` unless both match, so a save cannot
-  quietly apply the change to newer content.
+The preview signs a `readToken` with a key drawn once per worker process, over three
+things the preview actually saw: the file, the bytes it read there, and the bytes
+those were previewed into. A save carries it back as `base.token`, and:
 
-Every answer carries `current.token`, the token to pass back as `base` on the
-next save, and `intended.token`, the digest to pass back as `approved`.
+- no token, or one this worker did not sign for that file, is `refused` with
+  `no read token` or `unknown read token`. A restart draws a new key, so tokens
+  issued before it are retired rather than honoured again.
+- a token whose bytes are no longer on disk is `stale`, carrying `current` with what
+  is there now, so the screen can reload or merge instead of guessing.
+- a token belonging to a different proposal for that file is `refused` with
+  `approval is not for this write`.
+
+`base` therefore has no optional form on a save. A create is the one request that
+declares itself without a token, by carrying the whole `document`; the preview reads
+the path, finds nothing there, and signs the `{kind: "absent"}` token that makes the
+save refuse to replace a file that appeared in the meantime.
+
+`approved` is the preview the person said yes to: the path and the `sha256:` digest
+of the bytes the preview produced. A save recomputes the proposal and refuses unless
+both match, so a save cannot quietly apply the change to newer content. Every answer
+still carries `current.token` and `intended.token` as plain `sha256:` digests, for
+display and for `approved`; they report content, and only `readToken` authorizes.
 
 ## Order of checks
 
 1. Settle the target, and refuse rather than choose one.
 2. Read the file, keeping the bytes that read returned.
-3. Compare those bytes with `base`. A mismatch is `stale`.
+3. Verify the read token the save carries against those bytes. Unsigned or from
+   another file is `refused`; bytes that have moved are `stale`.
 4. Apply the change to the file's own parsed document.
 5. Validate the whole proposal at the save gate - structure only.
 6. Scan the proposal for private locators.
@@ -139,10 +169,11 @@ between the caller's read and this call. Step 8 catches a file that moved while
 the proposal was being built. Step 10 is after the rename, where a refusal is no
 longer available.
 
-The save gate is structure only. Host and incomplete findings are reported beside
-the save in `hostFindings` and `unverified` and never gate it: a team written on
-one machine has to stay savable on another that has no such agent installed, or
-the file could not travel through git at all.
+The save gate is structure only. Host findings, unverified classes and the fields a
+person has still to fill in are reported beside the save in `hostFindings`,
+`unverified` and `incompleteFindings`, and never gate it: a team written on one
+machine has to stay savable on another that has no such agent installed, or the
+file could not travel through git at all.
 
 ## Outcomes
 
@@ -189,6 +220,8 @@ sentence. From `SAVE_REFUSAL_NAMES` in `src/shared/protocol.ts`:
 | `no document` | A create sent no document. |
 | `nothing to change` | The change named no field. |
 | `not a team object` | The file holds JSON that is not an object. |
+| `no read token` | A save carried no credential, so nothing here previewed that file. |
+| `unknown read token` | The credential is not one this worker signed for that file, including one from before a restart. |
 
 An edit that cannot be applied is refused with a name from `EDIT_REFUSALS` in
 `src/shared/proposal.ts` - `no member of that name`, `several members hold that
@@ -202,11 +235,13 @@ among them. Both lists reach the caller through the same `refusal` field.
 | `path`, `origin` | every answer that settled on a file | Where the write was aimed, and how it was arrived at. |
 | `current` | `stale`, `saved`, `unchanged`, `written-but-readback-failed`, and a preview | The bytes on disk and their token. |
 | `intended` | a preview and anything that reached the write | The bytes written or to be written, and their digest. |
+| `readToken` | a preview | The credential its save has to carry back as `base.token`. Signed by this worker; not computable by a caller. |
 | `summary` | a preview and a write | What the change does, in one clause. |
 | `issues`, `unknownKeys` | `invalid` | What the save gate refused on, and any key the strict schema did not recognise, by name. |
 | `candidates` | `ambiguous` | The directory and the names a person must choose between. |
 | `cause` | `missing`, `unreadable` | What the filesystem said. |
 | `hostFindings`, `unverified` | beside the outcome | What this host could not confirm. Never a gate. |
+| `incompleteFindings` | beside the outcome | Fields a person has still to fill in. A field left blank, not a field wrong, so it reports and never gates. |
 | `warnings`, `unavailable` | beside the outcome | Possible privacy findings, and the classes this host could not check. |
 
 `unknownKeys` is what makes the strict schema usable: a file carrying a key this
@@ -226,8 +261,10 @@ document governs them, and nothing in them may write a team file.
 
 - Ask `agent-profiles.proposalPreview`, show `summary`, `intended` and any
   `warnings`, `hostFindings` and `unverified`, then send the person's action as
-  `agent-profiles.proposalSave` with the same `target`, `change`, `base` and the
-  preview's `approved`.
+  `agent-profiles.proposalSave` with the same `target` and `change`, `base` set to
+  the preview's `readToken`, and the preview's `approved`. A save sent without that
+  token is refused by name: there is no way to write that file which does not go
+  through a preview this worker answered.
 - Print `SAVE_GUARANTEE`, not a sentence of your own about losing an edit.
 - Add the two names to `PANEL_REQUESTS` when a surface starts asking them, so the
   scenario fixtures and the state table cover them as they cover the reads; that
