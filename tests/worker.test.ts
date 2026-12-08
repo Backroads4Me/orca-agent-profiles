@@ -28,6 +28,7 @@ import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
 import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
+  OPEN_TEAM_SENTENCE,
   OPEN_TEAM_COMMAND,
   PLUGIN_OWNERSHIP,
   READINESS_REQUEST,
@@ -52,7 +53,8 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { BAR_ONLY, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
+import { BAR_ONLY, CLAIMS, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
+import { heldCount, reportedCount } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
@@ -190,7 +192,7 @@ test("with the guard off, the same activation installs the copy and asks it whet
 // The status line.
 // ---------------------------------------------------------------------------
 
-test("the status line goes checking, then OK, then the count", async () => {
+test("the status line goes checking, then the unverified reading, then the count", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     teamFile(tree, VALID_TEAM);
@@ -207,8 +209,10 @@ test("the status line goes checking, then OK, then the count", async () => {
     });
 
     const ok = await handle.refresh();
-    assert.equal(ok.bar.text, "Profiles: OK");
-    assert.equal(ok.bar.tone, "success", "success means a read team with nothing counted against it");
+    // The loader validates without host facts, so every agent slot in the fixture is a question
+    // this host never answered. A team nobody could ask about is not a team that passed.
+    assert.equal(ok.bar.text, "Profiles: 3 unverified");
+    assert.equal(ok.bar.tone, "warning", "unverified is not a pass: nothing was counted, and nothing was checked either");
     assert.equal(ok.problems.length, 0);
 
     teamFile(tree, BROKEN_TEAM);
@@ -225,7 +229,7 @@ test("the status line goes checking, then OK, then the count", async () => {
   }
 });
 
-test("an unverified host rule is held back from the destructive paths and counted nowhere", async () => {
+test("an unverified host rule is held back from the destructive paths and stays off the problem list", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     // No host facts are offered, so every `agent` and `model` in the team is unverified. The
@@ -237,7 +241,7 @@ test("an unverified host rule is held back from the destructive paths and counte
     assert.ok(loaded !== undefined && loaded.ok, "the fixture team parses");
     assert.ok(loaded.validation.unverified.length > 0, "and it really does carry unverified entries");
     assert.deepEqual(result.status.problems, [], "and none of them are problems on the status line");
-    assert.equal(result.status.bar.text, "Profiles: OK");
+    assert.equal(result.status.bar.text, "Profiles: 3 unverified", "and the line numbers the slots nobody could look at instead of calling the file clean");
   } finally {
     tree.remove();
   }
@@ -425,30 +429,31 @@ test("a class that cannot be read is reported as unavailable instead of vanishin
 // The item's command, and the panel's requests.
 // ---------------------------------------------------------------------------
 
-test("the item's command opens the team file in the workspace that contains it", async () => {
+test("the item's command opens nothing, because a worker has no way to open a view", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     const path = teamFile(tree, VALID_TEAM);
     const orca = mockOrca();
+    // A workspace that contains the file, so the sentence cannot be explained as a fallback for a
+    // file the worker could not place: the command never asks which workspaces there are.
     orca.workspaces = [
       { id: "far", kind: "folder", path: "/" },
       { id: "near", kind: "worktree", path: tree.dir },
     ];
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
-    const result = await handle.openTeam();
+    const said = await handle.openTeam();
 
-    assert.equal(result, undefined, "a file inside a workspace is opened rather than described");
-    const opened = orca.calls.find((call) => call.method === "editor.open");
-    assert.ok(opened !== undefined, "the worker asked the host to open the file");
-    assert.deepEqual(opened?.params, { workspaceId: "near", path: "work.team.json" }, "the nearest containing workspace wins, and the path is relative to it");
+    assert.equal(said, OPEN_TEAM_SENTENCE, "pressing the item says where the panel is, and does not open anything");
+    assert.equal(orca.calls.some((call) => call.method === "editor.open"), false, "the worker never asks the host to open the file");
+    assert.equal(orca.calls.some((call) => call.method === "workspace.list"), false, "nor asks which workspaces there are, which was only ever how it found one to open in");
     assert.equal(path.endsWith("work.team.json"), true);
   } finally {
     tree.remove();
   }
 });
 
-test("a team file in no workspace falls back to naming the panel and the count", async () => {
+test("the item's command says the one sentence whoever pressed it and whatever the file is", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     teamFile(tree, BROKEN_TEAM);
@@ -458,14 +463,14 @@ test("a team file in no workspace falls back to naming the panel and the count",
     const status = await handle.refresh();
 
     const said = await handle.openTeam();
-    assert.equal(typeof said, "string", "with nowhere to open it, the command says where to look");
-    assert.match(said ?? "", /Agent Profiles panel in the right sidebar/);
-    assert.match(said ?? "", new RegExp(`\\(${String(status.problems.length)} problems?\\)`), "and how bad things are");
+    assert.equal(said, OPEN_TEAM_SENTENCE, "a file no workspace contains, a broken file, and a file inside a workspace are answered the same way");
+    assert.equal((said ?? "").includes(String(status.problems.length)), false, "the sentence carries no count, because the bar and the card already carry it and a hint that repeats a number can be wrong in two places");
     assert.equal(orca.calls.some((call) => call.method === "editor.open"), false);
   } finally {
     tree.remove();
   }
 });
+
 
 test("the worker never asks the host to run a command, which is how the sidebar does not open", async () => {
   const tree = tempTree("agent-profiles-worker-");
@@ -487,7 +492,7 @@ test("the worker never asks the host to run a command, which is how the sidebar 
   }
 });
 
-test("a host that refuses the open leaves the command answering rather than throwing", async () => {
+test("a host that refuses every call leaves the command answering rather than throwing", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     teamFile(tree, VALID_TEAM);
@@ -497,8 +502,8 @@ test("a host that refuses the open leaves the command answering rather than thro
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
     const said = await handle.openTeam();
-    assert.equal(typeof said, "string", "a refused open falls back to the sentence");
-    assert.ok(orca.logs.some((line) => line.includes("could not open the team file")), "and the refusal is logged for `orca plugin logs`");
+    assert.equal(said, OPEN_TEAM_SENTENCE, "the command asks the host for nothing, so a host that refuses everything cannot stop it answering");
+    assert.equal(orca.calls.some((call) => call.method === "editor.open" || call.method === "workspace.list"), false, "and there was no call for it to refuse");
   } finally {
     tree.remove();
   }
@@ -525,7 +530,7 @@ test("the panel can read the status and the team, and the team it reads is the v
     // Awaited, because asking for the status now runs the check rather than returning the last
     // one: the panel's status line and the team body beneath it are answers from one moment.
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
-    assert.equal(status.bar.text, "Profiles: OK");
+    assert.equal(status.bar.text, "Profiles: 3 unverified");
 
     const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
     const team = rosterOf(answer);
@@ -767,7 +772,12 @@ test("one activation answers twice from the disk, so a panel open across a save 
 // Amendment 17 lists the host methods a worker may reach. Naming the methods the worker must
 // not use, one at a time, only proves those; the allowlist is what makes an invented call, in
 // any handler, a failing test.
-const HOST_METHODS = ["editor.open", "statusBar.update", "workspace.list"];
+// Amendment 17 lists three methods, and the worker now reaches one of them: `editor.open` takes a
+// workspace and a path but no view, so the item's command never asked for it, and `workspace.list`
+// was only ever the way to find the workspace to hand it. Both are gone from the set rather than
+// left in it as something the worker is allowed but does not do, because this list's job is to say
+// what the worker reaches, and a method nobody reaches is a route a later author can drift into.
+const HOST_METHODS = ["statusBar.update"];
 
 test("every host method the worker reaches is one amendment 17 allows", async () => {
   const tree = tempTree("agent-profiles-worker-");
@@ -855,11 +865,11 @@ test("the line the bar carries and the screen the panel draws come from one chec
     const file = teamFile(tree, VALID_TEAM);
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.team.state, "team", "asking for the status runs the check again, so it answers the file as it now stands");
-    assert.equal(status.bar.text, "Profiles: OK", "and the line it carries is the same answer, not the one from before the file existed");
+    assert.equal(status.bar.text, "Profiles: 3 unverified", "and the line it carries is the same answer, not the one from before the file existed");
 
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
     const last = pushed.at(-1)?.params as { text: string };
-    assert.equal(last.text, "Profiles: OK", "and the item in the host's bar is brought round to what the screen was just given");
+    assert.equal(last.text, "Profiles: 3 unverified", "and the item in the host's bar is brought round to what the screen was just given");
     const body = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
     assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
   } finally {
@@ -885,7 +895,7 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const status = await handle.refresh(aimed);
     assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
     assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
-    assert.equal(status.bar.text, "Profiles: OK", "and taken on its own this answer would have lit the line green");
+    assert.equal(status.bar.text, "Profiles: 3 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
     assert.equal(
       pushed.text,
@@ -899,7 +909,7 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const again = await handle.refresh();
     assert.equal("path" in again.team ? again.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
     const moved = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
-    assert.equal(moved.text, "Profiles: OK", "and that is the act that repaints the line");
+    assert.equal(moved.text, "Profiles: 3 unverified", "and that is the act that repaints the line");
   } finally {
     tree.remove();
   }
@@ -1036,9 +1046,25 @@ for (const row of workerRows()) {
       assert.equal(status.bar.tone, row.bar?.tone, `${row.id}: the tone is the ruling's, not the worker's mood`);
       const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(aim === undefined ? undefined : { target: { path: aim } }) as TeamAnswer;
       assert.equal(answer.state, row.answer, `${row.id}: the answer the panel is handed is the state the row names`);
-      if (row.bar?.text === "Profiles: OK") {
-        assert.equal(status.problems.length, 0, `${row.id}: the success tone is earned by a zero-length list and by nothing else`);
-        assert.equal(answer.state, "team", `${row.id}: and by a team that was read, not by the absence of a complaint`);
+      if (row.answer === "team" && status.problems.length === 0) {
+        // The tone is read off the entries the answer carries, not off the row's declaration, so a
+        // row cannot be green by declaring itself so: nothing counted, nothing reported and nothing
+        // held back is the only reading that earns it.
+        const held = heldCount(answer);
+        const reported = reportedCount(answer);
+        assert.equal(
+          status.bar.tone,
+          held !== 0 ? "warning" : reported !== 0 ? "neutral" : "success",
+          `${row.id}: the tone follows the entries - ${String(held)} held back, ${String(reported)} reported, nothing counted`,
+        );
+        assert.equal(answer.state, "team", `${row.id}: and a team that was read, not the absence of a complaint`);
+        if (held !== 0) {
+          // The rows are the only place the cleanliness vocabulary is written down, so the line is
+          // held to it here rather than to a phrase list copied into this file.
+          for (const phrase of CLAIMS.cleanliness.phrases) {
+            assert.equal(status.bar.text.includes(phrase), false, `${row.id}: ${String(held)} slots went unchecked, so the line may not say "${phrase}" (${status.bar.text})`);
+          }
+        }
       }
       if (row.answer === "ambiguous") {
         assert.equal(status.problems.length, 0, `${row.id}: two candidates in one directory are nobody's defect`);
@@ -1067,15 +1093,15 @@ for (const row of workerRows()) {
         status.bar.tooltip.slice(opens.length).startsWith(" Team file: "),
         `${row.id}: and that clause is the whole of the tooltip before the team file is named (${status.bar.tooltip})`,
       );
-      if (row.answer === "none" || row.answer === "ambiguous" || row.answer === "unlistable" || row.answer === "checkFailed") {
-        // Where there is no file to open, the command falls back to a sentence of its own, and it is
-        // the row's clause over again rather than a second verdict chosen by the problem count.
+      {
+        // Pressing the item opens nothing, in every state and for every row, and the one sentence it
+        // says carries no verdict: a row whose clause is about a directory nobody could read, a file
+        // nobody could parse, or a check that threw must not find its own wording, or another state's,
+        // inside a navigation hint.
         const said = await handle.openTeam();
-        assert.equal(
-          said,
-          `Agent Profiles: open the Agent Profiles panel in the right sidebar (${row.bar?.says})`,
-          `${row.id}: with nowhere to open, the command repeats the row's clause and not the clean team's`,
-        );
+        assert.equal(said, OPEN_TEAM_SENTENCE, `${row.id}: the command says the one sentence the ruling wrote, whatever the row is about`);
+        const clause = row.bar?.says ?? "";
+        assert.equal(clause === "" || (said ?? "").includes(clause), false, `${row.id}: and it borrows no state's clause, not even the row's own`);
       }
 
       // The bar's line, the clause it says about the team file, and the problem lines are the

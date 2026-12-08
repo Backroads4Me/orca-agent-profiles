@@ -49,7 +49,7 @@ import { fileURLToPath } from "node:url";
 import type { OrcaWorkerApi } from "orca/worker";
 
 import type { Env } from "../shared/cli.ts";
-import { MEMBER_ENABLED_DEFAULT, SELECTION_DEFAULT } from "../shared/defaults.ts";
+import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import { gateIssues } from "../shared/schema.ts";
@@ -64,6 +64,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  heldCount,
   reportedCount,
   statusTone,
   type Readiness,
@@ -97,6 +98,14 @@ import {
 export const STATUS_BAR_ID = "status";
 /** The command `contributes.commands` declares, wired to the item's `command` field. */
 export const OPEN_TEAM_COMMAND = "agent-profiles.openTeam";
+/**
+ * What pressing the item says, and the only thing it says.
+ *
+ * The command reaches no host method at all, so this is the whole of what the owner gets from the
+ * bar: where the panel is, and which box on it takes the file they are after. The count lives on the
+ * item's text and on the card, which is where it can be checked against the list under it.
+ */
+export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel in the right sidebar; its Team file box names the file.";
 // The panel request and event names are the shared contract in `src/shared/protocol.ts`;
 // they are re-exported here because the worker is the side that registers them.
 export {
@@ -271,6 +280,11 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
       // what the check did and leaves the entries their own number.
       const reported = reportedCount(answer);
       if (reported !== 0) return `the check ran and reported ${plural(reported, "entry")} it does not refuse${named}`;
+      // The counted list being empty is what "refused nothing" states, and it is not a verdict on
+      // the slots nobody could answer for: those entries are named as unverified, which is the
+      // validator's own layer name, so the bar's short string and the card's sentence use one term.
+      const held = heldCount(answer);
+      if (held !== 0) return `the check ran and refused nothing; ${String(held)} ${held === 1 ? "entry is" : "entries are"} unverified, for a host that could not be asked${named}`;
       return `no problems${named}`;
     }
   }
@@ -322,6 +336,10 @@ function barText(answer: TeamAnswer, count: number): string {
       // reported without refusing are listed on the panel, so the line numbers them instead.
       const reported = reportedCount(answer);
       if (reported !== 0) return `Profiles: ${String(reported)} reported`;
+      // `unverified` is the validator's layer name and the card's word, so the line and the card
+      // say the same thing at two lengths; the entries themselves are listed under the line.
+      const held = heldCount(answer);
+      if (held !== 0) return `Profiles: ${String(held)} unverified`;
       return "Profiles: OK";
     }
   }
@@ -993,16 +1011,15 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     status: () => status,
     check: () => runCheck(deps),
     openTeam: async () => {
-      const located = resolveTeamFile(deps);
-      if (located !== undefined && deps.readFs.exists(located.path)) {
-        const opened = await openInWorkspace(orca, located.path);
-        if (opened) return undefined;
-      }
-      // The tooltip's own clause, from the same switch, and not a second sentence chosen by the
-      // count: a state with an empty problem list has not thereby earned the clean team's verdict
-      // here either, and this line is what the person sees when there is no file to open.
-      const said = barSays(status.team, status.problems.length, "");
-      return `Agent Profiles: open the Agent Profiles panel in the right sidebar (${said})`;
+      // The item opens nothing, because a worker has nowhere to open to. `commands.run` accepts the
+      // renderer's own fifteen alias actions and nothing else, `editor.open` takes a workspace and a
+      // path but no view, so the owner lands in plain text, and no `panel.` or `view.` method exists
+      // on the host surface. What pressing the item can honestly do is say where the panel is, and
+      // which box on it takes the file a person is after.
+      //
+      // The sentence is one constant, with no count and no state clause in it: the bar and the card
+      // carry the count, and a navigation hint that repeats it can be wrong in two places at once.
+      return OPEN_TEAM_SENTENCE;
     },
     refresh: async (target?: ReadTarget) => {
       const next = await checked(target);
@@ -1081,30 +1098,6 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   return handle;
 }
 
-/**
- * Open `path` in whichever Orca workspace contains it.
- *
- * `editor.open` needs a workspace id, and `workspace.list` is the only way a worker has of
- * finding one (amendment 17). The longest matching workspace wins, because a folder inside
- * another folder's workspace belongs to the nearer one. A file no workspace contains comes
- * back `false`, and the caller falls back to naming the panel.
- */
-async function openInWorkspace(orca: OrcaWorkerApi, path: string): Promise<boolean> {
-  const directory = path.slice(0, path.lastIndexOf("/") + 1).replace(/\/$/, "");
-  try {
-    const listed = await orca.host.call("workspace.list", undefined);
-    const match = listed.workspaces
-      .filter((row) => row.kind === "folder" || row.kind === "worktree")
-      .filter((row) => directory === row.path.replace(/\/$/, "") || directory.startsWith(`${row.path.replace(/\/$/, "")}/`))
-      .sort((a, b) => b.path.length - a.path.length)[0];
-    if (match === undefined) return false;
-    await orca.host.call("editor.open", { workspaceId: match.id, path: path.slice(match.path.replace(/\/$/, "").length + 1) });
-    return true;
-  } catch (error) {
-    orca.log(`could not open the team file in a workspace: ${error instanceof Error ? error.message : String(error)}`);
-    return false;
-  }
-}
 
 /** The production deps: the real filesystem, the real environment, the real roots. */
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {

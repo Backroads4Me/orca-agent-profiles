@@ -145,6 +145,18 @@ export function reportedCount(answer: TeamAnswer): number {
   return answer.state === "team" ? reportedIssues(answer.issues).length : 0;
 }
 
+/**
+ * How many entries this answer holds back unverified, which is the number a surface prints when
+ * nothing is counted, nothing is reported, and the check still did not get to look. An entry nobody
+ * was able to check is not an entry that passed: the slots behind it were never examined, so a
+ * surface that renders the two alike tells a person their profiles were verified when the only thing
+ * that happened is that nobody could ask. Counted through `entryGroup`, so no surface names a layer
+ * of the validator's to reach its own number.
+ */
+export function heldCount(answer: TeamAnswer): number {
+  return answer.state === "team" ? answer.issues.filter((issue) => entryGroup(issue.layer) === "held").length : 0;
+}
+
 /** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
 export type TeamStatusMember = {
   name: string;
@@ -261,18 +273,23 @@ export type TeamAnswerState = (typeof TEAM_ANSWER_STATES)[number];
  * The tone an answer earns, read by both surfaces so one answer cannot be coloured two ways.
  *
  * Success means exactly one thing: the check finished, the answer is a team, and the rules had
- * nothing to say about it at all. An entry they reported without refusing it - a slot the file
- * left to be chosen - is on the page under it, so the answer is not green: a green light above a
- * list of entries is the reading S8 refuses. It is not amber either, because nothing refuses.
+ * nothing to say about it at all - nothing counted against it, nothing they reported without
+ * refusing, and nothing this host could not answer for. An entry reported without being refused is
+ * printed on the page under the badge, so a green light above it is the reading S8 refuses; it is
+ * not amber either, because nothing refuses. An entry nobody was able to check is not a pass at all
+ * - the slots behind it were never examined - so it is amber, and a light that says the profiles
+ * were verified when nobody could ask would be the same lie in the other direction.
  * Every other state names itself - a directory nobody could read, a file nobody could parse, a
  * directory holding candidates nobody chose - and none of them is green.
  */
 export function statusTone(answer: TeamAnswer, problems: readonly string[]): StatusTone {
-  if (answer.state === "team" && problems.length === 0) {
-    return answer.issues.some((issue) => entryGroup(issue.layer) !== "held") ? "neutral" : "success";
+  if (answer.state !== "team") {
+    if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
+    return "warning";
   }
-  if (answer.state === "unchecked" || answer.state === "none" || answer.state === "ambiguous") return "neutral";
-  return "warning";
+  if (problems.length !== 0) return "warning";
+  if (heldCount(answer) !== 0) return "warning";
+  return reportedCount(answer) === 0 ? "success" : "neutral";
 }
 
 /**

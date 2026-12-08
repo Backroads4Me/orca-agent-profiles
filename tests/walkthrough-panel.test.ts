@@ -283,7 +283,11 @@ test("an unfilled slot is named one way on the roster", async () => {
   const view = await screen(blank, aimedListing([AIMED], undefined));
   try {
     const onScreen = drawn(view).join("\n");
-    assert.match(onScreen, /agent not chosen/, "the badge did not use the roster's one phrase for an unfilled slot");
+    // The badge's word is the shared table's (`src/shared/badges.ts`), which the viewer's frame reads
+    // too, so one validator entry cannot be named one thing here and another thing there. The
+    // roster's own unfilled fields say `not chosen`.
+    assert.match(onScreen, /agent left blank/, "the badge did not wear the shared table's word for an unfilled slot");
+    assert.match(onScreen, /not chosen/, "the roster's own unfilled fields lost their one phrase");
     assert.ok(!/missing/i.test(onScreen), `the roster called something missing: ${onScreen.slice(0, 400)}`);
     // The validator's own sentence is quoted, not rewritten by the screen beside it.
     assert.match(onScreen, /no agent is set, so this profile cannot run until one is chosen/);

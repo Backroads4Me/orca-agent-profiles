@@ -71,6 +71,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  heldCount,
   reportedCount,
   reportedIssues,
   statusTone,
@@ -316,39 +317,32 @@ function reportOf(answer: ScrubAnswer): ScrubReport {
 // Member badges. Each is the validator's own entry for the member's slot, so this panel
 // adds no rules of its own and shows one line per slot (amendment 55).
 // ---------------------------------------------------------------------------
+import { BADGE_TONE, badgeFor, type BadgeTone, type SlotEntry } from "../shared/badges.ts";
 
-/** The slot a badge reports, most consequential first: no agent means nothing runs. */
-const BADGE_SLOTS = ["agent", "whenToUse", "model", "effort"] as const;
 /**
- * A badge says what the validator's entry for that slot established, and the layer is half of
- * that fact. `incomplete` is a slot nobody filled, `host` is a value this machine turned down,
- * `unverified` is nobody having been able to ask at all, and `structure` is a value too malformed
- * to use. Labelling from the slot alone let an agent nobody could check read as a missing one,
- * which is a claim about the owner's machine that no worker ever made: amendment 55 keeps this
- * panel from adding rules of its own, and this table is what keeps it from adding facts.
+ * The badge vocabulary is the shared table in `src/shared/badges.ts`, which the viewer's frame reads
+ * as well, so one validator entry cannot be called one thing on this screen and another thing on
+ * that one. The panel adds no rules and no facts of its own. The two things it does supply are the
+ * reading the shared table has no room for - a member the lead is never shown - and the colour
+ * Orca's `Badge` wears for a tone the table names, which is a mapping at the panel's edge rather
+ * than a second table of what each layer means.
  */
-const BADGE_LABEL: Record<(typeof BADGE_SLOTS)[number], Record<ValidationLayer | "unverified", string>> = {
-  agent: { structure: "agent unusable", host: "agent not offered", incomplete: "agent not chosen", unverified: "agent not checked here" },
-  whenToUse: { structure: "whenToUse empty", host: "whenToUse refused", incomplete: "whenToUse empty", unverified: "whenToUse not checked here" },
-  model: { structure: "model unusable", host: "model not offered", incomplete: "model not chosen", unverified: "model not checked here" },
-  effort: { structure: "effort unusable", host: "effort refused", incomplete: "effort not chosen", unverified: "effort not checked here" },
-};
-const LAYER_TONE: Record<ValidationLayer | "unverified", Tone> = {
-  structure: "danger",
-  host: "warning",
-  incomplete: "warning",
-  unverified: "neutral",
-};
+const ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
 
-type Badge_ = { tone: Tone; label: string };
+/** The colour a layer's own name wears in a problem row, read from the same table. */
+function layerTone(layer: ValidationLayer | "unverified"): Tone {
+  return ORCA_TONE[BADGE_TONE[layer]];
+}
 
-function memberBadge(path: string, enabled: boolean): Badge_ {
-  const entries = (teamOf(read(detail))?.issues ?? []).filter((issue) => issue.path.startsWith(`${path}.`));
-  for (const slot of BADGE_SLOTS) {
-    const entry = entries.find((issue) => issue.path === `${path}.${slot}`);
-    if (entry !== undefined) return { tone: LAYER_TONE[entry.layer], label: BADGE_LABEL[slot][entry.layer] };
-  }
-  if (entries.length > 0) return { tone: LAYER_TONE[entries[0]!.layer], label: "read the list" };
+type PanelBadge = { tone: Tone; label: string };
+
+function memberBadge(path: string, enabled: boolean): PanelBadge {
+  const entries: SlotEntry[] = (teamOf(read(detail))?.issues ?? []).map((issue) => ({ path: issue.path, layer: issue.layer }));
+  const badge = badgeFor(path, entries);
+  if (badge !== undefined) return { tone: ORCA_TONE[badge.tone], label: badge.label };
+  // A member the lead is not shown is the one case the shared table cannot speak for: nothing is
+  // wrong with the profile, and it is not a profile that does anything either, so it is neither the
+  // green of a profile that was checked and passed nor the amber of one that did not.
   if (!enabled) return { tone: "neutral", label: "hidden from the lead" };
   return { tone: "success", label: "OK" };
 }
@@ -525,6 +519,11 @@ function panelWords(line: WorkerStatus): string {
       // list and the list are one quantity.
       const reported = reportedCount(line.team);
       if (reported !== 0) return `${String(reported)} reported`;
+      // The bar's sentence at the card's length, with the validator's own word for the entries: the
+      // check refusing nothing is not the slots having passed, and the entries behind them were
+      // never examined.
+      const held = heldCount(line.team);
+      if (held !== 0) return `The check ran and refused nothing; ${String(held)} ${held === 1 ? "entry" : "entries"} ${held === 1 ? "is" : "are"} unverified, for a host that could not be asked.`;
       return "no problems";
     }
   }
@@ -906,7 +905,7 @@ function CountedLines({ lines, layers }: { lines: readonly string[]; layers?: Ma
         // from the message it grades. The badge keeps its place and the line wraps beside it.
         return (
           <Row key={positionKey("blocking", index)} gap="sm" align="start">
-            {layer === undefined ? null : <Badge tone={LAYER_TONE[layer]}>{layer}</Badge>}
+            {layer === undefined ? null : <Badge tone={layerTone(layer)}>{layer}</Badge>}
             <Text>{clip(line)}</Text>
           </Row>
         );
@@ -974,7 +973,7 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
           <Text muted>Reported by the rules, and refused by none of them.</Text>
           {reported.map((issue, index) => (
             <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
-              <Badge tone={LAYER_TONE[issue.layer]}>{issue.layer}</Badge>
+              <Badge tone={layerTone(issue.layer)}>{issue.layer}</Badge>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
