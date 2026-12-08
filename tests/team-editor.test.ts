@@ -1943,6 +1943,16 @@ function markDrawn(text: string, where: string): void {
   DRAWN.set(text, [...(DRAWN.get(text) ?? []), where]);
 }
 
+/** One leaf of a drawn page: the element that speaks and the words it speaks. */
+type DrawnLeaf = { readonly tag: string; readonly className: string; readonly text: string };
+
+/** Every leaf the mounted frame holds, in document order: all the words a person can read. */
+function drawnLeaves(root: FakeElement): DrawnLeaf[] {
+  return [root, ...descendants(root)]
+    .filter((node) => node.children.length === 0)
+    .map((node) => ({ tag: node.tag, className: node.className, text: node.textContent.trim() }))
+    .filter((leaf) => leaf.text !== "");
+}
 /** The prose a page shows that the frame itself authored. */
 function frameProse(root: FakeElement): string[] {
   // Three kinds of node carry prose the frame authored: the headline, a card's line for having
@@ -1954,6 +1964,7 @@ function frameProse(root: FakeElement): string[] {
     .filter((node) => ["headline", "card-empty", "empty"].includes(node.className))
     .map((node) => node.textContent.trim());
 }
+
 
 test("every sentence the frame draws is one of the sentences the frame owns", async () => {
   // The frame's prose is a closed set, so a clause that grows onto one of its sentences - `so the
@@ -1993,43 +2004,6 @@ test("every sentence the frame draws is one of the sentences the frame owns", as
   assert.deepEqual(staleMarks, [], "sentences marked unreachable that something does draw (unmark them):");
 });
 
-test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
-  // The other direction, and the reason the set is read off the sources as well as off the pages. A
-  // page only shows what a state happens to draw, so the sentence sitting in a source that no state
-  // reaches is watched here and only here. The set and the sources have to account for each other: a
-  // sentence added to a source, or dropped from one, has to be said for out loud.
-  const literals = new Set<string>();
-  for (const name of ["team-editor.ts", "team-status.ts", "team-viewer.ts", "team-document.ts", "declared-fields.ts"]) {
-    const code = readFileSync(join(repoRoot, "src/editor", name), "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .join("\n");
-    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      const spoken = literal.slice(1, -1);
-      if (/[.!?]/.test(spoken) && /\s/.test(spoken)) literals.add(spoken);
-    }
-  }
-  const frameProse = [...literals].filter((spoken) => !answerEcho(spoken));
-  assert.ok(frameProse.length >= 14, `the sources yielded ${String(frameProse.length)} sentences, too few to mean they were read`);
-  const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
-  for (const spoken of frameProse) {
-    if (excused.has(spoken)) continue;
-    assert.ok(FRAME_SENTENCES.some((sentence) => sentence.from === spoken), `no approved sentence is written this way in the sources: ${spoken}`);
-  }
-  for (const sentence of FRAME_SENTENCES) {
-    assert.ok(literals.has(sentence.from), `an approved sentence is not a sentence in the sources any more: ${sentence.from}`);
-  }
-  // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
-  // is deleted rather than left standing to cover whatever sentence arrives next under its name.
-  for (const entry of NOT_THE_FRAME_SPEAKING) {
-    assert.ok(entry.because.length > 20, `${entry.from} is exempt with no real reason given`);
-    assert.ok(literals.has(entry.from), `exempt although it is no longer in the sources: ${entry.from}`);
-  }
-  // Eleven sentences speak to the person. The count is stated because a decision that justified this
-  // reading of the sources counted ten and was wrong about which sentences needed it.
-  assert.equal(FRAME_SENTENCES.length, 11, "the frame has eleven sentences of its own; add one, delete one, and say so here");
-});
 
 test("every sentence the frame draws is one of the sentences the frame owns", async () => {
   // This is where a cleanliness vocabulary used to live: a list of words no drawn sentence was
@@ -2071,6 +2045,21 @@ test("every sentence the frame draws is one of the sentences the frame owns", as
   assert.deepEqual(staleMarks, [], "sentences marked unreachable that something does draw (unmark them):");
 });
 
+/** Every source the frame is built from, read off the tree instead of from a list someone keeps. */
+function frameSourceFiles(): string[] {
+  const under = (dir: string): string[] =>
+    readdirSync(join(repoRoot, dir), { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? under(`${dir}/${entry.name}`)
+        : /\.(?:ts|tsx)$/.test(entry.name)
+          ? [`${dir}/${entry.name}`]
+          : [],
+    );
+  const listed = under("src/editor");
+  assert.ok(listed.length > 0, "the frame's own directory yielded no sources to read");
+  return listed.sort();
+}
+
 test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
   // The other direction, and the reason the set is read off the sources as well as off the pages: a
   // page only shows what a state happens to draw. Three of the eleven sentences are reached by no
@@ -2078,8 +2067,8 @@ test("every sentence in the frame's sources is in the closed set, and every sent
   // sources have to account for each other, so a sentence added to a source, or dropped from one,
   // has to be said for out loud.
   const literals = new Set<string>();
-  for (const name of ["team-editor.ts", "team-status.ts", "team-viewer.ts", "team-document.ts", "declared-fields.ts"]) {
-    const code = readFileSync(join(repoRoot, "src/editor", name), "utf8")
+  for (const file of frameSourceFiles()) {
+    const code = readFileSync(join(repoRoot, file), "utf8")
       .split(/\r?\n/)
       .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
       .map((line) => line.replace(/\/\/.*$/, ""))
