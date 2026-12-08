@@ -30,7 +30,7 @@ import {
   SAVE_GUARANTEE,
   type SaveContractDeps,
 } from "../src/worker/save-contract.ts";
-import { PANEL_REQUESTS, PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, STATUS_REQUEST, TEAM_WRITE_REQUESTS, WORKER_REQUESTS, type ProposalBase } from "../src/shared/protocol.ts";
+import { PANEL_REQUESTS, PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, SET_MEMBER_REQUEST, STATUS_REQUEST, TEAM_WRITE_REQUESTS, WORKER_REQUESTS, type ProposalBase } from "../src/shared/protocol.ts";
 import { activateWorker, assertAnswerable, setMemberEnabled, underPluginCheck, type WorkerDeps } from "../src/worker/main.ts";
 import { realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
 import { mockOrca } from "./worker-host.ts";
@@ -81,9 +81,11 @@ async function harness(): Promise<Harness> {
 }
 
 /**
- * What the person would have approved: the credential and the digest the preview
- * issued. A test that computed either itself would be certifying a caller that does
- * not exist, which is exactly how a save with no preview behind it stayed possible
+ * What a synthetic caller holds after asking for a preview: the credential and the
+ * digest that preview issued. Nothing here is a person and nothing here waits for
+ * one, because the preview and the save are two calls from the same script. A test
+ * that computed either value itself would be certifying a caller that does not
+ * exist, which is exactly how a save with no preview behind it stayed possible
  * while every test in this file passed.
  */
 function consentFor(deps: SaveContractDeps, path: string, change: ProposalRequest["change"]): { base: ProposalBase; approved: { path: string; digest: string } } {
@@ -154,8 +156,8 @@ test("a save the worker never previewed is refused, even when its caller compute
   assert.deepEqual(writer.writes(), [], "a save with no preview behind it reached the write path");
   assert.equal(readFileSync(path, "utf8"), before, "a save with no preview behind it changed the file");
 
-  // The same request, this time carrying what the preview issued, is what the person
-  // said yes to, and it lands.
+  // The same request now carries what the preview issued, which is the shape the
+  // contract accepts. Both requests came from this test, with nobody in between.
   const consent = consentFor(h.deps(), path, change);
   const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
   assert.equal(saved.outcome, "saved", saved.reason ?? "");
@@ -627,8 +629,9 @@ test("the register states what the stale read refuses and the window it cannot c
   const cli = readFileSync(join(root, "src/cli/team-cli.ts"), "utf8");
 
   assert.match(register, /\*\*D55 - the owner's agent edits a team file through the team CLI/, "D55 lost its heading");
-  assert.match(register, /`src\/cli\/team-cli\.ts:871-877`/, "D55 lost its citation for the pre-write read");
-  assert.match(register, /`src\/worker\/teams\.ts:84`/, "D55 lost its citation for the write");
+  assert.match(register, /`src\/cli\/team-cli\.ts:1076-1081`/, "D55 lost its citation for the pre-write read");
+  assert.match(register, /`src\/worker\/teams\.ts:115-118`/, "D55 lost its citation for the write");
+  assert.match(register, /`src\/worker\/teams\.ts:137-140`/, "D55 no longer names what `create` writes with");
   assert.match(register, /- `changed since it was read\. Nothing was overwritten` -/, "D55 no longer quotes the refusal");
   assert.ok(
     cli.includes("changed since it was read. Nothing was overwritten; run again to edit the current file."),
@@ -746,6 +749,89 @@ test("the worker answers exactly the requests the protocol lists, and nothing ou
   for (const name of [...PANEL_REQUESTS, ...TEAM_WRITE_REQUESTS]) {
     assert.doesNotThrow(() => assertAnswerable(name), `${name} is listed and was refused`);
   }
+});
+
+/**
+ * A demonstration of the trust boundary, not a security test.
+ *
+ * The two tests below show what the worker does not check, and they are written to
+ * pass today. A caller with no panel, no rendered screen and no person sitting
+ * between its two requests is answered like any other caller: the credential proves
+ * that this worker answered a matching preview, and nothing in it says a human saw
+ * that preview or agreed to the write. `docs/worker-save-contract.md` states this
+ * under Operations.
+ *
+ * Read a pass here as that stated behavior, never as consent being enforced,
+ * because nothing here enforces it. Read a failure as the boundary having moved, and
+ * go re-read that document before changing either test.
+ */
+
+/** The worker on its request surface, with no surface and nobody on it. */
+function workerSurface(dir: string): { writer: ReturnType<typeof recordingWriteFs>; ask(name: string, input: unknown): Record<string, unknown> } {
+  const writer = recordingWriteFs();
+  const orca = mockOrca();
+  activateWorker(orca.api, {
+    // No plugin check, because the point of the pair is a write that lands.
+    env: {},
+    cwd: dir,
+    selfDir: join(dir, "plugin-self"),
+    roots: { home: dir, orcaRoot: join(dir, ".orca") },
+    readFs: realReadFs,
+    writeFs: writer,
+    tokenKey: newTokenKey(),
+    serverBytes: () => new TextEncoder().encode("the server bytes\n"),
+    skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\ntext\n"),
+    teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\n"),
+    probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
+    hostFacts: () => ({ home: dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+  });
+  return {
+    writer,
+    ask: (name, input) => orca.requests.get(name)!(input) as Record<string, unknown>,
+  };
+}
+
+test("a caller with no screen previews and then saves, and the bytes land: the trust boundary, not consent", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const before = readFileSync(path, "utf8");
+  const surface = workerSurface(h.dir);
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+
+  const preview = surface.ask(PROPOSAL_PREVIEW_REQUEST, { target: { path }, change });
+  assert.equal(preview.outcome, "previewed", `the preview did not produce a proposal: ${String(preview.reason ?? "")}`);
+
+  // `base` and `approved` come from nothing but the response, which is all any caller
+  // that read the answer has. No UI event and no confirmation stands between them.
+  const save = surface.ask(PROPOSAL_SAVE_REQUEST, {
+    target: { path },
+    change,
+    base: { kind: "bytes", token: preview.readToken },
+    approved: { path, digest: (preview.intended as { token: string }).token },
+  });
+  assert.equal(save.outcome, "saved", `a back-to-back save was not answered as a save: ${String(save.reason ?? "")}`);
+  assert.equal(save.wrote, true);
+  assert.equal(readFileSync(path, "utf8"), (save.intended as { text?: string }).text, "the answer reports bytes the disk does not hold");
+  assert.notEqual(readFileSync(path, "utf8"), before);
+  assert.ok(surface.writer.writes().some((record) => record.path === path), "the write never reached the filesystem the answer describes");
+});
+
+test("setMember writes with no preview and no token, the exception the contract names", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const surface = workerSurface(h.dir);
+
+  // Reviewer is not the member the lead sends work to, so switching it off is an
+  // eligible write. The point is the route, not the value: this request reaches the
+  // disk without `proposalPreview` ever having been asked and without a credential.
+  const answer = surface.ask(SET_MEMBER_REQUEST, { name: "Reviewer", enabled: false, target: { path } });
+  assert.equal(answer.status, "saved", `the switch did not write: ${JSON.stringify(answer)}`);
+
+  const team = JSON.parse(readFileSync(path, "utf8")) as { members: { name: string; enabled?: boolean }[] };
+  const reviewer = team.members.find((member) => member.name === "Reviewer");
+  assert.equal(reviewer?.enabled, false, "the file does not hold the switch the answer says it wrote");
+  assert.ok(!readFileSync(path, "utf8").includes("readToken"), "the switch is not a credentialed path and must not become one by accident");
+  assert.ok(!surface.writer.writes().some((record) => record.path === `${path}.bak`), "the switch takes no backup it does not document");
 });
 
 test("an incomplete finding is reported beside a save that goes through, not swallowed by it", async () => {
