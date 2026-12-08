@@ -95,7 +95,7 @@ function textValue(value: unknown): string {
 }
 
 /** The four sub-keys `memberFallbackSchema` declares, in the order the schema lists them. */
-const FALLBACK_KEYS = ["agent", "model", "effort", "when"] as const;
+export const FALLBACK_KEYS = ["agent", "model", "effort", "when"] as const;
 
 function fallbackValue(value: unknown): string {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return asBytes(value);
