@@ -20,6 +20,7 @@ const tool = fileURLToPath(new URL("../tools/check-teams.ts", import.meta.url));
 
 type Run = { status: number | null; out: string; err: string };
 
+// A test names a `--local` folder of its own, so an owner's ignored `local/` never changes the count.
 function run(args: string[]): Run {
   const child = spawnSync(process.execPath, [tool, ...args], { cwd: repoRoot, encoding: "utf8" });
   return { status: child.status, out: child.stdout, err: child.stderr };
@@ -33,7 +34,7 @@ function lineFor(out: string, label: string): string {
 }
 
 test("both presets pass with no host facts, and their blanks are reported as unchosen", () => {
-  const each = run([]);
+  const each = run(["--local", join(repoRoot, "no-such-folder")]);
   assert.equal(each.status, 0, `${each.out}\n${each.err}`);
   assert.match(each.out, /starter-five \(Starter team\): structure clean/);
   assert.match(each.out, /reference-nine \(Reference team\): structure clean/);
@@ -48,7 +49,7 @@ test("both presets pass with no host facts, and their blanks are reported as unc
 });
 
 test("unverified entries and unchosen values are listed by path, separately from any failure", () => {
-  const each = run([]);
+  const each = run(["--local", join(repoRoot, "no-such-folder")]);
   assert.match(each.out, /^\s+\?\s+members\.0\.agent: could not check on this host: no host facts were supplied/m, "a chosen agent the checker never asked about is named with its reason");
   assert.match(each.out, /^\s+!\s+lead\.agent: no agent is set/m, "a blank one is named too, in its own words and with its own marker");
   assert.match(each.out, /no host rule failed/, "and the checker says plainly that no host rule failed");
