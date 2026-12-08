@@ -339,6 +339,20 @@ test("every allowance names a file that still spells the phrase it forgives", ()
       (other) => other.file === each.file && other.phrase.toLowerCase() === each.phrase.toLowerCase(),
     );
     assert.equal(twins.length, 1, `${each.file} is listed twice for "${each.phrase}"`);
+    // The allowance forgives these strings, not the file. A second spelling in a forgiven file is a
+    // second claim, and a guard that read the file as forgiven would be a guard that stopped looking.
+    const sorted = (values: string[]) => [...values].sort();
+    assert.deepEqual(
+      sorted(found.map((spelling) => spelling.value)),
+      sorted([...each.forgives]),
+      `${each.file} spells "${each.phrase}" as ${JSON.stringify(sorted(found.map((spelling) => spelling.value)))}, which is not the ${String(each.forgives.length)} string(s) its allowance forgives (${JSON.stringify(sorted([...each.forgives]))})`,
+    );
+    for (const forgiven of each.forgives) {
+      assert.ok(
+        forgiven.toLowerCase().includes(each.phrase.toLowerCase()),
+        `${each.file}'s allowance forgives ${JSON.stringify(forgiven)}, which does not contain the phrase`,
+      );
+    }
   }
 });
 

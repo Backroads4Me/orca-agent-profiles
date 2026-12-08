@@ -165,6 +165,15 @@ export type ClaimExemption = {
    * lifts the phrase out of what any surface is checked against, which is the wider concession.
    */
   scope: "spelling" | "wording";
+  /**
+   * The exact strings this entry forgives inside `file`, one list item per spelling.
+   *
+   * An allowance forgives these strings, not the file's whole vocabulary. Without this, a file named
+   * by one allowance could write the forbidden phrase again in a new place and the guard would read
+   * the file as forgiven rather than as holding a second claim, which is the same failure the repo
+   * keeps meeting: a check that passes because it stopped looking.
+   */
+  forgives: readonly string[];
   /** Why this file's spelling is not the claim the list forbids. */
   because: string;
   /** The change that makes the allowance unnecessary, named so a reader can go and look. */
@@ -182,6 +191,7 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     phrase: "there is no readable file at",
     file: "src/worker/teams.ts",
     scope: "wording",
+    forgives: ["there is no readable file at "],
     because: "the loader's own `unreadable` failure sentence. The panel, the status bar, the CLI and the MCP server each quote it and none of them holds a copy of its own, so the one file named is the one file that writes it",
     retiresWhen: "findings 10 and 11 make a named path name the cause it failed for instead of answering with an absence verdict",
   },
@@ -189,6 +199,7 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     phrase: "agent missing",
     file: "src/panel/panel.tsx",
     scope: "spelling",
+    forgives: ["agent missing"],
     because: "the badge table's `incomplete` layer, the one layer the validator establishes, where what is missing is a value in the file rather than an agent on the host; the wording is the panel slice's to change and the owner's ruling is one phrase for a blank slot",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
@@ -196,6 +207,7 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     phrase: "model missing",
     file: "src/panel/panel.tsx",
     scope: "spelling",
+    forgives: ["model missing"],
     because: "the same badge table and the same `incomplete` layer as `agent missing`, one row over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
@@ -203,6 +215,7 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     phrase: "effort missing",
     file: "src/panel/panel.tsx",
     scope: "spelling",
+    forgives: ["effort missing"],
     because: "the same badge table and the same `incomplete` layer as `agent missing`, two rows over",
     retiresWhen: "findings 4 and 16 replace the three phrasings for a blank slot with one, across the panel, the viewer and the CLI",
   },
@@ -210,6 +223,7 @@ export const CLAIM_EXEMPTIONS: readonly ClaimExemption[] = [
     phrase: "Team OK",
     file: "src/editor/team-status.ts",
     scope: "spelling",
+    forgives: ["Team OK", "Team OK. "],
     because: "the viewer's two-word headline for a file with nothing counted and nothing reported, above a sentence naming the host rules this machine could not answer; the owner's walkthrough refuses the bare verdict, and the editor slice owns the replacement",
     retiresWhen: "the editor slice's headline for a partly-checked file lands, and no file under src/ spells the bare verdict",
   },
