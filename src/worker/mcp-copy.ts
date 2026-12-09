@@ -132,16 +132,26 @@ export function compareVersions(a: string, b: string): number {
 export type InstallOutcome = {
   path: string;
   /**
-   * `installed` wrote the file and read these bytes back from the path, `unchanged` is the
-   * byte-equal no-op, `refused` wrote nothing, and `unverified` means a rename happened and the
-   * read-back could not confirm what the path holds. `unverified` is not a success and no
-   * surface may report it as one: it is the answer for bytes that are on the disk as far as
-   * this call knows, which is a different claim from `refused`, where nothing was written.
+   * `installed` wrote the bytes and read them back from the path, `unchanged` found the path
+   * already holding those bytes and confirmed it by the same no-follow read, `refused` wrote
+   * nothing, and `unverified` is the answer for a path this run cannot attest to: the read-back
+   * did not confirm the bytes, whether or not this run renamed them into place. `unverified` is
+   * not a success and no surface may report it as one, link to it, or start it.
+   *
+   * What `installed` and `unchanged` attest to is byte equality at the moment of the read, not
+   * the identity of the file: a name replaced with a file of the same bytes right after the
+   * rename reads back the same and is reported the same.
    */
   status: "installed" | "unchanged" | "refused" | "unverified";
+  /**
+   * Whether this call put its own bytes at the path. True for `installed`, false for `unchanged`
+   * and `refused`, and for `unverified` it is the difference between "this run wrote them and
+   * cannot confirm them" and "this run wrote nothing and cannot attest to what is there".
+   */
+  wrote?: boolean;
   /** Why nothing was written, for `refused` and `unchanged`; for `unverified`, what the read-back could not confirm. */
   reason?: string;
-  /** The temp file that was renamed into place, for `installed`, and for `unverified`, where the rename happened and the bytes did not confirm. */
+  /** The temp file that was renamed into place, for `installed`, and for an `unverified` answer to a run that wrote. */
   temp?: string;
   /** The header the file now carries, when one could be read. */
   ownership?: Ownership;
@@ -150,16 +160,20 @@ export type InstallOutcome = {
 /**
  * Say what a finished install left at `path`, from the bytes the path gives back.
  *
- * The rename has already happened by the time this is asked, so the only question left is
- * whether the name can be read and whether it holds the intended bytes. `readBack` answers that,
- * opening the file without following a final-component link; a name that will not answer, or
- * answers with other bytes, is reported as `unverified` rather than as `installed`. Nothing here
- * removes or replaces anything: a rename this call made is not undone, and the path is left for
- * the owner to look at, exactly as the writer leaves a failed create.
+ * Both endings ask the name the same question, and it is the safe one: `readBack` asks what
+ * stands there, then opens it without following a final-component link, so a link, a name that
+ * will not open, or bytes that are not the intended ones comes back `unverified` rather than as a
+ * success. The no-write ending needs the question as much as the rename does, because
+ * `writeFileIfChanged` decides not to write from an ordinary read, which follows a
+ * final-component link: without it a shared `SKILL.md` that is a link to identical bytes, or a
+ * path whose read-back keeps failing, would answer `unchanged` and then be linked, started and
+ * trusted by the next run.
+ *
+ * Nothing here removes or replaces anything: a rename this call made is not undone, and the path
+ * is left for the owner to look at, exactly as the writer leaves a failed create.
  *
  * Every installer of the plugin's own artifacts asks through here - the stable server copy, the
- * skill and the team CLI - so the three cannot arrive at three different meanings of
- * "installed".
+ * skill and the team CLI - so the three cannot arrive at three different meanings of "installed".
  */
 export function installedOutcome(
   path: string,
@@ -168,18 +182,23 @@ export function installedOutcome(
   ownership: Ownership,
   probe: PathProbe,
 ): InstallOutcome {
-  if (!wrote.wrote) return { path, status: "unchanged", reason: wrote.reason, ownership };
   const back = readBack(path, wanted, probe);
-  if (back === "holds-these-bytes") return { path, status: "installed", temp: wrote.temp, ownership };
+  if (back === "holds-these-bytes") {
+    return wrote.wrote
+      ? { path, status: "installed", wrote: true, temp: wrote.temp, ownership }
+      : { path, status: "unchanged", wrote: false, reason: wrote.reason, ownership };
+  }
+  const arrived = wrote.wrote ? `${path} was written and` : `${path} was left as it was and`;
   return {
     path,
     status: "unverified",
+    wrote: wrote.wrote,
     temp: wrote.temp,
     ownership,
     reason:
       back === "cannot-read"
-        ? `${path} was written and could not be read back, so its bytes are unverified`
-        : `${path} does not hold the bytes that were written to it`,
+        ? `${arrived} could not be read back, so its bytes are unverified`
+        : `${arrived} does not hold the bytes this run expected there`,
   };
 }
 

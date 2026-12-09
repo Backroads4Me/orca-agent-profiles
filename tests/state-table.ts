@@ -801,7 +801,9 @@ function answerFromFiles(files: ReadonlyMap<string, string>, cwd: string, selfDi
     // An empty directory answers with an empty list, which is a different fact from a path that is
     // no directory at all: the search is allowed to look and find nothing.
     list: (dir) => (dirs.has(dir) ? [...(entries.get(dir) ?? []), ...[...dirs].filter((d) => parent(d) === dir).map((d) => d.slice(dir.length + 1))] : undefined),
-    cause: (path) => (dirs.has(path) ? "a directory" : "no file at this path"),
+    // What `nodeReadFs.cause` answers, and it is asked only after `read` came back undefined: a
+    // file whose bytes came back has nothing left to explain, so the two must not contradict.
+    cause: (path) => (files.has(path) ? undefined : dirs.has(path) ? "a directory" : "no file at this path"),
   };
   const answer = teamAnswer({ env: {}, cwd, selfDir, readFs });
   if (answer.state !== "team") {

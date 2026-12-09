@@ -351,6 +351,27 @@ function fileArgument(argv: readonly string[], flag: string): { value: string } 
 }
 
 /**
+ * Whether the file beside the running program is a name this run may look past.
+ *
+ * `exists` is an `existsSync`, and it answers false for `EACCES` on a parent, for a link that
+ * circles and for an I/O error, so a beside file the plugin was merely not allowed to open read
+ * exactly like one that was never installed: the walk went on and a lower-priority team could be
+ * chosen over the file the install itself named. Only the filesystem's own no-such-name answers
+ * let the walk continue. Bytes that came back settle it on the spot, and any other answer is a
+ * name this run has to answer for at that path, where the reader reports what it found together
+ * with the cause the filesystem gave.
+ */
+function besideIsAbsent(path: string, fs: ReadFs): boolean {
+  if (fs.read(path) !== undefined) return false;
+  const said = fs.cause?.(path);
+  if (said !== undefined && isReadCause(said)) return said === "no file at this path";
+  // An fs that will not say cannot tell a barred name from an empty one, so the weaker rule stays
+  // where it always was: a name that answers at all is handed to the reader. The classification is
+  // asked of an fs that can answer, which is what `nodeReadFs` is.
+  return !fs.exists(path);
+}
+
+/**
 /**
  * The team file to read, in the one fixed order.
  *
@@ -401,7 +422,10 @@ export function resolveTeamTarget(options: {
   if (fromEnv !== "") return { path: resolve(options.cwd, fromEnv), origin: "environment" };
 
   const beside = join(options.besideDir, besideFile);
-  if (fs.exists(beside)) return { path: beside, origin: "beside" };
+  // A name the plugin could not look at is still the team file beside the running program, so it
+  // is answered at that path with the filesystem's reason rather than walked past in favour of a
+  // lower-priority file the owner never named.
+  if (!besideIsAbsent(beside, fs)) return { path: beside, origin: "beside" };
 
   const upward = nearestTeamFile(options.cwd, fs);
   if (upward !== undefined) {

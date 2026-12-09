@@ -9,7 +9,7 @@
 // each other rather than against their own copies.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -18,12 +18,122 @@ import { tempTree } from "../dev/fixtures.ts";
 import { main as runCli } from "../src/cli/team-cli.ts";
 import { resolveTeamSource } from "../src/mcp-server/server.ts";
 import { teamAnswer } from "../src/worker/main.ts";
-import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause } from "../src/shared/team-target.ts";
+import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause, resolveTeamTarget } from "../src/shared/team-target.ts";
 import { entryKindOfLstatError } from "../src/worker/fs-writer.ts";
 import { relativeImports } from "./import-graph.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
 import { assertNoForbiddenClaims, assertNoForbiddenWords, stateRow } from "./state-table.ts";
 
+
+/**
+ * The team file beside the running program, asked of the filesystem rather than assumed away.
+ *
+ * The step used to ask `exists`, which is an `existsSync`, and it answers false for `EACCES` on a
+ * parent, for a link that circles and for an I/O error. A beside file the plugin was not allowed
+ * to look at therefore read the same as one that was never installed, and the walk went on to a
+ * lower-priority team the owner never pointed the install at. Only the filesystem's own
+ * no-such-name answers may end the step, and the surfaces then answer for that path with the
+ * cause the filesystem gave.
+ */
+
+test("a beside file the filesystem will not answer for is the file the resolver stops at", () => {
+  const tree = tempTree("agent-profiles-beside-");
+  const cwd = join(tree.dir, "project");
+  mkdirSync(cwd, { recursive: true });
+  // A team the upward walk would happily answer with. Choosing it is the failure these three
+  // assertions are about: it is a different owner's file, reached only because a lookup failed.
+  const lowerPriority = tree.write("project/review.team.json", validTeamText());
+  const locked = join(tree.dir, "installed");
+  mkdirSync(locked, { recursive: true });
+  const beside = join(locked, "team.json");
+  writeFileSync(beside, validTeamText());
+  chmodSync(locked, 0o000);
+  try {
+    assert.deepEqual(
+      resolveTeamTarget({ argv: [], env: {}, besideDir: locked, cwd, readFs: realReadFs }),
+      { path: beside, origin: "beside" },
+      "a beside name the plugin could not open is answered at that name, not walked past",
+    );
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+
+  // A link that circles is the same kind of failure: the lookup did not complete, and the name is
+  // not free.
+  const tangles = join(tree.dir, "tangled");
+  mkdirSync(tangles, { recursive: true });
+  const looped = join(tangles, "team.json");
+  symlinkSync(looped, looped);
+  assert.deepEqual(
+    resolveTeamTarget({ argv: [], env: {}, besideDir: tangles, cwd, readFs: realReadFs }),
+    { path: looped, origin: "beside" },
+    "a beside name that circles back on itself is answered for as well",
+  );
+
+  // The two answers that really do mean nothing stands there still let the walk go on, which is
+  // how a plugin installed without a team file keeps reading the owner's working directory.
+  const neverInstalled = join(tree.dir, "never-installed");
+  mkdirSync(neverInstalled, { recursive: true });
+  assert.deepEqual(
+    resolveTeamTarget({ argv: [], env: {}, besideDir: neverInstalled, cwd, readFs: realReadFs }),
+    { path: lowerPriority, origin: "working directory" },
+    "a beside folder holding no such name is absence, and the walk continues",
+  );
+  const fileAsDir = tree.write("a-file", "");
+  assert.deepEqual(
+    resolveTeamTarget({ argv: [], env: {}, besideDir: fileAsDir, cwd, readFs: realReadFs }),
+    { path: lowerPriority, origin: "working directory" },
+    "a name whose parent is not a directory is absence too, the same reading `isAbsenceError` gives a filesystem",
+  );
+  tree.remove();
+});
+
+test("a beside file nobody may read is refused at its own path by all three surfaces", () => {
+  const tree = tempTree("agent-profiles-beside-claims-");
+  const cwd = join(tree.dir, "project");
+  mkdirSync(cwd, { recursive: true });
+  tree.write("project/review.team.json", validTeamText());
+  const locked = join(tree.dir, "installed");
+  mkdirSync(locked, { recursive: true });
+  const beside = join(locked, "team.json");
+  writeFileSync(beside, validTeamText());
+  chmodSync(locked, 0o000);
+  try {
+    const worker = teamAnswer({ env: {}, cwd, selfDir: locked, readFs: realReadFs });
+    assert.equal(worker.state, "unreadable", `the worker answers for the file it could not read: ${JSON.stringify(worker)}`);
+    if (worker.state === "unreadable") {
+      assert.equal(worker.path, beside, "and it names the beside file, not the working directory's");
+      assert.equal(worker.origin, "beside", "and says where it came from");
+      assert.equal(worker.cause, "not readable", "with the reason the filesystem gave, which is not `no file at this path`");
+    }
+
+    const server = resolveTeamSource({ argv: [], env: {}, serverDir: locked, cwd, readFs: realReadFs });
+    assert.deepEqual(server, { path: beside, origin: "beside server" }, "the server hands back the beside file it chose, unreadable or not");
+
+    const err: string[] = [];
+    const code = runCli(["validate"], {
+      env: {},
+      cwd,
+      selfDir: locked,
+      readFs: realReadFs,
+      writeFs: recordingWriteFs(),
+      out: () => undefined,
+      err: (line) => void err.push(line),
+      identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
+      hostFacts: () => ({ reason: "this test asked no host" }),
+      diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
+      now: () => new Date("2026-12-07T05:00:00.000Z"),
+    });
+    const printed = err.join("\n");
+    assert.equal(code, 2, `the CLI refuses: ${code} ${printed}`);
+    assert.ok(printed.includes(beside), `the CLI names the file it could not read: ${printed}`);
+    assert.doesNotMatch(printed, /no team file/, `a file the plugin could not open is never reported as absent: ${printed}`);
+    assert.doesNotMatch(printed, /review\.team\.json/, `and it does not answer the lower-priority file instead: ${printed}`);
+  } finally {
+    chmodSync(locked, 0o755);
+    tree.remove();
+  }
+});
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /** Every `src` file, so a definition can be counted rather than assumed absent. */

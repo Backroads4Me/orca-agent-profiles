@@ -214,7 +214,7 @@ test("a stable copy the disk will not confirm is unverified, and the check never
     });
     const check = await runCheck(deps);
     assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
-    assert.notEqual(check.install.status, "installed", "bytes the path would not confirm are never called installed");
+    assert.match(check.install.reason ?? "", /was written and could not be read back/, "the answer says plainly that this run renamed bytes it could not confirm, which is the distance between it and a refusal");
     assert.ok(
       check.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
       `the check counts the copy it could not confirm as a problem: ${JSON.stringify(check.status.problems)}`,
@@ -225,6 +225,86 @@ test("a stable copy the disk will not confirm is unverified, and the check never
       fs.records.filter((record) => record.op === "remove"),
       [],
       "and the check removed no name to make the answer look clean",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy nobody could confirm is not a success the next check round either", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
+  // Persistent: the path goes on refusing the no-follow read, so the second check decides from an
+  // ordinary read that the copy already holds the bytes it would have written. That is the moment
+  // an unconfirmed copy could quietly become an `unchanged` no-op and be started.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const first = await runCheck(deps);
+    assert.equal(first.install.status, "unverified", JSON.stringify(first.install));
+    assert.match(first.install.reason ?? "", /was written and/, "the first round renamed the copy into place");
+    const renames = fs.records.filter((record) => record.op === "rename").length;
+
+    const second = await runCheck(deps);
+    assert.equal(second.install.status, "unverified", `a copy nobody ever confirmed is not usable because a second round agreed with itself: ${JSON.stringify(second.install)}`);
+    assert.match(second.install.reason ?? "", /was left as it was and could not be read back/, "this round wrote nothing, which is a different fact from the copy being attested to");
+    assert.equal(
+      fs.records.filter((record) => record.op === "rename").length,
+      renames,
+      "and the second round renamed nothing, so no fresh write is covering for the unconfirmed one",
+    );
+    assert.equal(probed, 0, "two rounds of the check started no server");
+    assert.ok(
+      second.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
+      `the problem is still on the list the second time round: ${JSON.stringify(second.status.problems)}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy whose name is gone after the rename is unverified, and no server is started from it", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
+  // The post-rename question, answered with nothing at all: not "the bytes differ" and not "I will
+  // not open", but no entry where the rename just put a file.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    entry: (path) => (path === stable ? { kind: "absent" } : inner.entry(path)),
+    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
+    assert.match(check.install.reason ?? "", /was written and could not be read back/, "the rename happened, and the name went away on the way to confirming it");
+    assert.equal(probed, 0, "a copy the path says is not there is not a server to start");
+    assert.ok(
+      check.status.problems.some((line) => line.includes(stable)),
+      `and the owner is told which path is in question: ${JSON.stringify(check.status.problems)}`,
     );
   } finally {
     tree.remove();

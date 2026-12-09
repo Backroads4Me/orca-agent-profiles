@@ -120,8 +120,22 @@ test("installing the same bytes again writes nothing", () => {
   const fs = recordingWriteFs();
   installSkill({ skill: shipped(), ownership: OWNERSHIP, path, fs });
   const before = fs.records.length;
-  const again = installSkill({ skill: shipped(), ownership: OWNERSHIP, path, fs });
+  const asked: string[] = [];
+  const watching: RecordingWriteFs = {
+    ...fs,
+    readNoFollow: (at) => {
+      asked.push(at === path ? "read-back of the skill" : "read-back elsewhere");
+      return fs.readNoFollow(at);
+    },
+  };
+  const again = installSkill({ skill: shipped(), ownership: OWNERSHIP, path, fs: watching });
   assert.equal(again.status, "unchanged", JSON.stringify(again));
+  assert.equal(again.wrote, false, "and the answer says plainly that no bytes came from this run");
+  assert.deepEqual(
+    asked,
+    ["read-back of the skill"],
+    "the no-op is confirmed by a no-follow read of the path, not by the plain read that decided not to write",
+  );
   // `mkdir` of a folder that already exists is not a write; the claim is that no bytes landed.
   assert.deepEqual(
     fs.records.slice(before).filter((record) => record.op === "createExclusive" || record.op === "rename"),
@@ -136,22 +150,29 @@ test("installing the same bytes again writes nothing", () => {
  *
  * The create, the sync and the rename stay the real writer's, so an install under test really
  * puts its bytes on the disk and only the two questions asked afterwards are steered: what stands
- * at the name, and what reading it yields. `no bytes` is a name that will not open and `other
- * bytes` is somebody else's file behind the name.
+ * at the name, and what reading it yields. `nothing stands` is the name gone after the rename,
+ * `a link stands` is a final-component symlink where a file was wanted, `no bytes` is a name that
+ * will not open, and `other bytes` is somebody else's file behind a name that does open.
  */
-function readBackFs(target: string, answer: "no bytes" | "other bytes"): RecordingWriteFs {
+function readBackFs(target: string, answer: "nothing stands" | "a link stands" | "no bytes" | "other bytes"): RecordingWriteFs {
   const inner = recordingWriteFs();
   return {
     ...inner,
+    entry: (path) => {
+      if (path !== target) return inner.entry(path);
+      if (answer === "nothing stands") return { kind: "absent" };
+      if (answer === "a link stands") return { kind: "symlink", target: join(dirname(target), "someone-elses-guidance.md") };
+      return inner.entry(path);
+    },
     readNoFollow: (path) => {
       if (path !== target) return inner.readNoFollow(path);
-      if (answer === "no bytes") return undefined;
+      if (answer === "no bytes" || answer === "nothing stands" || answer === "a link stands") return undefined;
       return new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: Not what was written.\n---\n\nSomeone else's guidance.\n");
     },
   };
 }
 
-for (const answer of ["no bytes", "other bytes"] as const) {
+for (const answer of ["nothing stands", "a link stands", "no bytes", "other bytes"] as const) {
   test(`a skill the path answers with ${answer} is unverified, and nothing is linked to it`, () => {
     const tree = tempTree("agent-profiles-skill-");
     const fs = readBackFs(skillTarget(tree), answer);
@@ -160,6 +181,7 @@ for (const answer of ["no bytes", "other bytes"] as const) {
       assert.equal(outcome.status, "unverified", `${answer}: a rename the path cannot confirm is not a success: ${JSON.stringify(outcome)}`);
       assert.match(outcome.reason ?? "", /could not be read back|does not hold the bytes/);
       assert.ok(outcome.temp !== undefined, "the name the bytes arrived through is still named in the answer");
+      assert.equal(outcome.wrote, true, "this run did rename its bytes into place, which is what makes the answer differ from a refusal");
       assert.ok(existsSync(skillTarget(tree)), "the file the run wrote is left where it is: an unverified answer removes nothing");
       assert.deepEqual(
         fs.records.filter((record) => record.op === "remove"),
@@ -171,6 +193,84 @@ for (const answer of ["no bytes", "other bytes"] as const) {
     }
   });
 }
+
+test("a skill set the path will not confirm stays unverified on the next install, and still links no harness", () => {
+  const tree = tempTree("agent-profiles-skill-");
+  const roots = rootsFor(tree);
+  const shared = join(sharedSkillDir(roots), SKILL_FILE);
+  const inner = recordingWriteFs();
+  let asked = 0;
+  // Persistent, not a one-off: the name keeps refusing the no-follow read, and the second install
+  // decides from an ordinary read that the bytes already match.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (at) => {
+      if (at !== shared) return inner.readNoFollow(at);
+      asked += 1;
+      return undefined;
+    },
+  };
+  try {
+    // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
+    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+    const first = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(first.skill.status, "unverified", JSON.stringify(first.skill));
+    assert.equal(first.skill.wrote, true, "the first install renamed the skill into place");
+    assert.deepEqual(first.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away, not merely unlinked: ${JSON.stringify(first.links)}`);
+    assert.ok(
+      first.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
+      `each root says the shared copy is why: ${JSON.stringify(first.links)}`,
+    );
+    const symlinksAfterFirst = fs.records.filter((record) => record.op === "symlink").length;
+    const again = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(again.skill.status, "unverified", `a skill nobody ever confirmed is not a success the next time it is checked: ${JSON.stringify(again.skill)}`);
+    assert.equal(again.skill.wrote, false, "the second install wrote nothing, which is a different fact from the skill being usable");
+    assert.equal(
+      fs.records.filter((record) => record.op === "symlink").length,
+      symlinksAfterFirst,
+      "and the second install linked nothing either, so a run that confirmed nothing published nothing",
+    );
+    assert.ok(asked >= 2, `each install asks the path again rather than trusting the earlier answer: ${asked} no-follow reads`);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a shared skill that is a link to identical bytes is unverified, and no harness is linked to a link", () => {
+  const tree = tempTree("agent-profiles-skill-");
+  const roots = rootsFor(tree);
+  const shared = join(sharedSkillDir(roots), SKILL_FILE);
+  // The link's target carries exactly the bytes this install would have written, so an ordinary
+  // read of the shared name is satisfied and only a no-follow read asks the right question.
+  const held = join(roots.home, "elsewhere", SKILL_FILE);
+  mkdirSync(dirname(held), { recursive: true });
+  writeFileSync(held, skillBytesWithHeader(shipped(), OWNERSHIP));
+  mkdirSync(dirname(shared), { recursive: true });
+  symlinkSync(held, shared);
+  // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
+  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+  const fs = recordingWriteFs();
+  try {
+    const outcome = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(outcome.skill.status, "unverified", `a shared name that is a link is not a file this run can attest to: ${JSON.stringify(outcome.skill)}`);
+    assert.equal(outcome.skill.wrote, false, "this run wrote nothing: the plain read saw matching bytes through the link");
+    assert.deepEqual(outcome.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away, not merely unlinked: ${JSON.stringify(outcome.links)}`);
+    assert.ok(
+      outcome.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
+      `each root says the shared copy is why: ${JSON.stringify(outcome.links)}`,
+    );
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "symlink"),
+      [],
+      "no harness root was pointed at a name this run could not attest to",
+    );
+    assert.equal(realpathSync(shared), realpathSync(held), "the owner's own link is left exactly as it was");
+  } finally {
+    tree.remove();
+  }
+});
 
 test("a skill that reads back as written is installed, and the read is asked after the rename", () => {
   const tree = tempTree("agent-profiles-skill-");
@@ -215,6 +315,21 @@ test("a team CLI the path cannot confirm is unverified, and its mode is not clai
   }
 });
 
+test("a team CLI whose name is gone after the rename is unverified too", () => {
+  const tree = tempTree("agent-profiles-skill-");
+  const path = join(tree.dir, "scripts", "agent-profiles", TEAM_CLI_FILE);
+  const fs = readBackFs(path, "nothing stands");
+  try {
+    const outcome = installTeamCli({ teamCli: "#!/usr/bin/env node\nconsole.log('the team cli');\n", ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "unverified", JSON.stringify(outcome));
+    assert.match(outcome.reason ?? "", /could not be read back/);
+    assert.equal(outcome.wrote, true, "the command was renamed into place before the name stopped answering");
+    assert.ok(outcome.temp !== undefined, "the temp name the command arrived through is named");
+  } finally {
+    tree.remove();
+  }
+});
+
 test("an unverified shared skill gets no harness link, because a link would publish bytes nobody owns", () => {
   const tree = tempTree("agent-profiles-set-");
   const roots = rootsFor(tree);
@@ -238,6 +353,31 @@ test("an unverified shared skill gets no harness link, because a link would publ
       [],
       "no harness root was pointed at guidance the plugin cannot attest to",
     );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a shared skill that is gone after the rename gets no harness link either", () => {
+  const tree = tempTree("agent-profiles-set-");
+  const roots = rootsFor(tree);
+  const shared = join(sharedSkillDir(roots), SKILL_FILE);
+  // The name is simply not there when the install asks what stands where its bytes were renamed:
+  // a read that returns nothing is the weakest possible answer, and it must not become a link.
+  const fs = readBackFs(shared, "nothing stands");
+  try {
+    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(install.skill.status, "unverified", JSON.stringify(install.skill));
+    assert.equal(install.skill.wrote, true, "the install did rename the skill into place before the name went away on it");
+    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "symlink"),
+      [],
+      "no harness root was pointed at a file nobody has seen since it was written",
+    );
+    assert.equal(install.problems.length, 1, JSON.stringify(install.problems));
   } finally {
     tree.remove();
   }

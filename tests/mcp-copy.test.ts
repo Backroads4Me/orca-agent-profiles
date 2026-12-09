@@ -177,17 +177,20 @@ test("a newer version's copy is left alone, and an older one is replaced", () =>
  *
  * The create, the sync and the rename stay the real writer's, so an install under test really
  * puts its bytes on the disk and only the two questions asked afterwards are steered: what stands
- * at the name, and what reading it yields. `nothing stands` answers with an entry that is not a
- * file, `no bytes` with a name that will not open, and `other bytes` with somebody else's file.
+ * at the name, and what reading it yields. `nothing stands` is the name gone after the rename,
+ * `a link stands` is a final-component symlink where a file was wanted, `no bytes` is a name that
+ * will not open, and `other bytes` is somebody else's file behind a name that does open.
  */
-function readBackFs(target: string, answer: "nothing stands" | "no bytes" | "other bytes"): RecordingWriteFs {
+function readBackFs(target: string, answer: "nothing stands" | "a link stands" | "no bytes" | "other bytes"): RecordingWriteFs {
   const inner = recordingWriteFs();
   return {
     ...inner,
-    entry: (path) =>
-      path === target && answer === "nothing stands"
-        ? { kind: "symlink", target: join(dirname(target), "someone-elses-server.mjs") }
-        : inner.entry(path),
+    entry: (path) => {
+      if (path !== target) return inner.entry(path);
+      if (answer === "nothing stands") return { kind: "absent" };
+      if (answer === "a link stands") return { kind: "symlink", target: join(dirname(target), "someone-elses-server.mjs") };
+      return inner.entry(path);
+    },
     readNoFollow: (path) => {
       if (path !== target) return inner.readNoFollow(path);
       if (answer === "no bytes") return undefined;
@@ -228,6 +231,7 @@ test("an install asks the path for its bytes, after the rename, before calling t
 
 for (const [answer, words] of [
   ["nothing stands", /could not be read back/],
+  ["a link stands", /could not be read back/],
   ["no bytes", /could not be read back/],
   ["other bytes", /does not hold the bytes/],
 ] as const) {
@@ -240,6 +244,7 @@ for (const [answer, words] of [
       assert.equal(outcome.status, "unverified", `${answer}: a rename the path cannot confirm is not a success: ${JSON.stringify(outcome)}`);
       assert.match(outcome.reason ?? "", words, "the reason names which of the two the path would not confirm");
       assert.ok(outcome.temp !== undefined, "the name the bytes arrived through is still named in the answer");
+      assert.equal(outcome.wrote, true, "this run did rename its bytes into place, which is what makes the answer differ from a refusal");
       assert.equal(
         readFileSync(path, "utf8"),
         `${ownershipHeader(OWNER)}${SERVER_BYTES}`,
@@ -255,6 +260,68 @@ for (const [answer, words] of [
     }
   });
 }
+
+test("an install the path will not confirm stays unverified on the next run instead of becoming a no-op", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const path = target(tree);
+  const inner = recordingWriteFs();
+  let asked = 0;
+  // Persistent, not a one-off: a path that will not answer the no-follow question keeps not
+  // answering, and the second run decides from an ordinary read that the bytes already match.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (at) => {
+      if (at !== path) return inner.readNoFollow(at);
+      asked += 1;
+      return undefined;
+    },
+  };
+  try {
+    const first = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(first.status, "unverified", JSON.stringify(first));
+    assert.equal(first.wrote, true, "the first run renamed its bytes into place");
+    const renames = fs.records.filter((record) => record.op === "rename").length;
+    const readsBefore = asked;
+    const second = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(second.status, "unverified", `a copy nobody ever confirmed is not a success the next time it is checked: ${JSON.stringify(second)}`);
+    assert.equal(second.wrote, false, "the second run wrote nothing, which is a different fact from the path being usable");
+    assert.equal(
+      fs.records.filter((record) => record.op === "rename").length,
+      renames,
+      "and the second run renamed nothing, so the answer is not a fresh write covering for the last one",
+    );
+    assert.ok(asked > readsBefore, `the second run asked the path again rather than trusting the earlier answer: ${asked} no-follow reads`);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a byte-equal re-run that the path confirms is an unchanged no-op, and the safe question is what confirmed it", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const path = target(tree);
+  const inner = recordingWriteFs();
+  try {
+    assert.equal(installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs: inner }).status, "installed");
+    const seen: string[] = [];
+    const fs: RecordingWriteFs = {
+      ...inner,
+      rename: (from, to) => {
+        seen.push("rename");
+        inner.rename(from, to);
+      },
+      readNoFollow: (at) => {
+        seen.push(at === path ? "read-back of the copy" : "read-back elsewhere");
+        return inner.readNoFollow(at);
+      },
+    };
+    const again = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(again.status, "unchanged", JSON.stringify(again));
+    assert.equal(again.wrote, false, "no bytes came from this run");
+    assert.deepEqual(seen, ["read-back of the copy"], "the no-op was confirmed by a no-follow read of the path, and nothing was renamed to earn it");
+  } finally {
+    tree.remove();
+  }
+});
 
 test("versions compare as numbers, not as text", () => {
   assert.equal(compareVersions("0.10.0", "0.9.0"), 1, "0.10 is after 0.9, which a text compare gets wrong");

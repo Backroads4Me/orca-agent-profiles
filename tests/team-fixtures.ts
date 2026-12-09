@@ -5,29 +5,18 @@
 // so wrapping that module's `WriteFs` sees every byte the loaded plugin can put on disk
 // (amendment 50). A test that instead reached for `node:fs` itself would be proving nothing.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-
 import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import type { ReadFs } from "../src/worker/teams.ts";
+import { nodeReadFs } from "../src/shared/team-target.ts";
 
-/** The real filesystem, for a test whose fixture tree is already on disk. */
-export const realReadFs: ReadFs = {
-  exists: (path) => existsSync(path),
-  read(path) {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return undefined;
-    }
-  },
-  list(dir) {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return undefined;
-    }
-  },
-};
+/**
+ * The real filesystem, for a test whose fixture tree is already on disk.
+ *
+ * It is the reader the installed surfaces use, not a hand-written copy of it: a stand-in that
+ * answers fewer questions than the surfaces ask lets a path the plugin may not open look like a
+ * path that holds nothing, which is a fact a test should never be able to mistake for the other.
+ */
+export const realReadFs: ReadFs = nodeReadFs;
 
 /** One recorded write, in the order the writer performed them. */
 export type WriteRecord = { op: string; path: string; bytes?: number; mode?: number };
