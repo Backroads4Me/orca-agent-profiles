@@ -35,6 +35,7 @@ import { activateWorker, assertAnswerable, setMemberEnabled, underPluginCheck, t
 import { faultedCreateFs, realReadFs, recordingWriteFs, validTeam, validTeamText, type CreateFault, type RecordingWriteFs } from "./team-fixtures.ts";
 import { mockOrca } from "./worker-host.ts";
 import type { ProposalRequest } from "../src/worker/save-contract.ts";
+import type { ReadFs } from "../src/shared/team-target.ts";
 import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
 
 /** A host that answers for the fixture's agents, and lists one model set. */
@@ -744,7 +745,7 @@ const D55_CITED_CLAIMS: readonly CitedClaim[] = [
   { claim: "refused with or without `--yes` (`src/cli/team-cli.ts:runEdit` and ", citation: "`src/cli/team-cli.ts:runCreate`", file: "src/cli/team-cli.ts", symbol: "runCreate", holds: 'gateIssues(answer, "save")' },
   { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:runEdit`", file: "src/cli/team-cli.ts", symbol: "runEdit", holds: "changed since it was read" },
   { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:saveTeamFile`", file: "src/worker/teams.ts", symbol: "saveTeamFile", holds: "writeFileIfChanged(path, text, fs)" },
-  { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:createTeamFile`", file: "src/worker/teams.ts", symbol: "createTeamFile", holds: "createFileIfAbsent(path, text, fs)" },
+  { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:createTeamFile`", file: "src/worker/teams.ts", symbol: "createTeamFile", holds: "createFileIfAbsent(path, text, fs, forbid)" },
   { claim: "`validate` gathers them only when `--host` is given (", citation: "`src/cli/team-cli.ts:runValidate`", file: "src/cli/team-cli.ts", symbol: "runValidate", holds: "if (command.host)" },
   { claim: "does a host-layer issue join `blocking` (", citation: "`src/cli/team-cli.ts:runValidate`", file: "src/cli/team-cli.ts", symbol: "runValidate", holds: 'issue.layer === "host"' },
   { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:gateIssues`", file: "src/shared/schema.ts", symbol: "gateIssues", holds: 'gate === "save"' },
@@ -1712,4 +1713,213 @@ test("the contract document says a success word means bytes and bits at either d
     /a success word means bytes and bits together on either door: `installed` and `unchanged` from the install side, `saved` and `unchanged` from the save door/,
     "D75 no longer names both doors, so the rule can be read as an install-side one again",
   );
+});
+
+test("a plugin check whose file changes bytes between the door's read and the writer's look refuses, and makes no folder and no rename", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  const RIVAL = "another hand wrote this while the check was running\n";
+  writeFileSync(path, intended);
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const inner = recordingWriteFs();
+  let moved = false;
+  // The writer asks the entry question first, so this is the last moment before it takes its own look and
+  // the first moment after the door read the file and found the bytes it meant to leave. A check has to
+  // keep its promise across exactly this gap.
+  const writer: RecordingWriteFs = {
+    ...inner,
+    entry(at) {
+      if (at === path && !moved) {
+        moved = true;
+        writeFileSync(path, RIVAL);
+      }
+      return inner.entry(at);
+    },
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.ok(moved, "the file really did move between the door's read and the writer's look");
+  assert.equal(answer.outcome, "refused", JSON.stringify(answer));
+  assert.equal(answer.refusal, "plugin check", "the refusal carries the check's own name, because a check is what was running");
+  assert.equal(answer.wrote, false, "no byte of this run's reached the disk");
+  assert.equal(answer.reason, `${path} holds other bytes now, and a plugin check writes it no file. The file is left exactly as it is`);
+  assert.deepEqual(inner.writes(), [], `a check reached the disk: ${JSON.stringify(inner.records)}`);
+  assert.deepEqual(inner.records.filter((record) => record.op === "mkdir"), [], `a check made a folder on its way to a temp file: ${JSON.stringify(inner.records)}`);
+  assert.equal(readFileSync(path, "utf8"), RIVAL, "the other hand's file stands where it was left, unrenamed-over");
+});
+
+test("a plugin check whose file disappears between the door's read and the writer's look refuses, and creates nothing in its place", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  writeFileSync(path, intended);
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const inner = recordingWriteFs();
+  let vanished = false;
+  // The same gap, closed the other way: the name is gone by the time the writer looks, so the answer it
+  // takes is proven absence, which is the answer that makes a folder, a temp file and a rename.
+  const writer: RecordingWriteFs = {
+    ...inner,
+    entry(at) {
+      if (at === path && !vanished) {
+        vanished = true;
+        unlinkSync(path);
+      }
+      return inner.entry(at);
+    },
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.ok(vanished, "the file really was gone before the writer looked");
+  assert.equal(answer.outcome, "refused", JSON.stringify(answer));
+  assert.equal(answer.refusal, "plugin check", "the answer is the check's refusal, not a write that failed");
+  assert.equal(answer.wrote, false, "nothing of this run is on the disk");
+  assert.equal(answer.reason, `${path} is not there anymore, and a plugin check writes it no file. The file is left exactly as it is`);
+  assert.deepEqual(inner.writes(), [], `a check created the file it was told not to write: ${JSON.stringify(inner.records)}`);
+  assert.deepEqual(inner.records.filter((record) => record.op === "mkdir"), [], `a check made the folder a create needs: ${JSON.stringify(inner.records)}`);
+  assert.equal(existsSync(path), false, "and the name is still the nothing the other hand left");
+});
+
+test("a plugin check is refused a create before the folder a create begins with", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const writer = recordingWriteFs();
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, ...consent });
+
+  assert.equal(answer.outcome, "refused", JSON.stringify(answer));
+  assert.equal(answer.refusal, "plugin check", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "a refused create says no byte of this run reached the disk");
+  assert.deepEqual(writer.records, [], `a check made a folder, a file or both: ${JSON.stringify(writer.records)}`);
+  assert.equal(existsSync(path), false, "no team file stands at the name");
+});
+
+test("a created team file earns `saved` by being asked both questions, and the pair question is asked of it once", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const inner = recordingWriteFs();
+  const pairAsked: string[] = [];
+  const byteOnlyAsked: string[] = [];
+  const answeredBits: (number | undefined)[] = [];
+  const writer: RecordingWriteFs = {
+    ...inner,
+    observeFile(at) {
+      pairAsked.push(at);
+      const seen = inner.observeFile(at);
+      answeredBits.push(seen?.mode);
+      return seen;
+    },
+    readNoFollow(at) {
+      byteOnlyAsked.push(at);
+      return inner.readNoFollow(at);
+    },
+  };
+
+  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(saved.outcome, "saved", saved.reason ?? "");
+  assert.equal(saved.wrote, true, "the exclusive open put the bytes down, so the answer says they were written");
+  assert.equal(saved.reobserved, undefined, "and it claims no look of its own, because a create proved the name free by opening it");
+  assert.deepEqual(pairAsked, [path], `the created file was asked the pair question ${pairAsked.length} times: ${JSON.stringify(pairAsked)}`);
+  assert.deepEqual(answeredBits, [0o644], "and the bits it answered are the ones the create settled on with `fchmod` on its own descriptor");
+  assert.deepEqual(byteOnlyAsked, [], `a create that attests bits does not settle for the byte question: ${JSON.stringify(byteOnlyAsked)}`);
+  assert.equal(writer.mode(path), 0o644, "and the file on disk carries them");
+});
+
+test("a created team file whose bits do not come back is not answered `saved`, and says which half it confirmed", async () => {
+  const h = await harness();
+  const path = join(h.dir, "brand-new.team.json");
+  const document = validTeam();
+  const consent = consentToCreate(h.deps(), path, document);
+  const inner = recordingWriteFs();
+  // The bytes come back and the bits do not: the file was made, and this run cannot show what it left the
+  // file carrying. `saved` means both halves here, so the answer says which one it has.
+  const writer: RecordingWriteFs = { ...inner, mode: () => undefined };
+
+  const saved = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, ...consent });
+
+  assert.equal(saved.outcome, "written-but-readback-failed", JSON.stringify(saved));
+  assert.equal(saved.wrote, true, "the name went in, so the answer may not claim nothing was written");
+  assert.equal(
+    saved.reason,
+    `${path} was created and holds the bytes this worker wrote, and its permission bits did not come back with them, so this worker cannot say what bits the file carries. This worker does not delete a file by name, so it is still there. Remove ${path}, or create the team under another name, and run create again`,
+    "the sentence names the half it confirmed, the half it lost, and what the person does next",
+  );
+  assert.equal(readFileSync(path, "utf8"), saved.intended?.text, "the file the create made holds the bytes it was given");
+  assert.equal(statSync(path).mode & 0o777, 0o644, "and its bits are the ones the create set, which is what this run could not attest");
+});
+
+test("a team file taken away while the change was being prepared is reported as removed, and nothing is written for it", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const inner = recordingWriteFs();
+  let reads = 0;
+  const readFs: ReadFs = {
+    ...realReadFs,
+    read: (at) => {
+      if (at === path) {
+        reads += 1;
+        // The save reads the file once to weigh the approval against it and once more immediately before it
+        // writes. The file goes away at the second of those, which is the window `finalCheck` stands in.
+        if (reads === 2) unlinkSync(path);
+      }
+      return realReadFs.read(at);
+    },
+  };
+
+  const answer = saveTeamWrite(h.deps({ readFs, writeFs: inner }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(reads, 2, `the door took ${reads} reads of the file, so this hook is no longer standing in the window it claims to stand in`);
+  assert.equal(answer.outcome, "stale", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "nothing was renamed, and nothing was created in the file's place");
+  assert.equal(answer.cause, "no file at this path", "what the filesystem said is carried through as the cause");
+  assert.equal(answer.reason, `${path} was removed while the change was being prepared. The file is left exactly as it is`);
+  assert.deepEqual(inner.writes(), [], `the save wrote the file back after it had been taken away: ${JSON.stringify(inner.records)}`);
+  assert.equal(existsSync(path), false, "and the door did not put a file where one had been taken away");
+});
+
+test("a team file this run cannot open is not reported as one that was removed", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const inner = recordingWriteFs();
+  let reads = 0;
+  const readFs: ReadFs = {
+    ...realReadFs,
+    read: (at) => {
+      if (at === path) {
+        reads += 1;
+        // The same window, closed the other way. The file is still there and this run may not read it,
+        // which is a different fact from its having been deleted, and the two are told apart by asking the
+        // filesystem what it said rather than by what `read` declined to return.
+        if (reads === 2) chmodSync(path, 0o000);
+      }
+      return realReadFs.read(at);
+    },
+  };
+
+  try {
+    const answer = saveTeamWrite(h.deps({ readFs, writeFs: inner }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+    assert.equal(reads, 2, `the door took ${reads} reads of the file, so this hook is no longer standing in the window it claims to stand in`);
+    assert.equal(answer.outcome, "stale", JSON.stringify(answer));
+    assert.equal(answer.wrote, false, "an unreadable file is not written over, nor recreated");
+    assert.equal(answer.cause, "not readable", "the filesystem's own answer, carried through as the cause");
+    assert.equal(
+      answer.reason,
+      `${path} cannot be opened while the change is being prepared, so this run cannot say what it holds. The file is left exactly as it is`,
+    );
+    assert.doesNotMatch(answer.reason ?? "", /removed|deleted|no file/, "a person reading this is not sent looking for whatever deleted their file");
+    assert.deepEqual(inner.writes(), [], `the save wrote to a file it could not read: ${JSON.stringify(inner.records)}`);
+  } finally {
+    chmodSync(path, 0o644);
+  }
 });

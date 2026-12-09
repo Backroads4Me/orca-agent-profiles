@@ -183,7 +183,11 @@ display and for `approved`; they report content, and only `readToken` authorizes
 7. On a save, bind the answer to the approval.
 8. Re-read once more; a mismatch is `stale`. This is the final pre-write check
    the guarantee names, and the last moment at which a write can honestly be
-   refused.
+   refused. A read that comes back with nothing is two different facts, and the boundary asks the
+   filesystem which one it has before it words the answer: a name that holds nothing was removed while
+   the change was being prepared, and a name holding something this run cannot open says so instead, so
+   a person is not sent looking for whatever deleted their file. The word comes from `readCause`, the
+   same question the rest of the boundary asks of an empty read, and it travels as `cause`.
 9. Write through `src/worker/fs-writer.ts`, the one module with the fs write
    APIs: a temp file in the target's own directory plus a rename, with the
    existing file's mode carried across. A create is one `O_EXCL` open and nothing else: the
@@ -194,10 +198,14 @@ display and for `approved`; they report content, and only `readToken` authorizes
    file the name points at now is not knowable, so the file a failed create leaves stays where a
    person can see it, and the answer describes it and names the remedy.
 10. Open the final path without following a final-component symlink, check that
-    the opened descriptor is a regular file, and compare its freshly read bytes.
-    If the platform cannot supply the no-follow flags, the read-back fails closed.
-    The result is a point-in-time observation of the opened file, not proof that
-    the path still names it afterwards. Parent path components may still be links.
+    the opened descriptor is a regular file, and compare its freshly read bytes. The read-back asks one
+    question of the file when it has bits to attest, `WriteFs.observeFile`, which answers the bytes and
+    the permission bits off the descriptor that single open took; it asks the byte question alone when it
+    has no bits to attest. It never assembles a pair from two opens, because the name can be pointed at
+    another file between them. If the platform cannot supply the no-follow flags, the read-back fails
+    closed, because a follow-the-link look would attest a file this run never opened. The result is a
+    point-in-time observation of the opened file, not proof that the path still names it afterwards.
+    Parent path components may still be links.
 
 Steps 3, 8 and 10 are three checks, not one. Step 3 catches a file that moved
 between the caller's read and this call. Step 8 catches a file that moved while
@@ -264,7 +272,7 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `previewed` | false | The proposal is ready and nothing was written. |
 | `saved` | true | The bytes landed and the read-back matched them, of a file that carries the permission bits this run settled on. |
 | `unchanged` | false | The file already held those bytes and the read-back matched them, of a file that carries the permission bits this run settled on; nothing was written. A byte-equal run that settled on no bits gets neither this word nor `saved`: it is `written-but-readback-failed`, on a reason that says the bytes came back and the bits never did. |
-| `stale` | false | The bytes differ from what the caller approved, at step 3 or step 8. Carries `current` with the bytes and the token now on disk. |
+| `stale` | false | The bytes differ from what the caller approved, at step 3 or step 8, or the step-8 read came back with nothing at all. Carries `current` with the bytes and the token now on disk, and carries `cause` when that read was empty: `no file at this path` says the name was removed while the change was being prepared, `not readable` says something stands there that this run cannot open. |
 | `invalid` | false | The file, or the proposal, is refused by the save gate. Carries `issues`, and `unknownKeys` when the strict schema refused. |
 | `ambiguous` | false | More than one team file could be meant. Carries `candidates`. Nothing is chosen. |
 | `missing` | false | Nothing is at that path. |
@@ -280,7 +288,10 @@ mode there; it says nothing about which file the name points at afterwards, beca
 available can tell that - a name can be unlinked and the filesystem hands the same inode to the
 next file. `saved` adds the separate look: a file opened at the path supplied the intended
 bytes and the permission bits this run settled on, both from that one open, because a run that could
-not settle on bits never reaches `saved`. The path can
+not settle on bits never reaches `saved`. A create is held to the same two questions: it carries out the
+mode its `O_EXCL` descriptor was given with `fchmod`, and `writeProposal` hands that mode to the read-back,
+so `saved` from a create means bytes and bits in the same way `saved` from an edit does, and a create whose
+bits do not come back is `written-but-readback-failed` instead. The path can
 change again before the answer is displayed, and neither answer proves that the file at the path
 is the one the plugin made.
 
@@ -298,6 +309,14 @@ preview's copy of the file: the guard that keeps a plugin check from writing sta
 a byte-equal no-op leaves no byte behind whatever the environment says, and the staleness check and the
 writer's three questions still run. So `reobserved` is present on `unchanged`, and both halves of what
 that word claims come from a look this run took after the approval.
+
+That bypass is why the check's promise is kept twice. A run under a plugin check hands the writer its rule
+as well as refusing at the door, and the writer is asked that rule after its own observation has decided a
+write is needed and before it makes the folder, opens the temp file, takes the exclusive create or renames.
+A file that moved between the door's read and the writer's look is therefore answered `refused` with
+`plugin check`, `wrote: false` and nothing on the disk, rather than written by a run that had promised not
+to. A byte-equal save never reaches the rule at all, because the writer that found the bytes already there
+needed no write to refuse.
 
 `saved` and `unchanged` are the two words that attest, and they attest the same two things: the bytes the
 read-back matched and the bits the writer settled on. A byte-equal run that settled on no bits has
@@ -333,7 +352,7 @@ sentence. From `SAVE_REFUSAL_NAMES` in `src/shared/protocol.ts`:
 | `already holds a file` | A create read nothing and found a file, at the check or at the `O_EXCL`. |
 | `approval is not for this write` | No preview produced these bytes for this file. |
 | `privacy finding is unresolved` | The proposal carries a definite private locator. |
-| `plugin check` | Orca is checking the plugin, where nothing is written. |
+| `plugin check` | Orca is checking the plugin, where nothing is written. The door says it for a write it can see coming, and the writer says it for a write its own observation has just decided on, which is the case a file that moved between the two reads produces. |
 | `no document` | A create sent no document. |
 | `nothing to change` | The change named no field. |
 | `not a team object` | The file holds JSON that is not an object. |
@@ -356,7 +375,7 @@ among them. Both lists reach the caller through the same `refusal` field.
 | `summary` | a preview and a write | What the change does, in one clause. |
 | `issues`, `unknownKeys` | `invalid` | What the save gate refused on, and any key the strict schema did not recognise, by name. |
 | `candidates` | `ambiguous` | The directory and the names a person must choose between. |
-| `cause` | `missing`, `unreadable` | What the filesystem said. |
+| `cause` | `missing`, `unreadable`, and a `stale` whose last read came back with nothing | What the filesystem said, from `READ_CAUSES`: no file at this path, not readable, a directory, not a file. |
 | `hostFindings`, `unverified` | beside the outcome | What this host could not confirm. Never a gate. |
 | `incompleteFindings` | beside the outcome | Fields a person has still to fill in. A field left blank, not a field wrong, so it reports and never gates. |
 | `warnings`, `unavailable` | beside the outcome | Possible privacy findings, and the classes this host could not check. |
