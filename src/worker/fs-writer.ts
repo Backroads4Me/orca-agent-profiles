@@ -200,6 +200,10 @@ export type WriteOutcome = {
   temp?: string;
   /** Why nothing was written, when `wrote` is false. */
   reason?: string;
+  /** Whose look at the path this outcome's claims rest on. `false` means the write decided from the
+   * answer it was handed; `true` means it asked the filesystem again. The no-op says the file already
+   * holds these bytes, and that is a claim about a look at the path, so this field says whose. */
+  reobserved: boolean;
 };
 
 /**
@@ -265,20 +269,38 @@ function issuedFor(path: string, fs: WriteFs, answer: PreWriteAnswer, bytes: Uin
 }
 
 /**
- * Take the answer behind `state` for one write through `fs`, and spend the handle.
+ * Why a policy write may not lean on `state`, and `undefined` when it may.
  *
- * Nothing is honoured unless the record is this module's own, was asked at this very path, was asked
- * of this very adapter, and has not settled a decision already. A handle that fails one of those is
- * not answered with an error: the writer simply asks its own question, so a caller that re-uses a
- * handle, or hands one to a different filesystem, gets the right bytes rather than a fault. The
- * spend is what makes a write's own effect visible to the next call: the answer that justified the
- * first write is stale the moment that write lands, and an answer nobody spent could be handed round
- * again forever.
+ * The answer has to be this module's own, asked at this very path, of this very adapter, and not
+ * settled by an earlier decision. Each fault is named because the caller's next step differs: a
+ * never-issued value is a bug in the caller, a wrong path or adapter means the answer belongs to
+ * another question, and a settled answer means the world moved on and the decision is made again.
  */
-function spendRecord(state: PreWriteState | undefined, path: string, fs: WriteFs): boolean {
-  const held = state === undefined ? undefined : observations.get(state);
-  if (held === undefined || held.spent || held.path !== path || held.fs !== fs) return false;
-  held.spent = true;
+function pairingFault(state: PreWriteState, path: string, fs: WriteFs): string | undefined {
+  const held = observations.get(state);
+  if (held === undefined) return "this module never issued that answer";
+  if (held.path !== path) return "that answer was asked at a different path";
+  if (held.fs !== fs) return "that answer was asked of a different filesystem";
+  if (held.spent) return "an earlier write already settled that answer";
+  return undefined;
+}
+
+/** Mark the answer behind `state` as settled, so it decides nothing further. */
+function spendAnswer(state: PreWriteState): void {
+  const held = observations.get(state);
+  if (held !== undefined) held.spent = true;
+}
+
+/**
+ * Take a lenient caller's answer for one write, and spend it.
+ *
+ * A caller that hands an answer down without staking a policy on it gets a fresh question when that
+ * answer has gone stale rather than a fault: the right bytes still land, and nothing is written on an
+ * answer that no longer describes the path.
+ */
+function takeRecord(state: PreWriteState, path: string, fs: WriteFs): boolean {
+  if (pairingFault(state, path, fs) !== undefined) return false;
+  spendAnswer(state);
   return true;
 }
 
@@ -288,12 +310,16 @@ function spendRecord(state: PreWriteState | undefined, path: string, fs: WriteFs
  * This is the only road to the bytes, and it mints a fresh array each call, so what a caller does to
  * what it gets changes nothing the writer decides. The ownership header is judged from bytes that no
  * longer stand anywhere the caller can reach. `undefined` means the answer was absence or a blocked
- * lookup, or that the handle was never issued, and an ownership question put to `undefined` is a
- * question nobody answered.
+ * lookup, that the handle was never issued, or that an earlier write already settled it: an ownership
+ * question is put to a live answer or not at all.
  */
 export function observedBytes(state: PreWriteState): Uint8Array | undefined {
-  const held = observations.get(state)?.bytes;
-  return held === undefined ? undefined : new Uint8Array(held);
+  const held = observations.get(state);
+  // A settled answer is not evidence for a new judgement either. The rule that one answer settles one
+  // decision has to hold at both doors, or a caller could write on an answer and then judge ownership
+  // from the same bytes, which is the mixing seen from the other side.
+  if (held === undefined || held.spent || held.bytes === undefined) return undefined;
+  return new Uint8Array(held.bytes);
 }
 
 /**
@@ -360,6 +386,30 @@ export class WriteBlocked extends Error {
   }
 }
 
+/**
+ * A policy write's answer is no longer the current one, so the write was refused before it started.
+ *
+ * `writeObservedFile` throws this and nothing else can. It is thrown before the folder is made, before
+ * any temp file is opened and before any rename, so a refused pairing has left nothing on disk: the
+ * caller's ownership judgement and the bytes a write would have put down come from two different looks
+ * at the path, and a policy write does not get to mix them. What the caller does next is its own:
+ * stop, or make the whole decision again from a fresh observation. The wording names the pairing, never
+ * a read that failed, because nothing here failed to read anything.
+ */
+export class WriteStalePairing extends Error {
+  /** The path this call was asked to write, which it left as it found it. */
+  readonly target: string;
+  /** Why the answer handed to this write is not the current one, in the writer's own words. */
+  readonly causeText: string;
+
+  constructor(target: string, causeText: string) {
+    super(`${target} was not written: the answer this write was handed is not the current one, because ${causeText}`);
+    this.name = "WriteStalePairing";
+    this.target = target;
+    this.causeText = causeText;
+  }
+}
+
 let tempCounter = 0;
 
 /**
@@ -397,18 +447,64 @@ export function writeFileIfChanged(
    * no bytes of its own to argue from, and a spent handle sends the writer back to the question. */
   observed?: PreWriteState,
 ): WriteOutcome {
+  return runWrite(path, bytes, fs, desiredMode, observed === undefined ? { kind: "unpaired" } : { kind: "lenient", state: observed });
+}
+
+/**
+ * Replace the bytes at `path` under the answer the caller is holding, or refuse that answer.
+ *
+ * This is the door for a write that carries policy. `installOwnedFile` judges whose file the path is
+ * from one answer and then writes; the write must rest on that same answer. If it has been settled by
+ * an earlier write, was asked at another path, or was asked of another filesystem, the ownership
+ * judgement and the bytes belong to two different looks at the path, and quietly asking the question
+ * again would let the policy speak for a file the policy never saw. So this throws `WriteStalePairing`
+ * before the folder is made, before any temp file and before any rename, and the caller stops or makes
+ * the whole decision again from a fresh observation. `writeFileIfChanged` is the door for a caller that
+ * claims nothing about ownership: it asks its own question, because a caller with no policy has no
+ * policy to be inconsistent about.
+ */
+export function writeObservedFile(options: {
+  /** Where the bytes go. */
+  path: string;
+  /** The bytes the file should hold. */
+  bytes: Uint8Array | string;
+  /** The filesystem to write through, which has to be the one the answer was asked of. */
+  fs: WriteFs;
+  /** The mode a finished file needs, when the caller rather than the file decides it. */
+  desiredMode?: number;
+  /** The answer this write rests on, as `preWriteState` handed it out and unused since. */
+  observed: PreWriteState;
+}): WriteOutcome {
+  return runWrite(options.path, options.bytes, options.fs, options.desiredMode, { kind: "policy", state: options.observed });
+}
+
+/** How a write came by its answer: nobody's, a lenient hand-down, or a pairing a policy caller stakes on. */
+type Pairing = { kind: "unpaired" } | { kind: "lenient"; state: PreWriteState } | { kind: "policy"; state: PreWriteState };
+
+/** The write itself, once the door it came through has decided which answer it may lean on. */
+function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desiredMode: number | undefined, pairing: Pairing): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
-  // Nobody's file is replaced on an unanswered question. The state is the caller's when the caller
-  // already asked, so the ownership check and this decision rest on one observation instead of two
-  // taken a moment apart. A state this module never issued is a shape rather than an answer, and so
-  // are a clone of one, an answer taken to another path, and an answer an earlier call already spent:
-  // `spendRecord` honours the exact object, for this path, through this adapter, once. The writer's
-  // asking is what no file is replaced upon, and a caller that re-uses a handle is handed a fresh
-  // answer rather than a fault.
-  const state = observed !== undefined && spendRecord(observed, path, fs) ? observed : preWriteState(path, fs);
+  // Nobody's file is replaced on an unanswered question, and no policy is honoured on a stale one. The
+  // three doors differ only here: a policy caller's answer must be the current one or the write throws
+  // before anything is touched; a lenient hand-down is honoured while it is current and buys a fresh
+  // question once it is not; and a caller that hands nothing down is simply asked the question.
+  let state: PreWriteState;
+  let reobserved: boolean;
+  if (pairing.kind === "policy") {
+    const fault = pairingFault(pairing.state, path, fs);
+    if (fault !== undefined) throw new WriteStalePairing(path, fault);
+    spendAnswer(pairing.state);
+    state = pairing.state;
+    reobserved = false;
+  } else if (pairing.kind === "lenient" && takeRecord(pairing.state, path, fs)) {
+    state = pairing.state;
+    reobserved = false;
+  } else {
+    state = preWriteState(path, fs);
+    reobserved = true;
+  }
   if (state.kind === "blocked") throw new WriteBlocked(path, state.cause);
-  fs.mkdir(dir);
 
   // A handle is a receipt, not a container: the bytes behind it are the ones this module read, and
   // they are read out of the private record, so no array the caller holds can decide this question.
@@ -419,8 +515,11 @@ export function writeFileIfChanged(
     equalBytes(current, data) &&
     (desiredMode === undefined || currentMode === desiredMode)
   ) {
-    return { path, wrote: false, reason: "the file already holds these bytes" };
+    // Nothing is written and nothing is made either: the folder exists on the way to a temp file, and a
+    // run that decided to leave the file alone has no business creating a folder beside it.
+    return { path, wrote: false, reason: "the file already holds these bytes", reobserved };
   }
+  fs.mkdir(dir);
 
   // One dot-prefixed name per call, in the target's directory, so the rename is atomic and
   // a leftover is visible beside the file it was meant to become.
@@ -440,7 +539,7 @@ export function writeFileIfChanged(
     // person's team file per failed write, and the error says so and names it.
     throw new WriteFailure(temp, path, error);
   }
-  return { path, wrote: true, temp };
+  return { path, wrote: true, temp, reobserved };
 }
 
 /**
