@@ -26,7 +26,7 @@ import { delimiter, join } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { observedBytes, preWriteState, readBack, writeObservedFile, writeFileIfChanged, WriteBlocked, WriteStalePairing, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { observedBytes, preWriteState, readBack, writeObservedFile, WriteBlocked, WriteStalePairing, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -171,7 +171,8 @@ export type InstallOutcome = {
  * stands there, then opens it without following a final-component link, so a link, a name that
  * will not open, or bytes that are not the intended ones comes back `unverified` rather than as a
  * success. The no-write ending needs the question as much as the rename does, because
- * `writeFileIfChanged` decides not to write from an ordinary read, which follows a
+ * either writer door decides not to write from an ordinary read, an answer's bytes or a fresh `read`,
+ * which follows a
  * final-component link: without it a shared `SKILL.md` that is a link to identical bytes, or a
  * path whose read-back keeps failing, would answer `unchanged` and then be linked, started and
  * trusted by the next run.
@@ -223,9 +224,9 @@ export function installedOutcome(
  * any directory is made, any temp file created, or any rename. The write then goes through
  * `writeObservedFile`, which is the door that takes the answer the header was judged from and refuses
  * it if it is no longer the current one for this path and this filesystem - before the folder, before
- * the temp file, before the rename. A refusal retires the judgement rather than patching it: the whole
- * decision is made again from a fresh observation, and an install that cannot establish a valid pairing
- * within `PAIRING_ATTEMPTS` rounds reports `blocked` instead of writing on a look it never had.
+ * the temp file, before the rename. A refused pairing retires the judgement rather than patching it:
+ * `installOwnedFile` takes the whole ownership decision again from a fresh observation, and an install
+ * that cannot pair within `PAIRING_ATTEMPTS` rounds reports `blocked` instead of writing.
  *
  * How a header is read is the caller's, because the three files wear it in different forms: a
  * JavaScript comment for the bundles, an HTML comment after the frontmatter for the skill. The bytes

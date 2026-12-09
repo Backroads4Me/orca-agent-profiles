@@ -778,3 +778,25 @@ test("an install whose pairing went stale mid-write is refused before anything i
     tree.remove();
   }
 });
+
+test("the installer writes under the policy door and retakes a refused pairing", () => {
+  // Why this one reads source instead of behaviour: `installOwnedFile` issues its answer one statement
+  // before using it, through one adapter, and only the writer settles an answer, so no outside actor can
+  // make the install's own pairing stale. Every reachable route honours the answer, which means a
+  // regression that swapped the policy door for the writer's own would change no observable outcome at
+  // all, and only the shape of the call shows it.
+  const source = readFileSync(new URL("../src/worker/mcp-copy.ts", import.meta.url), "utf8");
+  const at = source.indexOf("export function installOwnedFile(");
+  assert.notEqual(at, -1, "installOwnedFile has been renamed or removed, so there is no installer left to check");
+  const until = source.indexOf("const PAIRING_ATTEMPTS", at);
+  assert.notEqual(until, -1, "the install no longer bounds its retry, so the bound this test pins has gone");
+  const body = source.slice(at, until);
+
+  assert.match(body, /writeObservedFile\(\{/, "the installer no longer writes through the door that refuses a stale pairing");
+  assert.doesNotMatch(body, /writeFileIfChanged\(/, "the installer writes through the writer's own door, which answers a stale answer with a fresh question instead of refusing it");
+  assert.match(body, /instanceof WriteStalePairing/, "a refused pairing is no longer recognised, so it would be reported as an unrelated failure or left to escape");
+  assert.match(body, /preWriteState\(path, fs\)/, "the retry no longer asks the question again, which is the difference between restarting a judgement and patching a stale one");
+  assert.match(body, /continue;/, "a refused pairing no longer restarts the decision, so the install would fall through to a write it has no answer for");
+  assert.match(body, /attempt >= PAIRING_ATTEMPTS/, "the retry is no longer bounded, so a rival could keep an install spinning");
+  assert.match(body, /status: "blocked"/, "an install that cannot pair no longer reports the fail-closed outcome, and writing on no answer is not the alternative");
+});

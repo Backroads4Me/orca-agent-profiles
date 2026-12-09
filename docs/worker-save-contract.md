@@ -204,6 +204,50 @@ between the caller's read and this call. Step 8 catches a file that moved while
 the proposal was being built. Step 10 is after the rename, where a refusal is no
 longer available.
 
+## The observation an install writes under
+
+The plugin's own three files, the stable server copy, the shared skill and the team CLI, are written by
+`installOwnedFile` in `src/worker/mcp-copy.ts`. It asks the three-way question once with `preWriteState`
+in `src/worker/fs-writer.ts`, judges the ownership header from the bytes that answer returned, and writes
+under that same answer through `writeObservedFile`. An answer is an object this module issued and recorded
+with its path, the adapter that answered, and whether it has settled a decision. Nothing a caller
+constructs, clones or round-trips counts as one, and the bytes stay behind the handle, reachable through
+`observedBytes` alone.
+
+One answer settles one decision. A write spends the answer it decided on, including a write that throws at
+the temp file or at the rename and a write stopped by a blocked answer, and a settled answer afterwards
+supplies neither a second write's decision nor a new judgement's bytes. Two consequences follow, and both
+are what the wording leans on: an answer cannot be reused to make a later call believe the file already
+holds these bytes, and an answer cannot buy a write and then be read again to decide whose file the path
+is.
+
+An answer settles one question put to the adapter that answered it. A view of the path from another
+`WriteFs` answers a different question, so it neither decides a write going through the first adapter nor
+settles a no-op in the second. This is a rule about whose view an answer is, not a trust model for
+adapters: one that lies on the answer and on the write is untrusted either way, and no observation
+available afterwards tells the two apart.
+
+The two doors differ in what a mismatch costs. `writeFileIfChanged` serves a caller that claims no
+ownership policy, and an answer it cannot honour is answered with a fresh question, so the right bytes
+still land. `writeObservedFile` serves a write that carries policy, and `installOwnedFile` is that caller:
+an answer that is not the current one for this path and this adapter throws `WriteStalePairing` before the
+folder is made, before any temp file is opened and before any rename, and the operations recorded across
+such a refusal are empty. `installOwnedFile` then retakes the whole decision from a fresh observation, up
+to `PAIRING_ATTEMPTS` rounds, and reports `blocked` if it still cannot pair; it never falls through to a
+write on a judgement it has retired. That refusal has no trigger reachable from the installers as they
+stand, which is the point: it is what a later caller that caches an answer, retries around a blocked path,
+or routes a write through a second adapter will meet, instead of quietly mixing two looks at one name.
+
+Every `WriteOutcome` says whose look at the path it rests on, in `reobserved`: `false` when the write
+decided from the answer it was handed, `true` when it asked the filesystem again. The byte-equal no-op's
+sentence, `the file already holds these bytes`, is a claim about one look at the path, and the field is
+what makes it checkable rather than generous. A no-op makes nothing, the parent folder included.
+
+`D75` in `docs/decisions.md` holds all of this as a decision with the tests that pin it, beside the three
+limits this contract already states: the observation and the rename are separate operations, a read-back
+attests to byte equality at one moment rather than to the identity of a file, and the probe opens the path
+again afterwards.
+
 The save gate is structure only. Host findings, unverified classes and the fields a
 person has still to fill in are reported beside the save in `hostFindings`,
 `unverified` and `incompleteFindings`, and never gate it: a team written on one
