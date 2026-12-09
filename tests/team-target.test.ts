@@ -16,7 +16,7 @@ import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { main as runCli } from "../src/cli/team-cli.ts";
-import { resolveTeamSource } from "../src/mcp-server/server.ts";
+import { handleLine, resolveTeamSource } from "../src/mcp-server/server.ts";
 import { teamAnswer } from "../src/worker/main.ts";
 import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause, resolveTeamTarget } from "../src/shared/team-target.ts";
 import { entryKindOfLstatError } from "../src/worker/fs-writer.ts";
@@ -104,6 +104,13 @@ function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: strin
 
   const server = resolveTeamSource({ argv: [], env: {}, serverDir: besideDir, cwd, readFs: realReadFs });
   assert.deepEqual(server, { path: beside, origin: "beside server" }, "the server hands back the beside file it chose, unreadable or not");
+  // Choosing that file is half of the server's surface; the reply an agent actually reads comes
+  // from reading it, so the refusal has to name this file rather than fall back to another.
+  const asked = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_profiles", arguments: {} } });
+  const said = JSON.stringify(handleLine(asked, server)?.result ?? {});
+  assert.match(said, /could not be read/, `the server reads the beside file it chose and says it could not: ${said}`);
+  assert.ok(said.includes(beside), `and the refusal names that file: ${said}`);
+  assert.doesNotMatch(said, /review\.team\.json/, `it does not answer with the lower-priority team: ${said}`);
 
   const err: string[] = [];
   const code = runCli(["validate"], {
