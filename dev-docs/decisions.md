@@ -967,8 +967,11 @@ brief section 5. The reason is a platform constraint, not a preference. The host
 own store only to the `worker`, `panel` and `editor` surfaces (`.orca/types/orca-host/index.d.ts:56-79`)
 and the team CLI is a detached Node process, so no surface that can read the store is a surface the
 CLI has. The brief is itself split on the point: section 5 asks for storage while its prior-art table
-lists "storage-only presets" under **Avoided**. Amendment 19 remains a **DEVIATION** from brief 6.2's
-wording, unblessed and on the owner's list for blessing; it is implemented, not dropped.
+lists "storage-only presets" under **Avoided**. Amendment 19 is a **DEVIATION** from brief 6.2's
+"Agents and models are left blank", and the owner blessed it on 2026-12-09 by his answer of that
+date, "Keep the ids, blank models only": the second starter's nine members keep their installed
+agent ids while every `model` and `effort` field stays blank, and that brief sentence still governs
+models, effort and the first starter. The blessing is operative until the owner updates brief 6.2.
 
 ## Status bar
 

@@ -109,10 +109,9 @@ each injected, with the acceptance cases below.
   version this build cannot read, or share one id, and each class still names a
   distinct result. Keep CLI and UI consumers on the same provider. Preserve the
   starters' provenance, leave every starter model field blank, and let members
-  carry installed agent ids: the reference team keeps the agent ids D26 records
-  for it in `src/shared/presets.ts` (amendment 19, a deviation from brief 6.2
-  awaiting the owner's blessing), and the first starter keeps every member's
-  agent field blank.
+  carry installed agent ids, as the owner ruled on 2026-12-09: the reference
+  team keeps the agent ids it carries in `src/shared/presets.ts`, and the first
+  starter keeps every member's agent field blank.
 - Gather host facts inside the worker through an injected dependency. Remove
   request-facing `host` input rather than trusting a renderer's claims. Preserve
   the distinction between absent, failed and verified host answers.
