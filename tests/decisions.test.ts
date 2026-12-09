@@ -383,3 +383,79 @@ test("the permission-bit limit is a limit of its own, not a clause of the rename
   assert.match(d75, /calls it a temp name that was already taken and says this call wrote nothing to it/, "the record no longer separates a temp name that was taken from this call's own temp file");
   assert.match(d75, /is named as this call's temp file/, "the record no longer names the residue a write that got as far as the open leaves behind");
 });
+
+test("the switch's pre-door `unchanged` is a limit of its own, with its way out priced", () => {
+  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const start = record.indexOf("**D75 - ");
+  assert.notEqual(start, -1, "the record holds no D75, so the limits an install keeps open have nowhere to be recorded");
+  const rest = record.slice(start);
+  const stop = rest.search(/\n(?=\*\*D\d+ - |## )/);
+  const limits = stop < 0 ? rest : rest.slice(0, stop);
+  const d75 = limits.replace(/\s+/g, " ");
+
+  // A limit a reader can wave through is a limit that shares a paragraph with something else. This one
+  // is the sole place the word `unchanged` is spoken with no look at the file behind it, so it is a
+  // bullet of its own, and the count in the record's own headings is part of the claim: four became
+  // five when it arrived, and a heading that still says four is a heading that has swallowed it.
+  assert.match(d75, /keeps five limits in the open/, "D75's title no longer counts the limits it keeps open, so a limit can be dropped without the count saying so");
+  assert.match(d75, /Five limits, stated rather than assumed\./, "the limits section no longer states how many it holds, which is what lets one be folded into a neighbour unnoticed");
+  const bullets = limits
+    .split("\n- ")
+    .slice(1)
+    .map((bullet) => bullet.replace(/\s+/g, " ").trim());
+  const stated = bullets.filter((bullet) => bullet.startsWith("The member switch says `unchanged` before the door"));
+  assert.equal(
+    stated.length,
+    1,
+    `the record states the toggle's pre-door answer in ${stated.length} of the limits D75 lists, where it is a limit of its own`,
+  );
+
+  // What the bullet has to say, in order: where the word is spoken, what it therefore is, why nothing
+  // follows it, and how to take it back. A bullet that merely mentions the switch satisfies none of
+  // these, and each of the four is a thing a reviewer could otherwise talk past.
+  const bullet = stated[0];
+  assert.match(bullet, /`setMemberEnabled` in `src\/worker\/main\.ts`/, "the limit does not name the guard that speaks the word, so a reader cannot find it");
+  assert.match(bullet, /without reaching `writeProposal`/, "the limit does not say the save door is never entered");
+  assert.match(bullet, /the file is asked nothing/, "the limit does not say the file is asked nothing at all");
+  assert.match(bullet, /neither the entry, nor the bytes, nor the bits/, "the limit leaves open which of the three questions went unasked");
+  assert.match(bullet, /the switch's claim about one field/, "the limit does not say what kind of claim the word is");
+  assert.match(bullet, /not the door's attestation/, "the limit lets the switch's word be read as the door's attestation of the file");
+  assert.match(bullet, /no write, no folder, no temp file and no rename/, "the limit does not state the absence that makes the word safe rather than lucky");
+  assert.match(bullet, /the member toggle for a value the file already holds is answered before the door, and asks the file nothing/, "the limit names no test for the absence it claims");
+  assert.match(bullet, /record empty across the whole press/, "the limit does not say the test measures that absence on the write adapter rather than arguing it");
+  assert.match(bullet, /Deleting that early return/, "the limit does not name the way back out");
+  assert.match(bullet, /the suite accepts it today/, "the limit does not say the way out is open now rather than someday");
+  assert.match(bullet, /comes back a refusal where it now answers a no-op/, "the limit does not price the way out, which is what keeps it from being taken on a whim");
+  assert.match(bullet, /`WriteFs\.mode`/, "the limit does not record the cheaper closing and why it was refused");
+  assert.match(bullet, /outside the door/, "the limit does not say that the refused closing put a bits question where the door cannot check it");
+
+  // And it is not one of the other limits wearing a third hat: neither of the two a reader might fold
+  // it into may have picked up the switch.
+  const windowed = bullets.find((text) => text.startsWith("The state and the rename are two operations"));
+  assert.ok(windowed !== undefined, "the rename-window limit has gone out of the record, so the two limits cannot be told apart");
+  assert.doesNotMatch(windowed, /switch|setMemberEnabled|toggle/i, "the switch's pre-door answer has been folded into the rename-window limit, where a reader takes a claim about a word for a race about a disk");
+  const bits = bullets.find((text) => text.startsWith("Permission bits are attested together with the bytes"));
+  assert.ok(bits !== undefined, "the permission-bit limit has gone out of the record, so the two limits cannot be told apart");
+  assert.doesNotMatch(bits, /setMemberEnabled|toggle/, "the switch's pre-door answer has been folded into the permission-bit limit, where its absence of a write reads as that limit's refusal to answer a bits question");
+
+  // The guard the bullet points at is the guard in the code, and it still sits above the door: a bullet
+  // that names a file and a condition, rather than a line number, stays true through edits, so the
+  // pairing has to be checked here instead.
+  const workerSource = readFileSync(join(repoRoot, "src/worker/main.ts"), "utf8");
+  const at = workerSource.indexOf("export function setMemberEnabled(");
+  assert.notEqual(at, -1, "setMemberEnabled has been renamed or removed, so the limit points at a guard nobody can find");
+  const body = workerSource.slice(at, workerSource.indexOf("\n}\n", at));
+  const early = body.indexOf('if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };');
+  const door = body.indexOf("const answer = writeProposal(");
+  assert.notEqual(early, -1, "the guard the limit describes is not the guard in `setMemberEnabled`, so the record describes a word the code does not speak");
+  assert.notEqual(door, -1, "`setMemberEnabled` no longer reaches the save door, so the limit has nothing left to set apart");
+  assert.ok(early < door, "the short-circuit no longer sits above the save door, which is the whole of what this limit records");
+
+  // The test the bullet cites is the test that holds the absence.
+  const saveTests = readFileSync(join(repoRoot, "tests/save-contract.test.ts"), "utf8");
+  assert.match(
+    saveTests,
+    /the member toggle for a value the file already holds is answered before the door, and asks the file nothing/,
+    "the limit cites a test that no longer exists, so its evidence is a citation rather than a measurement",
+  );
+});

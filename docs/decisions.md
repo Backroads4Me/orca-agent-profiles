@@ -1524,7 +1524,7 @@ name", and which `dev/browser-targets.ts` and `tests/team-editor.test.ts` both r
 Status: accepted, the owner's ruling on how a team file opens, landed by `57a101a` and pinned by
 `tests/walkthrough-manifest.test.ts`.
 
-**D75 - an install asks what stands at the path before it writes, and keeps four limits in the open.**
+**D75 - an install asks what stands at the path before it writes, and keeps five limits in the open.**
 
 Three files are installed into folders this plugin shares with other people's installers: the stable
 copy of the MCP server, the shared `SKILL.md`, and the team CLI. All three are written by the same
@@ -1628,7 +1628,7 @@ and why an unreadable file is a reason to stop rather than a licence to create. 
 can only be judged from bytes that came back, and nothing read afterwards can say what stood at a name
 this run replaced without asking.
 
-**Four limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
+**Five limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
 the wording must not claim otherwise.
 
 - The state and the rename are two operations. Between them a process that can write the folder can
@@ -1669,6 +1669,28 @@ the wording must not claim otherwise.
   is what `statSync` answers, follows the link and returns the bits of a file this call has no claim on,
   so it is not the mechanism; the honest alternative to this limit is a way to attest bits without
   following, not a heuristic about when following looks safe.
+- The member switch says `unchanged` before the door, and the word is about a field, not the file.
+  `setMemberEnabled` in `src/worker/main.ts` returns `{ status: "unchanged" }` when the member's
+  `enabled` flag already holds the value the press asked for, above the save contract and without
+  reaching `writeProposal`, so the file is asked nothing: neither the entry, nor the bytes, nor the
+  bits. The look behind the word is `loadTeamFile`'s read of the text, and a read that follows a link
+  and asks no bits question cannot attest a file, so this is the switch's claim about one field and
+  not the door's attestation; the words that attest a file are the door's `saved` and `unchanged`, and
+  `docs/worker-save-contract.md` says a surface showing this one has to keep them apart. What makes the
+  word safe is what follows it, which is nothing: no write, no folder, no temp file and no rename.
+  `the member toggle for a value the file already holds is answered before the door, and asks the file
+  nothing` in `tests/save-contract.test.ts` measures that rather than arguing it, by holding the write
+  adapter's record empty across the whole press, which is the strongest evidence available that no
+  door was opened. The way out is named and priced, not hidden. Deleting that early return leaves the
+  door to answer the press, and the suite accepts it today: everything passes but the test whose
+  subject is this short-circuit, and that one is the test a change here rewrites along with it. What
+  it costs is behavior on the plugin's one in-UI write, which is the owner's to believe, because a
+  press that changes nothing then runs the whole save gate, so a press on a file the gate refuses
+  comes back a refusal where it now answers a no-op, and a member's `instructions` that match the home
+  directory are exactly such a file, one the save gate refuses and `loadTeamFile` accepts. The cheaper
+  closing was refused on its own grounds: asking `WriteFs.mode` in the handler
+  answers a bits question outside the door, where no code is checking that the question was asked,
+  which is the thing this entry exists to keep from happening.
 
 Because of the second limit, a status line about an install says what this check did, not what is
 running: `this check did not start the stable MCP server` for a refusal or a blocked path, and `this
