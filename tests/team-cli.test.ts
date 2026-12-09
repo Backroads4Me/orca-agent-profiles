@@ -1364,6 +1364,21 @@ function realGit(command: string, args: readonly string[], opts?: RunOptions): C
   };
 }
 
+/**
+ * The same real spawn on a machine with no git on it: an empty `PATH` resolves nothing, so the child
+ * never starts. A stand-in cannot speak for this case either, because the question is what a spawn
+ * answers with when there is no program to run.
+ */
+function realGitWithoutAPath(command: string, args: readonly string[], opts?: RunOptions): CliResult {
+  const child = spawnSync(command, [...args], { input: opts?.input, encoding: "utf8", env: { PATH: "" } });
+  return {
+    exit: child.status,
+    stdout: child.stdout ?? "",
+    stderr: child.stderr ?? "",
+    ...(child.error === undefined ? {} : { spawnError: String((child.error as { code?: unknown }).code ?? child.error) }),
+  };
+}
+
 test("git that could not read a side is no diff, whatever its exit status said", () => {
   const tree = tempTree("agent-profiles-cli-");
   const proposal = '{"team":{"name":"review"},"lead":{"name":"Lead","agent":"pi"},"members":[]}\n';
@@ -1396,9 +1411,14 @@ test("git that could not read a side is no diff, whatever its exit status said",
     assert.equal(identical.kind, "diff", "both sides the same is git's own no-differences answer");
     if (identical.kind === "diff") assert.equal(identical.text, "", "and it arrives as an empty patch from an exit of 0");
 
-    // A git that never started is no diff either, which is the answer the runner already gave.
-    const absent = gitDiffRunner(realGit)(current, proposal);
-    assert.equal(absent.kind, "diff", "and with both sides readable a real patch is still a diff");
+    // A git that never started is no diff either. An empty `PATH` is what a machine with no git on
+    // it looks like to a real spawn: the process never ran, so its empty stdout is not a patch of
+    // nothing to approve and the answer has to name the missing program.
+    const absent = gitDiffRunner(realGitWithoutAPath)(current, proposal);
+    assert.equal(absent.kind, "unavailable", `a git that never started is not a preview: ${JSON.stringify(absent)}`);
+    if (absent.kind === "unavailable") {
+      assert.match(absent.reason, /ENOENT|did not run/, `and it says the program never started: ${absent.reason}`);
+    }
   } finally {
     tree.remove();
   }
@@ -1432,6 +1452,33 @@ test("a target that vanishes before the preview prints the proposal whole and wr
   assert.deepEqual(each.fs.writes(), [], `nothing was put at the target: ${JSON.stringify(each.fs.records)}`);
   // Nothing was created in its place either: a proposal is not a file until the write is allowed.
   assert.throws(() => readFileSync(each.target, "utf8"), "the refused run made no file at the target out of the proposal");
+  each.tree.remove();
+});
+
+test("a git that never started leaves the caller to print the proposal whole", () => {
+  const each = harness();
+  const noGit = gitDiffRunner(realGitWithoutAPath);
+  let handed = "";
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
+    diff: (current, text) => {
+      handed = text;
+      return noGit(current, text);
+    },
+  });
+  assert.match(run.err, /no diff available/, `the owner is told there is no diff to read: ${run.err}`);
+  assert.ok(run.out.includes(handed), "the whole proposal is printed where the diff would have been");
+  // A print of the one field the command moved would satisfy a search for that field: the owner is
+  // approving a file, so what has to appear is the file, lead and untouched members and all.
+  const wanted = JSON.parse(validTeamText()) as TeamFile;
+  const reviewer = wanted.members.find((member) => member.name === "Reviewer");
+  assert.ok(reviewer !== undefined, "the fixture holds the member this command edits");
+  reviewer.model = "another-model";
+  assert.deepEqual(
+    JSON.parse(handed),
+    wanted,
+    "the text printed in the diff's place is the complete file with one field moved",
+  );
+  assert.deepEqual(each.fs.writes(), [], `a run with no git to ask wrote nothing: ${JSON.stringify(each.fs.records)}`);
   each.tree.remove();
 });
 

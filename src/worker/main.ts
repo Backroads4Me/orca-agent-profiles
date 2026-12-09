@@ -509,7 +509,12 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
     // `node` on this very path, and bytes the plugin cannot attest to are not bytes to execute.
     // Both stop here, carrying the installer's own words into the problem list.
     if (install.status === "refused" || install.status === "unverified") {
-      problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}`);
+      // The installer's own words say what the path would not confirm; this clause says what that
+      // leaves unstarted, so an owner reading the panel knows the plugin's server is not running
+      // rather than waiting on one. It claims no write either way: the bytes are simply unconfirmed.
+      problems.push(
+        `${stablePath}: ${install.reason ?? "the stable copy could not be installed"}; the stable MCP server is not running, because the plugin cannot confirm the bytes at that path`,
+      );
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
 

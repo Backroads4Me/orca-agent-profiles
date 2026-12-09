@@ -311,6 +311,44 @@ test("a stable copy whose name is gone after the rename is unverified, and no se
   }
 });
 
+test("a platform with no no-follow read leaves the stable server unstarted and says so", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
+  // Not a hostile path: a platform with no equivalent of `open(O_NOFOLLOW)`, so no name on this
+  // filesystem can be confirmed by a read that refuses to follow a link. The ordinary read answers
+  // perfectly, which is exactly what makes the copy look ready to run.
+  const fs: RecordingWriteFs = { ...inner, readNoFollow: () => undefined };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
+    assert.equal(probed, 0, "bytes this platform cannot confirm are never spawned");
+    assert.equal(check.status.checked, true, "the check itself still finishes, so the surfaces stay responsive");
+    assert.equal(check.status.bar.tone, "warning", "the bar warns rather than going green on a copy nobody confirmed");
+    const copy = check.status.problems.filter((line) => line.startsWith(`${stable}:`));
+    assert.equal(copy.length, 1, `the copy is named once, in the check's own words: ${JSON.stringify(check.status.problems)}`);
+    assert.match(copy[0] ?? "", /could not be read back/, "the line carries the installer's reason");
+    assert.match(
+      copy[0] ?? "",
+      /the stable MCP server is not running/,
+      `and says plainly what that leaves unstarted: ${copy[0] ?? ""}`,
+    );
+    assert.doesNotMatch(copy[0] ?? "", /installed|success/i, "and no part of it calls the unconfirmed copy a success");
+  } finally {
+    tree.remove();
+  }
+});
+
 test("a team CLI the disk will not confirm is a problem the check carries, beside a copy that is fine", async () => {
   const tree = tempTree("agent-profiles-worker-");
   const inner = recordingWriteFs();
