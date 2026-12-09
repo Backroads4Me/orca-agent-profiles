@@ -100,8 +100,8 @@ each injected, with the acceptance cases below.
 - Put preset listing and lookup behind one injected provider with `list()` and
   `get(id)`. The preset source is the shipped code, as D26 blesses: the
   provider reads `src/shared/presets.ts` for the team CLI and for the worker
-  and panel alike, and nothing reads presets from plugin storage. A missing
-  distinct actionable result at run time, and a provider that cannot answer
+  and panel alike, and nothing reads presets from plugin storage. A missing preset
+  has a distinct actionable result at run time, and a provider that cannot answer
   reports that result rather than handing back a substitute preset. Unreadable,
   malformed, incompatible and duplicate-id data can only arise in data loaded
   at run time, so under a code source they are build-time guarantees: a check
@@ -109,9 +109,10 @@ each injected, with the acceptance cases below.
   version this build cannot read, or share one id, and each class still names a
   distinct result. Keep CLI and UI consumers on the same provider. Preserve the
   starters' provenance, leave every starter model field blank, and let members
-  carry installed agent ids: the reference team keeps the agent ids D26 accepts
-  in `src/shared/presets.ts`, and the first starter keeps every member's agent
-  field blank.
+  carry installed agent ids: the reference team keeps the agent ids D26 records
+  for it in `src/shared/presets.ts` (amendment 19, a deviation from brief 6.2
+  awaiting the owner's blessing), and the first starter keeps every member's
+  agent field blank.
 - Gather host facts inside the worker through an injected dependency. Remove
   request-facing `host` input rather than trusting a renderer's claims. Preserve
   the distinction between absent, failed and verified host answers.
