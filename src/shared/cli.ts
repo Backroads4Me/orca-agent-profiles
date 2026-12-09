@@ -263,6 +263,11 @@ function vettedProgram(command: string, env: Env): string {
   return program;
 }
 
+/** The output cap per stream, made explicit: Node's implicit 1 MiB default, named so a
+ * chatty CLI is a measured limit rather than an assumption. Overflow arrives as
+ * `spawnError: "ENOBUFS"` - a failed run the gather reports as failed, never a crash. */
+export const CLI_MAX_BUFFER_BYTES = 1024 * 1024;
+
 /**
  * Run `command` with `args` through `execFile`, `shell: false`, argv arrays only, and
  * the D18 child env. A non-zero exit is a result, not an exception, so the caller
@@ -275,6 +280,7 @@ export function runCli(command: string, args: readonly string[], opts: RunOption
     const stdout = execFileSync(program, [...args], {
       env: childEnv(opts.env ?? process.env) as NodeJS.ProcessEnv,
       encoding: "utf8",
+      maxBuffer: CLI_MAX_BUFFER_BYTES,
       shell: false,
       stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       input: opts.input,
@@ -295,6 +301,11 @@ export function runCli(command: string, args: readonly string[], opts: RunOption
     // The timeout is the one kill this module makes, and Node names it ETIMEDOUT. Any
     // other signal came from elsewhere, and a timeout it is not. A spawn failure never
     // started, and says so with its errno.
+    // A flooded output buffer arrives as a kill too, so it is named first: an overflow
+    // is the run's own failure, not a signal from elsewhere.
+    if (failure.code === "ENOBUFS") {
+      return { exit: null, stdout: text(failure.stdout), stderr: text(failure.stderr), spawnError: "ENOBUFS" };
+    }
     if (failure.code !== "ETIMEDOUT" && typeof failure.signal === "string") {
       return { exit: null, stdout: text(failure.stdout), stderr: text(failure.stderr), signal: failure.signal };
     }
