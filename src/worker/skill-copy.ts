@@ -292,10 +292,12 @@ export function installSkillSet(options: {
   }
 
   const skill = installSkill({ skill: options.skill, ownership: options.ownership, path, fs });
-  // The links wait for the shared copy to be both ours and verified. A harness pointed at bytes
-  // this plugin cannot attest to reads guidance it cannot attribute to anyone, which is the same
-  // risk a refusal turns away, so neither a copy that was refused nor one whose bytes could not
-  // be read back gets an entry made to it.
+  // The links wait for the shared copy to be ours and attested, in bytes and in bits alike. `installed`
+  // and `unchanged` are the two statuses that carry a read-back's word on both, so a copy that was
+  // refused, a copy whose bytes could not be read back, and a byte-equal copy whose permission bits
+  // this run never learned all leave the harness roots unlinked. A harness pointed at guidance this
+  // plugin cannot attest to reads advice it cannot attribute to anyone, which is the same risk a
+  // refusal turns away.
   if (skill.status !== "installed" && skill.status !== "unchanged") {
     const reason = skill.reason ?? "the shared skill could not be installed";
     return {

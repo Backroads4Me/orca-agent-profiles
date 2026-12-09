@@ -358,6 +358,46 @@ test("an unverified shared skill gets no harness link, because a link would publ
   }
 });
 
+test("a byte-equal shared skill at 0o666 whose bits this run never learned gets no harness link", () => {
+  const tree = tempTree("agent-profiles-set-");
+  const roots = rootsFor(tree);
+  const shared = join(sharedSkillDir(roots), SKILL_FILE);
+  // The plugin's own skill, byte for byte, standing world-readable, and an adapter that answers the
+  // entry and the bytes and declines the bits question. The run confirms the bytes and knows nothing
+  // about the bits, which is not the attestation the harness links are gated on.
+  mkdirSync(dirname(shared), { recursive: true });
+  writeFileSync(shared, skillBytesWithHeader(shipped(), OWNERSHIP));
+  chmodSync(shared, 0o666);
+  // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
+  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+  const inner = recordingWriteFs();
+  const fs: RecordingWriteFs = { ...inner, mode: () => undefined };
+  try {
+    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(install.skill.status, "unverified", `a no-op whose bits this run never learned is not a success: ${JSON.stringify(install.skill)}`);
+    assert.equal(install.skill.wrote, false, "the shared copy already held the bytes, so nothing was renamed");
+    assert.equal(
+      install.skill.reason,
+      "this run wrote nothing, and the file holds the bytes this run expected under permission bits this run never learned, so they are unverified",
+      "the reason names the half this run confirmed and the half it never had",
+    );
+    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
+    assert.ok(
+      install.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
+      `every skipped link says the shared copy is why: ${JSON.stringify(install.links)}`,
+    );
+    assert.deepEqual(
+      inner.records.filter((record) => record.op === "symlink"),
+      [],
+      "no harness root was pointed at a copy whose bits this run did not attest",
+    );
+    assert.equal(statSync(shared).mode & 0o777, 0o666, "and the shared copy stands at the bits it was left with");
+  } finally {
+    tree.remove();
+  }
+});
+
 test("a shared skill that is gone after the rename gets no harness link either", () => {
   const tree = tempTree("agent-profiles-set-");
   const roots = rootsFor(tree);
