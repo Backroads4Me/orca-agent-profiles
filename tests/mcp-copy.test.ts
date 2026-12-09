@@ -885,3 +885,36 @@ test("an adapter that will not answer the bits question leaves the install unver
     tree.remove();
   }
 });
+
+test("a byte-equal stable copy at 0o666 whose bits this run never learned is unverified, not unchanged", () => {
+  const tree = tempTree("agent-profiles-bits-");
+  try {
+    const path = target(tree);
+    // The plugin's own copy, already carrying exactly the bytes this install would write and standing
+    // world-readable, so the writer decides to leave it alone. What this run never gets is the bits:
+    // the adapter answers the entry and the bytes and declines the bits question, which leaves the
+    // record silent and the read-back with nothing to attest.
+    writeFileSync(path, ownedBytesWithHeader(SERVER_BYTES, OWNER));
+    chmodSync(path, 0o666);
+    const inner = recordingWriteFs();
+    const bitsAsked: string[] = [];
+    const fs: RecordingWriteFs = { ...inner, mode: (at) => { bitsAsked.push(at); return undefined; } };
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "unverified", `a no-op whose bits this run never learned claims more than it knows: ${JSON.stringify(outcome)}`);
+    assert.equal(outcome.wrote, false, "this run renamed nothing: the bytes were already where they belong");
+    assert.equal(
+      outcome.reason,
+      "this run wrote nothing, and the file holds the bytes this run expected under permission bits this run never learned, so they are unverified",
+      "the reason says which half this run confirmed and which half it never had",
+    );
+    assert.equal(
+      bitsAsked.length,
+      1,
+      `the bits question is asked once, for the record, and the read-back asks no second one: ${JSON.stringify(bitsAsked)}`,
+    );
+    assert.deepEqual(inner.writes(), [], "no temp file and no rename: the no-op still wrote nothing");
+    assert.equal(nodeWriteFs.mode(path), 0o666, "and the owner's own bits stand where they stood");
+  } finally {
+    tree.remove();
+  }
+});

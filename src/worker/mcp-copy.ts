@@ -133,10 +133,12 @@ export type InstallOutcome = {
   path: string;
   /**
    * `installed` wrote the bytes and read them back from the path, `unchanged` found the path
-   * already holding those bytes and confirmed it by the same no-follow read, `refused` wrote
-   * nothing, and `unverified` is the answer for a path this run cannot attest to: the read-back
-   * did not confirm the bytes, whether or not this run renamed them into place. `unverified` is
-   * not a success and no surface may report it as one, link to it, or start it.
+   * already holding those bytes and confirmed them by the same no-follow read, and each carries the
+   * permission bits this run settled on, read back off the file that was reached. `refused` wrote
+   * nothing, and `unverified` is the answer for a path this run cannot attest to: the read-back did
+   * not confirm the bytes, or the run never had bits for it to confirm, whether or not this run
+   * renamed them into place. `unverified` is not a success and no surface may report it as one, link
+   * to it, or start it.
    *
    * `blocked` is the answer when the state at the path could not be established before any write:
    * the entry never came back, or a name that `lstat` called a file gave no bytes, so no ownership
@@ -192,10 +194,13 @@ export function installedOutcome(
 ): InstallOutcome {
   // Bytes and bits are attested by the same look. The read-back is handed the bits this run's decision
   // settled on, so a file that comes back carrying permission bits nobody here chose is no more
-  // `installed` than one carrying other bytes. A run that wrote nothing and whose record knew no bits
-  // asks the byte question alone, which is the one question it is entitled to ask.
+  // `installed` than one carrying other bytes. Neither success word means bytes alone: a run whose
+  // answer learned no bits and whose caller chose none has nothing for the read-back to attest, so
+  // the byte-equal ending it would have called `unchanged` is `unverified` like any other path this
+  // run cannot vouch for. The writer's sentence about the bytes stays true; what is missing is the
+  // other half of what a success word means here.
   const back = readBack(path, wanted, probe, wrote.mode);
-  if (back === "holds-these-bytes") {
+  if (back === "holds-these-bytes" && wrote.mode !== undefined) {
     return wrote.wrote
       ? { path, status: "installed", wrote: true, temp: wrote.temp, ownership }
       : { path, status: "unchanged", wrote: false, reason: wrote.reason, ownership };
@@ -204,6 +209,20 @@ export function installedOutcome(
   // nothing are two situations wearing the same uncertainty. The path is the caller's to prefix, so
   // the sentence never names it twice.
   const did = wrote.wrote ? "this run wrote the bytes, and" : "this run wrote nothing, and";
+
+  // Bytes confirmed, bits never in hand. The run settled on no bits, so the read-back was handed no
+  // bits question to ask, and `unchanged` is a word for a run that attested both. This says which of
+  // the two it confirmed, so a reader cannot take it for the attested no-change beside it.
+  if (back === "holds-these-bytes") {
+    return {
+      path,
+      status: "unverified",
+      wrote: wrote.wrote,
+      temp: wrote.temp,
+      ownership,
+      reason: `${did} the file holds the bytes this run expected under permission bits this run never learned, so they are unverified`,
+    };
+  }
   return {
     path,
     status: "unverified",

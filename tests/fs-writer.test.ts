@@ -59,6 +59,43 @@ function recordingRealFs(): { fs: WriteFs; ops: string[] } {
   };
 }
 
+/**
+ * A real filesystem whose answer for `path` carries bytes and no bits.
+ *
+ * The name is turned into a link at `wide` between the byte question and the bits question, which is
+ * the one way a real disk makes those bits unreachable without following them. The caller restores
+ * the name once the answer is in hand, so every bits question counted after that belongs to the run
+ * itself: a write that asks the path what bits to apply is answering from the moment it is writing,
+ * not from the record it was given, and a record that answered nothing then becomes whatever a rival
+ * left standing there.
+ */
+function silentBitsFs(path: string, wide: string): { fs: WriteFs; bitsAsked: string[]; ops: string[]; flipped: () => boolean } {
+  const inner = recordingRealFs();
+  const bitsAsked: string[] = [];
+  let turned = false;
+  return {
+    ops: inner.ops,
+    bitsAsked,
+    flipped: () => turned,
+    fs: {
+      ...inner.fs,
+      read: (at) => {
+        const bytes = nodeWriteFs.read(at);
+        if (at === path && !turned) {
+          turned = true;
+          unlinkSync(path);
+          symlinkSync(wide, path);
+        }
+        return bytes;
+      },
+      mode: (at) => {
+        bitsAsked.push(at);
+        return nodeWriteFs.mode(at);
+      },
+    },
+  };
+}
+
 /** The bytes as their owner can measure them, which needs the file open to read. */
 function digestWhileReadable(path: string, mode: number): string {
   chmodSync(path, 0o600);
@@ -728,6 +765,65 @@ test("a caller-chosen mode needs no bits question at write time, and the answer 
     assert.deepEqual(bitsAsked, [], `no bits question was asked of the path once the answer was in hand: ${JSON.stringify(bitsAsked)}`);
     assert.equal(outcome.mode, 0o755, "and the bits it says it left are the caller's, not the file's");
     assert.equal(nodeWriteFs.mode(path), 0o755, "which is what the file on disk carries");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a record that learned no bits answers the write on its own, and the path is asked no second bits question", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const wide = join(tree.dir, "world-readable.txt");
+  tree.write("work.mjs", "the bytes as their owner keeps them\n", 0o600);
+  tree.write("world-readable.txt", "a file anybody on this machine may read\n", 0o666);
+  const probe = silentBitsFs(path, wide);
+  try {
+    const issued = preWriteState(path, probe.fs);
+    assert.ok(probe.flipped(), "the name was never turned into a link, so this measured an ordinary answer");
+    assert.equal(issued.kind, "read", "bytes are in hand, taken while the name was still a file");
+    assert.deepEqual(probe.bitsAsked, [path], "the answer asks the bits question once, and it comes back nothing");
+    // The rival puts a regular file back at the wide bits. A bits question asked from here on would
+    // answer 0o666, which is the one answer a write must never come to own by looking at the name.
+    unlinkSync(path);
+    tree.write("work.mjs", "the bytes as their owner keeps them\n", 0o666);
+    probe.bitsAsked.length = 0;
+    const mark = probe.ops.length;
+    assert.throws(
+      () => writeObservedFile({ path, bytes: WANTED, fs: probe.fs, observed: issued }),
+      (error: unknown) => error instanceof WriteModeUnknown,
+      "a run with no bits of its own to leave behind refuses, rather than asking the name whose bits to apply",
+    );
+    assert.deepEqual(probe.bitsAsked, [], `the write asked the path no bits question of its own: ${JSON.stringify(probe.bitsAsked)}`);
+    assert.deepEqual(probe.ops.slice(mark), [], "no folder, no temp file and no rename followed the refusal");
+    assert.equal(nodeWriteFs.mode(path), 0o666, "and the file the rival left stands at the bits the rival chose");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a byte-equal file under a record that learned no bits is the no-op, and the no-op asks the path no bits question", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const wide = join(tree.dir, "world-readable.txt");
+  tree.write("work.mjs", WANTED, 0o600);
+  tree.write("world-readable.txt", "a file anybody on this machine may read\n", 0o666);
+  const probe = silentBitsFs(path, wide);
+  try {
+    const issued = preWriteState(path, probe.fs);
+    assert.ok(probe.flipped(), "the name was never turned into a link, so this measured an ordinary answer");
+    assert.deepEqual(probe.bitsAsked, [path], "the answer asks the bits question once, and it comes back nothing");
+    // The same widened file stands at the name now, and the record's bytes still match it. The decision
+    // is the record's either way, and a bits question asked here would be answered by the rival's file.
+    unlinkSync(path);
+    tree.write("work.mjs", WANTED, 0o666);
+    probe.bitsAsked.length = 0;
+    const outcome = writeObservedFile({ path, bytes: WANTED, fs: probe.fs, observed: issued });
+    assert.equal(outcome.wrote, false, "the bytes in the record match, so nothing is renamed");
+    assert.equal(outcome.reason, "the file already holds these bytes", "in the writer's accepted words for the no-op");
+    assert.equal(outcome.mode, undefined, "and the answer carries no bits, because this run settled on none");
+    assert.deepEqual(probe.bitsAsked, [], `the no-op asked the path no bits question of its own: ${JSON.stringify(probe.bitsAsked)}`);
+    assert.deepEqual(probe.ops, [], "a run that left the file alone made no folder and no temp file");
+    assert.equal(nodeWriteFs.mode(path), 0o666, "and the file stands at the bits it was left with, untouched by this run");
   } finally {
     tree.remove();
   }

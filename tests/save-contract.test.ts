@@ -1560,4 +1560,20 @@ test("the contract document says whose answer `wrote` and `reobserved` are", () 
   ]) {
     assert.ok(fold(doc).includes(fold(phrase)), `the contract document no longer states ${JSON.stringify(phrase)}`);
   }
+  // The outcomes table is what a caller reads when it branches, so the row is pinned as well as the
+  // paragraph beside it. A row that puts a constant in the `wrote` column is the claim the paragraph
+  // denies, and a caller that reads the table never reaches the paragraph to be told otherwise.
+  const row = doc.split("\n").find((line) => line.startsWith("| `written-but-readback-failed` |"));
+  assert.ok(row !== undefined, "the outcomes table no longer holds a `written-but-readback-failed` row at all");
+  const cells = (row ?? "").split("|").map((cell) => cell.trim()).filter((cell) => cell !== "");
+  assert.equal(
+    cells[1],
+    "the writer's",
+    `the row's \`wrote\` column says ${JSON.stringify(cells[1])}, where the writer's own answer belongs`,
+  );
+  assert.match(
+    cells[2] ?? "",
+    /`wrote` is the writer's own answer, not a constant: `true` when this run renamed its bytes into place, `false` when the writer's look found the intended bytes already there and renamed nothing\./,
+    "the row no longer states which of the writer's two answers its `wrote` reports, which is the half a caller branches on",
+  );
 });

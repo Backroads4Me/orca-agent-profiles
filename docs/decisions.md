@@ -1649,7 +1649,13 @@ the wording must not claim otherwise.
   following a final-component link, the same discipline the entry and byte looks keep. The answer
   `preWriteState` issues carries those bits beside its bytes, `WriteOutcome.mode` carries the bits the
   write decided on, and `readBack` is handed them, so `installed`, `saved` and `unchanged` each mean
-  bytes and bits together. What this module cannot do is learn the bits of a file that stands under a
+  bytes and bits together. That is earned rather than assumed: `installedOutcome` in
+  `src/worker/mcp-copy.ts` reads the bits out of `WriteOutcome.mode`, and a run whose answer learned
+  none and whose caller chose none has nothing to hand the read-back, so a byte-equal file under that
+  answer is `unverified`, on a reason that says the bytes came back and the bits never did, and never
+  `unchanged`. It is what lets `installSkillSet` gate the harness links on those two statuses: no root
+  is linked at a shared copy whose bits this run did not attest. What this module cannot do is learn
+  the bits of a file that stands under a
   link without following the link, so a name that is a link when the bits would be known answers nothing
   and `runWrite` throws `WriteModeUnknown` before the folder, before the temp file and before the rename;
   the installer reports that run `blocked`, and a file that comes back carrying permission bits nobody
@@ -1711,11 +1717,17 @@ question and the bits question is refused, not answered from the link", "a file 
 answer and the write is left at the bits the answer knew", "a name that is a link when its bits would be
 learned is refused before anything is made", "a caller-chosen mode needs no bits question at write time,
 and the answer says so", "a write onto proven absence asks the path no second question, even when a file
-appeared", "the bits a write decided on travel with its answer, whichever ending it took"), in the
+appeared", "the bits a write decided on travel with its answer, whichever ending it took", "a record
+that learned no bits answers the write on its own, and the path is asked no second bits question",
+"a byte-equal file under a record that learned no bits is the no-op, and the no-op asks the path no
+bits question"), in the
 installers by `tests/mcp-copy.test.ts` ("an install whose file comes back at widened bits is unverified,
 and the answer names the bits", "an install onto a name that is a link is blocked before the folder, the
 temp file and the rename", "an adapter that will not answer the bits question leaves the install
-unverified, not installed"), and at the save door by `tests/save-contract.test.ts` ("a byte-equal no-op
+unverified, not installed", "a byte-equal stable copy at 0o666 whose bits this run never learned is
+unverified, not unchanged"), by `tests/skill-copy.test.ts` ("a byte-equal shared skill at 0o666 whose
+bits this run never learned gets no harness link"), and at the save door by
+`tests/save-contract.test.ts` ("a byte-equal no-op
 whose read-back cannot be read says nothing was written", "a save the writer found already matching is
 unchanged, whatever the proposal expected", "a save onto a name that is a link is refused before a temp
 file is opened, and says bits not bytes", "a save whose file comes back at other bits is not reported as
