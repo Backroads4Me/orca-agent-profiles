@@ -25,8 +25,9 @@ import {
   presetRefusal,
   readPresetDocument,
   selectPreset,
-  usablePresetProvider,
+  type Preset,
   type PresetAnswer,
+  type PresetGetResult,
   type PresetListResult,
   type PresetProvider,
 } from "../src/shared/preset-provider.ts";
@@ -271,9 +272,24 @@ test("asking a source that holds nothing for one id says so, and names no preset
 
 // ---------------------------------------------------------------- a run that was handed no source
 
-test("the provider a consumer is handed passes through unchanged, so an injection is never replaced", () => {
-  const injected: PresetProvider = { list: async () => ({ state: "absent" }), get: async () => ({ state: "absent" }) };
-  assert.equal(usablePresetProvider(injected), injected, "a real provider was swapped for another source");
+test("the source a consumer is handed is the one that is asked, and its answer arrives untouched", async () => {
+  const preset: Preset = { ...structuredClone(PRESETS[0]!), id: "handed-over", name: "Handed over" };
+  const asked: string[] = [];
+  const injected: PresetProvider = {
+    list: async () => {
+      asked.push("list");
+      return { state: "ok", presets: [preset] };
+    },
+    get: async (id: string) => {
+      asked.push(`get:${id}`);
+      return { state: "ok", preset };
+    },
+  };
+  const listed = await listPresets(injected);
+  assert.ok(listed.ok && listed.presets.length === 1 && listed.presets[0]?.id === "handed-over", "the injected source's own list did not arrive");
+  const chosen = await selectPreset(injected, "handed-over");
+  assert.ok(chosen.ok && chosen.preset.id === "handed-over", "the injected source's own preset did not arrive");
+  assert.deepEqual(asked, ["list", "get:handed-over"], "a consumer was answered without asking the source it was given");
 });
 
 test("a consumer handed no provider refuses in the provider's own words instead of crashing", async () => {
@@ -294,7 +310,7 @@ test("a consumer handed no provider refuses in the provider's own words instead 
   assert.ok(chosen.refusal.includes(NO_PRESET_PROVIDER_REASON), `the refusal did not say the source was never injected: ${chosen.refusal}`);
 });
 
-test("a source that throws or answers something that is not a result could not be consulted", async () => {
+test("a source that throws could not be consulted, and one that answers wrongly is malformed", async () => {
   const thrower = { list: () => { throw new Error("the store went away"); }, get: async () => ({ state: "absent" }) };
   const listed = await listPresets(thrower as unknown as PresetProvider);
   assert.equal(listed.ok, false, "a source that threw was reported as a listing");
@@ -306,6 +322,57 @@ test("a source that throws or answers something that is not a result could not b
   const answered = await listPresets(junk as unknown as PresetProvider);
   assert.equal(answered.ok, false, "an answer with a state nobody defines was reported as a listing");
   if (answered.ok) return;
-  assert.equal(answered.state, "unreadable", `a nonsense answer was reported as ${answered.state}`);
+  assert.equal(answered.state, "malformed", `an answer with a state nobody defines is a wrong shape, not an unreadable source`);
   assert.ok(!("presets" in answered), "a refused listing carried a list");
+});
+
+// ---------------------------------------------------------------- an answer of the wrong shape
+
+/** One preset-shaped record, for an answer that has put it where a list belongs. */
+function shapedPreset(): Preset {
+  return { ...structuredClone(PRESETS[0]!), id: "shaped-wrong", name: "Shaped wrong" };
+}
+
+test("a listing whose ok carries one preset instead of a list is malformed, and no consumer reads a length off nothing", async () => {
+  const listSaidGet = { list: async () => ({ state: "ok", preset: shapedPreset() }), get: async () => ({ state: "absent" }) };
+  const listed = await listPresets(listSaidGet as unknown as PresetProvider);
+  assert.equal(listed.ok, false, "an ok that carried no list was reported as a listing");
+  if (listed.ok) return;
+  assert.equal(listed.state, "malformed", `a wrong-shaped answer was called ${listed.state}, which is not what a wrong shape is`);
+  assert.match(listed.refusal, /presets list/, `the refusal did not say the listing owed a list: ${listed.refusal}`);
+  assert.ok(!("presets" in listed), "a refused listing still carried a list");
+});
+
+test("an answer for one id that carries a list instead of a preset is malformed, and no preset is handed out", async () => {
+  const getSaidList = { list: async () => ({ state: "absent" }), get: async () => ({ state: "ok", presets: [shapedPreset()] }) };
+  const chosen = await selectPreset(getSaidList as unknown as PresetProvider, "shaped-wrong");
+  assert.equal(chosen.ok, false, "an ok that carried no preset was reported as a preset");
+  if (chosen.ok) return;
+  assert.equal(chosen.state, "malformed", `a wrong-shaped answer was called ${chosen.state}`);
+  assert.match(chosen.refusal, /without a preset/, `the refusal did not say the answer owed a preset: ${chosen.refusal}`);
+  assert.ok(!("preset" in chosen), "a refused answer still carried a preset");
+});
+
+test("a failure that withholds the payload its own state owes is malformed, not a sentence built from nothing", async () => {
+  const bare: { list: () => Promise<unknown>; get: () => Promise<unknown> } = {
+    list: async () => ({ state: "unreadable" }),
+    get: async () => ({ state: "absent" }),
+  };
+  const listed = await listPresets(bare as unknown as PresetProvider);
+  assert.equal(listed.ok, false, "a failure with no reason was reported as a listing");
+  if (listed.ok) return;
+  assert.equal(listed.state, "malformed", "a failure that owes a reason and carries none is a wrong shape");
+  assert.match(listed.refusal, /reason/, `the refusal did not say the reason was missing: ${listed.refusal}`);
+  assert.ok(!listed.refusal.includes("undefined"), `a sentence was built out of a missing field: ${listed.refusal}`);
+});
+
+test("each method answers only for its own payload, so the two ok shapes cannot stand in for each other", async () => {
+  const ok: PresetGetResult = { state: "ok", preset: shapedPreset() };
+  const asList = await listPresets({ list: async () => ok, get: async () => ({ state: "absent" }) } as unknown as PresetProvider);
+  const asGet = await selectPreset({ list: async () => ({ state: "absent" }), get: async () => ({ state: "ok", presets: [] }) } as unknown as PresetProvider, "shaped-wrong");
+  assert.equal(asList.ok, false, "a get-shaped ok satisfied the listing");
+  assert.equal(asGet.ok, false, "a list-shaped ok satisfied the answer for one id");
+  if (asList.ok || asGet.ok) return;
+  assert.equal(asList.state, "malformed");
+  assert.equal(asGet.state, "malformed");
 });

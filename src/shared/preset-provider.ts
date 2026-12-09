@@ -56,7 +56,11 @@
 // news to a person who was given nothing. And a consumer handed no provider at all is answered with
 // `unreadable`, because the types cannot prevent that handover - `Partial<CliDeps>` takes an
 // explicit `undefined` and `tsconfig.json` does not enable `exactOptionalPropertyTypes` - so a
-// missing injection is a refusal in these words rather than a TypeError inside the source.
+// missing injection is a refusal in these words rather than a TypeError inside the source. And an
+// answer that is not the result its method promises - a listing whose ok carries one preset where a
+// list belongs, or a failure that withholds the reason its own state owes - is `malformed`, because
+// something was answered and what came back is not a preset document. Each method is read against its
+// own payload, which is the one way a source outside these constants can reach that state.
 
 import { PRESETS, type Preset } from "./presets.ts";
 
@@ -238,17 +242,49 @@ export type PresetSelectAnswer =
   | { ok: false; state: PresetFailureState; refusal: string };
 
 
-/** The states a result may claim, so an answer from a source is checked before it is trusted. */
-const RESULT_STATES: readonly string[] = ["ok", "absent", "unreadable", "malformed", "incompatible", "duplicateId"];
+/** What is wrong with a failure answer, or nothing when it carries what its own state promises. */
+function failureDefect(state: string, answer: Record<string, unknown>): string | undefined {
+  switch (state) {
+    case "absent":
+      return undefined;
+    case "unreadable":
+      return nonEmptyText(answer["reason"]) ? undefined : "unreadable came without the reason it owes";
+    case "malformed":
+      return nonEmptyText(answer["detail"]) ? undefined : "malformed came without the detail it owes";
+    case "incompatible":
+      return typeof answer["found"] === "number" && typeof answer["supported"] === "number"
+        ? undefined
+        : "incompatible came without the version it found and the one this build reads";
+    case "duplicateId":
+      return nonEmptyText(answer["id"]) && typeof answer["count"] === "number"
+        ? undefined
+        : "duplicateId came without the shared id and the number of entries that hold it";
+    default:
+      return `it claims the state "${state}", which this interface does not define`;
+  }
+}
 
 /**
- * Whether an answer is a result this interface defines: one of the six states, and for an ok
- * answer the field that state promises to carry.
+ * What is wrong with an answer to `list()`, or nothing when it is a listing. Each method is read
+ * against its own payload, because a record-valued `preset` is not a list: accepting either shape
+ * for either method lets a consumer read `presets.length` off an answer that never carried one, so
+ * a source's contract violation would arrive at a person as a crash instead of a refusal.
  */
-function isPresetResult(answer: unknown): boolean {
-  if (!isRecord(answer) || typeof answer["state"] !== "string" || !RESULT_STATES.includes(answer["state"])) return false;
-  if (answer["state"] !== "ok") return true;
-  return Array.isArray(answer["presets"]) || isRecord(answer["preset"]);
+function listDefect(answer: unknown): string | undefined {
+  if (!isRecord(answer)) return "the listing was not an object";
+  const state = answer["state"];
+  if (typeof state !== "string") return "the listing carried no state";
+  if (state === "ok") return Array.isArray(answer["presets"]) ? undefined : "the listing answered ok without a presets list";
+  return failureDefect(state, answer);
+}
+
+/** The same question put to an answer to `get(id)`, against the payload that method owes. */
+function getDefect(answer: unknown, id: string): string | undefined {
+  if (!isRecord(answer)) return `the answer for "${id}" was not an object`;
+  const state = answer["state"];
+  if (typeof state !== "string") return `the answer for "${id}" carried no state`;
+  if (state === "ok") return isRecord(answer["preset"]) ? undefined : `the answer for "${id}" answered ok without a preset`;
+  return failureDefect(state, answer);
 }
 
 /** What a source's own failure is worth as a reason. */
@@ -274,13 +310,13 @@ export const NO_PRESET_PROVIDER_REASON =
  * is refused in. Nothing here falls back to the shipped list: a run that was never given a source
  * has no reason to be answering with it, and a `TypeError` inside the source is not a refusal.
  */
-export function usablePresetProvider(candidate: unknown): PresetProvider {
+function usablePresetProvider(candidate: unknown): PresetProvider {
   if (answersTheInterface(candidate)) return candidate;
   const failure: PresetFailure = { state: "unreadable", reason: NO_PRESET_PROVIDER_REASON };
   return { list: async () => failure, get: async () => failure };
 }
 
-/** Ask one source for the list. A source that throws or answers nonsense could not be consulted. */
+/** Ask one source for the list: a throw means it could not be consulted, a wrong answer means it is malformed. */
 async function askList(source: PresetProvider): Promise<PresetListResult> {
   let answer: unknown;
   try {
@@ -288,13 +324,18 @@ async function askList(source: PresetProvider): Promise<PresetListResult> {
   } catch (error) {
     return { state: "unreadable", reason: `asking the preset source for its list failed: ${reasonOf(error)}` };
   }
-  // SAFETY: `isPresetResult` has just read the `state` this answer claims and, for an ok answer,
-  // the field that state promises. TypeScript cannot tie a judgement made over `unknown` back to
-  // the method that was asked, so which of the two results stands here is stated, not proven.
-  return isPresetResult(answer) ? (answer as PresetListResult) : { state: "unreadable", reason: "the preset source answered the listing with something that is not a result" };
+  // A source that answered something other than a listing is `malformed`, the state that means
+  // "something was answered and it is not a preset document": the read did happen, so the source was
+  // consulted, and what came back cannot be read. Refusing here is what keeps the cast below honest.
+  const defect = listDefect(answer);
+  if (defect !== undefined) return { state: "malformed", detail: `the preset source answered the listing wrongly: ${defect}` };
+  // SAFETY: `listDefect` has just read the state this answer claims and, for an ok answer, the
+  // presets list that state owes. TypeScript cannot tie a judgement made over `unknown` back to the
+  // method that was asked, so which of the two results stands here is stated, not proven.
+  return answer as PresetListResult;
 }
 
-/** Ask one source for one id, with the same courtesy about what it answers with. */
+/** Ask one source for one id, read against the payload that method owes it. */
 async function askGet(source: PresetProvider, id: string): Promise<PresetGetResult> {
   let answer: unknown;
   try {
@@ -302,7 +343,13 @@ async function askGet(source: PresetProvider, id: string): Promise<PresetGetResu
   } catch (error) {
     return { state: "unreadable", reason: `asking the preset source for "${id}" failed: ${reasonOf(error)}` };
   }
-  return isPresetResult(answer) ? (answer as PresetGetResult) : { state: "unreadable", reason: `the preset source answered for "${id}" with something that is not a result` };
+  // The mirror of the listing: an ok that carries a list rather than one preset is the source
+  // breaking its own contract, and `malformed` is what that fact is called here.
+  const defect = getDefect(answer, id);
+  if (defect !== undefined) return { state: "malformed", detail: `the preset source answered wrongly: ${defect}` };
+  // SAFETY: `getDefect` has just read the state this answer claims and, for an ok answer, the preset
+  // that state owes, which is the payload the caller was promised for one id.
+  return answer as PresetGetResult;
 }
 
 /** A failed read as a consumer is left holding it: the state, and the sentence that state earns. */
