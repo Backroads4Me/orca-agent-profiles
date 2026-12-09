@@ -94,7 +94,6 @@ type ProposalRequest = {
   base?: { kind: "bytes"; token: string } | { kind: "absent"; token: string };  // the preview's readToken; a save needs it
   approved?: { path: string; digest: string };
   accepted?: readonly ScrubAcceptance[];  // findings the owner decided are not private
-  host?: HostFacts;                       // findings beside the save, never a gate
 };
 ```
 
