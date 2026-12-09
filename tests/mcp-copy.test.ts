@@ -19,6 +19,7 @@
 
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -914,6 +915,56 @@ test("a byte-equal stable copy at 0o666 whose bits this run never learned is unv
     );
     assert.deepEqual(inner.writes(), [], "no temp file and no rename: the no-op still wrote nothing");
     assert.equal(nodeWriteFs.mode(path), 0o666, "and the owner's own bits stand where they stood");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a byte-equal stable copy whose file answers nothing for the bits question at the read-back is unverified", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const fs = recordingWriteFs();
+  try {
+    const path = target(tree);
+    // The plugin's own file at the bits its owner carries, holding exactly the bytes this install
+    // would write. The name is turned into a link between the read-back's byte question and its bits
+    // question, so the record learns bits, the read-back reads the bytes, and the same look then
+    // answers nothing for the bits. This run renamed nothing, so the only thing separating it from
+    // the no-op entitled to `unchanged` is the answer to that second question.
+    writeFileSync(path, ownedBytesWithHeader(SERVER_BYTES, OWNER), { mode: 0o600 });
+    let flipped = false;
+    const realReadNoFollow = fs.readNoFollow.bind(fs);
+    const bitsAsked: string[] = [];
+    const adapter: RecordingWriteFs = {
+      ...fs,
+      readNoFollow: (at) => {
+        const data = realReadNoFollow(at);
+        if (at === path && !flipped) {
+          flipped = true;
+          const aside = `${path}.other`;
+          writeFileSync(aside, readFileSync(path));
+          unlinkSync(path);
+          symlinkSync(aside, path);
+        }
+        return data;
+      },
+      mode: (at) => {
+        bitsAsked.push(at);
+        return fs.mode(at);
+      },
+    };
+
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs: adapter });
+
+    assert.ok(lstatSync(path).isSymbolicLink(), "the flip happened, so the bits question was asked of a name that leads elsewhere");
+    assert.equal(outcome.status, "unverified", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, false, "the run renamed nothing, and only a run that renamed may say it wrote");
+    assert.equal(
+      outcome.reason,
+      "this run wrote nothing, and the file would not say what permission bits it carries, so they are unverified",
+      "a no-op whose bits question came back nothing is not the no-op that gets `unchanged`",
+    );
+    assert.deepEqual(adapter.writes(), [], "no temp file and no rename: the run that was told nothing wrote nothing");
+    assert.deepEqual(bitsAsked, [path, path], `the record asked the file once and the read-back asked it once: ${JSON.stringify(bitsAsked)}`);
   } finally {
     tree.remove();
   }

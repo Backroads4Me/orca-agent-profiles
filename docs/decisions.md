@@ -1648,14 +1648,20 @@ the wording must not claim otherwise.
   is asked, `WriteFs.mode` in `src/worker/fs-writer.ts`, and it is answered of a file opened without
   following a final-component link, the same discipline the entry and byte looks keep. The answer
   `preWriteState` issues carries those bits beside its bytes, `WriteOutcome.mode` carries the bits the
-  write decided on, and `readBack` is handed them, so `installed`, `saved` and `unchanged` each mean
-  bytes and bits together. That is earned rather than assumed: `installedOutcome` in
+  write decided on, and `readBack` is handed them, so a success word means bytes and bits together on
+  either door: `installed` and `unchanged` from the install side, `saved` and `unchanged` from the save
+  door in `src/worker/save-contract.ts`. That is earned rather than assumed at both. `installedOutcome` in
   `src/worker/mcp-copy.ts` reads the bits out of `WriteOutcome.mode`, and a run whose answer learned
   none and whose caller chose none has nothing to hand the read-back, so a byte-equal file under that
   answer is `unverified`, on a reason that says the bytes came back and the bits never did, and never
-  `unchanged`. It is what lets `installSkillSet` gate the harness links on those two statuses: no root
-  is linked at a shared copy whose bits this run did not attest. What this module cannot do is learn
-  the bits of a file that stands under a
+  `unchanged`; the same is true of a byte-equal install whose record learned bits and whose file then
+  answers nothing when the read-back asks again. `writeProposal` asks the same two questions of its own
+  two words, so a byte-equal save that settled on no bits is `written-but-readback-failed` on a reason in
+  that shape, and a proposal whose bytes already match is written by the writer instead of being compared
+  against the preview's copy of the file, which is what puts a look this run took after the approval
+  behind both halves of `unchanged`. It is what lets `installSkillSet` gate the harness links on those two
+  statuses: no root is linked at a shared copy whose bits this run did not attest.
+  What this module cannot do is learn the bits of a file that stands under a
   link without following the link, so a name that is a link when the bits would be known answers nothing
   and `runWrite` throws `WriteModeUnknown` before the folder, before the temp file and before the rename;
   the installer reports that run `blocked`, and a file that comes back carrying permission bits nobody

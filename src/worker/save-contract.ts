@@ -585,17 +585,24 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     unavailable: proposal.findings.unavailable,
   });
 
-  // A proposal whose bytes already match the file writes nothing, so it is not what the
-  // plugin-check guard is for: the guard exists so a check leaves no byte behind, and a
-  // no-op leaves none whatever the environment says.
-  if (proposal.current === proposal.intended) {
-    return reported("unchanged", false, proposal.current, "the file already holds these bytes");
-  }
+  // A proposal whose bytes already match the file writes nothing, so it is not what the plugin-check
+  // guard is for: the guard exists so a check leaves no byte behind, and the writer's byte-equal no-op
+  // leaves none whatever the environment says, the parent folder included. What it is not is an answer
+  // on its own. `unchanged` is a success word, and a success word here means the bytes and the
+  // permission bits this run attested, so the run asks the writer its three questions and the
+  // read-back below asks the bytes and the bits of the file that stands there. Comparing the proposal's
+  // snapshot instead would answer both from a look taken before the person approved anything. A create
+  // is outside this: its `intended` is never empty, so the comparison cannot match, and a create earns
+  // its word from the exclusive open instead.
+  const alreadyThere = !proposal.creating && proposal.current === proposal.intended;
 
-  if (deps.writesForbidden(deps.env)) {
+  if (!alreadyThere && deps.writesForbidden(deps.env)) {
     return reported("refused", false, proposal.current, `a plugin check writes no files. ${FILE_LEFT_AS_IT_IS}`, "plugin check");
   }
 
+  // The staleness check reads and the no-op reads, and neither puts a byte anywhere, so both run
+  // whatever the environment says about writes. A file that moved since the person approved is
+  // `stale` here rather than an `unchanged` that described bytes nobody had just looked at.
   const moved = finalCheck(deps, proposal);
   if (moved !== undefined) return moved;
 
@@ -678,7 +685,9 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // The read-back: the same question the installer asks, with the same two answers. The bytes, and the
   // bits the writer decided on, are both asked of the file this run left behind. A run that renamed is
   // reporting what it renamed and a run that took the byte-equal no-op is reporting what it found, and
-  // neither gets to claim the other's outcome.
+  // neither gets to claim the other's outcome. Both words mean both questions: `saved` and `unchanged`
+  // each attest bytes and bits, so a run that settled on no bits has nothing for the read-back to
+  // measure and takes the fail-closed answer instead of either success word.
   const wanted = new TextEncoder().encode(proposal.intended);
   // The byte read opens without following a final-component link, even if the entry changes
   // after the initial check. It is a fresh observation, not the pre-write stale check. The bits are
@@ -702,7 +711,10 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     }
   } else {
     const back = readBack(proposal.path, wanted, probe, decision.mode);
-    if (back !== "holds-these-bytes") {
+    // A byte-equal file the run never had bits for is not the attested no-op either: with no bits
+    // settled there is no bits question the read-back could have asked, and `unchanged` on this door
+    // means what it means on the install side.
+    if (back !== "holds-these-bytes" || decision.mode === undefined) {
       // Which of these sentences is true is the writer's business, not the proposal's. "Was written" is a
       // claim about a rename, and only the run that could have done one may make it.
       const said = decision.wrote
@@ -711,12 +723,14 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
             otherBytes: "does not hold the bytes that were written to it",
             otherBits: "was written and holds the bytes that were written to it, but not the permission bits this run decided on",
             unknownBits: "was written, its bytes read back, and its permission bits could not be read back",
+            noBits: "was written, its bytes read back, and its permission bits never came into this run, so they are unverified",
           }
         : {
             unreadable: "was left as it stood and could not be read back, so this run confirms nothing about it",
             otherBytes: "does not hold the bytes this run was asked to leave there, and this run wrote none of them",
             otherBits: "holds the bytes this run was asked to leave under permission bits this run did not decide, and this run wrote none of them",
             unknownBits: "was left as it stood, its bytes read back, and its permission bits could not be read back",
+            noBits: "was left as it stood, its bytes read back, and its permission bits never came into this run, so they are unverified",
           };
       const reason =
         back === "cannot-read"
@@ -725,7 +739,9 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
             ? `${proposal.path} ${said.otherBytes}`
             : back === "holds-other-bits"
               ? `${proposal.path} ${said.otherBits}`
-              : `${proposal.path} ${said.unknownBits}`;
+              : back === "holds-these-bytes"
+                ? `${proposal.path} ${said.noBits}`
+                : `${proposal.path} ${said.unknownBits}`;
       return reported("written-but-readback-failed", decision.wrote, seen, reason, undefined, decision.reobserved);
     }
   }

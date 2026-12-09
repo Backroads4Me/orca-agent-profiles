@@ -1577,3 +1577,139 @@ test("the contract document says whose answer `wrote` and `reobserved` are", () 
     "the row no longer states which of the writer's two answers its `wrote` reports, which is the half a caller branches on",
   );
 });
+
+test("a plugin check answers a byte-equal save with the writer's no-op, and writes nothing", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  // The guard exists so a check leaves no byte behind. A proposal whose bytes already match leaves
+  // none whatever the environment says, so it is not what the guard refuses, and it is still the
+  // answer that carries the writer's no-op sentence and asks the file both of its questions.
+  writeFileSync(path, intended);
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const writer = recordingWriteFs();
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer, env: { ORCA_PLUGIN_CHECK: "1" } }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(answer.outcome, "unchanged", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "the check wrote nothing");
+  assert.equal(answer.reason, "the file already holds these bytes", "the writer's sentence for its own no-op is the one the door passes through");
+  assert.equal(answer.reobserved, true, "and the look it rests on is the writer's, not the preview's");
+  assert.deepEqual(writer.writes(), [], "a plugin check wrote a team file");
+  assert.equal(readFileSync(path, "utf8"), intended, "the check left the file as it found it");
+});
+
+test("a byte-equal team file at 0o666 whose bits this run never learned is not reported as unchanged", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  // A second hand leaves exactly the bytes this save was going to write, widened to the world, and the
+  // adapter answers nothing for the bits question, so the writer's record comes back silent and this
+  // run has no bits for the read-back to measure. `unchanged` on this door means bytes and bits
+  // together, so the answer is the fail-closed one and it says which half it confirmed.
+  writeFileSync(path, intended);
+  chmodSync(path, 0o666);
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const inner = recordingWriteFs();
+  const bitsAsked: string[] = [];
+  const writer: RecordingWriteFs = { ...inner, mode: (at) => { bitsAsked.push(at); return undefined; } };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(answer.outcome, "written-but-readback-failed", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "the writer renamed nothing, so the door may not say a file was written");
+  assert.equal(answer.reobserved, true, "the writer asked the filesystem its own three questions");
+  assert.equal(
+    answer.reason,
+    `${path} was left as it stood, its bytes read back, and its permission bits never came into this run, so they are unverified`,
+    "the reason names the half this run confirmed and the half it never had",
+  );
+  assert.deepEqual(bitsAsked, [path], `the bits question is asked once, for the writer's record, and no second one is slipped in at the read-back: ${JSON.stringify(bitsAsked)}`);
+  assert.deepEqual(inner.writes(), [], "no folder, no temp file and no rename: the answer changed, the disk did not");
+  assert.equal(readFileSync(path, "utf8"), intended, "the bytes the person approved still stand at the path");
+  assert.equal(statSync(path).mode & 0o777, 0o666, "and so do the world-writable bits this run could not attest");
+});
+
+test("the member toggle on a 0o666 file whose bits will not come back is refused, and the file keeps what it had", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const before = readFileSync(path, "utf8");
+  chmodSync(path, 0o666);
+  const inner = recordingWriteFs();
+  const writer: RecordingWriteFs = { ...inner, mode: () => undefined };
+  const workerDeps = {
+    env: {},
+    cwd: h.dir,
+    selfDir: h.dir,
+    readFs: realReadFs,
+    writeFs: writer,
+    hostFacts: () => HOST,
+  } as unknown as WorkerDeps;
+
+  // The in-UI write: a switch that asks for a real change. A run that cannot learn the file's bits
+  // does not choose bits nobody was asked about, and the screen is not allowed to show this as saved.
+  const answer = setMemberEnabled(workerDeps, { name: "Reviewer", enabled: false, target: { path } });
+
+  assert.equal(answer.status, "refused", `a toggle that could not attest its bits was reported as ${answer.status}`);
+  assert.match(answer.reason ?? "", /was not written/, JSON.stringify(answer));
+  assert.deepEqual(inner.writes(), [], "the toggle wrote nothing: no folder, no temp file, no rename");
+  assert.equal(readFileSync(path, "utf8"), before, "the file keeps the bytes it had");
+  assert.equal(statSync(path).mode & 0o777, 0o666, "and the bits it had");
+});
+
+test("the member toggle for a value the file already holds is answered before the door, and asks the file nothing", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const before = readFileSync(path, "utf8");
+  chmodSync(path, 0o666);
+  const inner = recordingWriteFs();
+  const writer: RecordingWriteFs = { ...inner, mode: () => undefined };
+  const workerDeps = {
+    env: {},
+    cwd: h.dir,
+    selfDir: h.dir,
+    readFs: realReadFs,
+    writeFs: writer,
+    hostFacts: () => HOST,
+  } as unknown as WorkerDeps;
+
+  // Where this answer comes from, pinned so a change here is a decision: a press that asks for the
+  // value the member already has is answered by the switch itself, from the team this run read and
+  // validated. The save door is never entered, so neither of its questions - the bytes, or the bits
+  // the writer settled on - is asked of the file, and the word shown on screen is the switch's claim
+  // about that field, not the door's attestation of the file behind it.
+  const answer = setMemberEnabled(workerDeps, { name: "Reviewer", enabled: true, target: { path } });
+
+  assert.equal(answer.status, "unchanged", JSON.stringify(answer));
+  assert.deepEqual(inner.records, [], "the door was never entered: no write call of any kind was asked");
+  assert.equal(readFileSync(path, "utf8"), before, "the file keeps the bytes it had");
+  assert.equal(statSync(path).mode & 0o777, 0o666, "and the bits nobody asked it about");
+});
+
+test("the contract document says a success word means bytes and bits at either door", () => {
+  // The table is what a caller branches on and the record is what a later reader trusts, so both have
+  // to carry the rule the code now enforces at both doors: `saved` and `unchanged` attest the bytes the
+  // read-back matched and the bits the writer settled on, and neither is available without both.
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const doc = readFileSync(join(root, "docs/worker-save-contract.md"), "utf8");
+  const record = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const fold = (text: string) => text.replace(/\s+/g, " ");
+  for (const phrase of [
+    "A proposal whose bytes already match the file is written by the writer too, not compared against the preview's copy of the file",
+    "`saved` and `unchanged` are the two words that attest, and they attest the same two things",
+    "The member switch answers a press that asks for the value the member already has before the save contract is entered",
+  ]) {
+    assert.ok(fold(doc).includes(fold(phrase)), `the contract document no longer states ${JSON.stringify(phrase)}`);
+  }
+  for (const outcome of ["saved", "unchanged"]) {
+    const row = doc.split("\n").find((line) => line.startsWith(`| \`${outcome}\` |`));
+    assert.ok(row !== undefined, `the outcomes table no longer holds a \`${outcome}\` row at all`);
+    const gloss = (row ?? "").split("|").map((cell) => cell.trim()).filter((cell) => cell !== "")[2] ?? "";
+    assert.match(gloss, /the permission bits this run settled on/, `the \`${outcome}\` row no longer says the answer attests the bits beside the bytes`);
+  }
+  assert.match(
+    fold(record),
+    /a success word means bytes and bits together on either door: `installed` and `unchanged` from the install side, `saved` and `unchanged` from the save door/,
+    "D75 no longer names both doors, so the rule can be read as an install-side one again",
+  );
+});

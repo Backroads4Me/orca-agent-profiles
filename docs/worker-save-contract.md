@@ -262,8 +262,8 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `outcome` | `wrote` | What happened |
 | --- | --- | --- |
 | `previewed` | false | The proposal is ready and nothing was written. |
-| `saved` | true | The bytes landed and the read-back matched them. |
-| `unchanged` | false | The file already held those bytes; nothing was written. |
+| `saved` | true | The bytes landed and the read-back matched them, of a file that carries the permission bits this run settled on. |
+| `unchanged` | false | The file already held those bytes and the read-back matched them, of a file that carries the permission bits this run settled on; nothing was written. A byte-equal run that settled on no bits gets neither this word nor `saved`: it is `written-but-readback-failed`, on a reason that says the bytes came back and the bits never did. |
 | `stale` | false | The bytes differ from what the caller approved, at step 3 or step 8. Carries `current` with the bytes and the token now on disk. |
 | `invalid` | false | The file, or the proposal, is refused by the save gate. Carries `issues`, and `unknownKeys` when the strict schema refused. |
 | `ambiguous` | false | More than one team file could be meant. Carries `candidates`. Nothing is chosen. |
@@ -279,7 +279,8 @@ says this call opened the name under `O_EXCL`, wrote the bytes to that descripto
 mode there; it says nothing about which file the name points at afterwards, because nothing
 available can tell that - a name can be unlinked and the filesystem hands the same inode to the
 next file. `saved` adds the separate look: a file opened at the path supplied the intended
-bytes, and, where the write settled on permission bits, carried those bits too. The path can
+bytes and the permission bits this run settled on, both from that one open, because a run that could
+not settle on bits never reaches `saved`. The path can
 change again before the answer is displayed, and neither answer proves that the file at the path
 is the one the plugin made.
 
@@ -291,6 +292,22 @@ is `saved` even when the bytes it renamed happened to match what the preview had
 that came through a create carries `wrote: true` and no `reobserved` at all, because the exclusive
 open is what proved the name free and no question was asked beforehand. A door that answered either
 claim from the proposal's snapshot would be answering a question it never asked.
+
+A proposal whose bytes already match the file is written by the writer too, not compared against the
+preview's copy of the file: the guard that keeps a plugin check from writing stands aside for it because
+a byte-equal no-op leaves no byte behind whatever the environment says, and the staleness check and the
+writer's three questions still run. So `reobserved` is present on `unchanged`, and both halves of what
+that word claims come from a look this run took after the approval.
+
+`saved` and `unchanged` are the two words that attest, and they attest the same two things: the bytes the
+read-back matched and the bits the writer settled on. A byte-equal run that settled on no bits has
+nothing for the read-back to measure, so it is answered `written-but-readback-failed` with `wrote` false
+and a reason that says the bytes came back and the bits never did.
+
+One `unchanged` is spoken from outside this door. The member switch answers a press that asks for the
+value the member already has before the save contract is entered, from the team this run read and
+validated, and it asks the file nothing at all. That answer is the switch's claim about a field, not this
+contract's attestation of the file behind it; a surface that shows it has to say so in its own words.
 
 The rows that report bytes on the disk are the ones a caller must not smooth over. None of
 them is a refusal, and `written-but-unfinished`, along with a
