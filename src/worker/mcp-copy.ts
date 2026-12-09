@@ -26,7 +26,7 @@ import { delimiter, join } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { readBack, writeFileIfChanged, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { preWriteState, readBack, writeFileIfChanged, WriteBlocked, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -138,18 +138,25 @@ export type InstallOutcome = {
    * did not confirm the bytes, whether or not this run renamed them into place. `unverified` is
    * not a success and no surface may report it as one, link to it, or start it.
    *
+   * `blocked` is the answer when the state at the path could not be established before any write:
+   * the entry never came back, or a name that `lstat` called a file gave no bytes, so no ownership
+   * header could be read to decide whose file this is. Nothing was made, renamed or linked. It is
+   * deliberately neither `refused`, which is a judgement about a file somebody did read, nor
+   * `unverified`, which is a judgement about bytes this run put there; no surface may start or
+   * link to a `blocked` path either.
+   *
    * What `installed` and `unchanged` attest to is byte equality at the moment of the read, not
    * the identity of the file: a name replaced with a file of the same bytes right after the
    * rename reads back the same and is reported the same.
    */
-  status: "installed" | "unchanged" | "refused" | "unverified";
+  status: "installed" | "unchanged" | "refused" | "unverified" | "blocked";
   /**
-   * Whether this call put its own bytes at the path. True for `installed`, false for `unchanged`
-   * and `refused`, and for `unverified` it is the difference between "this run wrote them and
-   * cannot confirm them" and "this run wrote nothing and cannot attest to what is there".
+   * Whether this call put its own bytes at the path. True for `installed`, false for `unchanged`,
+   * `refused` and `blocked`, and for `unverified` it is the difference between "this run wrote them
+   * and cannot confirm them" and "this run wrote nothing and cannot attest to what is there".
    */
   wrote?: boolean;
-  /** Why nothing was written, for `refused` and `unchanged`; for `unverified`, what the read-back could not confirm. */
+  /** Why nothing was written: for `refused` the ownership conflict, for `blocked` the lookup that did not complete, for `unchanged` the no-op, and for `unverified` what the read-back could not confirm. */
   reason?: string;
   /** The temp file that was renamed into place, for `installed`, and for an `unverified` answer to a run that wrote. */
   temp?: string;
@@ -203,6 +210,72 @@ export function installedOutcome(
 }
 
 /**
+ * Put `wanted` at `path`, or say why the path will not take it.
+ *
+ * Every installed file of this plugin - the stable server copy, the shared skill, and the team CLI -
+ * comes through this one function, so no installer can be the one that forgot to ask what stands at
+ * the path before writing. One question is asked, and it is asked once: `preWriteState` answers
+ * proven absence, bytes in hand, or a state the filesystem would not answer for. Proven absence
+ * creates. Bytes in hand settle the ownership header. The third stops the run with `blocked`, before
+ * any directory is made, any temp file created, or any rename.
+ *
+ * How a header is read is the caller's, because the three files wear it in different forms: a
+ * JavaScript comment for the bundles, an HTML comment after the frontmatter for the skill. The bytes
+ * to write are the caller's too, already carrying that header.
+ *
+ * What this cannot promise, and does not: the state was observed before the write, and the rename is
+ * a separate operation. Against a process that can write the directory, a recheck just before the
+ * rename would race the same moment it means to close, so none is attempted, and the guarantee is
+ * about the state the plugin could see, not about a stranger's behaviour during the call. The
+ * read-back then attests to byte equality at one moment, and the probe opens the path again. D75
+ * holds all three limits.
+ */
+export function installOwnedFile(options: {
+  /** Where the bytes go. */
+  path: string;
+  /** The bytes as they will stand on disk, ownership header included. */
+  wanted: Uint8Array;
+  /** Who is writing. */
+  ownership: Ownership;
+  /** The filesystem to write through. */
+  fs: WriteFs;
+  /** How this file's ownership header is read out of its bytes. */
+  readHeader: (bytes: Uint8Array) => Ownership | undefined;
+  /** The mode a finished file needs, when the installer rather than the file decides it. */
+  desiredMode?: number;
+}): InstallOutcome {
+  const { path, wanted, ownership, fs } = options;
+  const state = preWriteState(path, fs);
+  if (state.kind === "blocked") {
+    return { path, status: "blocked", wrote: false, reason: `${path} could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
+  }
+  if (state.kind === "read") {
+    const owner = options.readHeader(state.bytes);
+    if (owner === undefined) {
+      return { path, status: "refused", reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
+    }
+    if (owner.plugin !== ownership.plugin) {
+      return { path, status: "refused", reason: `${path} belongs to plugin "${owner.plugin}", not "${ownership.plugin}"`, ownership: owner };
+    }
+    if (compareVersions(owner.version, ownership.version) > 0) {
+      return { path, status: "refused", reason: `${path} was installed by a newer version (${owner.version}) than this one (${ownership.version})`, ownership: owner };
+    }
+  }
+  let wrote: WriteOutcome;
+  try {
+    wrote = writeFileIfChanged(path, wanted, fs, options.desiredMode, state);
+  } catch (error) {
+    // The writer asks the same question itself, so an entry that turned between the two answers
+    // stops here rather than renaming. Both routes carry the same claim: nothing was written.
+    if (error instanceof WriteBlocked) {
+      return { path, status: "blocked", wrote: false, reason: `${path} could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
+    }
+    throw error;
+  }
+  return installedOutcome(path, wanted, wrote, ownership, fs);
+}
+
+/**
  * Install `server` at the stable copy path, or explain why it will not.
  *
  * The bytes written are the bundle's shebang, the header, and the server bytes, so a
@@ -222,36 +295,7 @@ export function installStableCopy(options: {
   const path = options.path ?? resolveStableServerPath();
   const bytes = typeof options.server === "string" ? new TextEncoder().encode(options.server) : options.server;
   const wanted = ownedBytesWithHeader(bytes, options.ownership);
-  const current = fs.read(path);
-  if (current !== undefined) {
-    const owner = readOwnership(current);
-    if (owner === undefined) {
-      return {
-        path,
-        status: "refused",
-        reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace`,
-      };
-    }
-    if (owner.plugin !== options.ownership.plugin) {
-      return {
-        path,
-        status: "refused",
-        reason: `${path} belongs to plugin "${owner.plugin}", not "${options.ownership.plugin}"`,
-        ownership: owner,
-      };
-    }
-    if (compareVersions(owner.version, options.ownership.version) > 0) {
-      return {
-        path,
-        status: "refused",
-        reason: `${path} was installed by a newer version (${owner.version}) than this one (${options.ownership.version})`,
-        ownership: owner,
-      };
-    }
-  }
-
-  const wrote = writeFileIfChanged(path, wanted, fs);
-  return installedOutcome(path, wanted, wrote, options.ownership, fs);
+  return installOwnedFile({ path, wanted, ownership: options.ownership, fs, readHeader: readOwnership });
 }
 
 /** Where the built server is read from, beside the worker this module is bundled into. */

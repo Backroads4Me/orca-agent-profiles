@@ -1523,3 +1523,67 @@ the `CustomEditorContribution` schema refuses, since an editor "must list at lea
 name", and which `dev/browser-targets.ts` and `tests/team-editor.test.ts` both resolve the editor by.
 Status: accepted, the owner's ruling on how a team file opens, landed by `57a101a` and pinned by
 `tests/walkthrough-manifest.test.ts`.
+
+**D75 - an install asks what stands at the path before it writes, and keeps three limits in the open.**
+
+Three files are installed into folders this plugin shares with other people's installers: the stable
+copy of the MCP server, the shared `SKILL.md`, and the team CLI. All three are written by the same
+two steps, `preWriteState` then `writeFileIfChanged`, both in `src/worker/fs-writer.ts`, and both are
+reached through `installOwnedFile` in `src/worker/mcp-copy.ts`, which the stable copy, the skill and
+the CLI each call, so no installer can be the one that forgot to ask.
+
+**The three states, and what each permits.** `preWriteState` answers one of three things, and a write
+may act on two of them. *Proven absence* means the filesystem itself said the name is not there, or
+that a component above it is not a directory; those are the codes `isAbsenceError` in
+`src/shared/team-target.ts` holds, asked of an `lstat` by `entryKindOfLstatError`, the same codes the
+read side asks, so the writer and the reader cannot disagree about what a code means. *Read* means
+bytes are in hand, which is what an ownership header is judged from. *Blocked* is everything else, and
+everything else is not absence: `EACCES` on the file or on a parent, `ELOOP`, `EIO`, and a name that
+`lstat` called a file and the read then gave no bytes for. Proven absence creates. Bytes in hand
+settle ownership against the header D35 describes. Blocked stops the run before the folder is made,
+before any temp file is opened, and before any rename, and it is reported as its own outcome,
+`blocked`, which is neither `refused`, a judgement about a file somebody did read, nor `unverified`, a
+judgement about bytes this run put there. `writeFileIfChanged` asks the same question itself and throws
+`WriteBlocked` rather than returning `wrote: false`, because a caller that reads "did not write" as
+"nothing needed writing" would report an unchanged file it never touched.
+
+What this replaced was a read that answered `undefined` for all three cases. An unreadable file then
+looked like an absent one, the ownership check was skipped as having nothing to check, and the rename
+replaced a stranger's file with no observation on either side able to say what had been there.
+
+**Three limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
+the wording must not claim otherwise.
+
+- The state and the rename are two operations. Between them a process that can write the folder can
+  put anything at the path, and an `lstat` or a re-read immediately before the rename is refused by
+  the same race it means to close, so none is attempted. What an install guarantees is about the state
+  the plugin could see before it wrote, not about what an independent writer did during the call.
+- The path is opened again for the probe (`runCheck` in `src/worker/main.ts`), after any read-back. A
+  read-back attests that a file answered at one moment; it does not attest that the bytes Orca goes on
+  to execute are those bytes, and the folder names above the path can be repointed between the two
+  moments as well.
+- Byte equality is not identity. `readBack` in `src/worker/fs-writer.ts` and `installedOutcome` in
+  `src/worker/mcp-copy.ts` attest that the bytes at the path equalled the bytes this run expected at
+  the moment of a no-follow read; a name replaced with a file of the same bytes right after the rename
+  reads back the same and is reported the same. No surface may call that the identity of the file or a
+  promise about what happens next.
+
+Because of the second limit, a status line about an install says what this check did, not what is
+running: `this check did not start the stable MCP server` for a refusal or a blocked path, and `this
+check did not start or verify the stable MCP server` for an unverified copy. A server started before
+the check, by the host or by any other process, may be running on that path, and no branch of this
+check knows or controls that. Failing closed on a platform with no equivalent of `open(O_NOFOLLOW)` is
+likewise this check's decision about its own probe, and nothing wider.
+
+Rejected: a read failure counted as absence, which is the hole this entry closes; deleting a name the
+run did not create in order to tidy up after a blocked write, which is the finding D55 records about
+the temp file; an `lstat` before and an `fstat` after an ordinary open as a substitute for the no-follow
+read, which still races and confirms a descriptor rather than the path; and any sentence claiming a
+foreign file is protected absolutely, which the first limit forbids.
+Status: accepted, landed by this slice, and pinned per installer by `tests/mcp-copy.test.ts` ("a
+stable copy nobody may read is blocked before anything is written", "a stable copy whose bytes never
+come back is blocked, whatever the entry claims"), `tests/skill-copy.test.ts` ("a skill nobody may read
+is blocked before anything is written", "a team CLI nobody may read is blocked before anything is
+written", "a skill whose bytes never come back is blocked, and no harness root is linked to it"), and
+`tests/worker.test.ts` ("a stable copy the plugin cannot read is blocked, and the check says it started
+nothing").

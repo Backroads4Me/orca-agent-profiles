@@ -340,8 +340,13 @@ test("an injected filesystem with no working no-follow read leaves the stable se
     assert.match(copy[0] ?? "", /could not be read back/, "the line carries the installer's reason");
     assert.match(
       copy[0] ?? "",
-      /the stable MCP server is not running/,
-      `and says plainly what that leaves unstarted: ${copy[0] ?? ""}`,
+      /this check did not start or verify the stable MCP server/,
+      `and says what this check did, not what is or is not running on the path: ${copy[0] ?? ""}`,
+    );
+    assert.doesNotMatch(
+      copy[0] ?? "",
+      /\bis not running\b|\bris running\b/,
+      `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
     );
     assert.doesNotMatch(copy[0] ?? "", /installed|success/i, "and no part of it calls the unconfirmed copy a success");
   } finally {
@@ -377,8 +382,8 @@ test("a stable copy that is somebody else's file is refused for its ownership, n
     assert.match(copy[0] ?? "", /carries no agent-profiles ownership header/, "the owner is given the ownership conflict the installer found");
     assert.match(
       copy[0] ?? "",
-      /the stable MCP server is not running/,
-      `and told plainly what that leaves unstarted: ${copy[0] ?? ""}`,
+      /this check did not start the stable MCP server/,
+      `and says what this check did, not what is or is not running on the path: ${copy[0] ?? ""}`,
     );
     assert.doesNotMatch(
       copy[0] ?? "",
@@ -387,6 +392,46 @@ test("a stable copy that is somebody else's file is refused for its ownership, n
     );
     assert.equal(readFileSync(stable, "utf8"), before, "and somebody else's file is left exactly as it was");
   } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy the plugin cannot read is blocked, and the check says it started nothing", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
+  // A real file with real permissions, in a folder this plugin may write: the install can replace
+  // it and cannot read it, which is the pair of facts the ownership question needs answered first.
+  tree.write(join(".orca", "scripts", "agent-profiles", MCP_SERVER_FILE), "another vendor's server, sealed against this plugin\n", 0o000);
+  const inner = recordingWriteFs();
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: inner,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "blocked", JSON.stringify(check.install));
+    assert.equal(probed, 0, "a path whose owner was never established is not a server to spawn");
+    const copy = check.status.problems.filter((line) => line.startsWith(`${stable}:`));
+    assert.equal(copy.length, 1, `the copy is named once, in the check's own words: ${JSON.stringify(check.status.problems)}`);
+    assert.match(copy[0] ?? "", /could not be read to learn whose file it is/, "the owner is told the ownership question could not be settled");
+    assert.match(copy[0] ?? "", /this check did not start the stable MCP server/, "and told what this check did");
+    assert.doesNotMatch(
+      copy[0] ?? "",
+      /\bis not running\b|\bris running\b/,
+      `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
+    );
+    assert.doesNotMatch(copy[0] ?? "", /read back|unverified/i, "and it does not borrow the unverified outcome's words");
+    chmodSync(stable, 0o600);
+    assert.equal(readFileSync(stable, "utf8"), "another vendor's server, sealed against this plugin\n", "the unreadable file is left exactly as it was");
+    assert.deepEqual(inner.writes(), [], `the blocked install made no entry anywhere: ${JSON.stringify(inner.records)}`);
+  } finally {
+    chmodSync(stable, 0o600);
     tree.remove();
   }
 });

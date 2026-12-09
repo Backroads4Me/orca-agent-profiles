@@ -33,7 +33,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { isAbsenceError } from "../shared/team-target.ts";
 /** The APIs this module alone may import from `node:fs`. */
@@ -202,6 +202,81 @@ export type WriteOutcome = {
   reason?: string;
 };
 
+/**
+ * What the filesystem answers about a path a write is about to land on.
+ *
+ * Three facts, and a write may act on only two of them. `absent` is proven absence: the
+ * filesystem itself answered that the name is not there, or that a component above it is not a
+ * directory, which is the classification `isAbsenceError` holds, asked of an `lstat` by
+ * `entryKindOfLstatError`. `read` holds bytes, so whoever owns the file can be asked. `blocked` is
+ * everything else, and everything else is not absence: `EACCES` on the file or on a parent,
+ * `ELOOP`, `EIO`, a name that `lstat` called a file and the read then refused to open. A caller
+ * that cannot tell the three apart and reads `undefined` as absence renames over a stranger's file
+ * with the ownership check never run, and a read-back after the rename cannot recover what was
+ * there. That collapse is the hole this type closes.
+ *
+ * What it does not claim: this answer and the rename are two operations, not one. Between them a
+ * process that can write the directory can put anything at the path, and a final recheck is not
+ * atomic against that writer either. D75 records the window as an accepted limit rather than a
+ * condition to chase.
+ */
+export type PreWriteState =
+  | { kind: "absent" }
+  | /** The bytes standing at the path, which is what an ownership header is judged from. */
+    { kind: "read"; bytes: Uint8Array }
+  | /** A lookup that did not complete, or an entry whose bytes never came back. */
+    { kind: "blocked"; cause: string };
+
+/**
+ * Ask the filesystem, before anything is written, which of the three states `path` is in.
+ *
+ * The entry question is asked first because it is the one that can prove absence: `lstat` needs
+ * nothing of the file itself beyond a traversable parent, so a folder nobody may list still
+ * answers plainly, while a read of an unreadable file answers nothing at all. Only that answer's
+ * no-such-name codes make a write safe to create into.
+ */
+export function preWriteState(path: string, fs: WriteFs): PreWriteState {
+  const at = fs.entry(path);
+  if (at.kind === "absent") return { kind: "absent" };
+  if (at.kind === "unreadable") return { kind: "blocked", cause: "the lookup of the entry did not complete" };
+  if (at.kind === "directory") return { kind: "blocked", cause: "a directory stands at the path" };
+  if (at.kind === "other") return { kind: "blocked", cause: "something that is neither file nor directory stands at the path" };
+  const bytes = fs.read(path);
+  if (bytes !== undefined) return { kind: "read", bytes };
+  if (at.kind === "symlink" && at.target !== undefined) {
+    // A link that leads nowhere has no file behind it to own anything: the name at the end of the
+    // chain is proven absent, and the stale link is an entry this plugin may replace. A link into
+    // a file the plugin cannot open stays blocked, because whoever holds that file was never asked.
+    const end = at.target === "" ? { kind: "other" as const } : fs.entry(isAbsolute(at.target) ? at.target : join(dirname(path), at.target));
+    if (end.kind === "absent") return { kind: "absent" };
+    return end.kind === "symlink"
+      ? { kind: "blocked", cause: "the link does not end at a file the plugin can read" }
+      : { kind: "blocked", cause: `the link leads to a ${end.kind} whose bytes did not come back` };
+  }
+  return { kind: "blocked", cause: "the file gave no bytes" };
+}
+
+/**
+ * A write that stopped before it started, because the path's owner is unknown.
+ *
+ * Thrown rather than returned as `wrote: false`: a caller that reads "did not write" as "nothing
+ * needed writing" would report an unchanged file it never touched. Nothing of this call's is on the
+ * disk when this is thrown - no directory made, no temp file, no rename.
+ */
+export class WriteBlocked extends Error {
+  /** The path this call was asked to write, which it left as it found it. */
+  readonly target: string;
+  /** What the filesystem actually failed to answer, in the writer's own words. */
+  readonly causeText: string;
+
+  constructor(target: string, causeText: string) {
+    super(`${target} was not written: ${causeText}`);
+    this.name = "WriteBlocked";
+    this.target = target;
+    this.causeText = causeText;
+  }
+}
+
 let tempCounter = 0;
 
 /**
@@ -211,18 +286,30 @@ let tempCounter = 0;
  * cross a device boundary and a crash cannot leave the target half written. The existing
  * file's mode is carried onto the temp file before the rename, so a file someone made
  * group-readable stays group-readable instead of resetting on every install.
+ *
+ * A target whose state is neither proven absence nor bytes in hand throws `WriteBlocked` before
+ * the directory is made, so nothing here renames over a file nobody was able to read. D75 states
+ * what this does not buy: the state was observed before the rename, and against a writer
+ * independent of this call the two are not one operation.
  */
 export function writeFileIfChanged(
   path: string,
   bytes: Uint8Array | string,
   fs: WriteFs = nodeWriteFs,
   desiredMode?: number,
+  /** The state the caller already observed at `path`, so one answer decides both checks. */
+  observed?: PreWriteState,
 ): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
+  // Nobody's file is replaced on an unanswered question. The state is the caller's when the caller
+  // already asked, so the ownership check and this decision rest on one observation instead of two
+  // taken a moment apart; asking here is the floor under a caller that did not.
+  const state = observed ?? preWriteState(path, fs);
+  if (state.kind === "blocked") throw new WriteBlocked(path, state.cause);
   fs.mkdir(dir);
 
-  const current = fs.read(path);
+  const current = state.kind === "read" ? state.bytes : fs.read(path);
   const currentMode = desiredMode === undefined ? undefined : fs.mode(path);
   if (
     current !== undefined &&
