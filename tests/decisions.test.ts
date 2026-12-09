@@ -340,3 +340,46 @@ test("the pairing rule is written where both doors are read", () => {
   }
   assert.match(d75, /reobserved/, "D75 says an outcome names whose look it rests on without naming the field that does it");
 });
+
+test("the permission-bit limit is a limit of its own, not a clause of the rename window", () => {
+  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const start = record.indexOf("**D75 - ");
+  assert.notEqual(start, -1, "the record holds no D75, so the limits an install keeps open have nowhere to be recorded");
+  const rest = record.slice(start);
+  const stop = rest.search(/\n(?=\*\*D\d+ - |## )/);
+  const d75 = (stop < 0 ? rest : rest.slice(0, stop)).replace(/\s+/g, " ");
+
+  // Which bullet a claim sits in is part of what the claim is. The rename window is a race no mechanism
+  // available here can close, and it is accepted; the permission bits are a question this module declines
+  // to answer at all, and the run stops on it. Told one inside the other, a reader takes the refusal for
+  // another accepted race and the code that takes it looks like overreach rather than the decision.
+  const bullets = (stop < 0 ? rest : rest.slice(0, stop))
+    .split("\n- ")
+    .slice(1)
+    .map((bullet) => bullet.replace(/\s+/g, " ").trim());
+  const stated = bullets.filter((bullet) => bullet.startsWith("Permission bits are attested together with the bytes"));
+  assert.equal(
+    stated.length,
+    1,
+    `the record states the permission-bit limit in ${stated.length} of the limits D75 lists, where it is a limit of its own`,
+  );
+  // What the limit has to say, so that a bullet that merely mentions bits cannot stand in for it: the
+  // mechanism, the refusal it produces, and the outcome a widened file gets.
+  assert.match(stated[0], /`WriteFs\.mode`/, "the permission-bit limit names no single source for the bits question");
+  assert.match(stated[0], /`WriteModeUnknown`/, "the permission-bit limit does not say what the writer throws when the bits are unknowable");
+  assert.match(stated[0], /`blocked`/, "the permission-bit limit does not say what an install reports when it cannot settle the bits");
+  assert.match(stated[0], /`unverified` rather than `installed`/, "the permission-bit limit lets a widened file be reported as a success");
+  assert.match(stated[0], /cannot do is learn the bits of a file that stands under a link/, "the permission-bit limit no longer names what this module cannot do, which is the limit rather than the mechanism");
+
+  // And it is not the window limit wearing a new hat.
+  const windowed = bullets.find((bullet) => bullet.startsWith("The state and the rename are two operations"));
+  assert.ok(windowed !== undefined, "the rename-window limit has gone out of the record, so the two limits cannot be told apart");
+  assert.doesNotMatch(
+    windowed,
+    /permission bits|mode/i,
+    "the permission-bit limit has been folded into the rename-window limit, where a reader takes a refusal the code takes on purpose for the race the code cannot close",
+  );
+  // The two temp sentences belong to the failure report, not to either limit.
+  assert.match(d75, /calls it a temp name that was already taken and says this call wrote nothing to it/, "the record no longer separates a temp name that was taken from this call's own temp file");
+  assert.match(d75, /is named as this call's temp file/, "the record no longer names the residue a write that got as far as the open leaves behind");
+});

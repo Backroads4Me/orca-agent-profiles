@@ -271,7 +271,7 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `unreadable` | false | The path is there and could not be read. Carries `cause`. |
 | `refused` | false | A rule declined the write. Carries `refusal`, one of `SAVE_REFUSAL_NAMES`. |
 | `write-failed` | false | The write threw. The old file is whole: a rename that failed replaced nothing. The temp file stays where it is and the answer names it, because clearing that name means resolving it, and a name this call does not own may hold somebody else's file. A create belongs here only when the path never got its bytes. |
-| `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` only when the descriptor yielded bytes. |
+| `written-but-readback-failed` | the writer's | The bytes this run meant to leave could not be verified. `wrote` is the writer's own answer, not a constant: `true` when this run renamed its bytes into place, `false` when the writer's look found the intended bytes already there and renamed nothing. Carries `current` only when the descriptor yielded bytes. |
 | `written-but-unfinished` | true | A create put bytes on the file and then failed. The entry stays: a create removes nothing. The answer says what the path holds - the promised bytes, other bytes, or nothing readable - and tells the person to remove that file or create the team under another name. |
 
 `created` and `saved` are claims about an action and a look, never about identity. `created`
@@ -279,17 +279,29 @@ says this call opened the name under `O_EXCL`, wrote the bytes to that descripto
 mode there; it says nothing about which file the name points at afterwards, because nothing
 available can tell that - a name can be unlinked and the filesystem hands the same inode to the
 next file. `saved` adds the separate look: a file opened at the path supplied the intended
-bytes. The path can change again before the answer is displayed, and neither answer proves
-that the file at the path is the one the plugin made.
+bytes, and, where the write settled on permission bits, carried those bits too. The path can
+change again before the answer is displayed, and neither answer proves that the file at the path
+is the one the plugin made.
 
-The two rows carrying `wrote: true` are the ones a caller must not smooth over. Neither
-is a refusal, and neither says the file was left as it is, because by then a rename has
-already happened or bytes have already landed. A surface that displayed either as a save
-would be showing a success the worker never observed.
+`wrote` and `reobserved` are the writer's words, kept rather than reconstructed. `writeProposal`
+holds on to the `WriteOutcome` the writer returned and reports its `wrote` and `reobserved`
+unchanged, and that same answer decides `saved` against `unchanged`: a run whose writer renamed
+nothing is `unchanged` whatever the preview expected to have to do, and a run whose writer renamed
+is `saved` even when the bytes it renamed happened to match what the preview had read. An answer
+that came through a create carries `wrote: true` and no `reobserved` at all, because the exclusive
+open is what proved the name free and no question was asked beforehand. A door that answered either
+claim from the proposal's snapshot would be answering a question it never asked.
+
+The rows that report bytes on the disk are the ones a caller must not smooth over. None of
+them is a refusal, and `written-but-unfinished`, along with a
+`written-but-readback-failed` whose `wrote` is `true`, says nothing was left as it is, because
+by then a rename has already happened or bytes have already landed. A surface that displayed
+any of them as a save would be showing a success the worker never observed.
 
 `stale` and `written-but-readback-failed` are deliberately different answers, and
 a caller can tell them apart without reading prose: the first has `wrote: false`
-and is a refusal; the second has `wrote: true` and is a report about a write.
+and is a refusal; the second carries the writer's own `wrote` and is a report about a write,
+`true` after a rename and `false` after a byte-equal look that could not then be confirmed.
 
 ### Refusal names
 

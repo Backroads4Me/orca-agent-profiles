@@ -1546,3 +1546,18 @@ test("a save whose file comes back at other bits is not reported as saved", asyn
   assert.match(answer.reason ?? "", /permission bits this run decided on/);
   assert.equal(readFileSync(path, "utf8"), intended, "the bytes the person asked for are there, which is why this is not a refusal");
 });
+
+test("the contract document says whose answer `wrote` and `reobserved` are", () => {
+  // A caller branches on these two fields without reading the writer, so the document a caller builds
+  // against has to say they are the writer's own words rather than something the door worked out from
+  // the proposal it was handed.
+  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "docs/worker-save-contract.md"), "utf8");
+  const fold = (text: string) => text.replace(/\s+/g, " ");
+  for (const phrase of [
+    "`wrote` and `reobserved` are the writer's words, kept rather than reconstructed.",
+    "`wrote` is the writer's own answer, not a constant",
+    "decides `saved` against `unchanged`",
+  ]) {
+    assert.ok(fold(doc).includes(fold(phrase)), `the contract document no longer states ${JSON.stringify(phrase)}`);
+  }
+});
