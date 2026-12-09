@@ -440,7 +440,9 @@ test("an unreadable file after the write is reported as a failed read-back", asy
   const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "written-but-readback-failed");
-  assert.equal(answer.wrote, true);
+  assert.equal(answer.wrote, true, "the writer renamed these bytes into place, and the door passes the writer's own answer through instead of asserting a constant");
+  assert.equal(answer.reobserved, true, "and it passes the provenance claim through too: the writer asked the filesystem this question itself");
+  assert.match(answer.reason ?? "", /was written and could not be read back/, "the sentence about a rename is the one this run is entitled to");
   assert.equal(answer.current, undefined, "the answer invented bytes for a file it could not read");
 });
 
@@ -1440,4 +1442,107 @@ test("the whole-tree scan finds a second copy of the approved sentence in any fi
   } finally {
     tree.remove();
   }
+});
+
+/** The bytes a save would write, from the same preview a caller would hold. */
+function previewIntent(deps: SaveContractDeps, path: string, change: ProposalRequest["change"]): string {
+  const preview = previewTeamWrite(deps, { target: { path }, change });
+  assert.equal(preview.outcome, "previewed", `the preview did not produce a proposal: ${preview.reason ?? ""}`);
+  assert.ok(preview.intended?.text !== undefined, "the preview produced no intended text to compare against");
+  return preview.intended.text;
+}
+
+const REVIEWER_CHANGE = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+
+test("a byte-equal no-op whose read-back cannot be read says nothing was written", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const privatePath = h.file("private.txt", "private fixture contents\n");
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  const writer = recordingWriteFs();
+  // The name is a link when the writer looks, and the file under it already carries the bytes this run
+  // was asked to leave, so the writer's own look is a byte-equal one and it renames nothing. Then the
+  // read-back finds a link it cannot open. This run wrote nothing and confirms nothing, which is a
+  // sentence of its own, not the sentence about a rename that could not be checked.
+  const realRead = writer.read.bind(writer);
+  writer.read = (at) => (at === path ? Buffer.from(intended, "utf8") : realRead(at));
+  const realEntry = writer.entry.bind(writer);
+  writer.entry = (at) => (at === path ? { kind: "symlink", target: privatePath } : realEntry(at));
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(answer.outcome, "written-but-readback-failed", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "the writer renamed nothing, so the door may not say a file was written");
+  assert.match(answer.reason ?? "", /was left as it stood and could not be read back/);
+  assert.doesNotMatch(answer.reason ?? "", /was written and/, "a run that wrote nothing described itself as having written");
+  assert.equal(readFileSync(privatePath, "utf8"), "private fixture contents\n", "the file the link leads to is untouched");
+});
+
+test("a save the writer found already matching is unchanged, whatever the proposal expected", async () => {
+  const h = await harness();
+  const original = validTeamText();
+  const path = h.file("team.team.json", original);
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  const intended = previewIntent(h.deps(), path, REVIEWER_CHANGE);
+  // An independent writer leaves exactly the bytes this save was going to write, while the door's own
+  // reader still reports the older text it was answered with. The two disagree about the file, and the
+  // only party that can say whether a rename happened is the writer, so the answer follows the writer.
+  writeFileSync(path, intended);
+  const doorReader = { ...realReadFs, read: (at: string) => (at === path ? original : realReadFs.read(at)) };
+  const answer = saveTeamWrite(h.deps({ readFs: doorReader }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(answer.outcome, "unchanged", `a run that renamed nothing was reported as a save: ${JSON.stringify(answer)}`);
+  assert.equal(answer.wrote, false, "the writer renamed nothing, so the answer may not claim it wrote");
+  assert.equal(answer.reobserved, true, "and it says the writer asked the filesystem that question itself");
+  assert.equal(readFileSync(path, "utf8"), intended, "the bytes the person asked for stand at the path");
+});
+
+test("a save onto a name that is a link is refused before a temp file is opened, and says bits not bytes", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const held = h.file("elsewhere.team.json", validTeamText());
+  const consent = consentFor(h.deps(), path, REVIEWER_CHANGE);
+  // The team file's name is turned into a link before the save opens it. The bytes under it are
+  // readable, so a writer that needed only bytes would go ahead and leave permission bits it had
+  // reached through somebody else's link.
+  unlinkSync(path);
+  symlinkSync(held, path);
+  const writer = recordingWriteFs();
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change: REVIEWER_CHANGE, ...consent });
+
+  assert.equal(answer.outcome, "write-failed", JSON.stringify(answer));
+  assert.equal(answer.wrote, false, "a run that could not settle the bits wrote nothing");
+  assert.match(answer.reason ?? "", /the permission bits below it are only reachable by following it/);
+  assert.doesNotMatch(answer.reason ?? "", /could not be read back|the bytes/, "a bits refusal was dressed as a read that failed");
+  assert.ok(
+    !writer.records.some((record) => record.op === "createExclusive" || record.op === "rename" || record.op === "chmod" || record.op === "mkdir"),
+    `the refusal still touched the disk: ${JSON.stringify(writer.records)}`,
+  );
+  assert.ok(lstatSync(path).isSymbolicLink(), "the link stands where its owner put it");
+  assert.equal(readFileSync(held, "utf8"), validTeamText(), "and the file under it is what its owner left");
+});
+
+test("a save whose file comes back at other bits is not reported as saved", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const change = REVIEWER_CHANGE;
+  const consent = consentFor(h.deps(), path, change);
+  const intended = previewIntent(h.deps(), path, change);
+  const writer = recordingWriteFs();
+  // A rival with write access to the folder chmods the file the moment the rename lands. The bytes are
+  // right and the privacy is not, and a save door that counted only bytes would report `saved`.
+  const realRename = writer.rename.bind(writer);
+  writer.rename = (from, to) => {
+    realRename(from, to);
+    if (to === path) chmodSync(to, 0o666);
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
+
+  assert.equal(answer.outcome, "written-but-readback-failed", `a file at a stranger's bits was reported as ${answer.outcome}`);
+  assert.equal(answer.wrote, true, "the rename did happen; it is the bits that cannot be confirmed");
+  assert.match(answer.reason ?? "", /permission bits this run decided on/);
+  assert.equal(readFileSync(path, "utf8"), intended, "the bytes the person asked for are there, which is why this is not a refusal");
 });

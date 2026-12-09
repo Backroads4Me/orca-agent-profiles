@@ -18,7 +18,7 @@
 // because a contributed server that fails to start produces no Orca log line at all.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -795,8 +795,93 @@ test("the installer writes under the policy door and retakes a refused pairing",
   assert.match(body, /writeObservedFile\(\{/, "the installer no longer writes through the door that refuses a stale pairing");
   assert.doesNotMatch(body, /writeFileIfChanged\(/, "the installer writes through the writer's own door, which answers a stale answer with a fresh question instead of refusing it");
   assert.match(body, /instanceof WriteStalePairing/, "a refused pairing is no longer recognised, so it would be reported as an unrelated failure or left to escape");
-  assert.match(body, /preWriteState\(path, fs\)/, "the retry no longer asks the question again, which is the difference between restarting a judgement and patching a stale one");
+  // The retry is only a retry if each round asks the path again, and that is a fact about where the
+  // question sits, not about whether the function contains it: lifted out of the loop it still matches
+  // a whole-function search while the install drops from three observations to one. So the question is
+  // searched for inside the loop, and required to be absent before it.
+  const loop = body.indexOf("for (let attempt");
+  assert.notEqual(loop, -1, "the install no longer retries in a bounded loop, so there is no retry to check");
+  assert.match(body.slice(loop), /preWriteState\(path, fs\)/, "an attempt no longer asks the path its own question, so a refused pairing would be retried on the same stale answer");
+  assert.doesNotMatch(body.slice(0, loop), /preWriteState\(/, "the question is asked once outside the loop, which is what turns a retry into a reuse");
   assert.match(body, /continue;/, "a refused pairing no longer restarts the decision, so the install would fall through to a write it has no answer for");
   assert.match(body, /attempt >= PAIRING_ATTEMPTS/, "the retry is no longer bounded, so a rival could keep an install spinning");
   assert.match(body, /status: "blocked"/, "an install that cannot pair no longer reports the fail-closed outcome, and writing on no answer is not the alternative");
+  // The exhaustion sentence leads with what the install could not do. A rival's answer is the detail at
+  // the end, not the headline: an owner who reads "the answer was no longer current" looks for somebody
+  // to blame, when the fact they can act on is that this install never established an answer to write on.
+  assert.match(body, /this install could not establish a current answer for the path in \$\{PAIRING_ATTEMPTS\} attempts/, "the exhaustion report no longer leads with the install's own failure to establish an answer");
+  assert.match(body, /: \$\{error\.causeText\}` \};/, "the pairing cause has gone out of the exhaustion report, which is the one detail it still has to give");
+});
+
+test("an install whose file comes back at widened bits is unverified, and the answer names the bits", () => {
+  const tree = tempTree("agent-profiles-bits-");
+  try {
+    const path = target(tree);
+    const inner = recordingWriteFs();
+    // A rival with write access to the folder chmods the file the moment it lands. The bytes are the
+    // plugin's own and the privacy is not, which is the condition the read-back exists to catch, and
+    // `installed` is the word that must not be available for it.
+    const fs: RecordingWriteFs = {
+      ...inner,
+      rename: (from, to) => {
+        inner.rename(from, to);
+        chmodSync(to, 0o666);
+      },
+    };
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "unverified", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, true, "this run did put its bytes there; what it cannot attest is the bits");
+    assert.match(outcome.reason ?? "", /permission bits that are not the ones this run decided on/);
+    assert.doesNotMatch(outcome.reason ?? "", /could not be read back/, "the bytes came back, so nothing here may claim a read that failed");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an install onto a name that is a link is blocked before the folder, the temp file and the rename", () => {
+  const tree = tempTree("agent-profiles-bits-");
+  try {
+    const path = target(tree);
+    const real = join(tree.dir, "somewhere-else.mjs");
+    // The file under the link is ours to replace, so the ownership question passes and the write is the
+    // thing that has to settle the bits. The only road from the name to those bits runs through the link.
+    writeFileSync(real, Buffer.from(ownedBytesWithHeader(SERVER_BYTES, OWNER)));
+    chmodSync(real, 0o600);
+    symlinkSync(real, path);
+    const ops: string[] = [];
+    const fs: WriteFs = {
+      ...nodeWriteFs,
+      mkdir: (at) => { ops.push(`mkdir ${at}`); nodeWriteFs.mkdir(at); },
+      createExclusive: (at, bytes, mode) => { ops.push(`createExclusive ${at}`); nodeWriteFs.createExclusive(at, bytes, mode); },
+      rename: (from, to) => { ops.push(`rename ${from}->${to}`); nodeWriteFs.rename(from, to); },
+      chmod: (at, mode) => { ops.push(`chmod ${at}:${mode}`); nodeWriteFs.chmod(at, mode); },
+    };
+    const outcome = installStableCopy({ server: `${SERVER_BYTES}// a newer build\n`, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, false, "a run that could not settle the bits wrote nothing at all");
+    assert.match(outcome.reason ?? "", /permission bits could not be learned without following the link/);
+    assert.deepEqual(ops, [], "no folder, no temp file, no rename, and no permission set by pathname");
+    assert.ok(lstatSync(path).isSymbolicLink(), "the link stands exactly where its owner put it");
+    assert.deepEqual(readFileSync(real), Buffer.from(ownedBytesWithHeader(SERVER_BYTES, OWNER)), "and the file under it is byte for byte what its owner left");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an adapter that will not answer the bits question leaves the install unverified, not installed", () => {
+  const tree = tempTree("agent-profiles-bits-");
+  try {
+    const path = target(tree);
+    const inner = recordingWriteFs();
+    // An adapter that cannot open the way the read-back opens asks no bits question at all. The bytes
+    // still arrive, so the honest answer is not that nothing happened; it is that what happened cannot
+    // be confirmed, which is a different outcome from `installed`.
+    const fs: RecordingWriteFs = { ...inner, mode: () => undefined };
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "unverified", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, true, "the bytes were renamed into place through an adapter that could not say what bits they landed under");
+    assert.match(outcome.reason ?? "", /would not say what permission bits it carries/);
+  } finally {
+    tree.remove();
+  }
 });
