@@ -44,6 +44,14 @@ checks do not prove live Orca behavior.
    Do not make a single `putFile` rewrite a prerequisite. Extract a shared
    helper only when it simplifies a demonstrated duplication without merging
    different policies.
+   For installer read-back, reuse `readBack` in `src/worker/fs-writer.ts`,
+   propagate the unverified outcome through `runCheck` in
+   `src/worker/main.ts`, and do not link a skill whose bytes are unverified.
+   For path classification, treat only `ENOENT` and `ENOTDIR` as absence;
+   report other stat errors as unreadable. For diff scratch, pass the
+   proposed text to a diff process on standard input or otherwise avoid a
+   cleanup by pathname; if a diff cannot run, show the full proposal. Test
+   both the failure and the successful preview paths.
 2. **Build the first usable path (Phases 2b and 3a).** Use
    `src/shared/presets.ts`, `src/shared/model-sources.ts`,
    `src/cli/team-cli.ts`, `src/worker/save-contract.ts`,
@@ -71,7 +79,8 @@ checks do not prove live Orca behavior.
    offer reinstall without silently replacing the copy. A missing, invalid,
    unreadable or bot-mismatched canonical binding fails without falling back
    to an installed snapshot or another candidate. Install the dispatch skill
-   and register the read-only MCP server. Test two bots and opposing candidate
+   and register the read-only MCP server. The file fallback reads the same
+   bound canonical file when MCP is unavailable. Test two bots and opposing candidate
    files, external edits, failed host checks, fallback profiles, named-only
    selection, worktree/write-scope rules and observed `worker-show` settings.
 5. **Finish (Phase 5).** Run the six gates below on the actual implementation
