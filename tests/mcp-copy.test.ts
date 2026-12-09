@@ -642,13 +642,11 @@ test("the registered bot command names node from PATH and quotes both paths", ()
 /**
  * What stands at the path, asked before anything is written.
  *
- * The read that decides whether to look for an ownership header used to answer "no bytes" for a
- * file nobody may open, for a read that went wrong, and for an absent name alike. Absence and a
- * failed lookup then looked the same, the header question was skipped, and the rename put this
- * plugin's bytes where a stranger's file stood, with no read-back afterwards able to say what was
- * there. `preWriteState` in `src/worker/fs-writer.ts` keeps the three apart: the filesystem's own
- * no-such-name answer creates, bytes in hand decide ownership, and anything else stops the run
- * with nothing written at all.
+ * The read that decides whether to look for an ownership header answers "no bytes" for three
+ * different facts: a file nobody may open, a read that went wrong, and an absent name. Absence and a
+ * failed lookup are not the same question and do not have the same ending, so `preWriteState` in
+ * `src/worker/fs-writer.ts` keeps the three apart: the filesystem's own no-such-name answer creates,
+ * bytes in hand decide ownership, and anything else stops the run with nothing written at all.
  */
 
 test("a stable copy nobody may read is blocked before anything is written", () => {

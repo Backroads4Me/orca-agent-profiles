@@ -214,7 +214,7 @@ test("a stable copy the disk will not confirm is unverified, and the check never
     });
     const check = await runCheck(deps);
     assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
-    assert.match(check.install.reason ?? "", /was written and could not be read back/, "the answer says plainly that this run renamed bytes it could not confirm, which is the distance between it and a refusal");
+    assert.match(check.install.reason ?? "", /this run wrote the bytes, and the bytes at the path could not be read back/, "the answer says plainly that this run renamed bytes it could not confirm, which is the distance between it and a refusal");
     assert.ok(
       check.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
       `the check counts the copy it could not confirm as a problem: ${JSON.stringify(check.status.problems)}`,
@@ -255,12 +255,12 @@ test("a stable copy nobody could confirm is not a success the next check round e
     });
     const first = await runCheck(deps);
     assert.equal(first.install.status, "unverified", JSON.stringify(first.install));
-    assert.match(first.install.reason ?? "", /was written and/, "the first round renamed the copy into place");
+    assert.match(first.install.reason ?? "", /this run wrote the bytes/, "the first round renamed the copy into place");
     const renames = fs.records.filter((record) => record.op === "rename").length;
 
     const second = await runCheck(deps);
     assert.equal(second.install.status, "unverified", `a copy nobody ever confirmed is not usable because a second round agreed with itself: ${JSON.stringify(second.install)}`);
-    assert.match(second.install.reason ?? "", /was left as it was and could not be read back/, "this round wrote nothing, which is a different fact from the copy being attested to");
+    assert.match(second.install.reason ?? "", /this run wrote nothing, and the bytes at the path could not be read back/, "this round wrote nothing, which is a different fact from the copy being attested to");
     assert.equal(
       fs.records.filter((record) => record.op === "rename").length,
       renames,
@@ -300,7 +300,7 @@ test("a stable copy whose name is gone after the rename is unverified, and no se
     });
     const check = await runCheck(deps);
     assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
-    assert.match(check.install.reason ?? "", /was written and could not be read back/, "the rename happened, and the name went away on the way to confirming it");
+    assert.match(check.install.reason ?? "", /this run wrote the bytes, and the bytes at the path could not be read back/, "the rename happened, and the name went away on the way to confirming it");
     assert.equal(probed, 0, "a copy the path says is not there is not a server to start");
     assert.ok(
       check.status.problems.some((line) => line.includes(stable)),
@@ -348,6 +348,7 @@ test("an injected filesystem with no working no-follow read leaves the stable se
       /\bis not running\b|\bris running\b/,
       `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
     );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
     assert.doesNotMatch(copy[0] ?? "", /installed|success/i, "and no part of it calls the unconfirmed copy a success");
   } finally {
     tree.remove();
@@ -385,6 +386,7 @@ test("a stable copy that is somebody else's file is refused for its ownership, n
       /this check did not start the stable MCP server/,
       `and says what this check did, not what is or is not running on the path: ${copy[0] ?? ""}`,
     );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
     assert.doesNotMatch(
       copy[0] ?? "",
       /read back|cannot confirm|unconfirmed|unverified/i,
@@ -426,6 +428,7 @@ test("a stable copy the plugin cannot read is blocked, and the check says it sta
       /\bis not running\b|\bris running\b/,
       `the line claims nothing about a process this check does not control: ${copy[0] ?? ""}`,
     );
+    assert.equal(copy[0]?.split(stable).length - 1, 1, `the line names the path once, and the check's prefix is the only place it appears: ${copy[0]}`);
     assert.doesNotMatch(copy[0] ?? "", /read back|unverified/i, "and it does not borrow the unverified outcome's words");
     chmodSync(stable, 0o600);
     assert.equal(readFileSync(stable, "utf8"), "another vendor's server, sealed against this plugin\n", "the unreadable file is left exactly as it was");

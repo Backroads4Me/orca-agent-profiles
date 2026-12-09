@@ -195,7 +195,10 @@ export function installedOutcome(
       ? { path, status: "installed", wrote: true, temp: wrote.temp, ownership }
       : { path, status: "unchanged", wrote: false, reason: wrote.reason, ownership };
   }
-  const arrived = wrote.wrote ? `${path} was written and` : `${path} was left as it was and`;
+  // Each ending says what this run did first, because a run that renamed bytes and a run that wrote
+  // nothing are two situations wearing the same uncertainty. The path is the caller's to prefix, so
+  // the sentence never names it twice.
+  const did = wrote.wrote ? "this run wrote the bytes, and" : "this run wrote nothing, and";
   return {
     path,
     status: "unverified",
@@ -204,8 +207,8 @@ export function installedOutcome(
     ownership,
     reason:
       back === "cannot-read"
-        ? `${arrived} could not be read back, so its bytes are unverified`
-        : `${arrived} does not hold the bytes this run expected there`,
+        ? `${did} the bytes at the path could not be read back, so they are unverified`
+        : `${did} the file does not hold the bytes this run expected there`,
   };
 }
 
@@ -247,18 +250,18 @@ export function installOwnedFile(options: {
   const { path, wanted, ownership, fs } = options;
   const state = preWriteState(path, fs);
   if (state.kind === "blocked") {
-    return { path, status: "blocked", wrote: false, reason: `${path} could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
+    return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
   }
   if (state.kind === "read") {
     const owner = options.readHeader(state.bytes);
     if (owner === undefined) {
-      return { path, status: "refused", reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
+      return { path, status: "refused", reason: `the file carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
     }
     if (owner.plugin !== ownership.plugin) {
-      return { path, status: "refused", reason: `${path} belongs to plugin "${owner.plugin}", not "${ownership.plugin}"`, ownership: owner };
+      return { path, status: "refused", reason: `the file belongs to plugin "${owner.plugin}", not "${ownership.plugin}"`, ownership: owner };
     }
     if (compareVersions(owner.version, ownership.version) > 0) {
-      return { path, status: "refused", reason: `${path} was installed by a newer version (${owner.version}) than this one (${ownership.version})`, ownership: owner };
+      return { path, status: "refused", reason: `the file was installed by a newer version (${owner.version}) than this one (${ownership.version})`, ownership: owner };
     }
   }
   let wrote: WriteOutcome;
@@ -268,7 +271,7 @@ export function installOwnedFile(options: {
     // The writer asks the same question itself, so an entry that turned between the two answers
     // stops here rather than renaming. Both routes carry the same claim: nothing was written.
     if (error instanceof WriteBlocked) {
-      return { path, status: "blocked", wrote: false, reason: `${path} could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
+      return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
     }
     throw error;
   }

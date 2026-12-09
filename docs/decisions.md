@@ -1547,9 +1547,19 @@ judgement about bytes this run put there. `writeFileIfChanged` asks the same que
 `WriteBlocked` rather than returning `wrote: false`, because a caller that reads "did not write" as
 "nothing needed writing" would report an unchanged file it never touched.
 
-What this replaced was a read that answered `undefined` for all three cases. An unreadable file then
-looked like an absent one, the ownership check was skipped as having nothing to check, and the rename
-replaced a stranger's file with no observation on either side able to say what had been there.
+An answer counts because `preWriteState` gave it, not because it has the right shape. Each answer is
+recorded in a module-private registry alongside the path it was observed at, and `writeFileIfChanged`
+honours a supplied state only when that registry holds the very object for the very path being written;
+a value a caller built, cloned, or round-tripped buys nothing, and the writer asks its own question
+instead. The writer's asking is the guarantee, not a step a caller can talk it out of taking, and the
+membership test and the path test are separate, so one path's answer cannot be spent at another.
+
+A read that answers `undefined` settles nothing by itself: a file nobody may open, a read that went
+wrong, and an absent name all answer that way, and the three have three different endings. Only the
+filesystem's own no-such-name codes count as absence, which is why the entry is asked before the read,
+and why an unreadable file is a reason to stop rather than a licence to create. An ownership header
+can only be judged from bytes that came back, and nothing read afterwards can say what stood at a name
+this run replaced without asking.
 
 **Three limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
 the wording must not claim otherwise.
@@ -1575,15 +1585,23 @@ the check, by the host or by any other process, may be running on that path, and
 check knows or controls that. Failing closed on a platform with no equivalent of `open(O_NOFOLLOW)` is
 likewise this check's decision about its own probe, and nothing wider.
 
+Two rules follow for the line itself. It names the path once, at the front, and the installer's reason
+is written to be read after it, so a person reads one path and not two. And an unverified copy is
+described by what this run did: `this run wrote the bytes, and the bytes at the path could not be read
+back`, against `this run wrote nothing, and the bytes at the path could not be read back`. The file
+cannot say which of those two happened, and they are facts a person acts on differently.
 Rejected: a read failure counted as absence, which is the hole this entry closes; deleting a name the
 run did not create in order to tidy up after a blocked write, which is the finding D55 records about
 the temp file; an `lstat` before and an `fstat` after an ordinary open as a substitute for the no-follow
 read, which still races and confirms a descriptor rather than the path; and any sentence claiming a
 foreign file is protected absolutely, which the first limit forbids.
-Status: accepted, landed by this slice, and pinned per installer by `tests/mcp-copy.test.ts` ("a
+Status: accepted, and pinned per installer by `tests/mcp-copy.test.ts` ("a
 stable copy nobody may read is blocked before anything is written", "a stable copy whose bytes never
 come back is blocked, whatever the entry claims"), `tests/skill-copy.test.ts` ("a skill nobody may read
 is blocked before anything is written", "a team CLI nobody may read is blocked before anything is
-written", "a skill whose bytes never come back is blocked, and no harness root is linked to it"), and
+written", "a skill whose bytes never come back is blocked, and no harness root is linked to it"),
 `tests/worker.test.ts` ("a stable copy the plugin cannot read is blocked, and the check says it started
-nothing").
+nothing"), and at the writer's own door by `tests/fs-writer.test.ts` ("a fabricated absence is no
+answer: it cannot replace a foreign file the plugin cannot read", "a fabricated read is no evidence
+either: it cannot make a changed file look unchanged", "an issued state is the writer's answer, and a
+copy of that state is not", "an answer about one path is not spent at another").
