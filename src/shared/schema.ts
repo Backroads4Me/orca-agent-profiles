@@ -193,6 +193,18 @@ export type HostFacts = {
   effortsFor(agent: string, model: string): string[] | "unknown";
 };
 
+/** A gather that ran and could not ask the question at all: the command's own reason.
+ * It keeps a broken command from reading as an answer, and from reading as a silence. */
+export type HostFactsFailure = { reason: string };
+
+/**
+ * What a host-rule check may be handed. Three answers, three meanings: `HostFacts` is
+ * what this host said, `HostFactsFailure` is a gather that could not ask, and
+ * `undefined` is that no facts were supplied. None of the three turns into another:
+ * a failed command is never reported as absent, and an absent answer is never verified.
+ */
+export type HostFactsAnswer = HostFacts | HostFactsFailure | undefined;
+
 /**
  * Which question a report answers. `structure` says the file is wrong; `host` says a value
  * is wrong for this machine; `incomplete` says the file is well-formed but leaves a choice
@@ -415,11 +427,12 @@ function couldNotCheck(reason: string): string {
 }
 
 /**
- * The host layer for one agent, model and effort triple. Absent facts and an unanswered
- * question both produce `unverified`; only an answered question that the value fails is an
- * issue, and a `claude` model is never refused for being unlisted (brief 340, amendment 3).
+ * The host layer for one agent, model and effort triple. Absent facts, a failed gather
+ * and an unanswered question each produce `unverified` under their own reason; only an
+ * answered question that the value fails is an issue, and a `claude` model is never
+ * refused for being unlisted (brief 340, amendment 3).
  */
-function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: ValidationIssue[], unverified: UnverifiedEntry[]): void {
+function checkSlot(slot: HostSlot, host: HostFactsAnswer, issues: ValidationIssue[], unverified: UnverifiedEntry[]): void {
   if (slot.skip) return;
   // Every value is compared the way every other consumer compares it (amendment 75).
   const agent = slotValue("agent", slot.agent);
@@ -441,6 +454,19 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
     if (model !== undefined) unverified.push({ path: `${slot.path}.model`, rule: "model", reason: NO_HOST_FACTS, message: couldNotCheck(NO_HOST_FACTS) });
     if (model !== undefined && effort !== undefined) {
       unverified.push({ path: `${slot.path}.effort`, rule: "effort", reason: NO_HOST_FACTS, message: couldNotCheck(NO_HOST_FACTS) });
+    }
+    return;
+  }
+
+  // The gather ran and could not ask: every question this slot would ask stays a
+  // question, and the reason the command gave is what the line reports. This is
+  // deliberately not the branch above - a broken command is not the absence of one.
+  if (!("installedAgents" in host)) {
+    const reason = host.reason;
+    unverified.push({ path: `${slot.path}.agent`, rule: "agent", reason, message: couldNotCheck(reason) });
+    if (model !== undefined) unverified.push({ path: `${slot.path}.model`, rule: "model", reason, message: couldNotCheck(reason) });
+    if (model !== undefined && effort !== undefined) {
+      unverified.push({ path: `${slot.path}.effort`, rule: "effort", reason, message: couldNotCheck(reason) });
     }
     return;
   }
@@ -490,12 +516,13 @@ function checkSlot(slot: HostSlot, host: HostFacts | undefined, issues: Validati
 /**
  * Check a team.
  *
- * `host` decides the second layer: with it, a rule the host answers and the team fails is
- * an issue; without it, or where the host cannot answer, the check is `unverified`. So a
- * starter team with blank agents comes back structure-clean, and a read-only consumer such
+ * `host` decides the second layer. With facts, a rule the host answers and the team
+ * fails is an issue; a gather that failed, and a check no one supplied facts for, both
+ * leave the rule `unverified` under their own reason. So a starter team with blank agents
+ * comes back structure-clean, and a read-only consumer such
  * as `tools/check-teams.ts` can report both halves without failing on either (amendment 2).
  */
-export function validateTeam(team: unknown, host?: HostFacts, options: ValidateOptions = {}): ValidationResult {
+export function validateTeam(team: unknown, host?: HostFactsAnswer, options: ValidateOptions = {}): ValidationResult {
   const issues: ValidationIssue[] = [];
   const unverified: UnverifiedEntry[] = [];
 

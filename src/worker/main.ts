@@ -52,7 +52,8 @@ import type { Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
-import { gateIssues } from "../shared/schema.ts";
+import { gateIssues, type HostFactsAnswer } from "../shared/schema.ts";
+import { gatherHostFacts } from "../shared/model-sources.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
@@ -366,6 +367,13 @@ export type WorkerDeps = {
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
+  /**
+   * The host facts a proposal's host rules are checked against, gathered inside this
+   * worker through the supported `orca-ide agent installed --json` command and the
+   * agent CLIs, never handed in by a caller. The three answers stay three: verified
+   * facts, a failed gather carrying its reason, and no facts supplied at all.
+   */
+  teamHostFacts(): HostFactsAnswer;
   /**
    * The signing key for the save contract's read tokens. Left out in production,
    * where the worker draws one for the process; supplied by a test that wants a
@@ -1212,6 +1220,11 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
       return cliCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
+    // The same supported command the CLI reads (`orca-ide agent installed --json`,
+    // then the agent CLIs per listing) run inside the worker through this dependency.
+    // Under plugin check no child is started (D29), and the answer is the absence of
+    // facts, which leaves every host rule unverified rather than clean.
+    teamHostFacts: () => (underPluginCheck(process.env) ? undefined : gatherHostFacts()),
     hostFacts: readHostFacts,
   };
 }

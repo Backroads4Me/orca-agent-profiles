@@ -45,7 +45,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { resolve as resolvePath } from "node:path";
 
 import type { Env } from "../shared/cli.ts";
-import { gateIssues, validateTeam, type HostFacts, type UnverifiedEntry, type ValidationIssue } from "../shared/schema.ts";
+import { gateIssues, validateTeam, type HostFactsAnswer, type UnverifiedEntry, type ValidationIssue } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubHost } from "../shared/scrubber.ts";
 import {
   isTeamFileName,
@@ -77,6 +77,14 @@ export type SaveContractDeps = {
   writeFs: WriteFs;
   /** The host facts the scrubber's identity rules are built from. */
   hostFacts(env: Env): ScrubHost & { unavailable: string[] };
+  /**
+   * The host facts a proposal is checked against, gathered inside this worker.
+   * Three answers stay three: `HostFacts` is what this host said, a
+   * `{ reason }` is a gather that could not ask, and `undefined` is that no facts
+   * were supplied. A request carries no host field, so this dependency is the one
+   * way facts reach the check; an absent or failed answer never reads as verified.
+   */
+  teamHostFacts(): HostFactsAnswer;
   /** Whether this process is Orca checking the plugin, where nothing is written. */
   writesForbidden(env: Env): boolean;
   /**
@@ -92,13 +100,12 @@ export type SaveContractDeps = {
  *
  * The wire shape is the one `src/shared/protocol.ts` declares, so a screen and
  * the worker cannot drift into sending two different objects under one name. The
- * host facts are the only thing the worker adds, because they are what the
- * caller that gathered them holds.
+ * request carries no host facts: what a caller says about this machine is not a
+ * fact about it, and a host check run against the caller's word is a verified
+ * answer anyone could manufacture. The worker gathers its own through
+ * `SaveContractDeps.teamHostFacts`, which is the only way facts reach a check.
  */
-export type ProposalRequest = WireProposalRequest & {
-  /** The host facts to report findings from, when the caller holds any. */
-  host?: HostFacts;
-};
+export type ProposalRequest = WireProposalRequest;
 
 /**
  * The one sentence that says what a save guarantees.
@@ -404,6 +411,10 @@ export function buildProposal(
   const findings = noFindings();
   findings.unavailable = deps.hostFacts(deps.env).unavailable;
 
+  // The host facts come from this worker's own dependency, asked once for the whole
+  // build, never from the request: the caller's claims about this machine answer no
+  // host rule, verified or otherwise.
+  const host = deps.teamHostFacts();
   let source: Record<string, unknown>;
   let summary: string;
 
@@ -429,7 +440,7 @@ export function buildProposal(
     // The file as it stands has to be one this plugin can read at all. A file the strict
     // schema already refuses is never rewritten: the proposal would carry the unknown key
     // into a new save, and a screen that cannot read the file cannot fix it either.
-    const now = validateTeam(parsed, request.host);
+    const now = validateTeam(parsed, host);
     const refusedNow = gateIssues(now, "save");
     if (refusedNow.length > 0) {
       findings.issues = refusedNow;
@@ -468,7 +479,7 @@ export function buildProposal(
   // every host and incomplete finding travels beside the answer instead of gating it: a
   // team saved on the machine that wrote it must stay savable on one that has no such
   // agent, or the file could not travel through git at all.
-  const proposal = validateTeam(JSON.parse(intended) as unknown, request.host);
+  const proposal = validateTeam(JSON.parse(intended) as unknown, host);
   const blocked = gateIssues(proposal, "save");
   if (blocked.length > 0) {
     findings.issues = blocked;
