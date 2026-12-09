@@ -230,8 +230,8 @@ export type PreWriteState =
 /** The three-way answer itself, before it becomes an issued handle. */
 type PreWriteAnswer = { kind: "absent" } | { kind: "read" } | { kind: "blocked"; cause: string };
 
-/** What the writer keeps behind an issued handle: the path it was asked about, and the bytes it read. */
-type Observation = { path: string; bytes?: Uint8Array };
+/** What the writer keeps behind an issued handle: the adapter and path it was asked about, the bytes it read, and whether the handle has settled a decision yet. */
+type Observation = { path: string; fs: WriteFs; bytes?: Uint8Array; spent: boolean };
 
 /**
  * Every answer this module handed out, and what it saw.
@@ -243,27 +243,43 @@ type Observation = { path: string; bytes?: Uint8Array };
  * to the caller is an answer the caller could rewrite before handing it back, and the writer would
  * then compare against the rewrite. The map is module-private and weakly keyed, so a record goes away
  * with the handle it belongs to. `writeFileIfChanged` honours a handle only when this map knows it
- * *and* knows it for the very path being written, which also stops one path's answer being spent at
- * another.
+ * *and* knows it for the very path and the very adapter being written through: one path's answer is
+ * not an answer about another path, and one adapter's view of a path is not another adapter's view of
+ * it. The record also says whether the handle has settled a decision, because an answer answers one
+ * question; hand the same handle to a second call and it is a second question, which gets asked again.
  */
 const observations = new WeakMap<PreWriteState, Observation>();
 
 /** Issue the handle for one answer, and keep the bytes it read on this side of the boundary. */
-function issuedFor(path: string, answer: PreWriteAnswer, bytes: Uint8Array | undefined): PreWriteState {
+function issuedFor(path: string, fs: WriteFs, answer: PreWriteAnswer, bytes: Uint8Array | undefined): PreWriteState {
   const handle: PreWriteState =
     answer.kind === "absent"
       ? Object.freeze({ kind: "absent", path })
       : answer.kind === "read"
         ? Object.freeze({ kind: "read", path })
         : Object.freeze({ kind: "blocked", path, cause: answer.cause });
-  observations.set(handle, bytes === undefined ? { path } : { path, bytes: new Uint8Array(bytes) });
+  const record: Observation = { path, fs, spent: false };
+  if (bytes !== undefined) record.bytes = new Uint8Array(bytes);
+  observations.set(handle, record);
   return handle;
 }
 
-/** The record behind an issued answer, and nothing when the answer was not issued for `path`. */
-function issuedRecord(state: PreWriteState | undefined, path: string): Observation | undefined {
+/**
+ * Take the answer behind `state` for one write through `fs`, and spend the handle.
+ *
+ * Nothing is honoured unless the record is this module's own, was asked at this very path, was asked
+ * of this very adapter, and has not settled a decision already. A handle that fails one of those is
+ * not answered with an error: the writer simply asks its own question, so a caller that re-uses a
+ * handle, or hands one to a different filesystem, gets the right bytes rather than a fault. The
+ * spend is what makes a write's own effect visible to the next call: the answer that justified the
+ * first write is stale the moment that write lands, and an answer nobody spent could be handed round
+ * again forever.
+ */
+function spendRecord(state: PreWriteState | undefined, path: string, fs: WriteFs): boolean {
   const held = state === undefined ? undefined : observations.get(state);
-  return held !== undefined && held.path === path ? held : undefined;
+  if (held === undefined || held.spent || held.path !== path || held.fs !== fs) return false;
+  held.spent = true;
+  return true;
 }
 
 /**
@@ -289,11 +305,12 @@ export function observedBytes(state: PreWriteState): Uint8Array | undefined {
  * no-such-name codes make a write safe to create into. What comes back is a handle this module
  * issued for `path`, which is what lets `writeFileIfChanged` tell an answer it was given from a value
  * that merely has the shape, and the bytes it read stay behind the handle, reachable through
- * `observedBytes` alone.
+ * `observedBytes` alone. The record also names the adapter that answered and whether the handle has
+ * settled a decision, so one answer settles one question put through the adapter that was asked.
  */
 export function preWriteState(path: string, fs: WriteFs): PreWriteState {
   const seen = observePreWrite(path, fs);
-  return issuedFor(path, seen.answer, seen.bytes);
+  return issuedFor(path, fs, seen.answer, seen.bytes);
 }
 
 /**
@@ -357,10 +374,11 @@ let tempCounter = 0;
  * the directory is made, so nothing here renames over a file nobody was able to read. D75 states
  * what this does not buy: the state was observed before the rename, and against a writer
  * independent of this call the two are not one operation. A caller may hand down the handle
- * `preWriteState` issued for this very path, and then the answer it already paid for settles both
- * its own checks and these; that handle is honoured only when this module made it for this very
- * path, so a literal, a clone or a round-tripped copy is a shape and not an observation, and the
- * writer asks its own question instead. The writer's asking is the guarantee, not a step a caller
+ * `preWriteState` issued for this very path and this very adapter, and then the answer it already
+ * paid for settles both its own checks and these; that handle is honoured once, by this call, for this
+ * path, through this adapter, so a literal, a clone, a round-tripped copy, an answer carried to another
+ * path, a different filesystem, and a call that already used it are all shapes and not observations,
+ * and the writer asks its own question instead. The writer's asking is the guarantee, not a step a caller
  * can talk it out of taking. The bytes it compares are the bytes it read, held in the private record
  * behind the handle, so what a caller does to a copy of them changes no decision.
  *
@@ -374,17 +392,21 @@ export function writeFileIfChanged(
   bytes: Uint8Array | string,
   fs: WriteFs = nodeWriteFs,
   desiredMode?: number,
-  /** The handle `preWriteState` issued for this very path. A value of the same shape is not an
-   * observation and buys nothing, and a handle carries no bytes of its own to argue from. */
+  /** The handle `preWriteState` issued for this very path, asked of this very `fs`, which no earlier
+   * call has used. A value of the same shape is not an observation and buys nothing, a handle carries
+   * no bytes of its own to argue from, and a spent handle sends the writer back to the question. */
   observed?: PreWriteState,
 ): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   // Nobody's file is replaced on an unanswered question. The state is the caller's when the caller
   // already asked, so the ownership check and this decision rest on one observation instead of two
-  // taken a moment apart. A state this module never issued is a shape rather than an answer, and the
-  // writer asks the question itself; that asking, not the caller's, is what no file is replaced upon.
-  const state = observed !== undefined && issuedRecord(observed, path) !== undefined ? observed : preWriteState(path, fs);
+  // taken a moment apart. A state this module never issued is a shape rather than an answer, and so
+  // are a clone of one, an answer taken to another path, and an answer an earlier call already spent:
+  // `spendRecord` honours the exact object, for this path, through this adapter, once. The writer's
+  // asking is what no file is replaced upon, and a caller that re-uses a handle is handed a fresh
+  // answer rather than a fault.
+  const state = observed !== undefined && spendRecord(observed, path, fs) ? observed : preWriteState(path, fs);
   if (state.kind === "blocked") throw new WriteBlocked(path, state.cause);
   fs.mkdir(dir);
 
