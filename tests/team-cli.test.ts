@@ -9,7 +9,7 @@
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { faultedCreateFs } from "./team-fixtures.ts";
 import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import { identityHostFacts } from "../src/shared/host-facts.ts";
 import { gateIssues, validateTeam, type HostFacts } from "../src/shared/schema.ts";
@@ -27,6 +28,7 @@ import {
   EXIT_INVALID,
   EXIT_OK,
   EXIT_REFUSED,
+  MESSAGE_PREFIX,
   gitDiffRunner,
   main,
   readRefusal,
@@ -34,7 +36,7 @@ import {
   type CliDeps,
   type DiffResult,
 } from "../src/cli/team-cli.ts";
-import { recordingWriteFs, realReadFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { recordingWriteFs, realReadFs, validTeam, validTeamText, type CreateFault, type RecordingWriteFs } from "./team-fixtures.ts";
 import { copyPreset, PRESETS, presetById } from "../src/shared/presets.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
@@ -291,6 +293,194 @@ test("validate without --host withholds runnability for configured but unverifie
   each.tree.remove();
 });
 
+
+/**
+ * The verdict `validate` prints for a file: the words after the path on the verdict line, or
+ * `undefined` when something refused the file and no verdict was printed at all. The status line
+ * naming the file and the step that found it carries the same prefix, so the verdict's own opening
+ * words are what tell the two apart.
+ */
+function verdictOf(run: { out: string }, path: string): string | undefined {
+  const prefix = `${MESSAGE_PREFIX} ${path} `;
+  for (const line of run.out.split("\n")) {
+    if (!line.startsWith(prefix)) continue;
+    const words = line.slice(prefix.length);
+    if (/^(is clean|is not clean: |is not verified: )/.test(words)) return words;
+  }
+  return undefined;
+}
+
+/** What `--json` answers about readiness, in the fields a caller reads for a verdict. */
+type ReadinessAnswer = {
+  clean: boolean;
+  dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+  issues: { path: string; message: string; layer: string }[];
+  unverified: { path: string; rule: string; message: string }[];
+};
+
+/** One file read both ways: the words a person reads off the screen and the object an agent reads. */
+function readiness(
+  each: Harness,
+  argv: readonly string[],
+  overrides?: Partial<CliDeps>,
+): { text: { code: number; out: string; err: string }; answer: ReadinessAnswer; verdict: string | undefined } {
+  const text = each.run(["validate", "--file", each.target, ...argv], overrides);
+  const machine = each.run(["validate", "--file", each.target, "--json", ...argv], overrides);
+  return { text, answer: JSON.parse(machine.out) as ReadinessAnswer, verdict: verdictOf(text, each.target) };
+}
+
+test("validate --host withholds every runnability claim when the host itself cannot answer", () => {
+  // The host was asked and nothing came back. That is neither a pass nor a refusal: the save gate
+  // still refuses nothing, so the file keeps exit 0, and the six host rules those chosen agents
+  // raise stay questions. Only `--host` takes this branch, so it is the only run that can show a
+  // host asked and failed to answer, which is the case a clean verdict must never rest on.
+  const team = createStarterTeam();
+  team.lead.agent = "pi";
+  for (const member of team.members) member.agent = "pi";
+  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
+  const unreadable = { hostFacts: () => ({ reason: "the host command exited 1" }) };
+  const run = each.run(["validate", "--file", each.target, "--host"], unreadable);
+  assert.equal(run.code, EXIT_OK, `a host that cannot answer refuses nothing: ${run.err}`);
+  assert.doesNotMatch(run.out, / is clean/, "an answer the host never gave is not a pass");
+  assert.match(
+    run.out,
+    /is not verified: 6 host checks could not be completed; no runnability claim is available/,
+    "the verdict says the host was asked and could not answer, and withholds the claim",
+  );
+  assert.match(
+    run.err,
+    /host facts could not be read \(the host command exited 1\); every host rule is unverified/,
+    "the reason the host could not answer is said once, on stderr",
+  );
+  const machine = each.run(["validate", "--file", each.target, "--json", "--host"], unreadable);
+  const answer = JSON.parse(machine.out) as ReadinessAnswer;
+  assert.equal(answer.clean, false, "--json withholds the clean claim too");
+  assert.equal(answer.dispatch.runnable, null, "an unreadable host leaves runnability unknown, never refused");
+  assert.equal(answer.unverified.length, 6, "the count the verdict speaks is the count the list holds");
+  each.tree.remove();
+});
+
+test("validate --host withholds clean when the host answers every agent but cannot list one model", () => {
+  // The sharpest case in this area: the host was reached, every agent it was asked about is
+  // installed, and no rule it answered failed. One question still went unanswered, so the team is
+  // configured, refused by nothing, and still not clean. A guard that reads "asked the host" as
+  // "the host agreed" calls this file clean and hands the lead a member that may not exist.
+  const team = validTeam();
+  team["lead"] = { ...(team["lead"] as Record<string, unknown>), agent: "pi" };
+  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
+  const partialHost = {
+    hostFacts: () => ({
+      host: {
+        installedAgents: ["pi", "claude", "antigravity"],
+        modelListing: (agent: string) =>
+          agent === "pi"
+            ? { state: "failed", reason: "the model list command failed" }
+            : { state: "listed", models: ["local-model", "hosted-model"] },
+        effortsFor: () => ["low", "medium", "high"],
+      } satisfies HostFacts,
+    }),
+  };
+  const { text, answer, verdict } = readiness(each, ["--host"], partialHost);
+  assert.equal(text.code, EXIT_OK, `nothing failed a rule the host answered: ${text.out}`);
+  assert.equal(verdict, "is not verified: 1 host check could not be completed; no runnability claim is available");
+  assert.equal(answer.clean, false, "--json withholds the clean claim the screen withholds");
+  assert.equal(answer.dispatch.runnable, null, "one unanswered question leaves runnability unknown");
+  assert.deepEqual(
+    answer.unverified.map((entry) => entry.rule),
+    ["model"],
+    "the unanswered question is the model list, and it is the only one",
+  );
+  each.tree.remove();
+});
+
+test("the JSON verdict is the screen's verdict in every readiness state", () => {
+  // `--json` once answered `clean` from the save gate alone, so an agent reading the object got a
+  // greener answer than the person standing at the screen. Both surfaces now render the one
+  // verdict, and each readiness state is pinned on both at once: the team that can dispatch, the
+  // teams that cannot, the teams whose host facts are missing, and the files something refused.
+  const allBlank = () => createStarterTeam();
+  const configured = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    team.members[0]!.agent = "claude";
+    return team;
+  };
+  const leadOnly = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    return team;
+  };
+  const duplicateName = () => {
+    const team = createStarterTeam();
+    team.lead.agent = "pi";
+    team.members[0]!.agent = "pi";
+    team.members[1]!.name = team.members[0]!.name;
+    return team;
+  };
+  const installedHost = (): HostFacts => ({
+    installedAgents: ["pi", "claude", "antigravity", "codex"],
+    modelListing: () => ({ state: "unlistable" }),
+    effortsFor: () => "unknown",
+  });
+  const emptyHost = (): HostFacts => ({
+    installedAgents: [],
+    modelListing: () => ({ state: "unlistable" }),
+    effortsFor: () => "unknown",
+  });
+  const noHost = () => ({ reason: "this test asked no host" });
+  const askedHost = (): { host?: HostFacts; reason?: string } => ({ host: installedHost() });
+  const failedHost = (): { host?: HostFacts; reason?: string } => ({ reason: "the host command exited 1" });
+  const refusedHost = (): { host?: HostFacts; reason?: string } => ({ host: emptyHost() });
+  const scenarios: readonly {
+    name: string;
+    team: () => TeamFile;
+    argv: readonly string[];
+    hostFacts: () => { host?: HostFacts; reason?: string };
+    expect: "clean" | "not clean" | "not verified" | "refused";
+  }[] = [
+    { name: "every agent blank, no host asked", team: allBlank, argv: [], hostFacts: noHost, expect: "not clean" },
+    { name: "every agent blank, host asked", team: allBlank, argv: ["--host"], hostFacts: askedHost, expect: "not clean" },
+    { name: "lead and one member set, host asked", team: configured, argv: ["--host"], hostFacts: askedHost, expect: "clean" },
+    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], hostFacts: noHost, expect: "not clean" },
+    { name: "configured, host never asked", team: configured, argv: [], hostFacts: noHost, expect: "not verified" },
+    { name: "configured, host could not answer", team: configured, argv: ["--host"], hostFacts: failedHost, expect: "not verified" },
+    { name: "an agent the host does not have", team: configured, argv: ["--host"], hostFacts: refusedHost, expect: "refused" },
+    { name: "a file the save gate refuses", team: duplicateName, argv: [], hostFacts: noHost, expect: "refused" },
+  ];
+  for (const scenario of scenarios) {
+    const each = harness({ team: `${JSON.stringify(scenario.team(), null, 2)}\n` });
+    const { text, answer, verdict } = readiness(each, scenario.argv, { hostFacts: scenario.hostFacts });
+    const said = (claim: string): string => `${scenario.name}: ${claim}\n${text.out}`;
+    if (scenario.expect === "clean") {
+      assert.equal(text.code, EXIT_OK, said("a dispatchable team refuses nothing"));
+      assert.equal(verdict, "is clean", said("the screen's verdict"));
+      assert.equal(answer.clean, true, said("--json claims clean where the screen does"));
+      assert.equal(answer.dispatch.runnable, true, said("--json holds the same runnability claim"));
+    } else if (scenario.expect === "not clean") {
+      assert.equal(text.code, EXIT_OK, said("a dead team is well-formed and refuses nothing"));
+      assert.ok(verdict?.startsWith("is not clean: "), said(`the screen withholds clean, got ${String(verdict)}`));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim"));
+      assert.equal(answer.dispatch.runnable, false, said("a known gap blocks dispatch rather than leaving it open"));
+    } else if (scenario.expect === "not verified") {
+      assert.equal(text.code, EXIT_OK, said("a rule never answered cannot fail the file"));
+      assert.ok(verdict?.startsWith("is not verified: "), said(`the screen withholds runnability, got ${String(verdict)}`));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim over an unanswered host"));
+      assert.equal(answer.dispatch.runnable, null, said("an unanswered host leaves runnability unknown"));
+      assert.ok(answer.unverified.length > 0, said("the verdict's not-verified rests on rules the list names"));
+    } else {
+      assert.equal(text.code, EXIT_INVALID, said("a finding refuses the file"));
+      assert.equal(verdict, undefined, said("a refused file is handed no verdict line"));
+      assert.equal(answer.clean, false, said("--json withholds the clean claim over a refusal"));
+      assert.equal(answer.dispatch.runnable, false, said("a refused file dispatches nobody"));
+      assert.ok(answer.issues.length > 0, said("the refusal the screen reports is in the object too"));
+    }
+    // Parity stated once, in the direction a caller actually reads: the object may claim clean only
+    // where the screen said the words.
+    assert.equal(answer.clean, verdict === "is clean", said("the two surfaces disagree over the verdict"));
+    each.tree.remove();
+  }
+});
+
 test("show prints the file's own bytes, and --json the team the validator read", () => {
   const each = harness();
   const raw = each.run(["show", "--file", each.target]);
@@ -371,6 +561,30 @@ test("the usage text names every verb and every flag the parser actually accepts
   each.tree.remove();
 });
 
+
+test("the usage text sends the reader to the documented wrapper, never to a bare orca", () => {
+  // Help is what a person follows when nothing else is on screen, so the command it names has to be
+  // the command this repository documents. A bare `orca` is the screen reader on Linux, and it is
+  // not the executable the plugin resolves (D19), so help that told a person to type it would teach
+  // a mistake whose only symptom is a host that appears to have no agents at all.
+  const each = harness();
+  const help = each.run(["--help"]).out;
+  assert.doesNotMatch(help, /(^|[\s`])orca\s+agent\b/, "the help tells the reader to run a bare `orca`");
+  assert.match(
+    help,
+    /sh dev\/orca-cli\.sh agent installed --json/,
+    "the help does not name the wrapper the README and dev/orca-cli.sh document",
+  );
+  // The same rule over every string the module can print, not only the help: a refusal is read just
+  // as literally, and a command named in one is a command a person types.
+  const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
+  assert.doesNotMatch(
+    source,
+    /(^|[\s`"'(])orca\s+(agent|plugin|orchestration|repo|worktree|terminal)\b/,
+    "the CLI tells a reader to run a bare `orca` in some string other than the help",
+  );
+  each.tree.remove();
+});
 test("create --list names the shipped presets without an error and writes nothing", () => {
   // The tester had to pass `--preset bogus` to make an error enumerate the presets. Listing them
   // is not an error to recover from, so it answers on its own, at exit 0, with nothing written.
@@ -435,6 +649,330 @@ test("create never overwrites a file that is already there", () => {
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.equal(each.bytes(), before, "the existing team is untouched");
+  each.tree.remove();
+});
+
+test("a create refuses a file that appeared after the command looked, and leaves it alone", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "race/team.team.json");
+  const sentinel = "written by somebody else while the command was deciding\n";
+  let looked = false;
+  // The race, forced rather than waited for: the outsider's file comes into existence at the
+  // exact moment the command asks whether the name is free, and that one look is answered
+  // "free". Everything after the injection is the real filesystem, so the sequence is fixed -
+  // a check that said absent, a real file appearing, then the write - with nothing scheduled
+  // and nothing to lose. Before the exclusive create this renamed over the sentinel and
+  // reported success; now the write itself meets the name taken.
+  const raced: WriteFs = {
+    ...nodeWriteFs,
+    exists(path) {
+      if (path === into && !looked) {
+        looked = true;
+        nodeWriteFs.mkdir(dirname(into));
+        writeFileSync(into, sentinel);
+        return false;
+      }
+      return nodeWriteFs.exists(path);
+    },
+  };
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: raced });
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /already exists; create never overwrites/);
+  assert.doesNotMatch(run.out, /created /, "a refused create does not report a file created");
+  assert.equal(readFileSync(into, "utf8"), sentinel, "the create overwrote a file that appeared after its check");
+  each.tree.remove();
+});
+
+test("a created team file gets the mode an ordinary write gives it", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "mode/team.team.json");
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  assert.equal(run.code, EXIT_OK, run.err);
+  // The exclusive create asks for 0o600 because it also serves temp files; a team file a
+  // person shares through git is not one of those.
+  assert.equal(statSync(into).mode & 0o777, 0o644);
+  each.tree.remove();
+});
+
+// A create can fail where a disk fails, and the moments leave different files behind: a refused
+// open, a write thrown partway, a write thrown after every byte, and the mode step after the bytes.
+// Each test drives the real `create` with the failure injected at that moment and then reads both
+// what the command printed and what the path holds. The bugs these guard against were a create that
+// had already written bytes reporting that nothing was written, an entry standing in the path
+// reported as an empty path, a create that chmodded somebody else's file through a name that had
+// been pointed at it, and a refusal that named the problem but not the way out.
+
+test("a create whose bytes landed and then failed says the bytes there are not the ones it promised", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "halfway/team.team.json");
+  const writer = faultedCreateFs(into, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.err.includes(`${into} holds bytes that are not the ones this command promised, and the create failed (No space left on device). This command wrote some bytes and then failed, and has not touched that file. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say what the path holds, and give the way out: ${run.err}`,
+  );
+  assert.doesNotMatch(
+    run.err,
+    /nothing was written|already exists|left exactly as it is|an incomplete file|Nothing stands at the path/,
+    `the command described an untouched file, an empty path, or a shape it had not read: ${run.err}`,
+  );
+  // What the command would have written, from the same command writing it successfully next
+  // door: the leftover has to be the beginning of exactly that, and shorter than it.
+  const whole = join(each.tree.dir, "whole/team.team.json");
+  const done = each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]);
+  assert.equal(done.code, EXIT_OK, done.err);
+  const left = statSync(into).size;
+  assert.ok(left > 0 && left < statSync(whole).size, `the file on the disk is not the partial one the command described: ${String(left)} bytes`);
+  assert.equal(readFileSync(into, "utf8"), readFileSync(whole, "utf8").slice(0, left), "the bytes left behind are not the start of the team the command was writing");
+  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), "the command deleted a file at the target, which a create may never do");
+  each.tree.remove();
+});
+
+test("a create that landed every byte and then failed leaves the complete file and says it wrote", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "fsync/team.team.json");
+  const writer = faultedCreateFs(into, { at: "write", keep: "all", message: "fsync failed", code: "EIO" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.err.includes(`${into} holds exactly the bytes this command was going to write, and the create failed (fsync failed). This command does not delete a file by name, so it is still there. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say its bytes reached the file, or give the way out: ${run.err}`,
+  );
+  assert.doesNotMatch(
+    run.err,
+    /nothing was written|already exists|was removed, so nothing stands/,
+    `the command called a write it did no write, or claimed a cleanup: ${run.err}`,
+  );
+  assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
+  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === into), "the command removed the file it had just written, from under the person's feet");
+  each.tree.remove();
+});
+
+test("a create that could not set the mode says the file is there, the bytes are, and the bits are not", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "perm/team.team.json");
+  const writer = faultedCreateFs(into, { at: "mode", message: "Operation not permitted", code: "EPERM" });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.match(run.err, /holds exactly the bytes this command was going to write/, `the command did not say the team is on the disk: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
+  assert.ok(statSync(into).size > 100, "the complete team file the create wrote is not on the disk");
+  // The mode goes on the descriptor, so a create that fails at that step leaves the private bits
+  // the file was opened with, and the answer may not imply the person is holding a shared file.
+  assert.equal(statSync(into).mode & 0o777, 0o600, "the mode the failed step never set is reported as set");
+  each.tree.remove();
+});
+
+test("a create sets the mode on the file it opened, not on whatever the name points at afterwards", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "symlink/team.team.json");
+  const victim = join(each.tree.dir, "symlink/someone-elses-notes.txt");
+  mkdirSync(join(each.tree.dir, "symlink"), { recursive: true });
+  // The Reviewer's symlink: the create succeeds, and in the moment before it returns the name is
+  // replaced with a link to somebody else's file. A mode step that looked the name up again would
+  // follow that link and make a private file readable, changing a file this command never made.
+  writeFileSync(victim, "a person's private notes\n", { mode: 0o600 });
+  chmodSync(victim, 0o600);
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        symlinkSync(victim, p);
+      }
+    },
+  };
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(statSync(victim).mode & 0o777, 0o600, `the command changed the mode of a file it did not make: ${(statSync(victim).mode & 0o777).toString(8)}`);
+  assert.ok(lstatSync(into).isSymbolicLink(), "the name is not the link the rival put there, so this test is not measuring the swap");
+  assert.ok(
+    !writer.records.some((record) => record.op === "chmod"),
+    `a create that names files after the open chmods by pathname, and that is the bug: ${JSON.stringify(writer.records)}`,
+  );
+  assert.ok(!writer.records.some((record) => record.op === "remove"), `the command removed an entry it did not make: ${JSON.stringify(writer.records)}`);
+  assert.doesNotMatch(
+    run.err,
+    /the file this command opened|its own file|the file it made/,
+    `the command claimed the file at the name is its own: ${run.err}`,
+  );
+  each.tree.remove();
+});
+
+test("a create that finds a directory in the path says it could not read the entry, not that the path is empty", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "directory/team.team.json");
+  const writer = faultedCreateFs(into, {
+    at: "write",
+    keep: "partial",
+    message: "No space left on device",
+    code: "ENOSPC",
+    after: (at) => {
+      unlinkSync(at);
+      mkdirSync(at);
+    },
+  });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(lstatSync(into).isDirectory(), "the directory did not stay in the path, so this test is not measuring an unreadable entry");
+  assert.ok(
+    run.err.includes(`${into} holds an entry this command could not read, and the create failed (No space left on device). This command has not touched it. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say the entry is there and unreadable, or give the way out: ${run.err}`,
+  );
+  assert.doesNotMatch(run.err, /Nothing stands at the path|was not created/, `a directory standing in the path was reported as an empty path: ${run.err}`);
+  each.tree.remove();
+});
+
+test("a create that finds a dangling link in the path says it could not read the entry", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "dangling/team.team.json");
+  const writer = faultedCreateFs(into, {
+    at: "write",
+    keep: "partial",
+    message: "No space left on device",
+    code: "ENOSPC",
+    after: (at) => {
+      unlinkSync(at);
+      symlinkSync(join(each.tree.dir, "dangling/nothing-there"), at);
+    },
+  });
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(lstatSync(into).isSymbolicLink(), "the link did not stay in the path, so this test is not measuring an unreadable entry");
+  assert.match(run.err, /holds an entry this command could not read/, `a link standing in the path was not reported as one: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${into}, or create the team under another name`), `the refusal named the problem and left the person to find the fix: ${run.err}`);
+  each.tree.remove();
+});
+
+test("every answer that leaves a file behind names the path, says what to do, and claims nothing it cannot know", () => {
+  const cases: { readonly name: string; readonly fault: CreateFault }[] = [
+    { name: "halfway", fault: { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" } },
+    { name: "fsync", fault: { at: "write", keep: "all", message: "fsync failed", code: "EIO" } },
+    { name: "perm", fault: { at: "mode", message: "Operation not permitted", code: "EPERM" } },
+    {
+      name: "unreadable",
+      fault: { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC", after: (at) => void (unlinkSync(at), mkdirSync(at)) },
+    },
+  ];
+  for (const each of cases) {
+    const harnessFor = harness();
+    const into = join(harnessFor.tree.dir, `${each.name}/team.team.json`);
+    const run = harnessFor.run(["create", "--preset", "starter-five", "--file", into, "--yes"], {
+      writeFs: faultedCreateFs(into, each.fault),
+    });
+    assert.equal(run.code, EXIT_REFUSED, `${each.name}: ${run.out}\n${run.err}`);
+    assert.ok(run.err.includes(into), `${each.name}: the answer did not name the path: ${run.err}`);
+    assert.ok(
+      run.err.includes(`Remove ${into}, or create the team under another name`),
+      `${each.name}: the answer named the problem and left the person to find the fix: ${run.err}`,
+    );
+    // No answer may say which file the name points at, or call bytes it never promised an
+    // unfinished version of its own.
+    assert.doesNotMatch(run.err, /the file this command opened|its own file|the file it made/, `${each.name}: the answer claimed a file is the command's own: ${run.err}`);
+    assert.doesNotMatch(run.err, /incomplete/, `${each.name}: the answer called bytes it never promised incomplete: ${run.err}`);
+    harnessFor.tree.remove();
+  }
+});
+
+test("a create reads the file back and says it reads back with the bytes it was given", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "readback/team.team.json");
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+
+  assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.out.includes(`agent-profiles: created ${into}, and it reads back with the bytes that were written to it`),
+    `the success line claimed the create without saying the file was read back: ${run.out}`,
+  );
+  assert.ok(statSync(into).size > 100, "the file the command read back as written is not on the disk");
+  each.tree.remove();
+});
+
+test("a create whose name is swapped between the write and the read says it did not read back, and touches nobody's file", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "swap/team.team.json");
+  const rival = join(each.tree.dir, "swap/someone-elses.team.json");
+  mkdirSync(join(each.tree.dir, "swap"), { recursive: true });
+  // The rival file exists under its own name before the command runs, and the swap gives the team
+  // file's name to it once the exclusive create has returned. "Created" stays true of the open;
+  // the read-back is the only look at what the name holds now, and a person who reads the success
+  // line believes a team file is standing there.
+  writeFileSync(rival, "not the team this command wrote\n", { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        linkSync(rival, p);
+      }
+    },
+  };
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`created ${into}, and it reads back`), `the command printed a plain success for a file it could not verify: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${into} was created and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. Remove ${into}, or create the team under another name, and run create again`),
+    `the command did not say the read-back failed, or give the way out: ${run.err}`,
+  );
+  assert.equal(readFileSync(rival, "utf8"), "not the team this command wrote\n", "the command changed the file under its own name");
+  assert.equal(readFileSync(into, "utf8"), "not the team this command wrote\n", "the command removed the rival from the team file's name");
+  assert.ok(!writer.records.some((record) => record.op === "remove"), `the command removed an entry it did not make: ${JSON.stringify(writer.records)}`);
+  each.tree.remove();
+});
+
+test("a create does not read a team file back through a link somebody else put in its place", () => {
+  const each = harness();
+  const into = join(each.tree.dir, "linked/team.team.json");
+  const victim = join(each.tree.dir, "linked/someone-elses-notes.txt");
+  mkdirSync(join(each.tree.dir, "linked"), { recursive: true });
+  // Bytes the command would have written, taken from the same command writing one successfully
+  // next door. A read that follows the name would find exactly these bytes behind the link and
+  // call the create verified; the entry question, asked without following anything, is what stops
+  // a file nobody made from being read as the team file.
+  const whole = join(each.tree.dir, "whole/team.team.json");
+  assert.equal(each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]).code, EXIT_OK);
+  const intended = readFileSync(whole, "utf8");
+  writeFileSync(victim, intended, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === into) {
+        unlinkSync(p);
+        symlinkSync(victim, p);
+      }
+    },
+  };
+
+  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`created ${into}, and it reads back`), `a link was read as the created team file: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${into} was created and nothing readable stands at it now, so this command cannot say what is there. This command removes nothing. Remove ${into} if it is still there, or create the team under another name, and run create again`),
+    `the command trusted the bytes behind a link: ${run.err}`,
+  );
+  assert.equal(readFileSync(victim, "utf8"), intended, "the command changed the file the link led to");
   each.tree.remove();
 });
 
@@ -824,7 +1362,7 @@ test("a write that fails halfway leaves the original file intact", () => {
   each.tree.remove();
 });
 
-test("a file that changed since it was read is never overwritten", () => {
+test("a file that changed since it was read is refused at the check before the write", () => {
   const each = harness();
   const before = each.bytes();
   // One read answers the file as it was when the run started, the next answers the outside
@@ -847,6 +1385,97 @@ test("a file that changed since it was read is never overwritten", () => {
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /changed since it was read\. Nothing was overwritten; run again to edit the current file\./);
   assert.equal(each.bytes(), before, "the outside save is still there");
+  each.tree.remove();
+});
+
+test("an edit reads the file back and says it reads back with the bytes it was given", () => {
+  const each = harness();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+
+  assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+  assert.ok(
+    run.out.includes(`agent-profiles: wrote ${each.target}; the file it replaced is at ${backup}, and it reads back with the bytes that were written to it`),
+    `the success line claimed the write without saying the file was read back: ${run.out}`,
+  );
+  each.tree.remove();
+});
+
+test("an edit whose file is swapped in after the write says it did not read back, and does not call it a saved edit", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const rival = join(each.tree.dir, "work/someone-elses-team.team.json");
+  // A rival file with a name of its own, hard-linked into the team file's name at the moment the
+  // write's rename lands. It is valid JSON, so the re-parse the edit used to do would have been
+  // satisfied; the byte comparison is what catches it. The stale check cannot: at that moment the
+  // file still held the bytes this run had read.
+  writeFileSync(rival, `${JSON.stringify(validTeam({ team: { name: "A rival's team" } }), null, 2)}\n`, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    rename(from, to) {
+      real.rename(from, to);
+      if (to === each.target) {
+        unlinkSync(each.target);
+        linkSync(rival, each.target);
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command called a swapped-in file a saved edit: ${run.out}`);
+  assert.doesNotMatch(run.err, /changed since it was read/, `the post-write mismatch was answered by the pre-write check: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${each.target} was written and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. The bytes it replaced are at ${backup}: copy that file back to ${each.target} to have the team as it was, then run the edit again`),
+    `the command did not say the read-back failed, or point at the backup: ${run.err}`,
+  );
+  assert.equal(each.bytes(backup), before, "the backup no longer holds the bytes the edit replaced");
+  assert.match(readFileSync(rival, "utf8"), /A rival's team/, "the command changed the file under its own name");
+  // The only removal the run may ask for is of its own `.proposed-*` scratch file.
+  assert.ok(
+    !writer.records.some((record) => record.op === "remove" && (record.path === each.target || record.path === rival)),
+    `the command removed the rival's name or the team file's: ${JSON.stringify(writer.records)}`,
+  );
+  each.tree.remove();
+});
+
+test("an edit does not read its file back through a link somebody else put in its place", () => {
+  const each = harness();
+  const victim = join(each.tree.dir, "work/someone-elses-notes.txt");
+  // The exact bytes this edit would write, taken from the same edit run successfully on a copy
+  // next door, and put behind a link at the team file's name once the rename lands. A read that
+  // follows the name finds the team file it wanted, and so does the re-parse: the entry question,
+  // asked without following anything, is the only thing that notices.
+  const twin = each.tree.write("twin/review.team.json", validTeamText());
+  assert.equal(each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", twin, "--yes"]).code, EXIT_OK);
+  const intended = readFileSync(twin, "utf8");
+  writeFileSync(victim, intended, { mode: 0o600 });
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    rename(from, to) {
+      real.rename(from, to);
+      if (to === each.target) {
+        unlinkSync(each.target);
+        symlinkSync(victim, each.target);
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `a link was read as the edited team file: ${run.out}`);
+  assert.match(run.err, /was written and nothing readable stands at it now/, `the command trusted the bytes behind a link: ${run.err}`);
+  assert.ok(
+    run.err.includes(`The bytes it replaced are at ${each.target}.bak-20261207T050000000Z: copy that file back to ${each.target} to have the team as it was, then run the edit again`),
+    `the answer did not point at the backup: ${run.err}`,
+  );
+  assert.equal(readFileSync(victim, "utf8"), intended, "the command changed the file the link led to");
   each.tree.remove();
 });
 
@@ -949,4 +1578,73 @@ test("the CLI writes only through the one writer", () => {
     assert.ok(!new RegExp(`\\b${api}\\b`).test(source), `the CLI names a guarded write API: ${api}`);
   }
   assert.match(source, /from "\.\.\/worker\/fs-writer\.ts"/, "and it reaches the disk through the single writer");
+});
+
+test("a backup whose mode step failed says what failed, not that the name was taken", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      // The backup's bytes all land, and the step that sets its permission bits is what fails:
+      // a different fact from a name that was already taken, and the person's next step differs.
+      real.createExclusive(p, data, mode);
+      if (p === backup) throw new Error("fchmod failed: operation not permitted");
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.doesNotMatch(run.err, /already exists, so no backup could be taken/, `a mode failure was reported as a name already taken: ${run.err}`);
+  assert.ok(
+    run.err.includes(`${backup} could not be taken (fchmod failed: operation not permitted).`),
+    `the answer did not carry what the filesystem said: ${run.err}`,
+  );
+  assert.ok(
+    run.err.includes(`Its bytes read back as the copy of ${each.target} this command tried to leave, so the bytes landed and the step after them failed`),
+    `the answer did not say the backup's bytes had already landed: ${run.err}`,
+  );
+  assert.ok(run.err.includes(`Nothing was written to ${each.target}.`), `the answer left the team file's state unclear: ${run.err}`);
+  assert.ok(run.err.includes(`Remove ${backup}, and run the edit again`), `the answer gave no way out: ${run.err}`);
+  assert.equal(each.bytes(), before, "the team file was changed by an edit refused at its backup");
+  each.tree.remove();
+});
+
+test("a recovery copy that does not read back is refused before the team file is touched", () => {
+  const each = harness();
+  const before = each.bytes();
+  const backup = `${each.target}.bak-20261207T050000000Z`;
+  const real = recordingWriteFs();
+  const writer: RecordingWriteFs = {
+    ...real,
+    createExclusive(p, data, mode) {
+      real.createExclusive(p, data, mode);
+      if (p === backup) {
+        // Somebody else's bytes end up behind the name the person would restore from. Before this
+        // was checked, the command printed a line promising exactly that copy.
+        unlinkSync(p);
+        writeFileSync(p, "not the team's bytes at all\n");
+      }
+    },
+  };
+
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+
+  assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
+  assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command promised a backup it could not vouch for: ${run.out}`);
+  assert.ok(
+    run.err.includes(`${backup} does not read back as the copy of ${each.target} this command left`),
+    `the command did not say the recovery copy failed its read-back: ${run.err}`,
+  );
+  assert.ok(
+    run.err.includes("It holds bytes that are not the copy this command promised, and this command has not touched that file"),
+    `the answer called somebody else's bytes the person's own copy: ${run.err}`,
+  );
+  assert.equal(each.bytes(), before, "the team file was edited behind an unverifiable recovery copy");
+  assert.equal(readFileSync(backup, "utf8"), "not the team's bytes at all\n", "the command removed the file at the backup name");
+  assert.ok(!writer.records.some((record) => record.op === "remove" && record.path === backup), `the command cleared the backup name: ${JSON.stringify(writer.records)}`);
+  each.tree.remove();
 });

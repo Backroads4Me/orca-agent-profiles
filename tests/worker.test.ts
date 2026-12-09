@@ -16,7 +16,7 @@
 // because the spy above only means something while nothing else can write (amendment 50).
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,7 @@ import { test } from "node:test";
 import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
+import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
 import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_SENTENCE,
@@ -255,7 +255,7 @@ test("a missing stable copy is a problem, with the reason the refusal gave", asy
     // Someone else's file already sits at the path the copy wants.
     const fs = recordingWriteFs();
     fs.mkdir(join(tree.dir, ".orca", "scripts", "agent-profiles"));
-    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"));
+    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"), 0o600);
 
     const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { HOME: tree.dir }, writeFs: fs }));
     const result = await handle.check();
@@ -677,7 +677,8 @@ test("the member toggle edits the member it names, and writes the file back whol
     // keys and their order stay the file's: the parsed team fills in a default for every field
     // the file left out, and writing that back would grow the file on a click. An unknown key
     // never reaches a save at all: the schema is strict on purpose, so a key this version cannot
-    // name is refused at load (D53) and the file is left byte for byte as the person wrote it.
+    // name is refused at load (D53), and a refusal that never reached the write leaves the
+    // person's own bytes standing: nothing was written, so nothing of theirs was rewritten.
     const path = teamFile(tree, VALID_TEAM);
     const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
     const orca = mockOrca();
@@ -704,6 +705,27 @@ test("the member toggle edits the member it names, and writes the file back whol
     const refused = toggle({ name: "Nobody", enabled: false }) as SetMemberResult;
     assert.equal(refused.status, "refused", "a name the roster does not hold is refused, not written");
     assert.equal(orca.posts.length, 2, "and a change that never reached the disk tells no panel to re-read");
+
+    // The route, not only the result. A handler reimplemented to reach for the writer itself
+    // would still produce the file asserted above, so the file proves the outcome and nothing
+    // about the path it took. The toggle's value is that it goes through the contract's two
+    // stages, where the whole proposed file is validated, the privacy scan runs, the stale read
+    // happens and the bytes are read back; that is what these lines hold the handler to.
+    const workerSource = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "src/worker/main.ts"), "utf8");
+    const handlerStart = workerSource.indexOf("export function setMemberEnabled(");
+    assert.ok(handlerStart >= 0, "the member toggle's handler is no longer in the worker to be held to the contract");
+    // This is a source-text pin, not a behaviour proof: it reads how the handler is written, so a
+    // toggle that reached the disk by some other spelling would slip past. What the toggle actually
+    // does to a file is held by the tests that drive the request and read the bytes back; this one
+    // holds the route, which is where an unvalidated save once came from.
+    const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
+    assert.match(handler, /buildProposal\(/, "the toggle no longer builds its change through the contract's proposal stage");
+    assert.match(handler, /writeProposal\(/, "the toggle no longer writes through the contract's save stage");
+    assert.doesNotMatch(
+      handler,
+      /saveTeamFile\(|writeFileIfChanged\(|createTeamFile\(|deps\.writeFs\./,
+      "the toggle writes the file itself instead of going through the contract, which is how a save came to mean an unvalidated file",
+    );
   } finally {
     tree.remove();
   }
@@ -1221,6 +1243,37 @@ test("a refusal to change anything still answers for the file that was aimed at"
       "and the answer drawn beside the refusal is the aimed file's, not the one the search reached",
     );
     assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a path this worker cannot look at is never reported as an empty path", () => {
+  // `absent` is a claim about the disk, not a catch-all for a failed look: it is what a create
+  // answers "nothing stands at the path" from. So the mapping has one home, and the two answers
+  // are checked there rather than in each caller that once read an `lstat` failure its own way.
+  assert.equal(entryKindOfLstatError({ code: "ENOENT" }), "absent", "no such name is the filesystem's own absence");
+  assert.equal(entryKindOfLstatError({ code: "ENOTDIR" }), "absent", "a parent that is not a directory leaves no name below it");
+  assert.equal(entryKindOfLstatError({ code: "EACCES" }), "unreadable", "a refusal to look was called an empty path");
+  assert.equal(entryKindOfLstatError({ code: "EIO" }), "unreadable", "a failed read of the disk was called an empty path");
+  assert.equal(entryKindOfLstatError("the filesystem said something else"), "unreadable", "an error with no code was called an empty path");
+
+  // And on a real disk: a directory nobody may enter holds a file that is very much there.
+  const tree = tempTree("agent-profiles-writer-");
+  try {
+    const locked = join(tree.dir, "locked");
+    mkdirSync(locked);
+    const hidden = tree.write("locked/team.team.json", validTeamText());
+    chmodSync(locked, 0o000);
+    try {
+      lstatSync(hidden);
+      // Running where the refusal cannot be arranged (as root, say); the mapping above still holds.
+    } catch {
+      assert.equal(nodeWriteFs.entry(hidden).kind, "unreadable", `an unreadable entry was answered as ${nodeWriteFs.entry(hidden).kind}`);
+      assert.equal(nodeWriteFs.read(hidden), undefined, "an unreadable entry was answered as readable");
+    }
+    chmodSync(locked, 0o700);
+    assert.equal(nodeWriteFs.entry(hidden).kind, "file", "the same path was not a file once it could be seen again");
   } finally {
     tree.remove();
   }

@@ -2,9 +2,9 @@
 
 Workspace rules: `../AGENTS.md`.
 
-- The specification is
-  `/home/ted/src/ops/orca/notes/agent-profiles-plugin-brief.md`. Read it before
-  any change; where this repository and the brief disagree, the brief wins
+- The specification is the owner's plugin brief, kept outside this repository
+  among the Orca operations notes. Read it before any change; where this
+  repository and the brief disagree, the brief wins
   until Ted changes it.
 - This plugin is meant for publication. No plugin code, skill, prompt, test
   fixture or bundled team may contain `rusty`, Ted's paths, host names or

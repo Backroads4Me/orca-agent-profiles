@@ -50,14 +50,15 @@ export function recordingWriteFs(): RecordingWriteFs {
     },
     exists: (path) => nodeWriteFs.exists(path),
     read: (path) => nodeWriteFs.read(path),
+    readNoFollow: (path) => nodeWriteFs.readNoFollow(path),
     mode: (path) => nodeWriteFs.mode(path),
     mkdir(dir) {
       records.push({ op: "mkdir", path: dir });
       nodeWriteFs.mkdir(dir);
     },
-    createExclusive(path, bytes) {
+    createExclusive(path, bytes, mode) {
       records.push({ op: "createExclusive", path, bytes: bytes.length });
-      nodeWriteFs.createExclusive(path, bytes);
+      nodeWriteFs.createExclusive(path, bytes, mode);
     },
     rename(from, to) {
       records.push({ op: "rename", path: to });
@@ -79,6 +80,67 @@ export function recordingWriteFs(): RecordingWriteFs {
   };
 }
 
+/**
+ * Where a create fails, in the terms a disk fails in.
+ *
+ * A create has three moments that can each be the one that breaks, and they leave different
+ * things on the disk: a refused open leaves nothing, a write that throws partway leaves bytes
+ * that are not the whole file, and a mode step that throws leaves the whole file carrying the
+ * private bits it was opened with. A test that collapses these into "the write threw" cannot tell
+ * an honest answer from one that says nothing was written over all three.
+ *
+ * `after` runs between the bytes reaching the file and the create returning, which is the moment
+ * another process would use to replace the name.
+ */
+export type CreateFault =
+  | { at: "open"; message: string; code?: string }
+  | { at: "write"; keep: "partial" | "all"; message: string; code?: string; after?: (path: string, intended: Uint8Array) => void }
+  | { at: "mode"; message: string; code?: string };
+
+/**
+ * The real writer, made to fail once, on `target`, at the moment the fault names.
+ *
+ * `partial` writes a third of the bytes and then throws, which is what a full disk looks like
+ * from inside a create; the bytes stay where they were put, because that is what the filesystem
+ * does with them. Everything else about the writer is the real one, so the test measures the
+ * create's own reporting and cleanup rather than a mock's idea of them.
+ */
+export function faultedCreateFs(target: string, fault: CreateFault): RecordingWriteFs {
+  const inner = recordingWriteFs();
+  const boom = (message: string, code?: string): Error => Object.assign(new Error(message), { code: code ?? "EIO" });
+  let armed = true;
+  return {
+    ...inner,
+    createExclusive(path, bytes, mode) {
+      if (armed && path === target && fault.at === "open") {
+        armed = false;
+        inner.records.push({ op: "createExclusive", path, bytes: 0 });
+        throw boom(fault.message, fault.code);
+      }
+      if (armed && path === target && fault.at === "write") {
+        armed = false;
+        const kept = fault.keep === "partial" ? bytes.slice(0, Math.max(1, Math.floor(bytes.length / 3))) : bytes;
+        inner.records.push({ op: "createExclusive", path, bytes: kept.length });
+        // 0o600, the bits the file was opened with: a create that dies before its mode step never
+        // reached that step, so the file keeps the private bits. `after` then runs at the moment a
+        // rival process would, with bytes on the disk and the create not yet returned.
+        nodeWriteFs.createExclusive(path, kept, 0o600);
+        fault.after?.(path, bytes);
+        throw boom(fault.message, fault.code);
+      }
+      if (armed && path === target && fault.at === "mode") {
+        armed = false;
+        inner.records.push({ op: "createExclusive", path, bytes: bytes.length });
+        // The whole file is on the disk and the mode step is what fails, which is the only shape
+        // a create can leave a complete file in without the bits a create gives it.
+        nodeWriteFs.createExclusive(path, bytes, 0o600);
+        throw boom(fault.message, fault.code);
+      }
+      return inner.createExclusive(path, bytes, mode);
+    },
+  };
+}
+
 /** A writer that records what was asked and touches no disk at all. */
 export function silentWriteFs(): RecordingWriteFs {
   const records: WriteRecord[] = [];
@@ -90,6 +152,7 @@ export function silentWriteFs(): RecordingWriteFs {
     },
     exists: (path) => records.some((record) => record.op === "rename" && record.path === path),
     read: () => undefined,
+    readNoFollow: () => undefined,
     mode: () => undefined,
     mkdir: (dir) => void records.push({ op: "mkdir", path: dir }),
     createExclusive: (path, bytes) => void records.push({ op: "createExclusive", path, bytes: bytes.length }),

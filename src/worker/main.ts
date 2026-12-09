@@ -56,6 +56,8 @@ import { gateIssues } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
+  PROPOSAL_PREVIEW_REQUEST,
+  PROPOSAL_SAVE_REQUEST,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -64,9 +66,11 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  WORKER_REQUESTS,
   barTextFor,
   heldCount,
   reportedCount,
+  type ProposalRequest,
   statusTone,
   UNVERIFIED_WORD,
   type Readiness,
@@ -78,18 +82,18 @@ import {
   type TeamList,
   type TargetedRequest,
   type WorkerStatus,
+  type WriteAnswer,
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
+import { buildProposal, newTokenKey, saveTeamWrite, previewTeamWrite, writeProposal, type SaveContractDeps } from "./save-contract.ts";
 import {
   loadTeamFile,
   listTeamFiles,
   nodeReadFs,
   resolveTeamTarget,
-  saveTeamFile,
-  teamFileText,
   type ReadableTeamFile,
   type ReadFs,
   type TeamTarget,
@@ -344,7 +348,6 @@ function barNames(answer: TeamAnswer): string {
 }
 
 /** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
-/** Everything the worker reaches outside its own process, injectable so a test sees all of it. */
 export type WorkerDeps = {
   env: Env;
   cwd: string;
@@ -363,6 +366,12 @@ export type WorkerDeps = {
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
+  /**
+   * The signing key for the save contract's read tokens. Left out in production,
+   * where the worker draws one for the process; supplied by a test that wants a
+   * preview and a save to be issued by the same instance.
+   */
+  tokenKey?: Uint8Array;
 };
 
 /**
@@ -772,10 +781,11 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * Four things, and together they are the whole of what a save confirms. The value written is the
  * one that was asked for, edited into the file as its own text rather than as the validator's
  * normalised team, so the keys the person wrote and the order they wrote them in come back out and
- * no default the validator invented is written in. The write landed: `saveTeamFile` writes
- * atomically and reports `unchanged` when the file already held exactly those bytes, so a repeated
- * press is a no-op rather than a rewrite. The file still parses: the team this returns is the file
- * re-read and re-validated from disk, so a write whose bytes did not land cannot come back wearing
+ * no default the validator invented is written in. The write landed: the change goes through the
+ * save contract's write stage (`writeProposal`), which validates the whole document and hands the
+ * bytes to `src/worker/fs-writer.ts`, and reports `unchanged` when the file already held exactly
+ * those bytes, so a repeated press is a no-op rather than a rewrite. The file still parses: the
+ * team this returns is the file re-read and re-validated from disk, so a write whose bytes did not
  * a roster. And what each surface may claim stops there: the panel may show the roster that came
  * back and the switch its value, and nothing about what the lead will now see or whether a bot
  * folder exists, which is `WORDING.writeSays` in `tests/state-table.ts` and `CLAIMS.write` in
@@ -823,20 +833,81 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   if (!loaded.ok) return loaded.cause === "no file at this path" ? noFile(loaded.failure) : refused(loaded.failure);
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
+  // The switch and the command line read the one `enabled` rule through
+  // `shared/proposal.ts`, where absent means enabled. Anything else, and the two surfaces
+  // could drift into disagreeing about what the key means.
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
-  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
 
-  const document = JSON.parse(loaded.text) as { members?: Record<string, unknown>[] };
-  const member = document.members?.[index];
-  if (member === undefined) return refused(`${loaded.path} does not hold a member at position ${String(index)}`);
-  if (input.enabled) delete member["enabled"];
-  else member["enabled"] = false;
-  const outcome = saveTeamFile(loaded.path, teamFileText(document), deps.writeFs);
-  return {
-    status: outcome.status,
-    ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-    team: teamAnswer(deps, target),
-  };
+  // The write itself is the save contract's, and so is every check that precedes it: the
+  // change is applied to the file's own document, the whole proposed file is validated at
+  // the save gate, and the bytes are read back after the rename. This used to mutate the
+  // document and save it without ever asking whether the result was a team, which let the
+  // switch switch off the last member the lead can send work to and call it a save.
+  const built = buildProposal(saveDeps(deps), { path: loaded.path, origin: located.origin, current: loaded.text, creating: false }, {
+    change: [{ kind: "member enabled", member: { index }, enabled: input.enabled }],
+  });
+  if (!built.ok) {
+    // Which refusal it was decides whose sentence is shown. A member the file does not hold
+    // is the worker's own words about this file; anything else the contract refused on is
+    // reported in the contract's words, because that is the check that fired.
+    const named = built.answer.refusal === "no member of that name" || built.answer.refusal === "member index out of range";
+    return refused(named ? `${input.name} is not a member of ${loaded.path}` : contractReason(built.answer));
+  }
+
+  const answer = writeProposal(saveDeps(deps), built.proposal);
+  if (answer.outcome === "saved" || answer.outcome === "unchanged") {
+    return { status: answer.outcome, team: teamAnswer(deps, target) };
+  }
+  // A write that landed and could not be read back is not a refusal, and saying it left the
+  // file as it is would be false; it is reported under its own name, which is the one thing
+  // a surface must not smooth over into `saved`.
+  if (answer.outcome === "written-but-readback-failed") {
+    return { status: answer.outcome, ...(answer.reason === undefined ? {} : { reason: answer.reason }), team: teamAnswer(deps, target) };
+  }
+  return refused(contractReason(answer));
+}
+
+/**
+ * A save contract refusal in the switch's words, with the rule that fired.
+ *
+ * The contract's own reason already carries the closing clause the worker owes a person
+ * who has just been told their file is unusable, so it is taken back off before `refused`
+ * adds it; saying it twice reads as a bug in the screen. The validator's lines come along
+ * because "would not be a valid team" names no rule, and a person cannot act on that.
+ */
+function contractReason(answer: WriteAnswer): string {
+  const head = (answer.reason ?? "the change was refused").replace(`. ${FILE_LEFT_AS_IT_IS}`, "");
+  const lines = (answer.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`);
+  return lines.length === 0 ? head : `${head}: ${lines.join("; ")}`;
+}
+
+/**
+ * The read-token key for this worker process. Drawn once, at module load: a restart
+ * draws another, which retires every token issued before it rather than honouring
+ * them again, and a caller cannot derive one from anything it can send.
+ */
+const workerTokenKey = newTokenKey();
+
+/**
+ * The request names this worker answers, enforced where a name is registered.
+ *
+ * `WORKER_REQUESTS` is the whole vocabulary: the panel reads and the two team writes.
+ * A name outside it gets no handler, so it cannot be asked, which is what keeps the
+ * list from becoming a description of the worker that drifts from the worker. A new
+ * request is added to the list first and given a handler second; the reverse order
+ * throws here rather than shipping a reachable write the contract never named.
+ *
+ * Exported so a test can strike it rather than only observe that it passes.
+ */
+export function assertAnswerable(name: string): void {
+  if (!(WORKER_REQUESTS as readonly string[]).includes(name)) {
+    throw new Error(`${name} is not a request the worker answers`);
+  }
+}
+
+/** The worker's deps as the save contract asks for them, guard included. */
+function saveDeps(deps: WorkerDeps): SaveContractDeps {
+  return { ...deps, tokenKey: deps.tokenKey ?? workerTokenKey, writesForbidden: underPluginCheck };
 }
 
 /**
@@ -996,19 +1067,38 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // drawn. Asking the screen's question now, on the screen that asks it, is what makes the two
   // agree; `answerForPanels` reports the crashed check for the unaided request only, since a
   // crash in the plugin's own check is not evidence about a file somebody else named.
-  orca.panels.handle(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  // What this worker answers is decided by the protocol's list, here, at runtime -
+  // not by a test that compares a list nobody consults. A name outside the list gets
+  // no handler, so it cannot be asked; a name inside the list with no handler is an
+  // activation error rather than a screen that silently never gets an answer. Both
+  // write requests are in the list, so a save is reachable by name and then refused
+  // `assertAnswerable` is the check, exported so a test can strike it: a name the
+  // protocol does not list is refused here, at the moment someone tries to reach it,
+  // rather than being quietly answerable because a handler happens to exist.
+  // unless it carries a read token this worker issued for those bytes.
+  const answered: string[] = [];
+  const registerRequest = (name: string, handler: (input: never) => unknown): void => {
+    assertAnswerable(name);
+    answered.push(name);
+    // SAFETY: each handler reads one field set of the request named above, and the
+    // host hands a handler exactly the input sent with that name. `WORKER_REQUESTS`
+    // is what pairs the two, and the pairing is checked here rather than assumed.
+    orca.panels.handle(name, handler as (input: unknown) => unknown);
+  };
+
+  registerRequest(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
     const target = requestedTarget(input);
     return target === undefined ? handle.refresh() : checked(target);
   });
-  orca.panels.handle(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
-  orca.panels.handle(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
+  registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
     const target = requestedTarget(input);
     return target === undefined ? answerForPanels() : teamAnswer(deps, target);
   });
-  orca.panels.handle(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
-  orca.panels.handle(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
-  orca.panels.handle(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
-  orca.panels.handle(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
+  registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
+  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
+  registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
+  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
       // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
@@ -1032,6 +1122,29 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     }
     return result;
   });
+  // The two write requests of the save contract. They sit beside the switch rather than
+  // under it because a surface that edits more than one member's field sends a change the
+  // switch cannot express, and both go through the same preview-then-save pair so no
+  // surface grows a write path of its own.
+  registerRequest(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined) => previewTeamWrite(saveDeps(deps), input ?? {}));
+  registerRequest(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined) => {
+    const answer = saveTeamWrite(saveDeps(deps), input ?? {});
+    // The same rule as the switch: only a write that landed on a readable file is a change
+    // to announce, so the event can never name a file the worker did not read back.
+    if (answer.wrote && answer.path !== undefined) {
+      orca.panels.post(TEAM_CHANGED_EVENT, { path: answer.path, reason: answer.outcome });
+    }
+    return answer;
+  });
+
+  // The other half of the boundary: the list is not allowed to drift from what is
+  // registered in either direction. A request the protocol names and the worker does
+  // not answer is a screen waiting forever; one the worker answers and the protocol
+  // does not name is a write path with no entry in the contract.
+  const unanswered = WORKER_REQUESTS.filter((name) => !answered.includes(name));
+  if (unanswered.length > 0) {
+    throw new Error(`the worker registers no handler for ${unanswered.join(", ")}`);
+  }
 
   orca.log(
     underPluginCheck(deps.env)

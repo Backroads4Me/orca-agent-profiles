@@ -17,7 +17,10 @@
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -60,10 +63,11 @@ export const GUARDED_WRITE_APIS = [
  * answer all three with "directory", so this states which one it is and where a link goes.
  */
 export type FsEntry = {
-  kind: "absent" | "symlink" | "directory" | "file" | "other";
+  kind: "absent" | "symlink" | "directory" | "file" | "other" | "unreadable";
   /** A link's own target text, unresolved; absent for every other kind. */
   target?: string;
 };
+
 
 /** What the writer can do. Everything above is a method of this interface. */
 export type WriteFs = {
@@ -71,12 +75,22 @@ export type WriteFs = {
   exists(path: string): boolean;
   /** The file's bytes, or `undefined` when it is absent. */
   read(path: string): Uint8Array | undefined;
+  /** Read a regular file without following a final-component symlink. */
+  readNoFollow(path: string): Uint8Array | undefined;
   /** The file's permission bits, or `undefined` when it is absent. */
   mode(path: string): number | undefined;
   /** Create `dir` and any missing parent. */
   mkdir(dir: string): void;
-  /** Create `path` with `bytes`, failing when it already exists (`O_EXCL`). */
-  createExclusive(path: string, bytes: Uint8Array): void;
+  /**
+  /**
+   * Create `path` with `bytes`, failing when it already exists (`O_EXCL`), and give it `mode`.
+   *
+   * The mode is set on the descriptor this call opened, never on the name: a rival that can write
+   * the directory can turn the path into a link to somebody else's file between the open and any
+   * later step, and a `chmod` by pathname would follow it and change a file this call never made.
+   */
+  createExclusive(path: string, bytes: Uint8Array, mode: number): void;
+  /**
   /** Replace `to` with `from` in one step. */
   rename(from: string, to: string): void;
   /** Set `path`'s permission bits. */
@@ -105,6 +119,19 @@ export const nodeWriteFs: WriteFs = {
       return undefined;
     }
   },
+  readNoFollow(path) {
+    if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) return undefined;
+    try {
+      const handle = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        return fstatSync(handle).isFile() ? readFileSync(handle) : undefined;
+      } finally {
+        closeSync(handle);
+      }
+    } catch {
+      return undefined;
+    }
+  },
   mode(path) {
     try {
       return statSync(path).mode & 0o777;
@@ -113,15 +140,18 @@ export const nodeWriteFs: WriteFs = {
     }
   },
   mkdir: (dir) => mkdirSync(dir, { recursive: true }),
-  createExclusive(path, bytes) {
-    // `wx` is O_CREAT | O_EXCL: a temp name another process already took is an error here
-    // rather than an overwrite of someone else's file.
+  createExclusive(path, bytes, mode) {
+    // `wx` is O_CREAT | O_EXCL: a name another process already took is an error here rather than
+    // an overwrite of someone else's file, and an O_EXCL open refuses a symlink outright.
     const handle = openSync(path, "wx", 0o600);
     try {
       writeFileSync(handle, bytes);
-      // Durability before the rename: a rename is atomic only against a file whose bytes
-      // are already on the disk.
+      // Durability before anything is claimed about the file: a rename is atomic only against a
+      // file whose bytes are already on the disk.
       fsyncSync(handle);
+      // On the descriptor, so the name cannot be pointed at someone else's file and have its
+      // permission bits changed by this call.
+      fchmodSync(handle, mode);
     } finally {
       closeSync(handle);
     }
@@ -150,8 +180,8 @@ export const nodeWriteFs: WriteFs = {
         return { kind: "symlink", ...(target === undefined ? {} : { target }) };
       }
       return { kind: stats.isDirectory() ? "directory" : stats.isFile() ? "file" : "other" };
-    } catch {
-      return { kind: "absent" };
+    } catch (error) {
+      return { kind: entryKindOfLstatError(error) };
     }
   },
   symlink(target, path) {
@@ -181,13 +211,23 @@ let tempCounter = 0;
  * file's mode is carried onto the temp file before the rename, so a file someone made
  * group-readable stays group-readable instead of resetting on every install.
  */
-export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): WriteOutcome {
+export function writeFileIfChanged(
+  path: string,
+  bytes: Uint8Array | string,
+  fs: WriteFs = nodeWriteFs,
+  desiredMode?: number,
+): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   fs.mkdir(dir);
 
   const current = fs.read(path);
-  if (current !== undefined && equalBytes(current, data)) {
+  const currentMode = desiredMode === undefined ? undefined : fs.mode(path);
+  if (
+    current !== undefined &&
+    equalBytes(current, data) &&
+    (desiredMode === undefined || currentMode === desiredMode)
+  ) {
     return { path, wrote: false, reason: "the file already holds these bytes" };
   }
 
@@ -195,17 +235,259 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
   // a leftover is visible beside the file it was meant to become.
   tempCounter += 1;
   const temp = join(dir, `.${basename(path)}.${process.pid}.${tempCounter}.tmp`);
-  const mode = fs.mode(path) ?? 0o644;
+  const mode = desiredMode ?? fs.mode(path) ?? NEW_FILE_MODE;
   try {
-    fs.createExclusive(temp, data);
-    fs.chmod(temp, mode);
+    fs.createExclusive(temp, data, mode);
     fs.rename(temp, path);
   } catch (error) {
-    // The temp file is this call's own, so removing it on the way out is always safe.
-    fs.remove(temp);
-    throw error;
+    // Nothing here removes `temp`. The name was this call's to choose, but a process that can
+    // write the directory can put its own file there at any moment, and no observation available
+    // afterwards tells this call's file from one that arrived later: an unlinked name's inode goes
+    // to the next file, which measurement shows happens every time on this filesystem. A cleanup
+    // that resolved the name could therefore delete someone else's file, the round-4 finding
+    // standing one function over from where it was removed. The cost is one stray file beside the
+    // person's team file per failed write, and the error says so and names it.
+    throw new WriteFailure(temp, path, error);
   }
   return { path, wrote: true, temp };
+}
+
+/**
+ * What one create attempt did.
+ *
+ * The names separate the two failures a create can have. An `O_EXCL` that was refused at open
+ * is a refusal, and nothing of ours is on the disk. Anything else happened after bytes were
+ * already on their way, so it is reported by what the path holds now rather than by the
+ * intention that failed: a create that got in and then failed is not the same fact as a create
+ * that never started, and an answer that calls them both "nothing was written" is false about
+ * one of them.
+ *
+ * A create never removes the file at the path. Removing a name requires knowing the file behind
+ * it is this call's, and a name can be unlinked and re-made under the same inode by anyone who
+ * can write the directory, so no observation available here proves it. Leaving a file and saying
+ * so plainly costs a person one `rm`; deleting the wrong one costs them the file.
+ */
+
+/**
+ * What can be observed at the path after a create left bytes behind.
+ *
+ * These are the three things a name can tell anybody, and nothing here claims the file is the one
+ * this call opened. The identity that would separate this call's file from one that arrived later
+ * is not available: a name can be unlinked and the filesystem hands the same inode to the next
+ * file, which measurement shows it does every time on this filesystem. So the answer describes the
+ * bytes, or says it could not read them, and leaves the judgement to the person holding the path.
+ */
+export type LeftContents = "holds-intended-bytes" | "holds-other-bytes" | "cannot-read";
+export type CreateOutcome =
+  /** This call created the file, wrote these bytes to the descriptor it opened, and set its mode there. */
+  | { status: "created"; path: string }
+  /** `O_EXCL` refused the name at open: something already stood there and this call touched nothing. */
+  | { status: "exists"; path: string }
+  /** Nothing stands at the path: the create never got a file in place, and no entry is there now. */
+  | { status: "not-created"; path: string; reason: string }
+  /**
+   * Bytes reached the file, the create failed, and something still stands at the path. This call
+   * removes nothing, so the answer describes what it found there and says what the person can do.
+   * `contents` is the one observation a path supports: whether what can be read from it is the byte
+   * string this call was handed, something else, or nothing readable at all.
+   */
+  | { status: "written-and-left"; path: string; reason: string; contents: LeftContents };
+
+/** The permission bits a created file gets when there is no existing file to carry them from. */
+const NEW_FILE_MODE = 0o644;
+
+/** The filesystem's own words for a failure, whatever it threw. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Create `path` with `bytes`, and refuse when something already stands there.
+ *
+ * The create is `O_EXCL`, so absence is established by the write itself rather than by a look
+ * beforehand: a file another process put down in between makes this fail instead of being
+ * replaced. That is the whole difference from `writeFileIfChanged`, whose rename is atomic
+ * against the target and renames over whatever stands there, which is exactly what a
+ * replacement wants and exactly what a create must never do.
+ *
+ * After the exclusive open, every step goes through the descriptor: the bytes, the sync, and the
+ * permission bits. Nothing after the open resolves the name, because a rival that can write the
+ * directory can turn that name into a link to somebody else's file at any moment, and a step that
+ * looked the name up again would act on a file this call never made. The mode is set with
+ * `fchmod` on the open descriptor for exactly that reason, and it is set there rather than by a
+ * later `chmod` so that umask cannot quietly clear a bit either.
+ *
+ * What stands at the path afterwards is a second question, and it is only ever described, never
+ * claimed. A create removes nothing: bytes equal to what this call was handed do not prove this
+ * call wrote them, and an inode number does not either. Leaving a file and saying so plainly costs
+ * a person one `rm`; deleting the wrong one costs them the file.
+ */
+export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): CreateOutcome {
+  const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  fs.mkdir(dirname(path));
+  try {
+    // One call, one descriptor. The mode is the one an ordinary write gives a new file, and it
+    // goes on the file `O_EXCL` created rather than on whatever the name points at by the time a
+    // separate step would have run.
+    fs.createExclusive(path, data, NEW_FILE_MODE);
+  } catch (error) {
+    // The name being taken at open is the only create failure that proves the disk is untouched,
+    // so it is the only one reported as a refusal to create.
+    if (isExistsError(error)) return { status: "exists", path };
+    return explainFailedCreate(path, data, describeError(error), fs);
+  }
+  return { status: "created", path };
+}
+
+/**
+ * What a create that failed after its open left behind, in the terms the disk can support.
+ *
+ * Absent, unreadable, and holding other bytes are three different facts. Conflating the first two
+ * is how a directory that arrived in the path came to be reported as nothing standing there, so
+ * the entry is read first without following a link, and the bytes are compared only when the path
+ * yields bytes at all. Nothing is removed here.
+ */
+function explainFailedCreate(path: string, data: Uint8Array, reason: string, fs: WriteFs): CreateOutcome {
+  if (fs.entry(path).kind === "absent") return { status: "not-created", path, reason };
+  const now = fs.read(path);
+  return { status: "written-and-left", path, reason, contents: contentsOf(now, data) };
+}
+
+/** The one observation a path supports about its bytes: the promised ones, others, or none. */
+function contentsOf(found: Uint8Array | undefined, intended: Uint8Array): LeftContents {
+  if (found === undefined) return "cannot-read";
+  return equalBytes(found, intended) ? "holds-intended-bytes" : "holds-other-bytes";
+}
+
+/** Who is reporting the create, so the worker and the command line state the same facts. */
+export type CreateVoice = { readonly actor: "this command" | "this worker" };
+
+/** The create outcome where bytes reached the disk, which is the one needing a sentence. */
+export type WrittenAndLeft = Extract<CreateOutcome, { status: "written-and-left" }>;
+
+/**
+ * What a create that put bytes on the disk and then failed says about them.
+ *
+ * Three rules hold these sentences to the disk. Each states only what was read from the path: no
+ * answer says the file is the one this call opened, because the identity that would tell this
+ * call's file from one that arrived later does not exist. Bytes that are not the ones this call
+ * promised are reported as exactly that, never as an incomplete version of its own bytes. And
+ * every sentence names the path and says what the person does next, because a refusal that only
+ * names the problem sends them to work the fix out from the source.
+ */
+export function describeCreateWrite(path: string, created: WrittenAndLeft, voice: CreateVoice): string {
+  const who = voice.actor;
+  const remedy = `Remove ${path}, or create the team under another name, and run create again`;
+  switch (created.contents) {
+    case "holds-intended-bytes":
+      return `${path} holds exactly the bytes ${who} was going to write, and the create failed (${created.reason}). ${who.charAt(0).toUpperCase()}${who.slice(1)} does not delete a file by name, so it is still there. ${remedy}`;
+    case "holds-other-bytes":
+      return `${path} holds bytes that are not the ones ${who} promised, and the create failed (${created.reason}). ${who.charAt(0).toUpperCase()}${who.slice(1)} wrote some bytes and then failed, and has not touched that file. ${remedy}`;
+    case "cannot-read":
+      return `${path} holds an entry ${who} could not read, and the create failed (${created.reason}). ${who.charAt(0).toUpperCase()}${who.slice(1)} has not touched it. ${remedy}`;
+  }
+}
+
+/**
+ * What a path reports about the bytes a write has just put there.
+ *
+ * Two of these end a write and one does not, which is the only distinction the caller needs: the
+ * bytes are where they were put, they are not, or the path cannot be asked.
+ */
+export type ReadBack = "holds-these-bytes" | "holds-other-bytes" | "cannot-read";
+
+/** The filesystem questions a read-back asks. */
+export type PathProbe = {
+  /** What stands at the path, the entry itself, with no link followed. */
+  entry(path: string): FsEntry;
+  /** Bytes read from a regular file without following a final-component symlink. */
+  readNoFollow(path: string): Uint8Array | undefined;
+};
+
+/**
+ * Look at `path` after a write and say whether it holds `intended`.
+ *
+ * The entry is asked first without following a link. The read itself also refuses links and
+ * checks the opened descriptor, because the name can change after the entry question. A match
+ * describes the opened file, not what the path necessarily holds afterwards.
+ */
+export function readBack(path: string, intended: Uint8Array, probe: PathProbe): ReadBack {
+  if (probe.entry(path).kind !== "file") return "cannot-read";
+  const found = probe.readNoFollow(path);
+  if (found === undefined) return "cannot-read";
+  return equalBytes(found, intended) ? "holds-these-bytes" : "holds-other-bytes";
+}
+
+/**
+ * What a create says when the name was created and only the read-back is left in doubt.
+ *
+ * The line never reads as a plain success: the name going in is a fact about the open, and this
+ * sentence is about what the path gives back. As with a failed write, nothing is deleted and the
+ * person is told the two ways out.
+ */
+export function describeCreateReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, voice: CreateVoice): string {
+  const who = voice.actor;
+  const Capital = who.charAt(0).toUpperCase() + who.slice(1);
+  const remedy = `Remove ${path}, or create the team under another name, and run create again`;
+  if (back === "cannot-read") {
+    return `${path} was created and nothing readable stands at it now, so ${who} cannot say what is there. ${Capital} removes nothing. Remove ${path} if it is still there, or create the team under another name, and run create again`;
+  }
+  return `${path} was created and does not hold the bytes ${who} wrote. ${Capital} does not delete a file by name, so whatever stands at the path is still there. ${remedy}`;
+}
+
+/**
+ * The one place that decides what "this call cannot tell" means about a path.
+ *
+ * Only the filesystem's own no-such-name answers say a name is free. Every other `lstat` refusal -
+ * a parent nobody can open, an I/O error, a name too long - is this call being unable to look, and
+ * reporting that as an empty path is how a directory that arrived in the path came to be described
+ * to a person as nothing standing there. Callers ask `entry` for the kind instead of mapping
+ * errors themselves, so the three places that once each read an `lstat` failure their own way now
+ * get the same answer.
+ */
+export function entryKindOfLstatError(error: unknown): FsEntry["kind"] {
+  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
+}
+
+/** What a write says about the temp name it left on the disk. */
+export function describeTempLeft(temp: string): string {
+  return `This call's temp file was ${temp}; nothing was removed, so whatever stands at that name is still there. Remove it if it is in the way.`;
+}
+
+/**
+ * A write that failed, keeping the temp name it left behind.
+ *
+ * The filesystem's own words come first, because they are the part a person acts on, and the temp
+ * name follows so the residue is never silent. Nothing here deletes that name: the write is
+ * temp-plus-rename, and a cleanup that resolves a name this call does not own is how a rival's file
+ * gets deleted. Whether the name still holds this call's bytes is a question the caller answers with
+ * `readBack`, which looks and describes rather than claims.
+ */
+export class WriteFailure extends Error {
+  /** The file this call was replacing, which a rename that never landed left untouched. */
+  readonly target: string;
+  /** The name this call used for its temp file, which it did not remove. */
+  readonly temp: string;
+
+  constructor(temp: string, target: string, cause: unknown) {
+    super(`${describeError(cause)}. ${describeTempLeft(temp)}`, { cause });
+    this.name = "WriteFailure";
+    this.target = target;
+    this.temp = temp;
+  }
+}
+
+/**
+ * Whether an error is the filesystem refusing because the name was already taken at the open.
+ *
+ * The one place that reads that answer, so a caller sorting a failure into a kind asks here rather
+ * than matching the filesystem's words for itself. A refusal at open is the only failure that proves
+ * this call never touched the name, which is why the create reports it alone as a refusal to create
+ * and the backup reports it alone as "already exists".
+ */
+export function isExistsError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "EEXIST";
 }
 
 /** Whether two byte strings are the same length and the same bytes. */

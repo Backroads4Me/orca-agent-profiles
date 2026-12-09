@@ -64,15 +64,12 @@ the model values in the generated `local/*.team.json`, which are read from disk 
 that folder and so cannot list it. Deriving them at run time is what keeps the gate itself from
 becoming the one committed file that names a host. A name split across lines, joined from adjacent
 literals, or spelled with either slash is found by scanning normalised text as well as raw lines.
-`AGENTS.md`, the repository's own rules text, is the single path exempt from the identity rules
-because it quotes those words in order to forbid them; the test pins that exemption to one entry, and
-no file is exempt from the secret shapes.
+The test applies the secret and home-path rules to every shipped text file.
 
 Your own team file belongs in `local/`, which is ignored.
 
 ## Status
 
-The manifest, the build and the privacy gate are in place; the panel, the
-editor, the schema, the MCP tools and the installer are the slices that follow.
-`docs/decisions.md` records the settled design decisions behind the layout and
-the rules above.
+The schema, panel, read-only MCP tools, CLI and worker save contract are in
+place. The first-team UI and lead install/dispatch flow are not complete.
+Start with `docs/recovery-build-plan.md` for the remaining work and its gates.

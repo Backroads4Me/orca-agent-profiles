@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 745,448 bytes in the panel's shape and 784,901 in the editor's;
+for `platform: browser` measures 754,914 bytes in the panel's shape and 794,492 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,12 +114,12 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 767,680 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 768,527 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the three figures exactly, because none of them measures something that jitters. The two shapes are the
 shared modules bundled from the sources, and the frame is esbuild output with nothing host-specific in
-it, which is why `dist/team-editor.html` came back with the same sha256 (`9f04b156eccd8ce5a64ea37c09f7386f301f16ad3995e42effb64a82c57c7ec9`) and the same 767,680 bytes
+it, which is why `dist/team-editor.html` came back with the same sha256 (`706f4e0235ae519f5a8fb75a83f4aa57af116d1366c2852e36ed207ac5563361`) and the same 768,527 bytes
 across three clean rebuilds of one commit. A figure that differs by a single byte fails the suite, so an
 editor change moves the prose figure in the same commit. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
@@ -313,7 +313,7 @@ Status: accepted, amendments 58 and 75.
 Every object in the schema is `.strict()`, the way Orca refuses an unknown manifest key, so a
 mistyped field arrives as an error addressed at that key instead of a field silently ignored. A
 team file carrying a key this version does not know is refused rather than tidied. `loadTeamFile`
-returns not-ok with `${path}: ${message}` naming the key (`src/worker/teams.ts:85-93`); the panel
+returns not-ok with `${path}: ${message}` naming the key (`src/worker/teams.ts:91-94`); the panel
 draws that line in place of a team. The worker answers the file's state rather than its fields: a
 refused file arrives at the panel as a `TeamAnswer` in the `refused` state, carrying the path and
 the line, and `bodySlot` renders that state as a refusal, with nothing else on the screen claiming
@@ -321,8 +321,10 @@ the file was read (`src/panel/panel.tsx`, `src/shared/protocol.ts`);
 and `setMemberEnabled` refuses to write such a file for that reason, its bytes left untouched
 (`src/worker/main.ts`). `tests/schema.test.ts`, `tests/worker.test.ts` and `tests/panel.test.ts`
 hold those three halves. The text-preserving save - the file is edited as its own text rather than
-as the validator's normalised team - is what keeps the refusal from ever costing anyone data,
-because a refused file stays exactly as it was written. The escape is to delete the unknown field
+as the validator's normalised team - is what makes a refusal cost no rewrite: a refused save
+writes nothing, so the file keeps the bytes the person wrote. Past that refusal the write is a
+rename, which is the boundary `SAVE_GUARANTEE` in `src/worker/save-contract.ts` states for every
+team-file write, this one included. The escape is to delete the unknown field
 or to update the schema, and that cost is taken knowingly: a key this version cannot name is more
 likely a typo than a gift from a newer version, and a team the lead runs on a guess is worse than
 a team that says what it does not understand. What the custom editor does with such a file belongs
@@ -792,25 +794,32 @@ or before Orca is open. Because this surface writes, four rules decide whether a
 file it was asked to touch, and each is held where it runs:
 
 - Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
-  stops at `dryRunStop` (`src/cli/team-cli.ts:709-712`, reached at `:816` and `:866`) saying so, so a
+  stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at `:1054` and `:1154`) saying so, so a
   person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
-  validator's save layer refuses is refused with or without `--yes` (`:842-848`).
-- A file that changed since it was read is never overwritten. Immediately before the write the command
-  reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:871-877`), so a save that landed from the panel while the command was deciding
+  validator's save layer refuses is refused with or without `--yes` (`:1130-1137` and `:1038-1043`).
+- The stale read is the last moment at which a write can be refused. Immediately before the write the
+  command reads the file again and compares those bytes with the bytes it read at the start of the run
+  (`src/cli/team-cli.ts:1163-1165`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
-  file that went away in the meantime is refused the same way. The write itself is `saveTeamFile`
-  (`src/worker/teams.ts:84`): atomic, and a byte-equal no-op when the bytes already match. The module
+  file that went away in the meantime is refused the same way. Each of those sentences is true of the
+  refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
+  another process between the check and the rename is overwritten without detection, which is the
+  boundary `SAVE_GUARANTEE` in `src/worker/save-contract.ts` states for every team-file write, this
+  command's included. The write itself is `saveTeamFile`
+  (`src/worker/teams.ts:115-118`), which is what a change verb writes with: atomic, and a
+  byte-equal no-op when the bytes already match. `create` writes with `createTeamFile`
+  (`src/worker/teams.ts:137-139`) instead, which creates the file with `O_EXCL` so a file
+  that appeared after the command looked is refused rather than replaced. The module
   imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
-- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:742`), and only then
-  does a host-layer issue join `blocking` (`:747`); a write is gated by the structure layer alone
+- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:891-895`), and only then
+  does a host-layer issue join `blocking` (`:896`); a write is gated by the structure layer alone
   (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:539-542`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
-  proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:646-647`,
-  called at `:806` and `:851`) and a definite match refuses it, while a class that could not be read
+  proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:723-738`,
+  called at `:1044` and `:1139`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
-  (`src/cli/team-cli.ts:602-605`, `src/shared/team-target.ts:215-264`): the file flag, then a path a
+  (`src/cli/team-cli.ts:678-681`, `src/shared/team-target.ts:351-400`): the file flag, then a path a
   person typed into the panel's Team file box, then `AGENT_PROFILES_TEAM`, then the file beside the
   running program, then the walk upward from the working directory. It is the order the read-only
   MCP server and the worker resolve with too, so one folder cannot be answered differently by two
@@ -1432,7 +1441,11 @@ proposal and that backup; `--approve` is Orca's plugin-install flag and belongs 
 no screen should describe a save as approved in the sense that flag carries.
 
 The plugin also writes three of its own artefacts at activation, the stable server copy, the skill set and
-the team CLI (`src/worker/main.ts`), each ownership-guarded so a hand-edited file is not overwritten. Those
+the team CLI (`src/worker/main.ts`). Each is guarded by the ownership header D35 describes: a file with no
+such header, one naming a different plugin, and a copy of this plugin carrying a newer version are all left
+alone. A file already carrying this plugin's header at a version not newer than the running one is the
+plugin's own stable copy, and the running plugin's bytes replace what stands there, a hand edit included;
+those three paths hold plugin-owned artefacts, never a person's team file. Those artefacts
 are named here because "the agent is the only writer" is true of team files, which is what D54 and D36
 govern, and false as a general statement, and a rule with a false premise in it gets broken the first time
 somebody checks. The MCP server's two tools are read-only: it never starts a worker and never writes a

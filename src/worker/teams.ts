@@ -15,7 +15,7 @@
 
 import { validateTeam } from "../shared/schema.ts";
 import { nodeReadFs, readCause, type LoadedTeamFile, type ReadCause, type ReadFs } from "../shared/team-target.ts";
-import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
+import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type WriteFs } from "./fs-writer.ts";
 
 // The read side of the filesystem, the team-file walk and the states a read ends on live in
 // `src/shared/team-target.ts` so the read-only MCP server can bundle them without reaching this
@@ -115,6 +115,27 @@ export type SaveOutcome = {
 export function saveTeamFile(path: string, text: string, fs: WriteFs = nodeWriteFs): SaveOutcome {
   const outcome = writeFileIfChanged(path, text, fs);
   return outcome.wrote ? { path, status: "saved" } : { path, status: "unchanged", reason: outcome.reason };
+}
+
+/**
+ * What creating a team file did, in the writer's own names: `created`, the `exists` refusal,
+ * and the named ways a create failed after bytes were on their way. One vocabulary, so the
+ * panel's answer, the worker's answer and the command line's sentence cannot describe the same
+ * failed create differently.
+ */
+export type { CreateOutcome };
+
+/**
+ * Create `path` with `text`, and refuse when something stands there.
+ *
+ * Absence is proved by the write rather than by a look before it: the create goes through
+ * `O_EXCL`, so a file that appeared after an earlier check is refused instead of replaced.
+ * `saveTeamFile` cannot serve a create for exactly that reason. Its rename is atomic against
+ * the target, and it renames over whatever stands there, which is what replacing a file
+ * means and what creating one must never do.
+ */
+export function createTeamFile(path: string, text: string, fs: WriteFs = nodeWriteFs): CreateOutcome {
+  return createFileIfAbsent(path, text, fs);
 }
 
 /**
