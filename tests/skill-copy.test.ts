@@ -541,8 +541,24 @@ test("the installed CLI is the bundle with the header, and it is executable", ()
     assertInstalledBundle(path, BUILT_CLI, OWNERSHIP);
     assert.equal(statSync(path).mode & 0o111, 0o111, "an owner's agent runs this file, so it carries the executable bit");
 
-    const again = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
+    // The byte-equal re-run is confirmed the same way a fresh install is: by the no-follow read. The
+    // plain read that decided nothing needed writing follows a final-component link, so an answer of
+    // `unchanged` that never asked the safe question is the installer trusting the wrong observation.
+    const asked: string[] = [];
+    const watching: RecordingWriteFs = {
+      ...fs,
+      readNoFollow: (at) => {
+        asked.push(at === path ? "read-back of the CLI" : "read-back elsewhere");
+        return fs.readNoFollow(at);
+      },
+    };
+    const again = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs: watching });
     assert.equal(again.status, "unchanged", JSON.stringify(again));
+    assert.deepEqual(
+      asked,
+      ["read-back of the CLI"],
+      "the no-op is confirmed by a no-follow read of the CLI's own path, not by the plain read that decided not to write",
+    );
     assertInstalledBundle(path, BUILT_CLI, OWNERSHIP);
   } finally {
     tree.remove();

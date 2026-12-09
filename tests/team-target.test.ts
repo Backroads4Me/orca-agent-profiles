@@ -28,12 +28,11 @@ import { assertNoForbiddenClaims, assertNoForbiddenWords, stateRow } from "./sta
 /**
  * The team file beside the running program, asked of the filesystem rather than assumed away.
  *
- * The step used to ask `exists`, which is an `existsSync`, and it answers false for `EACCES` on a
- * parent, for a link that circles and for an I/O error. A beside file the plugin was not allowed
- * to look at therefore read the same as one that was never installed, and the walk went on to a
- * lower-priority team the owner never pointed the install at. Only the filesystem's own
- * no-such-name answers may end the step, and the surfaces then answer for that path with the
- * cause the filesystem gave.
+ * The step reads the name and asks the filesystem why it gave no bytes: bytes that came back make
+ * that file the answer, and only a no-such-name answer (`no file at this path`) lets the walk go on
+ * to a lower-priority team. `EACCES` on a parent, a link that circles and an I/O error are not
+ * absence, so the run stops at the beside path and every surface answers for it with the cause the
+ * filesystem gave.
  */
 
 test("a beside file the filesystem will not answer for is the file the resolver stops at", () => {
@@ -88,6 +87,45 @@ test("a beside file the filesystem will not answer for is the file the resolver 
   tree.remove();
 });
 
+/**
+ * One blocked beside file, answered at its own path by the worker, the read-only server and the
+ * command line. The block is whatever the filesystem's answer is, so the surfaces are held to the
+ * same claim: the file the install named is the file they read, unreadable or not, and a lookup
+ * that failed is never reported as a file that was never installed.
+ */
+function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: string, beside: string): void {
+  const worker = teamAnswer({ env: {}, cwd, selfDir: besideDir, readFs: realReadFs });
+  assert.equal(worker.state, "unreadable", `the worker answers for the file it could not read: ${JSON.stringify(worker)}`);
+  if (worker.state === "unreadable") {
+    assert.equal(worker.path, beside, "and it names the beside file, not the working directory's");
+    assert.equal(worker.origin, "beside", "and says where it came from");
+    assert.equal(worker.cause, "not readable", "with the reason the filesystem gave, which is not `no file at this path`");
+  }
+
+  const server = resolveTeamSource({ argv: [], env: {}, serverDir: besideDir, cwd, readFs: realReadFs });
+  assert.deepEqual(server, { path: beside, origin: "beside server" }, "the server hands back the beside file it chose, unreadable or not");
+
+  const err: string[] = [];
+  const code = runCli(["validate"], {
+    env: {},
+    cwd,
+    selfDir: besideDir,
+    readFs: realReadFs,
+    writeFs: recordingWriteFs(),
+    out: () => undefined,
+    err: (line) => void err.push(line),
+    identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
+    hostFacts: () => ({ reason: "this test asked no host" }),
+    diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
+    now: () => new Date("2026-12-07T05:00:00.000Z"),
+  });
+  const printed = err.join("\n");
+  assert.equal(code, 2, `the CLI refuses: ${code} ${printed}`);
+  assert.ok(printed.includes(beside), `the CLI names the file it could not read: ${printed}`);
+  assert.doesNotMatch(printed, /no team file/, `a file the plugin could not open is never reported as absent: ${printed}`);
+  assert.doesNotMatch(printed, /review\.team\.json/, `and it does not answer the lower-priority file instead: ${printed}`);
+}
+
 test("a beside file nobody may read is refused at its own path by all three surfaces", () => {
   const tree = tempTree("agent-profiles-beside-claims-");
   const cwd = join(tree.dir, "project");
@@ -99,38 +137,27 @@ test("a beside file nobody may read is refused at its own path by all three surf
   writeFileSync(beside, validTeamText());
   chmodSync(locked, 0o000);
   try {
-    const worker = teamAnswer({ env: {}, cwd, selfDir: locked, readFs: realReadFs });
-    assert.equal(worker.state, "unreadable", `the worker answers for the file it could not read: ${JSON.stringify(worker)}`);
-    if (worker.state === "unreadable") {
-      assert.equal(worker.path, beside, "and it names the beside file, not the working directory's");
-      assert.equal(worker.origin, "beside", "and says where it came from");
-      assert.equal(worker.cause, "not readable", "with the reason the filesystem gave, which is not `no file at this path`");
-    }
-
-    const server = resolveTeamSource({ argv: [], env: {}, serverDir: locked, cwd, readFs: realReadFs });
-    assert.deepEqual(server, { path: beside, origin: "beside server" }, "the server hands back the beside file it chose, unreadable or not");
-
-    const err: string[] = [];
-    const code = runCli(["validate"], {
-      env: {},
-      cwd,
-      selfDir: locked,
-      readFs: realReadFs,
-      writeFs: recordingWriteFs(),
-      out: () => undefined,
-      err: (line) => void err.push(line),
-      identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
-      hostFacts: () => ({ reason: "this test asked no host" }),
-      diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
-      now: () => new Date("2026-12-07T05:00:00.000Z"),
-    });
-    const printed = err.join("\n");
-    assert.equal(code, 2, `the CLI refuses: ${code} ${printed}`);
-    assert.ok(printed.includes(beside), `the CLI names the file it could not read: ${printed}`);
-    assert.doesNotMatch(printed, /no team file/, `a file the plugin could not open is never reported as absent: ${printed}`);
-    assert.doesNotMatch(printed, /review\.team\.json/, `and it does not answer the lower-priority file instead: ${printed}`);
+    assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, locked, beside);
   } finally {
     chmodSync(locked, 0o755);
+    tree.remove();
+  }
+});
+
+test("a beside file that circles back on itself is refused at its own path by all three surfaces", () => {
+  const tree = tempTree("agent-profiles-beside-loop-");
+  const cwd = join(tree.dir, "project");
+  mkdirSync(cwd, { recursive: true });
+  tree.write("project/review.team.json", validTeamText());
+  const tangles = join(tree.dir, "tangled");
+  mkdirSync(tangles, { recursive: true });
+  // A name that is there and cannot be read for a second reason: the lookup does not complete
+  // because the link leads back to itself, which is a failed lookup rather than an empty folder.
+  const looped = join(tangles, "team.json");
+  symlinkSync(looped, looped);
+  try {
+    assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, tangles, looped);
+  } finally {
     tree.remove();
   }
 });
