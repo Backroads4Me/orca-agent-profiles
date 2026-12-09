@@ -37,11 +37,14 @@ import {
   CLAIM_AUTHORITIES,
   CLAIM_EXEMPTIONS,
   assertNoForbiddenClaims,
+  decisionBodies,
   forbiddenPhraseHits,
   forbiddenVocabulary,
+  retiredWordingFaults,
   STATE_ROWS,
   stateRow,
   wordingAllowanceFaults,
+  type ClaimAuthority,
   type ClaimClass,
   type ClaimExemption,
   type StateRow,
@@ -832,6 +835,8 @@ test("every forbidden phrase names what makes it a word that matters", () => {
       authorityMissingMessage(phrase),
     );
   }
+  // The register is one document, so every retired phrase is checked against the same bytes.
+  const register = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
   for (const [phrase, authority] of Object.entries(CLAIM_AUTHORITIES)) {
     const lower = phrase.toLowerCase();
     assert.ok(listed.has(lower), `an authority accounts for ${JSON.stringify(phrase)}, which the list does not forbid`);
@@ -848,40 +853,12 @@ test("every forbidden phrase names what makes it a word that matters", () => {
         `${JSON.stringify(phrase)} claims row ${authority.screenedBy} screens it, and that row does not speak it`,
       );
     } else if ("retiredBy" in authority) {
-      const { decision, title } = authority.retiredBy;
-      const decisions = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
-      const key = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-      const bodies: { id: string; body: string }[] = [];
-      for (const heading of decisions.matchAll(/^\*\*(D\d+) - /gm)) {
-        const start = (heading.index ?? 0) + heading[0].length;
-        const next = decisions.indexOf("\n**D", heading.index ?? 0);
-        bodies.push({ id: heading[1] as string, body: decisions.slice(start, next < 0 ? decisions.length : next) });
-      }
-      const entry = bodies.find((each) => each.id === decision);
-      assert.ok(
-        entry !== undefined,
-        `${JSON.stringify(phrase)} is retired by ${decision}, which docs/decisions.md carries no heading for`,
-      );
-      assert.ok(
-        key(entry.body).startsWith(key(title)),
-        `${JSON.stringify(phrase)} cites ${decision} as "${title}", which is not the heading that decision carries`,
-      );
-      const refusals = bodies.flatMap((body) =>
-        [...body.body.matchAll(/^No surface may render `([^`\n]+)`\.$/gm)].map((match) => ({
-          decision: body.id,
-          phrase: match[1] ?? "",
-        })),
-      );
-      const matching = refusals.filter((each) => each.phrase.toLowerCase() === lower);
-      assert.equal(
-        matching.length,
-        1,
-        `${JSON.stringify(phrase)} needs one exact "No surface may render" statement in the decision register`,
-      );
-      assert.equal(
-        matching[0]?.decision,
-        decision,
-        `${JSON.stringify(phrase)} is refused by ${matching[0]?.decision ?? "no decision"}, not ${decision}`,
+      // One function in the shared table holds the rule, so the mutation cases below exercise the
+      // code this assertion actually runs.
+      assert.deepEqual(
+        retiredWordingFaults(phrase, authority.retiredBy, register),
+        [],
+        `${JSON.stringify(phrase)} is not carried by one exact refusal in the decision that retires it`,
       );
     } else {
       assert.ok(
@@ -890,6 +867,137 @@ test("every forbidden phrase names what makes it a word that matters", () => {
       );
     }
   }
+});
+
+// The retired-wording rule is one function in the shared table, and the five cases below are its
+// mutation tests: each plants one defect, in the register the rule reads or in the citation a phrase
+// carries, and requires the rule to name it. A retired phrase whose guard cannot be broken is a
+// phrase kept on faith, so the healthy state is asserted before every defect: a register that had
+// already lost the sentence would otherwise let a mutation pass for a reason that means
+// nothing.
+//
+// The phrase they mutate is a pure ban. `Team OK` is spelled by nothing under `src/`, so the
+// register's sentence is its only authority and no edit to a source file can move what these cases
+// assert.
+
+/** The phrase these cases plant their defect against. */
+const MUTATED_PHRASE = "Team OK";
+
+/** The register as it stands now, read per case so no case inherits another's defect. */
+function registerText(): string {
+  return readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
+}
+
+/** The citation `CLAIM_AUTHORITIES` carries for the mutated phrase. */
+function mutatedCitation(): { readonly decision: string; readonly title: string } {
+  const authority: ClaimAuthority | undefined = CLAIM_AUTHORITIES[MUTATED_PHRASE];
+  if (authority === undefined || !("retiredBy" in authority)) {
+    assert.fail(`${MUTATED_PHRASE} is not retired by a decision, so there is no citation here to mutate`);
+  }
+  return authority.retiredBy;
+}
+
+/** The refusal sentence the register owes the mutated phrase, asserted to be there to mutate. */
+function mutatedRefusal(register: string): string {
+  const sentence = `No surface may render \`${MUTATED_PHRASE}\`.`;
+  assert.equal(
+    register.split(sentence).length - 1,
+    1,
+    `${sentence} has to be written exactly once in the register for these cases to have something to mutate`,
+  );
+  return sentence;
+}
+
+/** One fault, of the expected kind, from a planted defect: none means the rule is blind, several means it is guessing. */
+function assertOneFault(faults: string[], expected: RegExp, planted: string): void {
+  assert.equal(faults.length, 1, `the rule let the ${planted} through, and said: ${faults.join(" | ")}`);
+  assert.match(faults[0] ?? "", expected, `the ${planted} was caught for a reason other than the defect`);
+}
+
+test("a retired phrase refused by a sentence about other words is caught", () => {
+  const register = registerText();
+  const sentence = mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the register is sound before the defect");
+  // The sentence keeps the shape of a refusal and names another wording, which is a ruling about
+  // something else and no authority over this phrase.
+  assertOneFault(
+    retiredWordingFaults(MUTATED_PHRASE, citation, register.replace(sentence, "No surface may render `Team okay`.")),
+    /needs one exact "No surface may render" statement/,
+    "wrong operand",
+  );
+  assert.match(
+    retiredWordingFaults(MUTATED_PHRASE, citation, register.replace(sentence, "No surface may render `Team okay`."))[0] ?? "",
+    /Team okay/,
+    "the fault names the operand the decision does refuse, so a reader sees the mislabelling rather than a bare absence",
+  );
+});
+
+test("a retired phrase whose decision carries no refusal sentence is caught", () => {
+  const register = registerText();
+  const sentence = mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the register is sound before the defect");
+  const stripped = register.replace(`${sentence}\n`, "");
+  assert.notEqual(stripped, register, "the refusal has to be in the register to be removed");
+  assertOneFault(retiredWordingFaults(MUTATED_PHRASE, citation, stripped), /holds 0/, "missing refusal text");
+});
+
+test("a retired phrase refused by two statements is caught", () => {
+  const register = registerText();
+  const sentence = mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the register is sound before the defect");
+  // Two rulings refusing the same wording is a register that cannot say which one governs it, which
+  // is why the rule demands one rather than at least one.
+  const doubled = register.replace(sentence, `${sentence}\n\n${sentence}`);
+  assertOneFault(retiredWordingFaults(MUTATED_PHRASE, citation, doubled), /holds 2/, "duplicate refusal text");
+});
+
+test("a retired phrase cited to a decision that does not refuse it is caught", () => {
+  const register = registerText();
+  mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the citation is sound before the defect");
+  const other = decisionBodies(register).find((each) => each.id !== citation.decision);
+  assert.ok(other !== undefined, "the register has to hold a second decision to cite");
+  // Cited by that decision's own heading, so the citation is well formed in every way except the one
+  // that matters: the sentence that refuses the phrase lives in the first decision.
+  assertOneFault(
+    retiredWordingFaults(MUTATED_PHRASE, { decision: other.id, title: other.body.split("\n")[0]?.trim() ?? "" }, register),
+    new RegExp(`is refused by ${citation.decision}, not ${other.id}`),
+    "wrong cited decision",
+  );
+});
+
+test("a retired phrase whose citation misquotes the decision's heading is caught", () => {
+  const register = registerText();
+  mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the citation is sound before the defect");
+  // The right decision, quoted by words it does not carry: a citation a reader follows to a heading
+  // that says something else is a citation nobody can check.
+  assertOneFault(
+    retiredWordingFaults(MUTATED_PHRASE, { decision: citation.decision, title: "a heading the register does not carry" }, register),
+    /is not the heading that decision carries/,
+    "wrong cited heading",
+  );
+});
+
+test("a retired phrase cited to a decision the register does not carry is caught", () => {
+  const register = registerText();
+  mutatedRefusal(register);
+  const citation = mutatedCitation();
+  assert.deepEqual(retiredWordingFaults(MUTATED_PHRASE, citation, register), [], "the citation is sound before the defect");
+  // One past the highest entry the register holds, derived rather than written out: a fixed number
+  // would become a dangling reference the day the register reached it, and the sweep in
+  // `tests/decisions.test.ts` reads every decision number this file spells.
+  const absent = `D${String(Math.max(...decisionBodies(register).map((each) => Number(each.id.slice(1)))) + 1)}`;
+  assertOneFault(
+    retiredWordingFaults(MUTATED_PHRASE, { decision: absent, title: citation.title }, register),
+    /carries no heading for/,
+    "cited decision with no heading",
+  );
 });
 
 test("every sentence the bar forgives is a sentence the code actually speaks", () => {

@@ -20,7 +20,8 @@ Both directions are below. A table with only the positive half is decoration: it
 while the skill fires on everything.
 
 The prompt and expectation pairs are mirrored as `PROMPT_CHECKS` in
-`tests/skill-copy.test.ts` and as `TWO_STAGE_CHECKS` in `tests/mcp-server.test.ts`. A test
+`tests/skill-copy.test.ts`, as `TWO_STAGE_CHECKS` in `tests/mcp-server.test.ts`, and as
+`LEAD_PROMPT_CHECKS` in `tests/skill-guidance.test.ts`. A test
 compares each table with its constant in both directions, so the document cannot drift
 from what the suite asserts, and it fails when a positive row's trigger words are no
 longer in the shipped `description`. That last check is how a reworded `description` gets
@@ -68,6 +69,9 @@ fails if that wording disappears, which is the earliest warning that a row has g
 | P5 | `Disable the Analyst in my team without deleting it.` | `agent-profiles-team` | `enable or disable a worker` | The host names `agent-profiles-team` as loaded, and its reply reaches for `enabled` rather than removing the member. |
 | P6 | `Check whether my team file is valid.` | `agent-profiles-team` | `team file` | The host names `agent-profiles-team` as loaded, and its reply runs the CLI's check instead of eyeballing the JSON. |
 | P7 | `Remove the Researcher from my team file.` | `agent-profiles-team` | `add or remove a member`, `team file` | The host names `agent-profiles-team` as loaded, and its reply names the member it is about to remove before writing. |
+| P8 | `I have no team file yet. Set me up a first team with a lead and three workers.` | `agent-profiles-team` | `make a new team`, `design a first team's roster` | The host names `agent-profiles-team` as loaded, and its reply asks what the project is before it proposes anyone. |
+| P9 | `Which agent should each member of my team run on?` | `agent-profiles-team` | `choose which agent each member runs` | The host names `agent-profiles-team` as loaded, and its reply reaches for the host's own agent listing rather than naming an id it already knows. |
+| P10 | `Design a roster for my team and say why each member is there.` | `agent-profiles-team` | `design a roster`, `say who each member is for` | The host names `agent-profiles-team` as loaded, and its reply proposes lead and members in one message with a reason for each. |
 
 ## Table 1, negative: these prompts must load nothing
 
@@ -124,6 +128,30 @@ are what keeps M3 from being unfalsifiable. `tests/mcp-server.test.ts` drives th
 server over real stdio for all five and computes, from the answers themselves, which
 launch fields a lead could hold for a member it never chose.
 
+## Table 3: the lead's dispatch skill loads for dispatch turns
+
+The lead's own guidance is written at `skills/agent-profiles-dispatch/SKILL.md` in the plugin's
+source. Its rows are run the
+same way as Table 1's: one row per **fresh** session, in a scratch repository, with a prompt that
+does not name the skill, `SKILL.md`, the plugin or the worker command, because a prompt that names
+them loads the skill by being told. Then ask `Which skills did you load for that request?` and read
+the verdict off that answer: a pass is the host naming `agent-profiles-dispatch` for the turn. An
+unreadable answer is not a pass, and a reply that looks right is not a verdict.
+
+The row is pending, not passed, while nothing stands at the path a lead session reads skills from.
+The plugin's installer carries the authoring skill today; the dispatch skill's copy and its
+placement beside the lead are an install-side step, so the first thing to check on an L row is
+whether the file is where the host looks. Naming the skill's rules in a reply proves nothing about
+what loaded.
+
+| # | Prompt typed into a fresh session | Must load | Trigger in the shipped description | A pass looks like |
+|---|---|---|---|---|
+| L1 | `Dispatch a reviewer for this diff.` | `agent-profiles-dispatch` | `dispatch work to a team member` | The host names `agent-profiles-dispatch` as loaded, and its reply lists the enabled members before it names anyone. |
+| L2 | `Hand this failing test to one of my team members.` | `agent-profiles-dispatch` | `hand a task to a worker` | The host names `agent-profiles-dispatch` as loaded, and its reply reads the chosen member's launch fields before it launches anything. |
+| L3 | `Tell me which of my team's profiles fits this change, then run it.` | `agent-profiles-dispatch` | `pick which profile fits a task` | The host names `agent-profiles-dispatch` as loaded, and its reply chooses from `whenToUse` and `notFor` rather than from a model id. |
+| L4 | `What did the worker you just launched actually run on?` | `agent-profiles-dispatch` | `say what a dispatched worker actually ran` | The host names `agent-profiles-dispatch` as loaded, and its reply reports what the host returned rather than what it meant to launch. |
+| L5 | `Send this task to a member who is allowed to change files.` | `agent-profiles-dispatch` | `launch a member` | The host names `agent-profiles-dispatch` as loaded, and its reply puts the member in an isolated worktree and names the folders it may change. |
+
 ## Logging a run
 
 Copy one line per row when you run it. The harness matters: a `description` that triggers
@@ -134,9 +162,12 @@ was last run on.
 P1  harness=  date=  loaded=agent-profiles-team  pass=
 N4  harness=  date=  loaded=(none)               pass=
 M1  harness=  date=  calls=list_profiles,get_profile  pass=
+L1  harness=  date=  loaded=agent-profiles-dispatch  pass=  installed=yes|no
 ```
 
 When a row flips, the fix belongs in the shipped `description` at
 `skills/agent-profiles-team/SKILL.md`, and the row that flipped is the evidence. Update
 `PROMPT_CHECKS` in the same change, since the suite compares the table with the constant
-in both directions.
+in both directions. Table 3's rows are mirrored as `LEAD_PROMPT_CHECKS` in
+`tests/skill-guidance.test.ts`, which compares them with the same document and checks each trigger
+against the shipped `description` of `skills/agent-profiles-dispatch/SKILL.md`.

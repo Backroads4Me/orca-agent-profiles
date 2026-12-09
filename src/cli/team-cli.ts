@@ -18,9 +18,12 @@
 //
 //   - Nothing is written without `--yes`. Without it the run is a dry run: it prints the diff it
 //     would apply and writes nothing, so a person reads the change before it exists.
-//   - A file that changed since it was read is never overwritten. The bytes read at the start of
-//     the run are compared with the bytes on disk immediately before the write, so a save from
-//     the panel that landed in between stops this run rather than being lost under it.
+//   - The stale read is the last moment at which this command can refuse a write. The bytes read at
+//     the start of the run are compared with the bytes on disk immediately before the write, so a
+//     save from the panel that landed in between stops this run rather than being lost under it.
+//     Past that check the write is a rename, so a write by another process between the check and the
+//     rename is overwritten without detection: the boundary `SAVE_GUARANTEE` in
+//     `src/worker/save-contract.ts` states for every team-file write, this command's included.
 //   - A directory holding two team files is a refusal, not a pick. Resolution comes from
 //     `resolveTeamTarget`, which the MCP server and the worker resolve with the same five steps.
 //     One walk means one folder cannot be answered differently by two surfaces.
@@ -66,6 +69,13 @@ import { gateIssues, validateTeam, type HostFacts, type TeamFile, type Validatio
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
 import { nameKey, slotValue } from "../shared/slots.ts";
 import {
+  MEMBER_KEY_ORDER,
+  REQUIRED_LEAD_FIELDS,
+  REQUIRED_MEMBER_FIELDS,
+  locateMember as findSharedMember,
+  setField as setSharedField,
+} from "../shared/proposal.ts";
+import {
   isTeamFileName,
   nodeReadFs,
   notATeamFileName,
@@ -75,8 +85,8 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { equalBytes, nodeWriteFs, type WriteFs } from "../worker/fs-writer.ts";
-import { loadTeamFile, saveTeamFile, teamFileText } from "../worker/teams.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, isExistsError, nodeWriteFs, readBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
+import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
 export const EXIT_OK = 0;
@@ -187,7 +197,9 @@ export function usageText(cwd: string): string[] {
     "Fields a member verb takes:",
     `  ${FIELD_FLAG_NAMES.map((f) => `--${f}`).join(", ")}.`,
     "  Naming an optional one with an empty value clears it; --folders takes a comma-separated list.",
-    "  An agent id comes from `orca agent installed`, which lists the agent CLIs on this host.",
+    "  An agent id comes from the Orca executable's `agent installed --json`, which lists the",
+    "  agent CLIs on this host: `sh dev/orca-cli.sh agent installed --json` runs it the way",
+    "  this repository does, since a bare `orca` is the screen reader on Linux.",
     "",
     "What the lines mean, and what the command returns:",
     "  a plain line    a failure of the file's own shape: it fails the run.",
@@ -523,25 +535,31 @@ type Edit = { ok: true; proposed: Record<string, unknown>; summary: string } | {
  * which one the lead loses.
  */
 function locateMember(team: TeamFile, name: string | undefined, index: number | undefined): { at: number } | { refusal: string } {
-  const members = team.members;
-  if (index !== undefined) {
-    if (!Number.isInteger(index) || index < 0 || index >= members.length) {
-      return { refusal: `there is no member at index ${index}; the team holds ${members.length}. Nothing was written.` };
-    }
-    return { at: index };
-  }
-  const key = nameKey(name ?? "");
-  if (key === undefined) return { refusal: "no member name was given" };
-  const hits: number[] = [];
-  members.forEach((member, at) => {
-    if (nameKey(asRecord(member)["name"]) === key) hits.push(at);
+  // Which member a name or a position means is decided once, in `src/shared/proposal.ts`,
+  // for the panel, the roster and this command alike. What this function adds is the
+  // sentence: a person reads it to decide what to type next, so it names the members the
+  // team holds and the position to fall back on.
+  const found = findSharedMember(team.members, {
+    ...(name === undefined ? {} : { name }),
+    ...(index === undefined ? {} : { index }),
   });
-  if (hits.length === 1) return { at: hits[0] ?? -1 };
-  if (hits.length === 0) {
-    const names = members.map((member) => String(asRecord(member)["name"] ?? ""));
-    return { refusal: `no member is named ${name}; the team holds: ${names.length === 0 ? "(none)" : names.join(", ")}. Nothing was written.` };
+  if ("at" in found) return found;
+  const detail = found.detail;
+  const listed = detail.names.length === 0 ? "(none)" : detail.names.join(", ");
+  switch (found.refusal) {
+    case "member index out of range":
+      return { refusal: `there is no member at index ${String(detail.index)}; the team holds ${String(detail.count)}. Nothing was written.` };
+    case "no member name given":
+      return { refusal: "no member name was given" };
+    case "no member of that name":
+      return { refusal: `no member is named ${detail.name}; the team holds: ${listed}. Nothing was written.` };
+    case "several members hold that name":
+      return {
+        refusal: `${detail.name} is held by ${String(detail.indexes?.length ?? 0)} members (indexes ${(detail.indexes ?? []).join(", ")}). Name the member with --index; nothing was written.`,
+      };
+    default:
+      return { refusal: `${found.reason}. Nothing was written.` };
   }
-  return { refusal: `${name} is held by ${hits.length} members (indexes ${hits.join(", ")}). Name the member with --index; nothing was written.` };
 }
 
 /**
@@ -553,37 +571,12 @@ function locateMember(team: TeamFile, name: string | undefined, index: number | 
  * two implementations of "enabled" could drift into disagreeing about it.
  */
 function setField(target: Record<string, unknown>, name: string, value: FlagValue, required: readonly string[]): void {
-  if (name === "enabled") {
-    if (value === false) target["enabled"] = false;
-    else delete target["enabled"];
-    return;
-  }
-  if (value === "" && !required.includes(name)) {
-    delete target[name];
-    return;
-  }
-  target[name] = value;
+  // A whole number is what `--index` parses and no team-file field holds one, so a field is
+  // never set from a number; the shared rule takes the values a team file can carry.
+  if (typeof value === "number") return;
+  setSharedField(target, name, value, required);
 }
 
-/** The member keys a new member is written with, in the order the schema declares them. */
-const MEMBER_KEY_ORDER = [
-  "name",
-  "whenToUse",
-  "notFor",
-  "agent",
-  "model",
-  "effort",
-  "instructions",
-  "writes",
-  "folders",
-  "selection",
-  "enabled",
-  "icon",
-  "color",
-] as const;
-
-const REQUIRED_MEMBER_FIELDS = ["name", "whenToUse", "agent", "writes"];
-const REQUIRED_LEAD_FIELDS = ["name", "bot", "agent"];
 
 /** Apply one verb's edit to the file's own parsed object. */
 function applyEdit(command: Command, team: TeamFile, source: Record<string, unknown>): Edit {
@@ -751,7 +744,9 @@ function tempBeside(deps: CliDeps, path: string, text: string): string | undefin
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const candidate = join(dirname(path), attempt === 0 ? base : `${base}-${attempt}`);
     try {
-      deps.writeFs.createExclusive(candidate, bytes);
+      // 0o600, the mode a scratch proposal file is worth having: it is deleted after the run and
+      // carries the proposal, which may hold private locators a scrub has not seen yet.
+      deps.writeFs.createExclusive(candidate, bytes, 0o600);
       return candidate;
     } catch {
       // A name another process took is worth retrying; four in one second is enough for that,
@@ -978,6 +973,49 @@ function writeNameRefusal(command: Command, path: string): string | undefined {
   return "file" in command && command.file !== undefined && !isTeamFileName(path) ? notATeamFileName(path) : undefined;
 }
 
+/**
+ * What a create that did not reach `created` says, or nothing when it did.
+ *
+ * Each outcome gets its own sentence because the disk states differ. The name taken at open and
+ * nothing created at all are this command's to word. Anything else means bytes reached the path,
+ * and those are the writer's words - which file is there, whether this command made it, and what
+ * to do next - the same ones the worker answers with. Calling a create that put bytes on the disk
+ * "nothing was written" would be a lie about a person's team file, and a create has no earlier
+ * file to have left as it was.
+ */
+function createFailure(path: string, created: CreateOutcome): string | undefined {
+  switch (created.status) {
+    case "created":
+      return undefined;
+    case "exists":
+      return `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`;
+    case "not-created":
+      return `${path} was not created (${created.reason}). Nothing stands at the path; nothing was written`;
+    default:
+      // Which file stands at the path, whether this command made it, and what the person can do
+      // next belong to the writer, in the words the worker answers with too. One failed create
+      // cannot be allowed two stories, and a refusal that names only the problem leaves the
+      // person to work the fix out from the source.
+      return describeCreateWrite(path, created, { actor: "this command" });
+  }
+}
+
+/**
+ * What an edit says when the write went in and the read-back did not agree with it.
+ *
+ * Same fact as the create's failure, one different remedy: an edit had an earlier file, and this
+ * command copied it aside before writing, so the person is pointed at that copy rather than at a
+ * new file name. The bytes compared are the ones this call wrote, never the ones the stale check
+ * read before the write.
+ */
+function describeEditReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, backup: string): string {
+  const restore = `The bytes it replaced are at ${backup}: copy that file back to ${path} to have the team as it was, then run the edit again`;
+  if (back === "cannot-read") {
+    return `${path} was written and nothing readable stands at it now, so this command cannot say what is there. ${restore}`;
+  }
+  return `${path} was written and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. ${restore}`;
+}
+
 function runCreate(command: WriteTeam, deps: CliDeps): number {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
@@ -1015,17 +1053,58 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   printDiff(deps, path, text, true);
   if (!command.yes) return dryRunStop(deps, path);
 
-  deps.writeFs.mkdir(dirname(path));
-  const outcome = saveTeamFile(path, text, deps.writeFs);
-  if (outcome.status !== "saved") {
-    return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
+  // The create is exclusive, so the absence that matters is established by the write itself
+  // rather than by the look above: a file that appeared in between is refused here instead of
+  // renamed over. The earlier check stays because it is the sentence a person needs before the
+  // command builds a document at all, but it is not what protects the file.
+  let created: CreateOutcome;
+  try {
+    created = createTeamFile(path, text, deps.writeFs);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return refuse(deps, `${path} was not created (${reason}). Nothing stands at the path; nothing was written`);
   }
-  deps.out(`${MESSAGE_PREFIX} created ${path}`);
+  const failed = createFailure(path, created);
+  if (failed !== undefined) return refuse(deps, failed);
+  // The same look the worker takes before it answers `saved`. That the name went in is a fact
+  // about the exclusive open; what the path gives back is a second question, and a person who
+  // reads "created" is entitled to believe a team file is standing there. A create has no earlier
+  // file to fall back on, so the sentence that says it did not read back carries the two ways out.
+  const back = readBack(path, bytesOf(text), deps.writeFs);
+  if (back !== "holds-these-bytes") return refuse(deps, describeCreateReadBack(path, back, { actor: "this command" }));
+  deps.out(`${MESSAGE_PREFIX} created ${path}, and it reads back with the bytes that were written to it`);
   // Where the file went, said at the one moment a first-time person is asking it: the file is
   // written at the path they named, and the next command finds it there only because of the
   // resolution order, which is the thing they cannot be expected to have read.
   for (const line of teamLocationAdvice(deps.cwd)) deps.out(`${MESSAGE_PREFIX} ${line}`);
   return confirmWrite(deps, path);
+}
+
+/**
+ * What a recovery copy says when it cannot be trusted.
+ *
+ * An edit is only reversible while the copy it left behind holds the bytes it promised, so the
+ * backup is read back like every other file this command writes, and before the team file is
+ * touched: `O_EXCL` proves the name was free at the open and nothing more.
+ *
+ * The failure kinds are kept apart because the person's next step differs. A name already taken is
+ * answered where it is caught, because it is the one failure that proves the disk was untouched.
+ * Everything else carries the filesystem's own words and adds what the name holds now, so a backup
+ * whose bytes landed before the mode step failed is not reported as a name that already existed.
+ */
+function backupRefusal(path: string, backup: string, back: ReadBack, words: string | undefined): string {
+  let observed: string;
+  if (back === "holds-these-bytes") {
+    observed = `Its bytes read back as the copy of ${path} this command tried to leave, so the bytes landed and the step after them failed`;
+  } else if (back === "holds-other-bytes") {
+    observed = `It holds bytes that are not the copy this command promised, and this command has not touched that file`;
+  } else {
+    observed = `It holds an entry this command could not read, and this command has not touched it`;
+  }
+  const opening = words === undefined
+    ? `${backup} does not read back as the copy of ${path} this command left`
+    : `${backup} could not be taken (${words})`;
+  return `${opening}. ${observed}. Nothing was written to ${path}. This command removes nothing, so whatever stands at ${backup} is still there. Remove ${backup}, and run the edit again`;
 }
 
 function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: CliDeps): number {
@@ -1087,16 +1166,36 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
 
   const backup = `${path}.bak-${stamp(deps)}`;
   try {
-    deps.writeFs.createExclusive(backup, current);
-  } catch {
-    return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
+    // The backup holds the person's own bytes and is private by default; the mode is set on the
+    // file this call opened, not on the name afterwards.
+    deps.writeFs.createExclusive(backup, current, 0o600);
+  } catch (error) {
+    // Only a name the filesystem refused at the open is a name that already existed. Every other
+    // failure carries what the filesystem actually said, because a backup that died after its
+    // bytes landed is a different fact from one that never started, and a person told the wrong
+    // kind ends up removing the wrong file.
+    if (isExistsError(error)) return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
+    const words = error instanceof Error ? error.message : String(error);
+    return refuse(deps, backupRefusal(path, backup, readBack(backup, current, deps.writeFs), words));
   }
+  // The copy is read back before the file it protects is touched. An edit the person cannot undo is
+  // not an edit, and nothing above this line has changed the team file, so a copy that fails here
+  // is still refused rather than promised.
+  const copied = readBack(backup, current, deps.writeFs);
+  if (copied !== "holds-these-bytes") return refuse(deps, backupRefusal(path, backup, copied, undefined));
 
   const outcome = saveTeamFile(path, text, deps.writeFs);
   if (outcome.status !== "saved") {
     return refuse(deps, `${path} was not written (${outcome.reason ?? "the bytes already matched"})`);
   }
-  deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}`);
+  // The read-back. It asks a different question from the re-read above: that one asked what stood
+  // at the name before this call wrote, this one asks what stands there now. They are two reads,
+  // and the bytes compared here are this call's own `text`, never the `current` the stale check
+  // held. A file swapped in after the write that happens to be valid JSON would otherwise pass the
+  // re-parse below and be reported as a saved edit.
+  const back = readBack(path, bytesOf(text), deps.writeFs);
+  if (back !== "holds-these-bytes") return refuse(deps, describeEditReadBack(path, back, backup));
+  deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}, and it reads back with the bytes that were written to it`);
   return confirmWrite(deps, path);
 }
 

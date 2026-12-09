@@ -6,7 +6,7 @@
 // and `resolveSkillPath` refuses to name it while the test switch is on.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -364,17 +364,50 @@ test("another plugin's CLI copy is refused, and a newer one is left alone", () =
   }
 });
 
-test("an executable bit that was stripped is put back, without rewriting the bytes", () => {
+test("an executable bit that was stripped is restored through the writer descriptor", () => {
   const tree = tempTree("agent-profiles-cli-install-");
   const fs = recordingWriteFs();
+  const createModes: number[] = [];
+  const createExclusive = fs.createExclusive.bind(fs);
+  fs.createExclusive = (path, bytes, mode) => {
+    createModes.push(mode);
+    createExclusive(path, bytes, mode);
+  };
   const path = teamCliPath(rootsFor(tree));
   try {
     assert.equal(installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs }).status, "installed");
+    assert.deepEqual(createModes, [0o755], "the temporary file receives the executable mode on its descriptor");
+    assert.ok(!fs.records.some((record) => record.op === "chmod"), "the installer never changes permissions by pathname");
     chmodSync(path, 0o644);
 
     const outcome = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
-    assert.equal(outcome.status, "unchanged", "the bytes already matched, so nothing was rewritten");
+    assert.equal(outcome.status, "installed", "a mode mismatch is repaired by replacing the file through the writer");
     assert.equal(statSync(path).mode & 0o111, 0o111, "and the bit a person may have dropped is restored");
+    assert.deepEqual(createModes, [0o755, 0o755], "the replacement also receives the executable mode on its descriptor");
+    assert.ok(!fs.records.some((record) => record.op === "chmod"), "neither install pass uses pathname chmod");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a replacement symlink after the CLI rename does not change the target's mode", () => {
+  const tree = tempTree("agent-profiles-cli-install-");
+  const fs = recordingWriteFs();
+  const path = teamCliPath(rootsFor(tree));
+  const victim = join(tree.dir, "victim");
+  try {
+    writeFileSync(victim, "private");
+    chmodSync(victim, 0o600);
+    const rename = fs.rename.bind(fs);
+    fs.rename = (from, to) => {
+      rename(from, to);
+      unlinkSync(to);
+      symlinkSync(victim, to);
+    };
+
+    installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
+    assert.equal(statSync(victim).mode & 0o777, 0o600);
+    assert.ok(!fs.records.some((record) => record.op === "chmod"));
   } finally {
     tree.remove();
   }
@@ -620,6 +653,9 @@ const PROMPT_CHECKS: readonly PromptCheck[] = [
   { id: "P5", prompt: "Disable the Analyst in my team without deleting it.", expect: SKILL_NAME, triggers: ["enable or disable a worker"] },
   { id: "P6", prompt: "Check whether my team file is valid.", expect: SKILL_NAME, triggers: ["team file"] },
   { id: "P7", prompt: "Remove the Researcher from my team file.", expect: SKILL_NAME, triggers: ["add or remove a member", "team file"] },
+  { id: "P8", prompt: "I have no team file yet. Set me up a first team with a lead and three workers.", expect: SKILL_NAME, triggers: ["make a new team", "design a first team's roster"] },
+  { id: "P9", prompt: "Which agent should each member of my team run on?", expect: SKILL_NAME, triggers: ["choose which agent each member runs"] },
+  { id: "P10", prompt: "Design a roster for my team and say why each member is there.", expect: SKILL_NAME, triggers: ["design a roster", "say who each member is for"] },
   { id: "N1", prompt: "What does this regular expression match?", expect: null, subject: ["regular expression", "regex"] },
   { id: "N2", prompt: "Explain what this function does.", expect: null, subject: ["explain", "function"] },
   { id: "N3", prompt: "Write a unit test for the parser.", expect: null, subject: ["unit test", "parser"] },
