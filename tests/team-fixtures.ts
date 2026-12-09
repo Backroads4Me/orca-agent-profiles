@@ -41,6 +41,16 @@ export function recordingWriteFs(): RecordingWriteFs {
     read: (path) => nodeWriteFs.read(path),
     readNoFollow: (path) => nodeWriteFs.readNoFollow(path),
     mode: (path) => nodeWriteFs.mode(path),
+    // One question, both answers, taken from this adapter's own two answers. A test that replaces
+    // `readNoFollow` or `mode` on the object this returns is heard here as well, so "the bytes came back
+    // and the bits did not" stays a state an adapter answers rather than one a test has to race a
+    // filesystem into, and the pair a read-back is handed is always the pair this adapter means.
+    observeFile(path) {
+      const bytes = this.readNoFollow(path);
+      if (bytes === undefined) return undefined;
+      const bits = this.mode(path);
+      return bits === undefined ? { bytes } : { bytes, mode: bits };
+    },
     mkdir(dir) {
       records.push({ op: "mkdir", path: dir });
       nodeWriteFs.mkdir(dir);
@@ -143,6 +153,8 @@ export function silentWriteFs(): RecordingWriteFs {
     read: () => undefined,
     readNoFollow: () => undefined,
     mode: () => undefined,
+    // The pair question, answered the way every other question is here: with nothing.
+    observeFile: () => undefined,
     mkdir: (dir) => void records.push({ op: "mkdir", path: dir }),
     createExclusive: (path, bytes) => void records.push({ op: "createExclusive", path, bytes: bytes.length }),
     rename: (from, to) => void records.push({ op: "rename", path: to }),

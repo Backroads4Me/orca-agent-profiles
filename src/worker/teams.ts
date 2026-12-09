@@ -15,7 +15,7 @@
 
 import { validateTeam } from "../shared/schema.ts";
 import { nodeReadFs, readCause, type LoadedTeamFile, type ReadCause, type ReadFs } from "../shared/team-target.ts";
-import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type WriteFs } from "./fs-writer.ts";
+import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type WriteFs, type WriteVeto } from "./fs-writer.ts";
 
 // The read side of the filesystem, the team-file walk and the states a read ends on live in
 // `src/shared/team-target.ts` so the read-only MCP server can bundle them without reaching this
@@ -143,8 +143,8 @@ export type { CreateOutcome };
  * the target, and it renames over whatever stands there, which is what replacing a file
  * means and what creating one must never do.
  */
-export function createTeamFile(path: string, text: string, fs: WriteFs = nodeWriteFs): CreateOutcome {
-  return createFileIfAbsent(path, text, fs);
+export function createTeamFile(path: string, text: string, fs: WriteFs = nodeWriteFs, forbid?: WriteVeto): CreateOutcome {
+  return createFileIfAbsent(path, text, fs, forbid);
 }
 
 /**

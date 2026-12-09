@@ -1644,9 +1644,12 @@ the wording must not claim otherwise.
   the moment of a no-follow read; a name replaced with a file of the same bytes right after the rename
   reads back the same and is reported the same. No surface may call that the identity of the file or a
   promise about what happens next.
-- Permission bits are attested together with the bytes, or the write does not happen. One bits question
-  is asked, `WriteFs.mode` in `src/worker/fs-writer.ts`, and it is answered of a file opened without
-  following a final-component link, the same discipline the entry and byte looks keep. The answer
+- Permission bits are attested together with the bytes, or the write does not happen. No bits question
+  is asked of the name. Two members of `WriteFs` answer it, one for each look: `WriteFs.mode` answers the
+  record `preWriteState` issues, and `WriteFs.observeFile` is the single question the read-back asks,
+  returning the bytes and the bits of a file opened once, without following a final-component link.
+  Neither takes a pair from two opens, because the name can be pointed at another file between them and
+  bytes from one file under bits from another describe no file at all.
   `preWriteState` issues carries those bits beside its bytes, `WriteOutcome.mode` carries the bits the
   write decided on, and `readBack` is handed them, so a success word means bytes and bits together on
   either door: `installed` and `unchanged` from the install side, `saved` and `unchanged` from the save
@@ -1661,6 +1664,12 @@ the wording must not claim otherwise.
   against the preview's copy of the file, which is what puts a look this run took after the approval
   behind both halves of `unchanged`. It is what lets `installSkillSet` gate the harness links on those two
   statuses: no root is linked at a shared copy whose bits this run did not attest.
+  The create road settles bits as deliberately as the edit road, and now says so: `createFileIfAbsent`
+  sets them with `fchmod` on the descriptor its `O_EXCL` open made and carries them out of the call in
+  `CreateOutcome`, and `writeProposal` hands those bits to the same read-back the edit takes, so `saved`
+  from a create is earned by both questions rather than by the byte question alone. A create whose bits
+  do not come back is `written-but-readback-failed`, on a sentence that says the bytes landed and the
+  bits did not, and a create is never answered `saved` on a look that asked only about bytes.
   What this module cannot do is learn the bits of a file that stands under a
   link without following the link, so a name that is a link when the bits would be known answers nothing
   and `runWrite` throws `WriteModeUnknown` before the folder, before the temp file and before the rename;
@@ -1680,10 +1689,16 @@ the wording must not claim otherwise.
   word safe is what follows it, which is nothing: no write, no folder, no temp file and no rename.
   `the member toggle for a value the file already holds is answered before the door, and asks the file
   nothing` in `tests/save-contract.test.ts` measures that rather than arguing it, by holding the write
-  adapter's record empty across the whole press, which is the strongest evidence available that no
-  door was opened. The way out is named and priced, not hidden. Deleting that early return leaves the
-  door to answer the press, and the suite accepts it today: everything passes but the test whose
-  subject is this short-circuit, and that one is the test a change here rewrites along with it. What
+  adapter's record empty across the whole press. What that measures is the absence the safety rests on,
+  which is that no folder, temp file, rename or other mutation followed the word. It does not by itself
+  prove the door was never entered, because a byte-equal press that went through the door would leave the
+  same record empty; that half of the claim is carried by the same test checking that the guard sits above
+  the door's `writeProposal` call in `src/worker/main.ts` rather than below it. The way out is named and
+  priced, not hidden. Deleting that early return leaves the
+  door to answer the press, and the suite accepts it today: everything passes but the two tests whose
+  subject is this short-circuit, the toggle test named a moment ago and this entry's own test in
+  `tests/decisions.test.ts`, and both are rewritten along with such a change rather than defended
+  against it. What
   it costs is behavior on the plugin's one in-UI write, which is the owner's to believe, because a
   press that changes nothing then runs the whole save gate, so a press on a file the gate refuses
   comes back a refusal where it now answers a no-op, and a member's `instructions` that match the home
@@ -1691,6 +1706,17 @@ the wording must not claim otherwise.
   closing was refused on its own grounds: asking `WriteFs.mode` in the handler
   answers a bits question outside the door, where no code is checking that the question was asked,
   which is the thing this entry exists to keep from happening.
+
+**A check writes nothing, and the writer is what keeps that promise.** The door refuses a write it can see
+coming, but the door decides from a read it took earlier, and a promise that rests on the file not moving
+afterwards is not kept, it is hoped for. The byte-equal route makes the gap live rather than theoretical,
+because a save whose bytes already match is let past the door's guard on purpose. So the run hands the
+writer the rule as well, as `WriteVeto`, and `writeFileIfChanged` and `createFileIfAbsent` are asked that
+rule after their own observation has decided a write is needed and before the folder, the temp file, the
+exclusive create or the rename. A file that moved in that window comes back `refused` with `plugin check`,
+`wrote: false`, nothing made and nothing renamed, and no path through this door reaches a mutation while a
+check is running. What the byte-equal route still buys is the writer's own no-op and the look behind it,
+which is what `unchanged` means here.
 
 Because of the second limit, a status line about an install says what this check did, not what is
 running: `this check did not start the stable MCP server` for a refusal or a blocked path, and `this

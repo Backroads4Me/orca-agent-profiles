@@ -428,6 +428,37 @@ test("the switch's pre-door `unchanged` is a limit of its own, with its way out 
   assert.match(bullet, /comes back a refusal where it now answers a no-op/, "the limit does not price the way out, which is what keeps it from being taken on a whim");
   assert.match(bullet, /`WriteFs\.mode`/, "the limit does not record the cheaper closing and why it was refused");
   assert.match(bullet, /outside the door/, "the limit does not say that the refused closing put a bits question where the door cannot check it");
+  // What the empty record does and does not establish, stated as the record now states it. An earlier draft
+  // called it the strongest evidence that no door was opened, and a Verifier showed it is not: a byte-equal
+  // press that went in through the door's own front leaves the same record empty. The two claims are
+  // carried by two checks now, and the bullet says so.
+  assert.match(bullet, /It does not by itself prove the door was never entered/, "the bullet asks the empty record to prove more than it can");
+  assert.match(bullet, /a byte-equal press that went through the door would leave the same record empty/, "the reason the record cannot settle that claim is missing, so a reader takes it as settled");
+  assert.match(bullet, /the guard sits above the door's `writeProposal` call in `src\/worker\/main\.ts` rather than below it/, "the check that does carry the claim is not named, and evidence and claim have come apart");
+
+  // The price of the way out, measured rather than remembered. Deleting the guard takes two tests down,
+  // not one, and the second is this entry's own test: a reader who was promised one file to rewrite finds
+  // two, and one of them is the file that made the promise.
+  assert.match(bullet, /everything passes but the two tests whose subject is this short-circuit/, "the escape hatch is priced at one test when measuring it fails two");
+  assert.match(bullet, /this entry's own test in `tests\/decisions\.test\.ts`/, "the second test that falls is not named, and it is the one that pins this bullet");
+  assert.match(bullet, /both are rewritten along with such a change rather than defended against it/, "the record does not say what becomes of the two tests, which is what keeps them from being read as blockers");
+
+  // A pin that asks only whether words are present is satisfied by a sentence that says the opposite with
+  // those words, and a Verifier wrote two of them: one that let the link-following read attest the file,
+  // one that made the word about the file rather than the field. What follows asks which way each phrase
+  // points and refuses the reading this limit exists to keep out, so the assertions bind the claim and not
+  // the vocabulary.
+  assert.match(bullet, /the word is about a field, not the file/, "the bullet no longer says which of the two the word is about, which is the whole of the limit");
+  assert.doesNotMatch(bullet, /the word is about the file/, "the bullet has been turned around: the word is a claim about a member field, and calling it a claim about the file is the error this entry exists to refuse");
+  assert.match(bullet, /this is the switch's claim about one field and not the door's attestation/, "the bullet no longer sets the switch's word against the door's attestation, which is the pairing a reviewer needs");
+  assert.doesNotMatch(bullet, /claim about the file|and not about a field/, "the bullet now sets the switch's word against something other than the door's attestation of the file");
+  assert.match(bullet, /a read that follows a link and asks no bits question cannot attest a file/, "the bullet no longer refuses attestation to a read that follows a link and asks no bits question");
+  assert.doesNotMatch(bullet, /a read that follows a link and asks no bits question attests/, "the bullet now says the opposite of the limit: a read that follows a link does not attest a file");
+  assert.match(bullet, /what follows it, which is nothing:/, "the bullet no longer says the absence is complete, and a qualified absence is not what makes the word safe");
+  assert.doesNotMatch(bullet, /which is (?:largely|mostly|nearly|essentially|pretty much|all but)/, "the absence has been softened from nothing to a degree, which is how a limit like this one goes missing");
+  assert.doesNotMatch(bullet, /no write, no folder, no temp file and no rename (?:or|and) (?:some|most)/, "the list of absences has been qualified rather than stated");
+  assert.doesNotMatch(bullet, /(?:would|might|could|will|should) accept it|someday|one day/, "the way out has been moved from now to a future tense, where nobody has to pay for it");
+
 
   // And it is not one of the other limits wearing a third hat: neither of the two a reader might fold
   // it into may have picked up the switch.

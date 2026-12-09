@@ -50,13 +50,15 @@ import { scrubFields, scrubFieldsOf, unresolved, type ScrubHost } from "../share
 import {
   isTeamFileName,
   notATeamFileName,
+  readCause,
   resolveTeamTarget,
+  type ReadCause,
   type ReadFs,
   type TeamTargetOrigin,
 } from "../shared/team-target.ts";
 import { applyChange } from "../shared/proposal.ts";
 import { createTeamFile, loadTeamFile, teamFileText, type CreateOutcome } from "./teams.ts";
-import { describeCreateReadBack, describeCreateWrite, readBack, readBackBytes, writeFileIfChanged, WriteModeUnknown, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, readBack, writeFileIfChanged, WriteForbidden, WriteModeUnknown, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 import {
   FILE_LEFT_AS_IT_IS,
   type ProposalRequest as WireProposalRequest,
@@ -503,20 +505,54 @@ export function buildProposal(
   return { ok: true, proposal: { path, origin, current, intended, summary, findings, creating } };
 }
 
+/**
+ * What a run that may not write says when the writer's own look found a file it would have had to change.
+ *
+ * The fast refusal at the top of the door answers "this run was told not to write". This answers the
+ * harder case a check has to answer honestly: the run thought it had a no-op, the writer looked and found
+ * otherwise, and the rule stopped it before the folder, the temp file and the rename. The person needs to
+ * know the check did not write and that the file is not what this run meant to leave.
+ */
+function pluginCheckReason(path: string, found: "other-bytes" | "absent"): string {
+  return found === "absent"
+    ? `${path} is not there anymore, and a plugin check writes it no file. ${FILE_LEFT_AS_IT_IS}`
+    : `${path} holds other bytes now, and a plugin check writes it no file. ${FILE_LEFT_AS_IT_IS}`;
+}
+
+/**
+ * What a pre-write read that came back with nothing says about the path, by what the filesystem said of it.
+ *
+ * `read` answers nothing for a name that holds nothing and for a name whose contents this run cannot open,
+ * and a person told the first about the second goes looking for whatever deleted their file. The words come
+ * from `readCause`, the same discipline the boundary uses everywhere else a read comes back empty.
+ */
+const STALE_READ_WORDS: Record<ReadCause, string> = {
+  "no file at this path": "was removed while the change was being prepared.",
+  "not readable": "cannot be opened while the change is being prepared, so this run cannot say what it holds.",
+  "a directory": "is a directory while the change is being prepared, and a team file is written to a file.",
+  "not a file": "is not a file this run can read while the change is being prepared.",
+};
+
 /** The final pre-write read, and the answer a mismatch produces. */
 function finalCheck(deps: SaveContractDeps, proposal: ValidatedProposal): WriteAnswer | undefined {
   const now = deps.readFs.read(proposal.path);
   if (now === undefined) {
     if (proposal.creating) return undefined;
-    // The file went away between two reads. Nothing has been renamed, so this is still a
-    // refusal rather than a write that cannot be verified.
+    // Nothing came back, which is the answer for two different facts. The boundary already has the means
+    // to tell them apart: `readCause` says what the filesystem said about the name. A name that holds
+    // nothing was removed while the change was being prepared; a name that holds something this run cannot
+    // open was not, and a person told otherwise goes looking for whatever deleted their file. Nothing has
+    // been renamed in either case, so both stay a refusal rather than a write that cannot be verified.
+    // `readCause` always answers; the fallback is for the type, and the honest reading of a filesystem
+    // that will not say what it found is that this run cannot read it.
+    const said = readCause(proposal.path, deps.readFs) ?? "not readable";
     return {
       outcome: "stale",
       path: proposal.path,
       origin: proposal.origin,
       wrote: false,
-      cause: "no file at this path",
-      reason: `${proposal.path} was removed while the change was being prepared. ${FILE_LEFT_AS_IT_IS}`,
+      cause: said,
+      reason: `${proposal.path} ${STALE_READ_WORDS[said]} ${FILE_LEFT_AS_IT_IS}`,
     };
   }
   if (proposal.creating) {
@@ -595,6 +631,12 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // is outside this: its `intended` is never empty, so the comparison cannot match, and a create earns
   // its word from the exclusive open instead.
   const alreadyThere = !proposal.creating && proposal.current === proposal.intended;
+  // The rule this run writes under, handed to the writer itself. The refusal below is the fast answer for a
+  // write this run can see coming; it is not what keeps a check from writing, because the file can move
+  // between that answer and the writer's own look. The writer is asked this rule again after it has
+  // decided from its own observation that a write is needed, and before it makes the folder, the temp
+  // file or the rename, so no path through this door mutates the disk while a check is running.
+  const forbidWrite = (): boolean => deps.writesForbidden(deps.env);
 
   if (!alreadyThere && deps.writesForbidden(deps.env)) {
     return reported("refused", false, proposal.current, `a plugin check writes no files. ${FILE_LEFT_AS_IT_IS}`, "plugin check");
@@ -645,11 +687,19 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // `mode` is the permission bits it settled on. Deciding any of the three from the proposal's snapshot
   // would have the door answer a question it never asked.
   let decision: { wrote: boolean; reobserved?: boolean; mode?: number };
+  // The bits a create settled on, kept apart from `decision` because a create proves the name free with
+  // its exclusive open rather than by looking, and the answer it gives carries no provenance claim at all.
+  let createMode: number | undefined;
   if (proposal.creating) {
     let created: CreateOutcome;
     try {
-      created = createTeamFile(proposal.path, proposal.intended, deps.writeFs);
+      created = createTeamFile(proposal.path, proposal.intended, deps.writeFs, forbidWrite);
     } catch (error) {
+      // A check found the file is not there, and the veto was heard before the folder was made: nothing of
+      // this call is on the disk, so this is a refusal to write and not a create that failed.
+      if (error instanceof WriteForbidden) {
+        return reported("refused", false, deps.readFs.read(proposal.path), pluginCheckReason(proposal.path, error.found), "plugin check");
+      }
       // The create reports its own failures, so a throw reaching here came from preparing the
       // directory: a create that never started, which is what the answer says.
       const reason = error instanceof Error ? error.message : String(error);
@@ -660,15 +710,24 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     // The exclusive open is what proved the name free and put the bytes down, so this run wrote. It
     // asked no question of the path beforehand, so the answer carries no provenance claim at all.
     decision = { wrote: true };
+    // The permission bits the create settled on with `fchmod` on the descriptor its exclusive open made,
+    // kept for the read-back below so that `saved` on this road attests bits as it does on the edit road.
+    createMode = created.status === "created" ? created.mode : undefined;
   } else {
     try {
-      const wrote: WriteOutcome = writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs);
+      const wrote: WriteOutcome = writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs, undefined, undefined, forbidWrite);
       decision = {
         wrote: wrote.wrote,
         reobserved: wrote.reobserved,
         ...(wrote.mode === undefined ? {} : { mode: wrote.mode }),
       };
     } catch (error) {
+      // The writer's own look found a file this run was not allowed to change, and it said so before the
+      // folder, the temp file and the rename. Nothing of this call is on the disk, which is the whole of
+      // what a check promises, and the answer says so rather than reporting a write that failed.
+      if (error instanceof WriteForbidden) {
+        return reported("refused", false, deps.readFs.read(proposal.path), pluginCheckReason(proposal.path, error.found), "plugin check");
+      }
       // Permission bits that are only reachable by following a link stop the writer before the folder,
       // the temp file and the rename, so this is a run that wrote nothing at all and says so.
       if (error instanceof WriteModeUnknown) {
@@ -700,12 +759,24 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
       seen = bytes === undefined ? undefined : new TextDecoder().decode(bytes);
       return bytes;
     },
-    mode: (at) => deps.writeFs.mode(at),
+    // One look, both halves. The bytes this answer reports and the bits it reports came off the same
+    // descriptor, so the door cannot attest a pair that describes two files, and the text it keeps for
+    // the answer is the text of the file whose bits it is reporting.
+    observeFile: (at) => {
+      const seenFile = deps.writeFs.observeFile(at);
+      if (seenFile === undefined) return undefined;
+      seen = new TextDecoder().decode(seenFile.bytes);
+      return seenFile;
+    },
   };
   if (proposal.creating) {
-    // A create leaves the file at the mode this module gives every new file, and the person is holding a
-    // name they were told was a new team file, so the way out belongs in the sentence.
-    const created = readBackBytes(proposal.path, wanted, probe);
+    // A create settled on the mode this module gives every new file and set it on the descriptor its
+    // exclusive open made, so the file is asked that question too: `saved` means bytes and bits on this
+    // road as it means them on the edit road. A create that settled on no bits is not an unasked question
+    // to be read as a passed one, so it takes the same fail-closed answer as bits that did not come back.
+    // The person is holding a name they were told was a new team file, so the way out belongs in either
+    // sentence.
+    const created = createMode === undefined ? "bits-unknown" : readBack(proposal.path, wanted, probe, createMode);
     if (created !== "holds-these-bytes") {
       return reported("written-but-readback-failed", true, seen, describeCreateReadBack(proposal.path, created, { actor: "this worker" }));
     }

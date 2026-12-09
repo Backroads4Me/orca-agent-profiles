@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, WriteBlocked, WriteFailure, writeFileIfChanged, WriteModeUnknown, WriteStalePairing, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
+import { createFileIfAbsent, readBack, WriteForbidden, type PathProbe } from "../src/worker/fs-writer.ts";
 import { installOwnedFile, ownedBytesWithHeader, readOwnership, type Ownership } from "../src/worker/mcp-copy.ts";
 
 /**
@@ -902,6 +904,175 @@ test("a temp name the open refused is a name taken, and a temp file this call wr
         !/was already taken/.test(error.message),
       "a name this call did write to is named as its own residue",
     );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a read-back that has bits to attest asks one question of the file, and asks the byte question not at all", () => {
+  const asked: string[] = [];
+  const wanted = new TextEncoder().encode(WANTED);
+  const probe: PathProbe = {
+    entry: (at) => { asked.push(`entry ${at}`); return { kind: "file" }; },
+    readNoFollow: (at) => { asked.push(`readNoFollow ${at}`); return wanted; },
+    observeFile: (at) => { asked.push(`observeFile ${at}`); return { bytes: wanted, mode: 0o600 }; },
+  };
+
+  assert.equal(readBack("/tree/work.mjs", wanted, probe, 0o600), "holds-these-bytes", "both halves came back, so the pair is attested");
+  assert.deepEqual(
+    asked,
+    ["entry /tree/work.mjs", "observeFile /tree/work.mjs"],
+    `a look that attests bits asks the entry question and then the one question that answers both halves: ${JSON.stringify(asked)}`,
+  );
+
+  // A look with no bits to attest has no business pairing anything, so it asks the byte question alone.
+  asked.length = 0;
+  assert.equal(readBack("/tree/work.mjs", wanted, probe), "holds-these-bytes");
+  assert.deepEqual(asked, ["entry /tree/work.mjs", "readNoFollow /tree/work.mjs"], `the byte question is asked by name and the pair question is not asked at all: ${JSON.stringify(asked)}`);
+});
+
+test("bytes from one file and bits from another cannot be reported as one attested pair", () => {
+  const wanted = new TextEncoder().encode(WANTED);
+  const other = new TextEncoder().encode(SEALED);
+  const asked: string[] = [];
+  // A rival has pointed the name at its own file since the writer looked. Answered as two separate
+  // questions, this adapter gives the bytes of the file this call wrote and the bits of the file the name
+  // reaches now, which is a pair that describes no file at all. Answered as one question, it answers with
+  // the one file its descriptor reached: the rival's bytes under the rival's bits.
+  const fs: WriteFs = {
+    ...nodeWriteFs,
+    entry: () => ({ kind: "file" }),
+    readNoFollow: () => { asked.push("readNoFollow"); return wanted; },
+    mode: () => { asked.push("mode"); return 0o644; },
+    observeFile: () => { asked.push("observeFile"); return { bytes: other, mode: 0o644 }; },
+  };
+
+  assert.equal(
+    readBack("/tree/work.mjs", wanted, fs, 0o644),
+    "holds-other-bytes",
+    "this file's bytes under that file's bits is the success this question exists to refuse",
+  );
+  assert.deepEqual(
+    asked,
+    ["observeFile"],
+    `the two single questions are never asked, because between them the name can be pointed anywhere: ${JSON.stringify(asked)}`,
+  );
+});
+
+test("the real filesystem takes both halves of the answer off one descriptor, so no one can swap the name between them", () => {
+  const tree = tempTree("agent-profiles-one-open-");
+  try {
+    const path = tree.write("work.mjs", WANTED, 0o600);
+    const seen = nodeWriteFs.observeFile(path);
+    assert.ok(seen !== undefined, "a regular file answers both halves");
+    assert.equal(new TextDecoder().decode(seen.bytes), WANTED, "the bytes it held");
+    assert.equal(seen.mode, 0o600, "and the bits of that same opened file, taken off that same open");
+    assert.deepEqual(
+      nodeWriteFs.readNoFollow(path),
+      seen.bytes,
+      "the byte question is the bytes half of the same look, so the two questions cannot disagree about which file they reached",
+    );
+
+    // A name turned into a link answers neither half, rather than answering for the file below it.
+    const wide = tree.write("wide.mjs", WANTED, 0o666);
+    unlinkSync(path);
+    symlinkSync(wide, path);
+    assert.equal(nodeWriteFs.observeFile(path), undefined, "the link refuses the open outright, so no half of the answer is given");
+
+    // And the look is one open, not two questions asked in a row, because the second could see another file.
+    const source = readFileSync(new URL("../src/worker/fs-writer.ts", import.meta.url), "utf8");
+    const from = source.indexOf("function lookNoFollow(");
+    assert.notEqual(from, -1, "the one-descriptor look has gone by that name, so the claim has no body left to check");
+    const body = source.slice(from, source.indexOf("\n}", from));
+    assert.equal(body.split("openSync(").length - 1, 1, `the look opens the name ${body.split("openSync(").length - 1} times, and a second open is a second chance for the name to point elsewhere`);
+    assert.equal(body.split("fstatSync(").length - 1, 1, "the bits come off the one descriptor, once");
+    assert.doesNotMatch(body, /readNoFollow|\.mode\(/, "the look answers from its own descriptor rather than by asking the name twice");
+
+    // The one look is also the only way the real adapter answers either question, or the pair question
+    // quietly becomes two questions again: an `observeFile` that reached for `readNoFollow` and `mode`
+    // would open the name twice and hand back the halves of two files.
+    const adapterStart = source.indexOf("export const nodeWriteFs");
+    const adapter = source.slice(adapterStart, source.indexOf("\n};", adapterStart));
+    for (const member of ["observeFile", "readNoFollow"]) {
+      const start = adapter.indexOf(`${member}(path) {`);
+      assert.notEqual(start, -1, `\`nodeWriteFs.${member}\` has gone, and it is how the real filesystem is looked at`);
+      const text = adapter.slice(start, adapter.indexOf("\n  }", start));
+      assert.match(text, /lookNoFollow\(path\)/, `\`nodeWriteFs.${member}\` no longer answers out of the one look`);
+      assert.doesNotMatch(text, /openSync\(|this\.mode\(|this\.readNoFollow\(/, `\`nodeWriteFs.${member}\` asks the name something the one look does not answer, which is where a pair from two different files comes from`);
+    }
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a caller that forbids writing is heard after the writer decides, and before the folder, the temp file or the rename", () => {
+  const tree = tempTree("agent-profiles-veto-");
+  try {
+    const { fs, ops } = recordingRealFs();
+    const other = tree.write("other.mjs", SEALED, 0o600);
+    let heard = 0;
+    const veto = (): boolean => {
+      heard += 1;
+      return true;
+    };
+
+    // The file holds other bytes, so the writer decides it must write, and the caller's rule is what stops it.
+    assert.throws(
+      () => writeFileIfChanged(other, WANTED, fs, undefined, undefined, veto),
+      (error: unknown) => error instanceof WriteForbidden && error.target === other && error.found === "other-bytes",
+      "the writer looked, decided it had to write, and was stopped by the caller's rule",
+    );
+    assert.equal(heard, 1, "the rule was asked once, after the look that decided the write");
+    assert.deepEqual(ops, [], `no folder made, no temp file, no rename: ${JSON.stringify(ops)}`);
+    assert.equal(readFileSync(other, "utf8"), SEALED, "and the file standing there is the one that was there");
+
+    // A name with nothing at it would have been created: the folder, then the temp file, then the rename.
+    const absent = join(tree.dir, "made", "made.mjs");
+    assert.throws(
+      () => writeFileIfChanged(absent, WANTED, fs, undefined, undefined, veto),
+      (error: unknown) => error instanceof WriteForbidden && error.found === "absent",
+      "proven absence means a write, and the rule stops that one too",
+    );
+    assert.deepEqual(ops, [], `a refused write makes no folder on the way to a temp file: ${JSON.stringify(ops)}`);
+    assert.equal(existsSync(absent), false, "and no file was made");
+    assert.equal(existsSync(join(tree.dir, "made")), false, "and no directory was made beside it");
+
+    // The no-op never reaches the rule, because it never needs a write.
+    const same = tree.write("same.mjs", WANTED, 0o644);
+    heard = 0;
+    const outcome = writeFileIfChanged(same, WANTED, fs, undefined, undefined, veto);
+    assert.equal(outcome.wrote, false, "the writer's own look found the bytes already there");
+    assert.equal(heard, 0, "a run that needs no write has nothing for the rule to refuse");
+    assert.deepEqual(ops, [], "and it made no folder either");
+
+    // The stop is the rule's doing: the same call through the same adapter writes when nothing forbids it.
+    const wrote = writeFileIfChanged(same, SEALED, fs);
+    assert.equal(wrote.wrote, true, "nothing else about the call changed");
+    assert.equal(readFileSync(same, "utf8"), SEALED, "and the bytes landed");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a create the caller forbids makes no folder and claims no file, and one it allows reports the bits it settled on", () => {
+  const tree = tempTree("agent-profiles-create-veto-");
+  try {
+    const { fs, ops } = recordingRealFs();
+    const path = join(tree.dir, "new-team.team.json");
+
+    assert.throws(
+      () => createFileIfAbsent(path, WANTED, fs, () => true),
+      (error: unknown) => error instanceof WriteForbidden && error.target === path && error.found === "absent",
+      "the rule is heard before the folder, not after the file",
+    );
+    assert.deepEqual(ops, [], `a create a check forbids leaves no folder and no file behind: ${JSON.stringify(ops)}`);
+    assert.equal(existsSync(path), false, "nothing stands at the name");
+
+    const created = createFileIfAbsent(path, WANTED, fs);
+    assert.equal(created.status, "created", JSON.stringify(created));
+    if (created.status !== "created") throw new Error("the create answered something else");
+    assert.equal(created.mode, 0o644, "the create reports the bits it set with `fchmod` on the descriptor its exclusive open made");
+    assert.equal(nodeWriteFs.mode(path), created.mode, "and the file on disk carries what the create says it settled on");
   } finally {
     tree.remove();
   }

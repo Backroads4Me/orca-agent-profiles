@@ -68,6 +68,20 @@ export type FsEntry = {
   target?: string;
 };
 
+/**
+ * Both halves of one look at a regular file, taken from one descriptor: the bytes it holds, and the bits
+ * it carries when they came off that same descriptor.
+ *
+ * The two are carried together because they are only meaningful together. A file's bytes and a file's
+ * permission bits answer one question, "what stands at this name", and an answer whose halves were taken
+ * from two different opens can describe two files, which is no answer at all.
+ */
+export type FileObservation = {
+  /** The bytes the file held when this call opened it. */
+  bytes: Uint8Array;
+  /** The permission bits of that same opened file, absent when they could not be learned without following a link. */
+  mode?: number;
+};
 
 /** What the writer can do. Everything above is a method of this interface. */
 export type WriteFs = {
@@ -76,7 +90,20 @@ export type WriteFs = {
   /** The file's bytes, or `undefined` when it is absent. */
   read(path: string): Uint8Array | undefined;
   /** Read a regular file without following a final-component symlink. */
+  /** Read a regular file without following a final-component symlink: the byte question, and nothing else. */
   readNoFollow(path: string): Uint8Array | undefined;
+  /**
+   * Both halves of one look at a regular file, from one descriptor opened without following a
+   * final-component symlink: the bytes it holds, and the permission bits it carries if they could be
+   * learned from that same descriptor.
+   *
+   * A caller that has to attest a file asks this one and nothing else. The two halves are asked together
+   * because a pair taken from two opens can describe two files: the name can be pointed somewhere else
+   * between them, and bytes from the file this call opened paired with bits from the file standing there
+   * now would be a claim about nothing. `mode` is left off by an adapter that read the bytes and could
+   * not learn the bits from the same open, which the caller reads as bits it cannot attest.
+   */
+  observeFile(path: string): FileObservation | undefined;
   /**
   /**
    * The permission bits of the file opened at `path` without following a final-component link, or
@@ -131,17 +158,12 @@ export const nodeWriteFs: WriteFs = {
     }
   },
   readNoFollow(path) {
-    if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) return undefined;
-    try {
-      const handle = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try {
-        return fstatSync(handle).isFile() ? readFileSync(handle) : undefined;
-      } finally {
-        closeSync(handle);
-      }
-    } catch {
-      return undefined;
-    }
+    // The byte question is the bytes half of the one look, so the two questions cannot disagree about
+    // which file they reached.
+    return lookNoFollow(path)?.bytes;
+  },
+  observeFile(path) {
+    return lookNoFollow(path);
   },
   mode(path) {
     // Opened the way the read-back reads, and measured on the descriptor: these are the bits of the file
@@ -210,6 +232,31 @@ export const nodeWriteFs: WriteFs = {
     symlinkSync(target, path);
   },
 };
+
+/**
+ * Open `path` once and take both halves of the answer off that one descriptor.
+ *
+ * The single `openSync` is the whole of what a read-back means when it says the bytes and the bits came
+ * from one look: they came from the file this call reached, and nothing that happens to the name
+ * afterwards can pair this file's bytes with another file's bits. The link refusal happens at the open,
+ * so a name turned into a link answers nothing here rather than answering for the file below it, and the
+ * bits come from `fstat` on the descriptor rather than from a second look at the name. A file that is
+ * not a regular file, a name that will not open, and a link all answer nothing at all.
+ */
+function lookNoFollow(path: string): FileObservation | undefined {
+  if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) return undefined;
+  let handle: number | undefined;
+  try {
+    handle = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stats = fstatSync(handle);
+    if (!stats.isFile()) return undefined;
+    return { bytes: readFileSync(handle), mode: stats.mode & 0o777 };
+  } catch {
+    return undefined;
+  } finally {
+    if (handle !== undefined) closeSync(handle);
+  }
+}
 
 /**
  * A write that stopped before it started, because the permission bits to leave could not be known.
@@ -493,6 +540,41 @@ export class WriteStalePairing extends Error {
   }
 }
 
+/**
+ * A caller's standing rule that this call put no byte anywhere, asked once the writer has decided it must.
+ *
+ * It is heard late, not early, and that is the point. A caller that has promised to write nothing cannot
+ * keep that promise by looking once, before the decision, at a file that may move afterwards; the rule has
+ * to be asked after the writer's own observation settled whether a write is needed, and before the folder,
+ * the temp file, the exclusive create or the rename. A file that moved in between then fails closed.
+ */
+export type WriteVeto = () => boolean;
+
+/**
+ * A write the caller's own rule stopped, after this call had decided it must write and before anything was
+ * mutated: no folder made, no temp file opened, nothing renamed, no file created.
+ *
+ * Thrown rather than returned as `wrote: false` for the reason `WriteBlocked` is thrown: a caller that reads
+ * "did not write" as "nothing needed writing" would report an unchanged file it never touched. `found` is
+ * what this call's own look held, which is why the rule was still in force: the name carried bytes other
+ * than the ones this call was handed, or no file stood there at all.
+ */
+export class WriteForbidden extends Error {
+  /** The path this call was asked to write, which it left as it found it. */
+  readonly target: string;
+  /** What the writer's own answer held, which is the reason the caller's rule still bound. */
+  readonly found: "other-bytes" | "absent";
+
+  constructor(target: string, found: "other-bytes" | "absent") {
+    super(
+      `${target} was not written: ${found === "absent" ? "no file stands at the path" : "the path holds other bytes"}, and this call is not allowed to write one`,
+    );
+    this.name = "WriteForbidden";
+    this.target = target;
+    this.found = found;
+  }
+}
+
 let tempCounter = 0;
 
 /**
@@ -529,8 +611,10 @@ export function writeFileIfChanged(
    * call has used. A value of the same shape is not an observation and buys nothing, a handle carries
    * no bytes of its own to argue from, and a spent handle sends the writer back to the question. */
   observed?: PreWriteState,
+  /** A rule this call must honour before it mutates anything, asked after the answer above decided a write is needed. */
+  forbid?: WriteVeto,
 ): WriteOutcome {
-  return runWrite(path, bytes, fs, desiredMode, observed === undefined ? { kind: "unpaired" } : { kind: "lenient", state: observed });
+  return runWrite(path, bytes, fs, desiredMode, observed === undefined ? { kind: "unpaired" } : { kind: "lenient", state: observed }, forbid);
 }
 
 /**
@@ -561,15 +645,17 @@ export function writeObservedFile(options: {
   desiredMode?: number;
   /** The answer this write rests on, as `preWriteState` handed it out and unused since. */
   observed: PreWriteState;
+  /** A rule this call must honour before it mutates anything, asked after the answer above decided a write is needed. */
+  forbid?: WriteVeto;
 }): WriteOutcome {
-  return runWrite(options.path, options.bytes, options.fs, options.desiredMode, { kind: "policy", state: options.observed });
+  return runWrite(options.path, options.bytes, options.fs, options.desiredMode, { kind: "policy", state: options.observed }, options.forbid);
 }
 
 /** How a write came by its answer: nobody's, a lenient hand-down, or a pairing a policy caller stakes on. */
 type Pairing = { kind: "unpaired" } | { kind: "lenient"; state: PreWriteState } | { kind: "policy"; state: PreWriteState };
 
 /** The write itself, once the door it came through has decided which answer it may lean on. */
-function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desiredMode: number | undefined, pairing: Pairing): WriteOutcome {
+function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desiredMode: number | undefined, pairing: Pairing, forbid?: WriteVeto): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   // Nobody's file is replaced on an unanswered question, and no policy is honoured on a stale one. The
@@ -614,6 +700,14 @@ function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desired
     // Nothing is written and nothing is made either: the folder exists on the way to a temp file, and a
     // run that decided to leave the file alone has no business creating a folder beside it.
     return { path, wrote: false, reason: "the file already holds these bytes", reobserved, mode: desiredMode ?? bits };
+  }
+  // A caller that has promised to write nothing is heard at this line and nowhere earlier: the answer
+  // above has just decided a write is needed, and the folder, the temp file and the rename are all
+  // still ahead. Asked before the answer was taken, the rule would rest on a look this call never made,
+  // and a file that moved since the caller looked would turn a run that promised no writes into a writer.
+  // Nothing has been mutated when this throws, so the caller's "wrote nothing" stays true.
+  if (forbid !== undefined && forbid()) {
+    throw new WriteForbidden(path, state.kind === "absent" ? "absent" : "other-bytes");
   }
   // A write has to leave bits behind. Proven absence takes the mode a new file gets, a file brings its
   // own in the record, and a name whose bits are only reachable by following a link brings neither, so
@@ -672,8 +766,13 @@ function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desired
  */
 export type LeftContents = "holds-intended-bytes" | "holds-other-bytes" | "cannot-read";
 export type CreateOutcome =
-  /** This call created the file, wrote these bytes to the descriptor it opened, and set its mode there. */
-  | { status: "created"; path: string }
+  /**
+   * This call created the file, wrote these bytes to the descriptor it opened, and set these permission
+   * bits there. `mode` is the one `createExclusive` was told to set with `fchmod` on that descriptor, so
+   * a caller attesting the file it created has the bits the create decided on and can ask the path
+   * whether they came back, which is what turns "created" into the same kind of claim "saved" is.
+   */
+  | { status: "created"; path: string; mode: number }
   /** `O_EXCL` refused the name at open: something already stood there and this call touched nothing. */
   | { status: "exists"; path: string }
   /** Nothing stands at the path: the create never got a file in place, and no entry is there now. */
@@ -715,8 +814,13 @@ function describeError(error: unknown): string {
  * call wrote them, and an inode number does not either. Leaving a file and saying so plainly costs
  * a person one `rm`; deleting the wrong one costs them the file.
  */
-export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): CreateOutcome {
+export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs, forbid?: WriteVeto): CreateOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  // The folder is a mutation, so a caller that has promised to write nothing is heard before it, for the
+  // same reason the writer hears it before the rename: nothing this call does afterwards can be undone by
+  // an answer it took earlier. A create has no observation to wait on, because the exclusive open is what
+  // proves the name free, so this is the earliest point that is still later than the caller's own look.
+  if (forbid !== undefined && forbid()) throw new WriteForbidden(path, "absent");
   fs.mkdir(dirname(path));
   try {
     // One call, one descriptor. The mode is the one an ordinary write gives a new file, and it
@@ -729,7 +833,10 @@ export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs:
     if (isExistsError(error)) return { status: "exists", path };
     return explainFailedCreate(path, data, describeError(error), fs);
   }
-  return { status: "created", path };
+  // The create decided these bits and set them on the descriptor it opened, so the answer carries them:
+  // a caller that goes on to attest the file has the bits to ask the path about, and is not left reading
+  // the byte question and calling both halves attested.
+  return { status: "created", path, mode: NEW_FILE_MODE };
 }
 
 /**
@@ -801,37 +908,46 @@ export type ReadBack =
 export type PathProbe = {
   /** What stands at the path, the entry itself, with no link followed. */
   entry(path: string): FsEntry;
-  /** Bytes read from a regular file without following a final-component symlink. */
-  readNoFollow(path: string): Uint8Array | undefined;
   /**
-   * The permission bits of the file opened without following a final-component link. An adapter that
-   * cannot open that way leaves this off, and a read-back that was asked to attest bits reads that as
-   * bits it cannot attest.
+   * Both halves of one look at the file, from one descriptor: the bytes and the permission bits. This is
+   * the question a read-back that has bits to attest asks, and it asks no other question about the file.
+   * An adapter that read the bytes and could not learn the bits leaves `mode` off, and a read-back asked
+   * to attest bits reads that as bits it cannot attest.
    */
-  mode?(path: string): number | undefined;
+  observeFile(path: string): FileObservation | undefined;
+  /**
+   * Bytes only, from a regular file opened without following a final-component symlink. Asked by a
+   * read-back that has no bits to attest, which has no business pairing bits with anything.
+   */
+  readNoFollow(path: string): Uint8Array | undefined;
 };
 
 /**
  * Look at `path` after a write and say whether it holds `intended` and, where the write settled on
  * permission bits, whether the file it opened carries them.
  *
- * The entry is asked first without following a link. The read itself also refuses links and checks the
- * opened descriptor, because the name can change after the entry question. The bits are asked of that
- * same opened file, so a name turned into a link after the bytes question says nothing about bits
- * rather than answering for the link. A match describes the opened file, not what the path necessarily
- * holds afterwards.
+ * The entry is asked first without following a link. Then one question is asked of the file, and which
+ * one depends on what the answer has to carry. Where bits must be attested, `observeFile` is the only
+ * question asked, and both halves of the pair come off the descriptor that open took, because the name
+ * can be pointed at another file at any moment and bytes from one file paired with bits from another
+ * are a claim about nothing. Where no bits are to be attested, the byte question is all the answer needs
+ * and all it asks. A match describes the opened file, not what the path necessarily holds afterwards.
  */
 export function readBack(path: string, intended: Uint8Array, probe: PathProbe, expectedMode?: number): ReadBack {
   if (probe.entry(path).kind !== "file") return "cannot-read";
-  const found = probe.readNoFollow(path);
-  if (found === undefined) return "cannot-read";
-  if (!equalBytes(found, intended)) return "holds-other-bytes";
-  if (expectedMode === undefined) return "holds-these-bytes";
+  if (expectedMode === undefined) {
+    const found = probe.readNoFollow(path);
+    if (found === undefined) return "cannot-read";
+    return equalBytes(found, intended) ? "holds-these-bytes" : "holds-other-bytes";
+  }
+  // One look answers both halves, so what follows can only describe the file this call opened.
+  const seen = probe.observeFile(path);
+  if (seen === undefined) return "cannot-read";
+  if (!equalBytes(seen.bytes, intended)) return "holds-other-bytes";
   // Bytes the caller expected under bits it did not expect are not a success. Reporting them as one is
   // how a person comes to read "installed" over a file whose privacy bits somebody else chose.
-  const bits = probe.mode?.(path);
-  if (bits === undefined) return "bits-unknown";
-  return bits === expectedMode ? "holds-these-bytes" : "holds-other-bits";
+  if (seen.mode === undefined) return "bits-unknown";
+  return seen.mode === expectedMode ? "holds-these-bytes" : "holds-other-bits";
 }
 
 /**
@@ -857,12 +973,20 @@ export function readBackBytes(path: string, intended: Uint8Array, probe: PathPro
  * sentence is about what the path gives back. As with a failed write, nothing is deleted and the
  * person is told the two ways out.
  */
-export function describeCreateReadBack(path: string, back: Exclude<ByteReadBack, "holds-these-bytes">, voice: CreateVoice): string {
+export function describeCreateReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, voice: CreateVoice): string {
   const who = voice.actor;
   const Capital = who.charAt(0).toUpperCase() + who.slice(1);
   const remedy = `Remove ${path}, or create the team under another name, and run create again`;
   if (back === "cannot-read") {
     return `${path} was created and nothing readable stands at it now, so ${who} cannot say what is there. ${Capital} removes nothing. Remove ${path} if it is still there, or create the team under another name, and run create again`;
+  }
+  // The create set permission bits on the descriptor it opened, so a create that cannot show them back is
+  // an attestation with a half missing, and it says which half.
+  if (back === "bits-unknown") {
+    return `${path} was created and holds the bytes ${who} wrote, and its permission bits did not come back with them, so ${who} cannot say what bits the file carries. ${Capital} does not delete a file by name, so it is still there. ${remedy}`;
+  }
+  if (back === "holds-other-bits") {
+    return `${path} was created and holds the bytes ${who} wrote under permission bits that are not the ones ${who} set, so ${who} cannot say the file is as it meant to leave it. ${Capital} does not delete a file by name, so it is still there. ${remedy}`;
   }
   return `${path} was created and does not hold the bytes ${who} wrote. ${Capital} does not delete a file by name, so whatever stands at the path is still there. ${remedy}`;
 }
