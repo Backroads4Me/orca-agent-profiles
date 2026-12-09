@@ -37,6 +37,7 @@ import { checkAll } from "../tools/check-teams.ts";
 import { STARTER_TEAM, copyPreset } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
+import { HEADERLESS_ENTRY } from "./preset-entry-table.ts";
 
 /** The ids the shipped code holds. A refusal may never name one the provider did not give. */
 const SHIPPED_IDS = ["starter-five", "reference-nine"];
@@ -475,7 +476,7 @@ test("the CLI refuses a provider whose list() answers a get-shaped ok, and is ne
   assert.equal(run.code, EXIT_REFUSED, `a listing that carried no list was reported as a success: ${run.out}`);
   assert.equal(run.out, "", "the run printed a listing it never had");
   assert.match(run.err, /not in the form this build reads/, `the wrong shape was refused in other words: ${run.err}`);
-  assert.match(run.err, /presets list/, `the refusal did not name the payload that was missing: ${run.err}`);
+  assert.match(run.err, /is not a list/, `the refusal did not name the payload that was missing: ${run.err}`);
   for (const id of SHIPPED_IDS) {
     assert.ok(!run.err.includes(id), `the refusal named the shipped preset ${id}`);
   }
@@ -493,7 +494,7 @@ test("the CLI refuses a provider whose get() answers a list-shaped ok, and write
   const run = await each.run(["create", "--preset", FOREIGN_ID, "--file", into, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED, `a team file came from an answer that held no preset: ${run.out}`);
   assert.match(run.err, /not in the form this build reads/, `the wrong shape was refused in other words: ${run.err}`);
-  assert.match(run.err, /without a preset/, `the refusal did not name the payload that was missing: ${run.err}`);
+  assert.match(run.err, /preset is missing, or is not an object/, `the refusal did not name the payload that was missing: ${run.err}`);
   assert.match(run.err, /Nothing was written/);
   assert.deepEqual(each.writes(), [], "a refused create wrote a team file");
   each.remove();
@@ -512,7 +513,34 @@ test("the in-host consumer refuses both wrong shapes rather than holding one", a
   const created = await panelConsumer({ presets: getSaidList as unknown as PresetProvider, ...blank }).createFrom(FOREIGN_ID);
   assert.equal(created.ok, false, "the panel built a team from an answer that carried no preset");
   assert.equal(created.team, undefined, "a team arrived from an answer that held none");
-  assert.match(blank.err.join("\n"), /without a preset/, `the panel explained it differently: ${blank.err}`);
+  assert.match(blank.err.join("\n"), /preset is missing, or is not an object/, `the panel explained it differently: ${blank.err}`);
+});
+
+// ---------------------------------------------------------------- the entry schema, at both consumers
+
+test("the CLI refuses the entry whose team has no header, which used to throw as it printed", async () => {
+  const headerless = { list: async () => ({ state: "ok", presets: [HEADERLESS_ENTRY] }), get: async () => ({ state: "absent" }) };
+  const each = cliWith(headerless as unknown as PresetProvider);
+  const run = await each.run(["create", "--list"]);
+  assert.equal(run.code, EXIT_REFUSED, `a listing offered a team with no header to describe: ${run.out}`);
+  assert.equal(run.out, "", "the run printed a listing it was never allowed to have");
+  assert.match(run.err, /needs a header/, `the refusal did not say what the entry lacked: ${run.err}`);
+  assert.ok(!`${run.out}${run.err}`.includes("undefined"), `a missing field reached the person: ${run.out} ${run.err}`);
+  assert.deepEqual(each.writes(), [], "a refused listing wrote somewhere");
+  each.remove();
+});
+
+test("the CLI refuses that entry at the boundary, before the copy turns it into a team file", async () => {
+  const headerless = { list: async () => ({ state: "ok", presets: [HEADERLESS_ENTRY] }), get: async () => ({ state: "ok", preset: HEADERLESS_ENTRY }) };
+  const each = cliWith(headerless as unknown as PresetProvider);
+  const into = join(each.dir, "new/team.team.json");
+  const run = await each.run(["create", "--preset", "a", "--file", into, "--yes"]);
+  assert.equal(run.code, EXIT_REFUSED, `a team file was built from an entry with no header: ${run.out}`);
+  assert.match(run.err, /not in the form this build reads/, `the refusal came from somewhere other than the boundary: ${run.err}`);
+  assert.match(run.err, /needs a header/, `the refusal did not say what the entry lacked: ${run.err}`);
+  assert.match(run.err, /Nothing was written/);
+  assert.deepEqual(each.writes(), [], "the copy path wrote a team file");
+  each.remove();
 });
 
 test("the structure check does not call a source that holds nothing clean", async () => {
