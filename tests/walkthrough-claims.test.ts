@@ -836,7 +836,7 @@ test("every forbidden phrase names what makes it a word that matters", () => {
     );
   }
   // The register is one document, so every retired phrase is checked against the same bytes.
-  const register = readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
+  const register = readFileSync(join(repoRoot, "dev-docs", "decisions.md"), "utf8");
   for (const [phrase, authority] of Object.entries(CLAIM_AUTHORITIES)) {
     const lower = phrase.toLowerCase();
     assert.ok(listed.has(lower), `an authority accounts for ${JSON.stringify(phrase)}, which the list does not forbid`);
@@ -885,7 +885,7 @@ const MUTATED_PHRASE = "Team OK";
 
 /** The register as it stands now, read per case so no case inherits another's defect. */
 function registerText(): string {
-  return readFileSync(join(repoRoot, "docs", "decisions.md"), "utf8");
+  return readFileSync(join(repoRoot, "dev-docs", "decisions.md"), "utf8");
 }
 
 /** The citation `CLAIM_AUTHORITIES` carries for the mutated phrase. */

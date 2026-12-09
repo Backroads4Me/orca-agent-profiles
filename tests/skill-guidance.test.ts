@@ -21,7 +21,7 @@
 // Whitespace is folded before matching, because these files are wrapped prose and a check pinned to
 // a line break would fail when somebody re-wraps a paragraph.
 //
-// The prompt rows for the dispatch skill live in `docs/skill-prompt-checks.md` Table 3 and are
+// The prompt rows for the dispatch skill live in `dev-docs/skill-prompt-checks.md` Table 3 and are
 // mirrored as `LEAD_PROMPT_CHECKS` below, the way `PROMPT_CHECKS` mirrors Table 1.
 
 import assert from "node:assert/strict";
@@ -833,7 +833,7 @@ test("the authoring skill only promises guidance the plugin actually installs", 
       `the installer bundles only ${JSON.stringify([...bundled])}, so the authoring skill has to say the dispatch skill at skills/${DISPATCH}/SKILL.md is not installed, and name what to do about it`,
     );
     // The live-prompt checklist cannot report a pass for a skill nothing installs.
-    const doc = readFileSync(join(repoRoot, "docs", "skill-prompt-checks.md"), "utf8");
+    const doc = readFileSync(join(repoRoot, "dev-docs", "skill-prompt-checks.md"), "utf8");
     assert.match(doc, /pending, not passed/i, "Table 3 promises rows a person can pass for a skill the installer does not carry");
   }
 });
@@ -920,7 +920,7 @@ type LeadPromptCheck = {
   readonly triggers: readonly string[];
 };
 
-/** The same rows, in the same order, as `docs/skill-prompt-checks.md` tables them. */
+/** The same rows, in the same order, as `dev-docs/skill-prompt-checks.md` tables them. */
 const LEAD_PROMPT_CHECKS: readonly LeadPromptCheck[] = [
   { id: "L1", prompt: "Dispatch a reviewer for this diff.", triggers: ["dispatch work to a team member"] },
   { id: "L2", prompt: "Hand this failing test to one of my team members.", triggers: ["hand a task to a worker"] },
@@ -929,7 +929,7 @@ const LEAD_PROMPT_CHECKS: readonly LeadPromptCheck[] = [
   { id: "L5", prompt: "Send this task to a member who is allowed to change files.", triggers: ["launch a member"] },
 ];
 
-const CHECKLIST_DOC = join(repoRoot, "docs", "skill-prompt-checks.md");
+const CHECKLIST_DOC = join(repoRoot, "dev-docs", "skill-prompt-checks.md");
 
 /** The rows of one table, read out of the document's markdown by their id prefix. */
 function checklistRows(doc: string, prefix: string): { id: string; prompt: string; row: string }[] {

@@ -137,7 +137,7 @@ test("the size figures D37 quotes are the ones this build produces", () => {
   // read back out of the record here and compared with a fresh measurement, so a figure that stops
   // matching a run fails the suite instead of misleading whoever trusts it. The frame's freshness is
   // the frame test's job, and this suite runs both.
-  const record = readFileSync(join(repoRoot, "docs/decisions.md"), "utf8");
+  const record = readFileSync(join(repoRoot, "dev-docs/decisions.md"), "utf8");
   const measure = (shape: BrowserShape): number => Buffer.byteLength(shapeBundleText(shape), "utf8");
   const framePath = join(repoRoot, EDITOR_OUT);
   assert.ok(existsSync(framePath), `build before testing: ${EDITOR_OUT} is missing; run \`npm run build\``);

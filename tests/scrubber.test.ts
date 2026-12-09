@@ -873,7 +873,7 @@ test("different rule kinds report together without hiding each other (amendments
 });
 
 test("PLACEHOLDER_WORDS matches D50, tightened placeholders stay definite when token-like, and surviving boundaries hold", () => {
-  const doc = readFileSync(new URL("../docs/decisions.md", import.meta.url), "utf8");
+  const doc = readFileSync(new URL("../dev-docs/decisions.md", import.meta.url), "utf8");
   const d50 = doc.slice(doc.indexOf("**D50"), doc.indexOf("**D20"));
   const listMatch = /or one of ([^.]+)\./.exec(d50);
   assert.ok(listMatch !== null, "D50 enumerates PLACEHOLDER_WORDS");

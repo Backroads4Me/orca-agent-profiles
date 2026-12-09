@@ -8,7 +8,7 @@
 // it lands with that slice.
 //
 // Both halves of that check were once narrower than the thing they guard, which is the failure this
-// repository keeps meeting: it read exactly one file, `docs/decisions.md`, and matched exactly one
+// repository keeps meeting: it read exactly one file, `dev-docs/decisions.md`, and matched exactly one
 // spelling, `\bD(\d+)\b`. A citation in a source comment, and one written `D 71`, both left it green at
 // 670/670. It now walks the repository's own text and admits a space, a hyphen or a dash between the
 // letter and the number, because a reader who sees `D 71` follows it to D71. What it does not read is
@@ -95,7 +95,7 @@ function citations(text: string): { readonly value: string; readonly sentence: s
 }
 
 test("every decision the tree cites is a decision the record makes", () => {
-  const normalisedRecord = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8").normalize("NFKC");
+  const normalisedRecord = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8").normalize("NFKC");
   const defined = new Set(
     [...normalisedRecord.matchAll(/^\*\*D[\s\u2010-\u2015\u2212-]*(\d+) - /gm)].map((match) => match[1] ?? ""),
   );
@@ -126,7 +126,7 @@ test("every decision the tree cites is a decision the record makes", () => {
 });
 
 test("what the record says the item's command does is what the command does", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const record = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8");
   // One entry, from its heading to the next entry or the next section, with the record's line wrapping
   // folded away so a sentence split over three lines is still one sentence to compare.
   const entry = (id: number): string => {
@@ -218,7 +218,7 @@ test("what the record says the item's command does is what the command does", ()
 });
 
 test("the writer's boundary is written where the writer is read", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const record = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8");
   const start = record.indexOf("**D75 - ");
   assert.notEqual(start, -1, "the record holds no D75, so the writer's half of the boundary has nowhere to be recorded");
   const rest = record.slice(start);
@@ -269,7 +269,7 @@ test("the writer's boundary is written where the writer is read", () => {
 });
 
 test("the pairing rule is written where both doors are read", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const record = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8");
   const start = record.indexOf("**D75 - ");
   assert.notEqual(start, -1, "the record holds no D75, so the pairing rule has nowhere to be recorded");
   const rest = record.slice(start);
@@ -342,7 +342,7 @@ test("the pairing rule is written where both doors are read", () => {
 });
 
 test("the permission-bit limit is a limit of its own, not a clause of the rename window", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const record = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8");
   const start = record.indexOf("**D75 - ");
   assert.notEqual(start, -1, "the record holds no D75, so the limits an install keeps open have nowhere to be recorded");
   const rest = record.slice(start);
@@ -385,7 +385,7 @@ test("the permission-bit limit is a limit of its own, not a clause of the rename
 });
 
 test("the switch's pre-door `unchanged` is a limit of its own, with its way out priced", () => {
-  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const record = readFileSync(`${repoRoot}/dev-docs/decisions.md`, "utf8");
   const start = record.indexOf("**D75 - ");
   assert.notEqual(start, -1, "the record holds no D75, so the limits an install keeps open have nowhere to be recorded");
   const rest = record.slice(start);

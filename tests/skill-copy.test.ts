@@ -924,7 +924,7 @@ test("one harness holding a copy does not stop the other reaching the skill", ()
 
 
 // ---------------------------------------------------------------------------
-// The live-prompt checklist, mirrored from `docs/skill-prompt-checks.md`.
+// The live-prompt checklist, mirrored from `dev-docs/skill-prompt-checks.md`.
 //
 // The frontmatter checks above prove the host is *able* to load the skill: a missing
 // `description` means it silently never does. The other failure is that it loads for a
@@ -952,7 +952,7 @@ type PromptCheck = {
   readonly subject?: readonly string[];
 };
 
-/** The same rows, in the same order, as `docs/skill-prompt-checks.md` tables them. */
+/** The same rows, in the same order, as `dev-docs/skill-prompt-checks.md` tables them. */
 const PROMPT_CHECKS: readonly PromptCheck[] = [
   { id: "P1", prompt: "Add a member to my team file.", expect: SKILL_NAME, triggers: ["add or remove a member", "team file"] },
   { id: "P2", prompt: "Make me a new team with a lead and two workers.", expect: SKILL_NAME, triggers: ["make a new team"] },
@@ -972,7 +972,7 @@ const PROMPT_CHECKS: readonly PromptCheck[] = [
   { id: "N6", prompt: "Change my bot's display name.", expect: null, subject: ["display name", "rename", "avatar"] },
 ];
 
-const CHECKLIST_DOC = join(repoRoot, "docs", "skill-prompt-checks.md");
+const CHECKLIST_DOC = join(repoRoot, "dev-docs", "skill-prompt-checks.md");
 
 /** The frontmatter `description`, which is the only thing the host reads to decide. */
 function shippedDescription(): string {

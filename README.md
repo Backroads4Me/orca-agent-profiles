@@ -20,7 +20,7 @@ The MCP server is launched by `node -e` with a bootstrap that resolves the plugi
 the Orca scripts folder in the user's home, because Orca launches a contributed server with the
 agent's working directory rather than the plugin's folder. `src/shared/paths.ts` is the single source
 of that location, and a test fails when the manifest's bootstrap names a different one. See D28 in
-`docs/decisions.md`.
+`dev-docs/decisions.md`.
 
 ## Order of commands
 
@@ -72,4 +72,4 @@ Your own team file belongs in `local/`, which is ignored.
 
 The schema, panel, read-only MCP tools, CLI and worker save contract are in
 place. The first-team UI and lead install/dispatch flow are not complete.
-Start with `docs/recovery-build-plan.md` for the remaining work and its gates.
+Start with `dev-docs/recovery-build-plan.md` for the remaining work and its gates.

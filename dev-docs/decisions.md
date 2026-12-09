@@ -1685,7 +1685,7 @@ the wording must not claim otherwise.
   bits. The look behind the word is `loadTeamFile`'s read of the text, and a read that follows a link
   and asks no bits question cannot attest a file, so this is the switch's claim about one field and
   not the door's attestation; the words that attest a file are the door's `saved` and `unchanged`, and
-  `docs/worker-save-contract.md` says a surface showing this one has to keep them apart. What makes the
+  `dev-docs/worker-save-contract.md` says a surface showing this one has to keep them apart. What makes the
   word safe is what follows it, which is nothing: no write, no folder, no temp file and no rename.
   `the member toggle for a value the file already holds is answered before the door, and asks the file
   nothing` in `tests/save-contract.test.ts` measures that rather than arguing it, by holding the write

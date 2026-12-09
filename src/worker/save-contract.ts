@@ -4,7 +4,7 @@
 // a file and a change; the worker resolves nothing it was not told, re-reads the
 // file, applies the change to the document it just read, validates the whole
 // proposal, writes atomically, and reports the bytes it read back.
-// `docs/worker-save-contract.md` is the published form of the boundary, and the
+// `dev-docs/worker-save-contract.md` is the published form of the boundary, and the
 // panel is built against that document rather than against this file.
 //
 // Two operations are the contract - `previewTeamWrite`, then `saveTeamWrite` -

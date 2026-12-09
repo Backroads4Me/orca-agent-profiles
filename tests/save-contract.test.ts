@@ -1,6 +1,6 @@
 // The save contract: what a write refuses, what it reports, and what it leaves behind.
 //
-// These tests are the contract in `docs/worker-save-contract.md` read as
+// These tests are the contract in `dev-docs/worker-save-contract.md` read as
 // behaviour. Each one drives the worker's two write operations (or the member
 // toggle, which goes through the same halves) against a temporary directory and
 // a recording writer, and asserts three things every caller depends on: which
@@ -594,9 +594,9 @@ test("a host finding travels beside the save and never gates it", async () => {
  * fails here instead of drifting in the documentation.
  */
 const GUARANTEE_CARRIERS: readonly string[] = [
-  "docs/lead-agent-prompt.md",
-  "docs/recovery-build-plan.md",
-  "docs/worker-save-contract.md",
+  "dev-docs/lead-agent-prompt.md",
+  "dev-docs/recovery-build-plan.md",
+  "dev-docs/worker-save-contract.md",
   "src/worker/save-contract.ts",
   "tests/save-contract.test.ts",
 ];
@@ -643,9 +643,9 @@ test("the guarantee the surfaces print is the one the owner approved", () => {
   );
   const root = fileURLToPath(new URL("..", import.meta.url));
   const records: readonly (readonly [string, string])[] = [
-    ["docs/recovery-build-plan.md", "the Phase 3 acceptance line"],
-    ["docs/worker-save-contract.md", "the guarantee a caller prints"],
-    ["docs/lead-agent-prompt.md", "the acceptance line for the shared worker path"],
+    ["dev-docs/recovery-build-plan.md", "the Phase 3 acceptance line"],
+    ["dev-docs/worker-save-contract.md", "the guarantee a caller prints"],
+    ["dev-docs/lead-agent-prompt.md", "the acceptance line for the shared worker path"],
   ];
   for (const [file, what] of records) {
     assert.ok(
@@ -673,7 +673,7 @@ test("the register states what the stale read refuses and the window it cannot c
   // and is not a claim about every byte that reaches the file. The quoted refusal has to stay the
   // text the command actually prints, or the record quotes a sentence nobody says.
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const register = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const register = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
   const cli = readFileSync(join(root, "src/cli/team-cli.ts"), "utf8");
 
   assert.match(register, /\*\*D55 - the owner's agent edits a team file through the team CLI/, "D55 lost its heading");
@@ -793,7 +793,7 @@ function definitionBody(source: string, symbol: string): string | undefined {
 
 test("every citation in D55 and D53 points at the code its own claim describes", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const register = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const register = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
 
   for (const [marker, claims] of [
     ["**D55 - ", D55_CITED_CLAIMS],
@@ -843,7 +843,7 @@ test("the contract document states the credential a save is bound to", () => {
   // The document is what the UI slice builds against, so the credential has to appear in
   // it under the names the code uses. A document that still described `base` as an
   // optional digest would teach a caller the exact shape the worker now refuses.
-  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "docs/worker-save-contract.md"), "utf8");
+  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "dev-docs/worker-save-contract.md"), "utf8");
   for (const phrase of [
     "readToken",
     "`no read token`",
@@ -934,7 +934,7 @@ test("the worker answers exactly the requests the protocol lists, and nothing ou
  * pass today. A caller with no panel, no rendered screen and no person sitting
  * between its two requests is answered like any other caller: the credential proves
  * that this worker answered a matching preview, and nothing in it says a human saw
- * that preview or agreed to the write. `docs/worker-save-contract.md` states this
+ * that preview or agreed to the write. `dev-docs/worker-save-contract.md` states this
  * under Operations.
  *
  * Read a pass here as that stated behavior, never as consent being enforced,
@@ -1552,7 +1552,7 @@ test("the contract document says whose answer `wrote` and `reobserved` are", () 
   // A caller branches on these two fields without reading the writer, so the document a caller builds
   // against has to say they are the writer's own words rather than something the door worked out from
   // the proposal it was handed.
-  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "docs/worker-save-contract.md"), "utf8");
+  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "dev-docs/worker-save-contract.md"), "utf8");
   const fold = (text: string) => text.replace(/\s+/g, " ");
   for (const phrase of [
     "`wrote` and `reobserved` are the writer's words, kept rather than reconstructed.",
@@ -1692,8 +1692,8 @@ test("the contract document says a success word means bytes and bits at either d
   // to carry the rule the code now enforces at both doors: `saved` and `unchanged` attest the bytes the
   // read-back matched and the bits the writer settled on, and neither is available without both.
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const doc = readFileSync(join(root, "docs/worker-save-contract.md"), "utf8");
-  const record = readFileSync(join(root, "docs/decisions.md"), "utf8");
+  const doc = readFileSync(join(root, "dev-docs/worker-save-contract.md"), "utf8");
+  const record = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
   const fold = (text: string) => text.replace(/\s+/g, " ");
   for (const phrase of [
     "A proposal whose bytes already match the file is written by the writer too, not compared against the preview's copy of the file",

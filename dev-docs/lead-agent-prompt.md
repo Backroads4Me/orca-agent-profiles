@@ -1,7 +1,7 @@
 # Development handoff prompt
 
 Build the end-to-end MVP first, then complete Agent Profiles against the
-owner's plugin brief and `docs/recovery-build-plan.md`. Start by checking the
+owner's plugin brief and `dev-docs/recovery-build-plan.md`. Start by checking the
 live git state and the next unfinished slice; do not restart completed
 write-boundary work.
 
