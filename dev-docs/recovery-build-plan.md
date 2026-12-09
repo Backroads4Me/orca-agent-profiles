@@ -89,21 +89,29 @@ one worker task.
 
 ### 1. Presets and host facts
 
-First dispatch: a read-only trace of `src/shared/presets.ts`,
-`src/cli/team-cli.ts`, the worker's storage API and their tests. Report how
-both CLI and worker can access one plugin-storage-backed preset source, the
-smallest implementable provider interface, and any host limitation with
-evidence. Change nothing. Do not prescribe a second store or silent fallback.
-Use that answer to brief the first implementation task; consult the owner if
-the required shared source cannot be implemented without changing the brief.
+The read-only trace of `src/shared/presets.ts`, `src/cli/team-cli.ts`, the
+worker's storage API and their tests is complete and independently verified.
+The shared-source question is closed: D26's blessed amendment 22 makes the
+preset source the shipped code, read alike by the team CLI and the in-host
+consumers, so neither a second store nor a silent fallback belongs here. What
+remains in this slice is the provider itself and the host-facts dependency,
+each injected, with the acceptance cases below.
 
 - Put preset listing and lookup behind one injected provider with `list()` and
-  `get(id)`. Implement the brief's plugin-storage source. Missing, unreadable,
-  malformed, incompatible and duplicate-id data have distinct actionable
-  results; never silently fall back to code constants. Keep CLI and UI
-  consumers on the same provider. Move the bundled starters into that source,
-  preserve their provenance, and leave all starter agent and model fields
-  blank, including the reference team.
+  `get(id)`. The preset source is the shipped code, as D26 blesses: the
+  provider reads `src/shared/presets.ts` for the team CLI and for the worker
+  and panel alike, and nothing reads presets from plugin storage. A missing preset
+  has a distinct actionable result at run time, and a provider that cannot answer
+  reports that result rather than handing back a substitute preset. Unreadable,
+  malformed, incompatible and duplicate-id data can only arise in data loaded
+  at run time, so under a code source they are build-time guarantees: a check
+  refuses shipped presets that cannot be read as a preset document, carry a
+  version this build cannot read, or share one id, and each class still names a
+  distinct result. Keep CLI and UI consumers on the same provider. Preserve the
+  starters' provenance, leave every starter model field blank, and let members
+  carry installed agent ids, as the owner ruled on 2026-12-09: the reference
+  team keeps the agent ids it carries in `src/shared/presets.ts`, and the first
+  starter keeps every member's agent field blank.
 - Gather host facts inside the worker through an injected dependency. Remove
   request-facing `host` input rather than trusting a renderer's claims. Preserve
   the distinction between absent, failed and verified host answers.

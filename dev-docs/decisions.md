@@ -943,9 +943,35 @@ five members, and the real exported team is generated into the ignored `local/`.
 source roles file is copied verbatim into a committed file, because it names the owner by name.
 Presets ship as code in `src/shared/presets.ts`, not in plugin storage, so a preset is reviewable and
 versioned with the plugin.
-Status: accepted, amendments 20 and 21. Amendments 19 and 22 are **DEVIATIONS** - from brief 6.2's
-wording and from brief 5 respectively - and are on the owner's list for blessing; they are
-implemented, not dropped.
+
+**Three limits the code source keeps open.** None is a bug to chase, and each is a thing the code and
+the wording must not claim otherwise.
+
+- `unreadable`, `malformed` and `incompatible` are unreachable from the static code source at run
+  time. The presets are compiled constants in the file named above, so a preset read cannot fail to
+  arrive, fail to parse, or answer a version this build cannot read. Those states are to be exercised
+  at the consumer boundary with an injected fake provider, never fabricated in the code source; the
+  obligation lives in slice 1's test case for each provider failure and both consumers in
+  `dev-docs/recovery-build-plan.md`.
+- `runCli` runs each command with `execFileSync`, so gathering a host fact blocks the worker's event
+  loop for up to `HOST_COMMAND_TIMEOUT_MS` (15s) per binary (`src/shared/cli.ts`, and the constant in
+  `src/shared/model-sources.ts`). A worker that is gathering a host fact is answering nothing else.
+- "No network" is not a worker-enforced guarantee for the CLIs it spawns. `execFile` starts a child
+  process and restricts that child's environment (D18) and its argv, not its connections, so a
+  spawned agent CLI reaches the network whatever this plugin intends.
+
+Status: accepted, amendments 20 and 21. Amendment 22 is a **DEVIATION** from brief 5's "Starter teams
+are presets kept in plugin storage", and the owner blessed it on 2026-12-09: presets ship as code in
+`src/shared/presets.ts`, which supersedes that sentence, and it is operative until the owner updates
+brief section 5. The reason is a platform constraint, not a preference. The host exposes the plugin's
+own store only to the `worker`, `panel` and `editor` surfaces (`.orca/types/orca-host/index.d.ts:56-79`)
+and the team CLI is a detached Node process, so no surface that can read the store is a surface the
+CLI has. The brief is itself split on the point: section 5 asks for storage while its prior-art table
+lists "storage-only presets" under **Avoided**. Amendment 19 is a **DEVIATION** from brief 6.2's
+"Agents and models are left blank", and the owner blessed it on 2026-12-09 by his answer of that
+date, "Keep the ids, blank models only": the second starter's nine members keep their installed
+agent ids while every `model` and `effort` field stays blank, and that brief sentence still governs
+models, effort and the first starter. The blessing is operative until the owner updates brief 6.2.
 
 ## Status bar
 
