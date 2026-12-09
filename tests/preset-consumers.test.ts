@@ -19,11 +19,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { main, EXIT_OK, EXIT_REFUSED, MESSAGE_PREFIX, type CliDeps } from "../src/cli/team-cli.ts";
+import { main, productionDeps, EXIT_OK, EXIT_REFUSED, MESSAGE_PREFIX, type CliDeps } from "../src/cli/team-cli.ts";
 import {
+  NO_PRESET_PROVIDER_REASON,
   PRESET_SCHEMA_VERSION,
   listPresets,
   presetRefusal,
+  readPresetDocument,
   selectPreset,
   type Preset,
   type PresetFailure,
@@ -31,6 +33,7 @@ import {
   type PresetListResult,
   type PresetProvider,
 } from "../src/shared/preset-provider.ts";
+import { checkAll } from "../tools/check-teams.ts";
 import { STARTER_TEAM, copyPreset } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
@@ -76,22 +79,24 @@ function fakeProvider(options: {
 }
 
 /** The CLI run with one injected provider and nothing else from the outside world. */
-function cliWith(presets: PresetProvider): {
+/** One run of the team CLI with the outside world injected and nothing else. */
+type CliHarness = {
   run(argv: string[]): Promise<{ code: number; out: string; err: string }>;
   /** The temp tree the run is aimed at, so a test can name the file it expects. */
   dir: string;
   writes(): { path: string }[];
   bytes(path: string): string;
   remove(): void;
-} {
-  const tree = tempTree("agent-profiles-preset-consumers-");
-  const out: string[] = [];
-  const err: string[] = [];
-  const fs = recordingWriteFs();
-  const deps: CliDeps = {
+};
+
+type WriteRecorder = ReturnType<typeof recordingWriteFs>;
+
+/** The outside world every harness here replaces: no host, no git, no clock, no writes outside the tree. */
+function outsideTheWorld(cwd: string, fs: WriteRecorder, out: string[], err: string[]): Omit<CliDeps, "presets"> {
+  return {
     env: {},
-    cwd: tree.dir,
-    selfDir: join(tree.dir, "stable"),
+    cwd,
+    selfDir: join(cwd, "stable"),
     readFs: realReadFs,
     writeFs: fs,
     out: (line) => void out.push(line),
@@ -100,8 +105,11 @@ function cliWith(presets: PresetProvider): {
     hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => new Date("2026-12-09T05:00:00.000Z"),
-    presets,
   };
+}
+
+/** The harness both builders hand back: one argv at a time, with the writes and the output recorded. */
+function harnessOver(deps: CliDeps, tree: ReturnType<typeof tempTree>, fs: WriteRecorder, out: string[], err: string[]): CliHarness {
   return {
     dir: tree.dir,
     run: async (argv: string[]) => ({ code: await main(argv, deps), out: out.join("\n"), err: err.join("\n") }),
@@ -113,6 +121,27 @@ function cliWith(presets: PresetProvider): {
     },
     remove: () => tree.remove(),
   };
+}
+
+/** The CLI run with one injected provider and nothing else from the outside world. */
+function cliWith(presets: PresetProvider): CliHarness {
+  const tree = tempTree("agent-profiles-preset-consumers-");
+  const out: string[] = [];
+  const err: string[] = [];
+  const fs = recordingWriteFs();
+  return harnessOver({ ...outsideTheWorld(tree.dir, fs, out, err), presets }, tree, fs, out, err);
+}
+
+/**
+ * The CLI run on the production dependency factory, which is the route an override takes to the
+ * deps the installed CLI runs with, and the one a caller can hand `presets: undefined` down.
+ */
+function cliFromFactory(overrides: Partial<CliDeps>): CliHarness {
+  const tree = tempTree("agent-profiles-preset-consumers-");
+  const out: string[] = [];
+  const err: string[] = [];
+  const fs = recordingWriteFs();
+  return harnessOver(productionDeps({ ...outsideTheWorld(tree.dir, fs, out, err), ...overrides }), tree, fs, out, err);
 }
 
 /** What the in-host consumer says when a read fails; the prefix is its own voice, not its handling. */
@@ -333,4 +362,114 @@ test("both consumers answer one state with one sentence, because both go through
     assert.equal(saidAs(created.err.split("\n").find((line) => line.includes(MESSAGE_PREFIX)) ?? ""), saidAs(lines.err[0] ?? ""), `${each.state}: the create paths explain it differently`);
     cli.remove();
   }
+});
+
+// ---------------------------------------------------------------- a run that was handed no source
+
+test("a caller cannot erase the injected provider through the production dependency factory", async () => {
+  // `Partial<CliDeps>` takes `{ presets: undefined }` because `tsconfig.json` does not enable
+  // `exactOptionalPropertyTypes`, and the factory used to spread the overrides over its default.
+  const each = cliFromFactory({ presets: undefined });
+  const listed = await each.run(["create", "--list"]);
+  assert.equal(listed.code, EXIT_REFUSED, `a run with no provider exited ${listed.code} with: ${listed.out}`);
+  assert.equal(listed.out, "", "a run with no provider printed a listing");
+  assert.ok(
+    listed.err.includes(presetRefusal({ state: "unreadable", reason: NO_PRESET_PROVIDER_REASON })),
+    `the missing source was explained in other words: ${listed.err}`,
+  );
+  assert.deepEqual(each.writes(), [], "a run with no provider wrote somewhere");
+
+  const created = await each.run(["create", "--preset", FOREIGN_ID, "--file", join(each.dir, "new/team.team.json"), "--yes"]);
+  assert.equal(created.code, EXIT_REFUSED, "a run with no provider created a team file");
+  assert.match(created.err, /Nothing was written/);
+  assert.deepEqual(each.writes(), [], "a run with no provider created a file");
+  each.remove();
+});
+
+test("the same factory still hands over the shipped source, and still honours one really injected", async () => {
+  const defaulted = cliFromFactory({});
+  const listed = await defaulted.run(["create", "--list"]);
+  assert.equal(listed.code, EXIT_OK, listed.err);
+  assert.match(listed.out, /\bstarter-five\b/, "the factory no longer defaults to the shipped code");
+  defaulted.remove();
+
+  const injected = cliFromFactory({ presets: fakeProvider({ list: () => ({ state: "ok", presets: [foreignPreset()] }) }) });
+  const shown = await injected.run(["create", "--list"]);
+  assert.equal(shown.code, EXIT_OK, shown.err);
+  assert.match(shown.out, new RegExp(`\\b${FOREIGN_ID}\\b`), "an injected provider was replaced by a default");
+  for (const id of SHIPPED_IDS) {
+    assert.ok(!shown.out.includes(id), `the shipped list answered beside the injected one: ${id}`);
+  }
+  injected.remove();
+});
+
+test("a hand-built deps object with no provider is refused at the boundary, not crashed on", async () => {
+  const each = cliWith(undefined as unknown as PresetProvider);
+  const listed = await each.run(["create", "--list"]);
+  assert.equal(listed.code, EXIT_REFUSED, `a provider-less run exited ${listed.code}: ${listed.out}`);
+  assert.ok(listed.err.includes(NO_PRESET_PROVIDER_REASON), `the refusal did not name the missing injection: ${listed.err}`);
+
+  const created = await each.run(["create", "--preset", FOREIGN_ID, "--file", join(each.dir, "new/team.team.json"), "--yes"]);
+  assert.equal(created.code, EXIT_REFUSED, "a provider-less run created a team file");
+  assert.deepEqual(each.writes(), [], "a provider-less run wrote a file");
+  each.remove();
+});
+
+// ---------------------------------------------------------------- a source that holds nothing
+
+/** A source over a document that carries no entries, read the way the shipped source reads its own. */
+function emptyDocumentProvider(): FakeProvider {
+  const read = readPresetDocument({ schemaVersion: PRESET_SCHEMA_VERSION, presets: [] });
+  if (read.state === "ok") throw new Error("an empty document answered as a list, which is what these tests refuse");
+  return fakeProvider({ list: () => read, get: () => read });
+}
+
+test("create --list refuses a source that holds nothing, and invites no choice from it", async () => {
+  const each = cliWith(emptyDocumentProvider());
+  const run = await each.run(["create", "--list"]);
+  assert.equal(run.code, EXIT_REFUSED, `an empty source was listed as a success: ${run.out}`);
+  assert.equal(run.out, "", "the empty listing printed something to a person who was given nothing");
+  assert.ok(!run.out.includes("create one of these"), "the run invited a choice from a source that holds nothing");
+  assert.ok(run.err.includes(presetRefusal({ state: "absent" })), `the empty source was explained in other words: ${run.err}`);
+  for (const id of SHIPPED_IDS) {
+    assert.ok(!run.err.includes(id), `the refusal named the shipped preset ${id}`);
+  }
+  assert.deepEqual(each.writes(), [], "a refused listing wrote somewhere");
+  each.remove();
+});
+
+test("create --preset refuses a source that holds nothing, and creates nothing", async () => {
+  const each = cliWith(emptyDocumentProvider());
+  const into = join(each.dir, "new/team.team.json");
+  const run = await each.run(["create", "--preset", FOREIGN_ID, "--file", into, "--yes"]);
+  assert.equal(run.code, EXIT_REFUSED, "a team file came from a source that holds nothing");
+  assert.ok(
+    run.err.includes(`there is no preset "${FOREIGN_ID}", and ${presetRefusal({ state: "absent" })}`),
+    `the refusal did not say the source holds nothing: ${run.err}`,
+  );
+  assert.match(run.err, /Nothing was written/);
+  assert.deepEqual(each.writes(), [], "a refused create wrote a team file");
+  each.remove();
+});
+
+test("the in-host consumer offers nothing and builds nothing from a source that holds nothing", async () => {
+  const offered = panelLines();
+  const answer = await panelConsumer({ presets: emptyDocumentProvider(), ...offered }).offerPresets();
+  assert.equal(answer, false, "the panel was told it had presets to offer");
+  assert.deepEqual(offered.out, [], "an offer was drawn from a source that holds no presets");
+  assert.ok(offered.err.join("\n").includes(presetRefusal({ state: "absent" })), `the panel invented its own answer: ${offered.err}`);
+
+  const blank = panelLines();
+  const created = await panelConsumer({ presets: emptyDocumentProvider(), ...blank }).createFrom(FOREIGN_ID);
+  assert.equal(created.ok, false, "the panel built a team from a source that holds no presets");
+  assert.equal(created.team, undefined, "a team arrived from a source that holds nothing");
+  assert.ok(blank.err.join("\n").includes("holds no presets"), `the panel said something other than empty: ${blank.err}`);
+});
+
+test("the structure check does not call a source that holds nothing clean", async () => {
+  const tree = tempTree("agent-profiles-check-teams-empty-");
+  // The checker prints its own report; what a run of `npm run teams` answers with is the code.
+  const code = await checkAll({ localDir: join(tree.dir, "no-such-folder"), presets: emptyDocumentProvider() });
+  assert.notEqual(code, 0, "a check that read no presets reported itself structure-clean");
+  tree.remove();
 });
