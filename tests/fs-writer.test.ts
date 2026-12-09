@@ -751,6 +751,21 @@ test("a name that is a link when its bits would be learned is refused before any
   }
 });
 
+test("rewriting an executable file preserves its observed mode", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  tree.write("work.mjs", "old bytes\n", 0o755);
+  try {
+    const outcome = writeFileIfChanged(path, WANTED, nodeWriteFs);
+    assert.equal(outcome.wrote, true);
+    assert.equal(outcome.mode, 0o755);
+    assert.equal(nodeWriteFs.mode(path), 0o755);
+    assert.equal(readFileSync(path, "utf8"), WANTED);
+  } finally {
+    tree.remove();
+  }
+});
+
 test("a caller-chosen mode needs no bits question at write time, and the answer says so", () => {
   const tree = tempTree("agent-profiles-writer-");
   const path = join(tree.dir, "team-cli.mjs");
