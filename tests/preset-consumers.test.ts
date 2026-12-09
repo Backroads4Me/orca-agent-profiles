@@ -37,7 +37,7 @@ import { checkAll } from "../tools/check-teams.ts";
 import { STARTER_TEAM, copyPreset } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
-import { HEADERLESS_ENTRY } from "./preset-entry-table.ts";
+import { ENTRY_ROWS, HEADERLESS_ENTRY } from "./preset-entry-table.ts";
 
 /** The ids the shipped code holds. A refusal may never name one the provider did not give. */
 const SHIPPED_IDS = ["starter-five", "reference-nine"];
@@ -541,6 +541,68 @@ test("the CLI refuses that entry at the boundary, before the copy turns it into 
   assert.match(run.err, /Nothing was written/);
   assert.deepEqual(each.writes(), [], "the copy path wrote a team file");
   each.remove();
+});
+
+/**
+ * Every row through both production CLI routes, one row at a time, against the same provider object the
+ * shared handling reads. The team CLI is the only production consumer, so a row that the schema refuses
+ * but a route lets through is the finding that matters; each row therefore compares the run against what
+ * `listPresets` and `selectPreset` said about the very same payload, which is how a difference between
+ * the two would surface as a failed assertion rather than as a claim in a report.
+ */
+
+/** The id both CLI routes are asked for, whatever the row's own entry claims it is. */
+const REQUESTED_ID = "row-under-test";
+
+/** A provider that offers one row of the entry table and nothing else, on both of its methods. */
+function oneRowProvider(entry: unknown): PresetProvider {
+  return {
+    list: async () => ({ state: "ok", presets: [entry] }),
+    get: async () => ({ state: "ok", preset: entry }),
+  } as unknown as PresetProvider;
+}
+
+test("every row of the entry table is refused by the CLI's listing route, in listPresets' own words", async () => {
+  for (const row of ENTRY_ROWS) {
+    const provider = oneRowProvider(row.entry);
+    const listed = await listPresets(provider);
+    assert.equal(listed.ok, false, `${row.label}: the shared handling carried this row as a preset`);
+    if (listed.ok) continue;
+    assert.equal(listed.state, "malformed", `${row.label}: the function called this row ${listed.state}`);
+    const each = cliWith(provider);
+    const run = await each.run(["create", "--list"]);
+    assert.equal(run.code, EXIT_REFUSED, `${row.label}: the listing route accepted it with exit ${run.code}: ${run.out}`);
+    assert.equal(run.out, "", `${row.label}: the listing route printed a listing it had been refused: ${run.out}`);
+    assert.ok(run.err.includes(listed.refusal), `${row.label}: the CLI said "${run.err}" where listPresets said "${listed.refusal}"`);
+    assert.match(run.err, row.says, `${row.label}: the CLI's refusal did not carry the schema's words: ${run.err}`);
+    assert.ok(!`${run.out}${run.err}`.includes("undefined"), `${row.label}: a missing field reached the person: ${run.out} ${run.err}`);
+    for (const id of SHIPPED_IDS) {
+      assert.ok(!run.err.includes(id), `${row.label}: the refusal named the shipped preset ${id}`);
+    }
+    assert.deepEqual(each.writes(), [], `${row.label}: the refused listing wrote somewhere`);
+    each.remove();
+  }
+});
+
+test("every row of the entry table is refused by the CLI's create route, before the copy is reached", async () => {
+  for (const row of ENTRY_ROWS) {
+    const provider = oneRowProvider(row.entry);
+    const chosen = await selectPreset(provider, REQUESTED_ID);
+    assert.equal(chosen.ok, false, `${row.label}: the shared handling handed this row out as a preset`);
+    if (chosen.ok) continue;
+    assert.equal(chosen.state, "malformed", `${row.label}: the function called this row ${chosen.state}`);
+    const each = cliWith(provider);
+    const into = join(each.dir, "row/team.team.json");
+    const run = await each.run(["create", "--preset", REQUESTED_ID, "--file", into, "--yes"]);
+    assert.equal(run.code, EXIT_REFUSED, `${row.label}: a team file came from this row: ${run.out}`);
+    assert.ok(run.err.includes(chosen.refusal), `${row.label}: the CLI said "${run.err}" where selectPreset said "${chosen.refusal}"`);
+    assert.match(run.err, row.says, `${row.label}: the CLI's refusal did not carry the schema's words: ${run.err}`);
+    assert.match(run.err, /Nothing was written/, `${row.label}: the refusal did not say nothing was written: ${run.err}`);
+    assert.ok(!run.err.includes("would not be a valid team"), `${row.label}: the save gate refused it, so copyPreset was reached: ${run.err}`);
+    assert.ok(!`${run.out}${run.err}`.includes("undefined"), `${row.label}: a missing field reached the person: ${run.out} ${run.err}`);
+    assert.deepEqual(each.writes(), [], `${row.label}: the refused create wrote a team file`);
+    each.remove();
+  }
 });
 
 test("the structure check does not call a source that holds nothing clean", async () => {
