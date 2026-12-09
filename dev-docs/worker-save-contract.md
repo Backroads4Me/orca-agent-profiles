@@ -94,7 +94,6 @@ type ProposalRequest = {
   base?: { kind: "bytes"; token: string } | { kind: "absent"; token: string };  // the preview's readToken; a save needs it
   approved?: { path: string; digest: string };
   accepted?: readonly ScrubAcceptance[];  // findings the owner decided are not private
-  host?: HostFacts;                       // findings beside the save, never a gate
 };
 ```
 
@@ -261,6 +260,7 @@ person has still to fill in are reported beside the save in `hostFindings`,
 `unverified` and `incompleteFindings`, and never gate it: a team written on one
 machine has to stay savable on another that has no such agent installed, or the
 file could not travel through git at all.
+Those findings come from host facts the worker gathers through `SaveContractDeps.teamHostFacts()`; a request carries no host field, so a caller cannot supply them.
 
 ## Outcomes
 
