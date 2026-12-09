@@ -39,6 +39,7 @@ import { FILE_LEFT_AS_IT_IS, STATUS_REQUEST, type SetMemberResult, type WorkerSt
 import { readFailureLines, setMemberEnabled, teamAnswer, teamList, type WorkerDeps } from "../src/worker/main.ts";
 import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { EXIT_OK, EXIT_REFUSED, main, type CliDeps } from "../src/cli/team-cli.ts";
+import { codePresetProvider } from "../src/shared/preset-provider.ts";
 
 /**
  * The disk, with the answer `read` could not give. The shared test fs is a faithful reader and no
@@ -250,7 +251,7 @@ test("a path that is not a team file is refused by name, and the reason is the w
   assert.ok(listTeamFiles(tree.dir).includes("good.team.json"), "and the real team file is still there");
 });
 
-test("a reason the worker never measured is refused rather than drawn", () => {
+test("a reason the worker never measured is refused rather than drawn", async () => {
   for (const reason of AIMED_PATH_REFUSALS) {
     assert.ok(isAimedPathRefusal(reason), `${reason} is a reason the worker can give and the guard refused it`);
   }
@@ -389,7 +390,7 @@ test("a file the shape rules refuse is refused the same way by the worker and by
 });
 
 
-test("the naming rule is one rule with one sentence, and reads are not its business", () => {
+test("the naming rule is one rule with one sentence, and reads are not its business", async () => {
   assert.equal(isTeamFileName("a/team.team.json"), true);
   assert.equal(isTeamFileName("a/notteam.json"), false);
   assert.equal(isTeamFileName("a/team.json"), false);
@@ -408,7 +409,7 @@ test("the naming rule is one rule with one sentence, and reads are not its busin
 function cliHarness(): {
   tree: TempTree;
   writes: RecordingWriteFs;
-  run(argv: string[]): { code: number; out: string; err: string };
+  run(argv: string[]): Promise<{ code: number; out: string; err: string }>;
 } {
   const tree = tempTree("agent-profiles-walkthrough-cli-");
   const writes = recordingWriteFs();
@@ -425,21 +426,22 @@ function cliHarness(): {
     hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => new Date("2026-12-07T05:00:00.000Z"),
+    presets: codePresetProvider(),
   };
   const out: string[] = [];
   const err: string[] = [];
   return {
     tree,
     writes,
-    run(argv) {
+    async run(argv) {
       out.length = 0;
       err.length = 0;
-      return { code: main(argv, deps), out: out.join("\n"), err: err.join("\n") };
+      return { code: await main(argv, deps), out: out.join("\n"), err: err.join("\n") };
     },
   };
 }
 
-test("the command line refuses to write a name no team tool will open, and writes nothing", () => {
+test("the command line refuses to write a name no team tool will open, and writes nothing", async () => {
   const teamText = validTeamText();
   const member = "Engineer";
   const harness = cliHarness();
@@ -455,7 +457,7 @@ test("the command line refuses to write a name no team tool will open, and write
     { argv: ["lead", "set", "--agent", "pi", "--file", wrong, "--yes"], what: "lead" },
   ];
   for (const verb of verbs) {
-    const run = harness.run(verb.argv);
+    const run = await harness.run(verb.argv);
     assert.equal(run.code, EXIT_REFUSED, `${verb.what} accepted a name the rules refuse: ${run.out}`);
     assert.match(run.err, /^agent-profiles: /, `${verb.what} did not refuse the way the CLI refuses`);
     assert.match(
@@ -471,11 +473,11 @@ test("the command line refuses to write a name no team tool will open, and write
   assert.equal(existsSync(join(harness.tree.dir, "brand-new.json")), false, "create built the file it had refused");
 
   // The same verb at a correctly named file still writes: the guard is the name, not the verb.
-  const saved = harness.run(["member", "set", member, "--model", "another-model", "--file", right, "--yes"]);
+  const saved = await harness.run(["member", "set", member, "--model", "another-model", "--file", right, "--yes"]);
   assert.equal(saved.code, EXIT_OK, `a team file under the right name was refused: ${saved.err}`);
   assert.equal(harness.writes.records.length > 0, true, "the write that was allowed never reached the writer");
 
   // And a read at the mis-named path is no one's business but the reader's.
-  const read = harness.run(["validate", "--file", wrong]);
+  const read = await harness.run(["validate", "--file", wrong]);
   assert.equal(read.code, EXIT_OK, `a read refused the file: ${read.err}`);
 });

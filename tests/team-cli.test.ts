@@ -39,6 +39,7 @@ import {
 import type { CliResult, RunOptions } from "../src/shared/cli.ts";
 import { recordingWriteFs, realReadFs, validTeam, validTeamText, type CreateFault, type RecordingWriteFs } from "./team-fixtures.ts";
 import { copyPreset, PRESETS, presetById } from "../src/shared/presets.ts";
+import { codePresetProvider } from "../src/shared/preset-provider.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 
@@ -68,7 +69,7 @@ type Harness = {
   err: string[];
   /** The file most cases run against. */
   target: string;
-  run(argv: string[], overrides?: Partial<CliDeps>): { code: number; out: string; err: string };
+  run(argv: string[], overrides?: Partial<CliDeps>): Promise<{ code: number; out: string; err: string }>;
   bytes(path?: string): string;
   clearBackups(): void;
 };
@@ -98,6 +99,7 @@ function harness(options: { team?: string; env?: Record<string, string | undefin
     hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => CLOCK,
+    presets: codePresetProvider(),
   };
   return {
     tree,
@@ -105,10 +107,10 @@ function harness(options: { team?: string; env?: Record<string, string | undefin
     out,
     err,
     target,
-    run(argv, overrides) {
+    async run(argv, overrides) {
       out.length = 0;
       err.length = 0;
-      const code = main(argv, { ...deps, ...overrides });
+      const code = await main(argv, { ...deps, ...overrides });
       return { code, out: out.join("\n"), err: err.join("\n") };
     },
     bytes(path = target) {
@@ -128,9 +130,9 @@ function harness(options: { team?: string; env?: Record<string, string | undefin
 
 // ------------------------------------------------------------------ the verbs
 
-test("validate reads the file the owner named and exits 0 with the report on stdout", () => {
+test("validate reads the file the owner named and exits 0 with the report on stdout", async () => {
   const each = harness();
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /review\.team\.json \(argument\)/, "it says which file and how it was chosen");
   assert.match(run.out, /is not clean: the lead has no agent/, "the fixture's lead has no agent, so no verdict of clean is available");
@@ -139,9 +141,9 @@ test("validate reads the file the owner named and exits 0 with the report on std
   each.tree.remove();
 });
 
-test("validate --json answers with one object an agent can filter", () => {
+test("validate --json answers with one object an agent can filter", async () => {
   const each = harness();
-  const run = each.run(["validate", "--file", each.target, "--json"]);
+  const run = await each.run(["validate", "--file", each.target, "--json"]);
   assert.equal(run.code, EXIT_OK, run.err);
   const answer = JSON.parse(run.out) as {
     path: string;
@@ -169,19 +171,19 @@ test("validate --json answers with one object an agent can filter", () => {
   );
   each.tree.remove();
 });
-test("validate withholds the clean verdict from a team whose every agent is blank, and counts the six", () => {
+test("validate withholds the clean verdict from a team whose every agent is blank, and counts the six", async () => {
   // The blind test's actual file: the shipped starter preset, whose lead and five members all
   // ship with `agent: ""`. Nothing refuses it, so this is the case where the old answer was
   // `is clean` with exit 0 on a team that dispatches nobody.
   const each = harness({ team: `${JSON.stringify(createStarterTeam(), null, 2)}\n` });
   for (const flag of [[], ["--host"]] as const) {
-    const run = each.run(["validate", "--file", each.target, ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
+    const run = await each.run(["validate", "--file", each.target, ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
     assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
     assert.doesNotMatch(run.out, / is clean/, `validate ${flag.join(" ")} must never call a dead team clean`);
     assert.match(run.out, /is not clean: the lead has no agent, and 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
     // Count parity: the six blanks the report names are the six blanks the file has.
     assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 6);
-    const json = each.run(["validate", "--file", each.target, "--json", ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
+    const json = await each.run(["validate", "--file", each.target, "--json", ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
     const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
     assert.equal(answer.clean, false, `--json withholds the clean claim too (--host: ${flag.length > 0})`);
     assert.equal(answer.dispatch.enabledMembersBlank, 5);
@@ -189,40 +191,40 @@ test("validate withholds the clean verdict from a team whose every agent is blan
   each.tree.remove();
 });
 
-test("validate says clean only after the lead and one enabled member pass host checks", () => {
+test("validate says clean only after the lead and one enabled member pass host checks", async () => {
   // The other direction, so the guard is proven to withhold rather than to never grant. The
   // team's three remaining blanks are still reported; they are no longer all of them.
   const team = createStarterTeam();
   team.lead.agent = "pi";
   team.members[0]!.agent = "claude";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target, "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
+  const run = await each.run(["validate", "--file", each.target, "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, / is clean/, "a team that can dispatch one worker is still called clean");
   assert.doesNotMatch(run.out, /is not clean/);
   assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ")).length, 4, "the four remaining blanks are still reported");
-  const json = each.run(["validate", "--file", each.target, "--json", "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
+  const json = await each.run(["validate", "--file", each.target, "--json", "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
   assert.equal((JSON.parse(json.out) as { clean: boolean }).clean, true);
   each.tree.remove();
 });
 
-test("validate withholds the clean verdict from a lead whose every switched-on member is blank", () => {
+test("validate withholds the clean verdict from a lead whose every switched-on member is blank", async () => {
   // The other half of the rule, and the half the starter preset cannot exercise on its own: the
   // lead can start, so nothing about the lead is wrong, and there is still nobody to start. A
   // guard that only checks the lead passes this file and calls it clean.
   const team = createStarterTeam();
   team.lead.agent = "pi";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.doesNotMatch(run.out, / is clean/, "a lead with nobody to dispatch is not clean");
   assert.match(run.out, /is not clean: 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
-  const json = each.run(["validate", "--file", each.target, "--json"]);
+  const json = await each.run(["validate", "--file", each.target, "--json"]);
   assert.equal((JSON.parse(json.out) as { clean: boolean }).clean, false, "--json withholds it too");
   each.tree.remove();
 });
 
-test("validate treats a whitespace-only agent as no agent, the way the validator's own slots do", () => {
+test("validate treats a whitespace-only agent as no agent, the way the validator's own slots do", async () => {
   // `"  "` reaches a surface untrimmed (amendment 58), so the only honest reading of "has an
   // agent" is the validator's: `slotValue`, which answers `undefined` for whitespace. A guard
   // that compared the raw string would call this team runnable and print `is clean` directly
@@ -231,7 +233,7 @@ test("validate treats a whitespace-only agent as no agent, the way the validator
   team.lead.agent = "   ";
   team.members[0]!.agent = " claude ";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.doesNotMatch(run.out, / is clean/, "a lead whose agent is only spaces cannot start");
   assert.match(run.out, /is not clean: the lead has no agent, and 4 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
@@ -239,7 +241,7 @@ test("validate treats a whitespace-only agent as no agent, the way the validator
 });
 
 
-test("validate does not count an agent on a switched-off member as someone to dispatch", () => {
+test("validate does not count an agent on a switched-off member as someone to dispatch", async () => {
   // `enabled: false` hides a member from the lead, so the agent on a switched-off member buys
   // the lead nobody and must not be what earns the word clean. Engineer stays switched on and
   // blank, which is also what keeps the file's structure valid.
@@ -248,7 +250,7 @@ test("validate does not count an agent on a switched-off member as someone to di
   team.members[3]!.enabled = false;
   team.members[3]!.agent = "claude";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /is not clean: 4 of its 4 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
   assert.doesNotMatch(run.out, / is clean/);
@@ -256,7 +258,7 @@ test("validate does not count an agent on a switched-off member as someone to di
 });
 
 
-test("validate --host fails over an agent the host does not have, and passes over one it does", () => {
+test("validate --host fails over an agent the host does not have, and passes over one it does", async () => {
   const absent: HostFacts = {
     installedAgents: [],
     modelListing: () => ({ state: "unlistable" }),
@@ -270,24 +272,24 @@ test("validate --host fails over an agent the host does not have, and passes ove
     effortsFor: () => ["low", "medium", "high"],
   };
   const each = harness();
-  const refused = each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: absent }) });
+  const refused = await each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: absent }) });
   assert.equal(refused.code, EXIT_INVALID, "a host-layer failure fails a run that asked the host");
   assert.match(refused.out, /agent: /, "the finding names the field");
-  const accepted = each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: present }) });
+  const accepted = await each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: present }) });
   assert.equal(accepted.code, EXIT_OK, accepted.out);
   each.tree.remove();
 });
 
-test("validate without --host withholds runnability for configured but unverified agents", () => {
+test("validate without --host withholds runnability for configured but unverified agents", async () => {
   const team = createStarterTeam();
   team.lead.agent = "pi";
   for (const member of team.members) member.agent = "pi";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, "amendment 2: a rule it never asked about cannot fail the file");
   assert.match(run.out, /is not verified: \d+ host checks were not checked/);
   assert.doesNotMatch(run.out, / is clean/);
-  const json = each.run(["validate", "--file", each.target, "--json"]);
+  const json = await each.run(["validate", "--file", each.target, "--json"]);
   const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean | null } };
   assert.equal(answer.clean, false);
   assert.equal(answer.dispatch.runnable, null, "unknown host facts are not a pass or a failure");
@@ -320,17 +322,17 @@ type ReadinessAnswer = {
 };
 
 /** One file read both ways: the words a person reads off the screen and the object an agent reads. */
-function readiness(
+async function readiness(
   each: Harness,
   argv: readonly string[],
   overrides?: Partial<CliDeps>,
-): { text: { code: number; out: string; err: string }; answer: ReadinessAnswer; verdict: string | undefined } {
-  const text = each.run(["validate", "--file", each.target, ...argv], overrides);
-  const machine = each.run(["validate", "--file", each.target, "--json", ...argv], overrides);
+): Promise<{ text: { code: number; out: string; err: string }; answer: ReadinessAnswer; verdict: string | undefined }> {
+  const text = await each.run(["validate", "--file", each.target, ...argv], overrides);
+  const machine = await each.run(["validate", "--file", each.target, "--json", ...argv], overrides);
   return { text, answer: JSON.parse(machine.out) as ReadinessAnswer, verdict: verdictOf(text, each.target) };
 }
 
-test("validate --host withholds every runnability claim when the host itself cannot answer", () => {
+test("validate --host withholds every runnability claim when the host itself cannot answer", async () => {
   // The host was asked and nothing came back. That is neither a pass nor a refusal: the save gate
   // still refuses nothing, so the file keeps exit 0, and the six host rules those chosen agents
   // raise stay questions. Only `--host` takes this branch, so it is the only run that can show a
@@ -340,7 +342,7 @@ test("validate --host withholds every runnability claim when the host itself can
   for (const member of team.members) member.agent = "pi";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const unreadable = { hostFacts: () => ({ reason: "the host command exited 1" }) };
-  const run = each.run(["validate", "--file", each.target, "--host"], unreadable);
+  const run = await each.run(["validate", "--file", each.target, "--host"], unreadable);
   assert.equal(run.code, EXIT_OK, `a host that cannot answer refuses nothing: ${run.err}`);
   assert.doesNotMatch(run.out, / is clean/, "an answer the host never gave is not a pass");
   assert.match(
@@ -353,7 +355,7 @@ test("validate --host withholds every runnability claim when the host itself can
     /host facts could not be read \(the host command exited 1\); every host rule is unverified/,
     "the reason the host could not answer is said once, on stderr",
   );
-  const machine = each.run(["validate", "--file", each.target, "--json", "--host"], unreadable);
+  const machine = await each.run(["validate", "--file", each.target, "--json", "--host"], unreadable);
   const answer = JSON.parse(machine.out) as ReadinessAnswer;
   assert.equal(answer.clean, false, "--json withholds the clean claim too");
   assert.equal(answer.dispatch.runnable, null, "an unreadable host leaves runnability unknown, never refused");
@@ -361,7 +363,7 @@ test("validate --host withholds every runnability claim when the host itself can
   each.tree.remove();
 });
 
-test("validate --host withholds clean when the host answers every agent but cannot list one model", () => {
+test("validate --host withholds clean when the host answers every agent but cannot list one model", async () => {
   // The sharpest case in this area: the host was reached, every agent it was asked about is
   // installed, and no rule it answered failed. One question still went unanswered, so the team is
   // configured, refused by nothing, and still not clean. A guard that reads "asked the host" as
@@ -381,7 +383,7 @@ test("validate --host withholds clean when the host answers every agent but cann
       } satisfies HostFacts,
     }),
   };
-  const { text, answer, verdict } = readiness(each, ["--host"], partialHost);
+  const { text, answer, verdict } = await readiness(each, ["--host"], partialHost);
   assert.equal(text.code, EXIT_OK, `nothing failed a rule the host answered: ${text.out}`);
   assert.equal(verdict, "is not verified: 1 host check could not be completed; no runnability claim is available");
   assert.equal(answer.clean, false, "--json withholds the clean claim the screen withholds");
@@ -394,7 +396,7 @@ test("validate --host withholds clean when the host answers every agent but cann
   each.tree.remove();
 });
 
-test("the JSON verdict is the screen's verdict in every readiness state", () => {
+test("the JSON verdict is the screen's verdict in every readiness state", async () => {
   // `--json` once answered `clean` from the save gate alone, so an agent reading the object got a
   // greener answer than the person standing at the screen. Both surfaces now render the one
   // verdict, and each readiness state is pinned on both at once: the team that can dispatch, the
@@ -450,7 +452,7 @@ test("the JSON verdict is the screen's verdict in every readiness state", () => 
   ];
   for (const scenario of scenarios) {
     const each = harness({ team: `${JSON.stringify(scenario.team(), null, 2)}\n` });
-    const { text, answer, verdict } = readiness(each, scenario.argv, { hostFacts: scenario.hostFacts });
+    const { text, answer, verdict } = await readiness(each, scenario.argv, { hostFacts: scenario.hostFacts });
     const said = (claim: string): string => `${scenario.name}: ${claim}\n${text.out}`;
     if (scenario.expect === "clean") {
       assert.equal(text.code, EXIT_OK, said("a dispatchable team refuses nothing"));
@@ -482,27 +484,27 @@ test("the JSON verdict is the screen's verdict in every readiness state", () => 
   }
 });
 
-test("show prints the file's own bytes, and --json the team the validator read", () => {
+test("show prints the file's own bytes, and --json the team the validator read", async () => {
   const each = harness();
-  const raw = each.run(["show", "--file", each.target]);
+  const raw = await each.run(["show", "--file", each.target]);
   assert.equal(raw.code, EXIT_OK, raw.err);
   assert.equal(raw.out, each.bytes(), "what comes back is what is on disk, key order and all");
   assert.match(raw.err, /review\.team\.json \(argument\)/, "which file was read is a status line, not file content");
 
-  const parsed = each.run(["show", "--file", each.target, "--json"]);
+  const parsed = await each.run(["show", "--file", each.target, "--json"]);
   const team = JSON.parse(parsed.out) as { members: { name: string }[] };
   assert.deepEqual(team.members.map((member) => member.name), ["Engineer", "Reviewer"]);
   each.tree.remove();
 });
 
-test("create --preset writes a team that reads back valid and records where it came from", () => {
+test("create --preset writes a team that reads back valid and records where it came from", async () => {
   const each = harness();
   const into = join(each.tree.dir, "new/team.team.json");
-  const dry = each.run(["create", "--preset", "starter-five", "--file", into]);
+  const dry = await each.run(["create", "--preset", "starter-five", "--file", into]);
   assert.equal(dry.code, EXIT_OK, dry.err);
   assert.equal(each.fs.writes().filter((record) => record.path === into).length, 0, "a dry run creates nothing");
 
-  const wrote = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const wrote = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
   assert.equal(wrote.code, EXIT_OK, wrote.err);
   const written = JSON.parse(each.bytes(into)) as { preset?: { id: string }; members: unknown[] };
   assert.equal(written.preset?.id, "starter-five", "a preset team says so, the way the panel's import does");
@@ -510,26 +512,26 @@ test("create --preset writes a team that reads back valid and records where it c
   each.tree.remove();
 });
 
-test("create names its source exactly once, and its target always", () => {
+test("create names its source exactly once, and its target always", async () => {
   const each = harness();
-  assert.equal(each.run(["create", "--file", join(each.tree.dir, "x.team.json")]).code, EXIT_REFUSED);
+  assert.equal((await each.run(["create", "--file", join(each.tree.dir, "x.team.json")])).code, EXIT_REFUSED);
   assert.equal(
-    each.run(["create", "--preset", "starter-five", "--from", each.target, "--file", join(each.tree.dir, "x.team.json")]).code,
+    (await each.run(["create", "--preset", "starter-five", "--from", each.target, "--file", join(each.tree.dir, "x.team.json")])).code,
     EXIT_REFUSED,
   );
-  const unnamed = each.run(["create", "--preset", "starter-five"]);
+  const unnamed = await each.run(["create", "--preset", "starter-five"]);
   assert.equal(unnamed.code, EXIT_REFUSED);
   assert.match(unnamed.err, /create names its target with --file; nothing was written/);
   each.tree.remove();
 });
 
-test("help and --help print the usage text on stdout and exit 0", () => {
+test("help and --help print the usage text on stdout and exit 0", async () => {
   // The blind test's first move was `$CLI --help`, and it came back as an unknown-verb refusal.
   // Help is an answer, so it goes to stdout at exit 0: a person piping it to a pager, or a script
   // checking it, must not read the help of a working command as the command having failed.
   const each = harness();
   for (const spelling of ["--help", "-h", "help"]) {
-    const run = each.run([spelling]);
+    const run = await each.run([spelling]);
     assert.equal(run.code, EXIT_OK, `${spelling} must succeed: ${run.err}`);
     assert.equal(run.err, "", `${spelling} answers on stdout, not stderr`);
     for (const verb of VERBS) assert.match(run.out, new RegExp(`\\b${verb}\\b`), `${spelling} never mentions the verb ${verb}`);
@@ -540,11 +542,11 @@ test("help and --help print the usage text on stdout and exit 0", () => {
   each.tree.remove();
 });
 
-test("the usage text names every verb and every flag the parser actually accepts", () => {
+test("the usage text names every verb and every flag the parser actually accepts", async () => {
   // Help written out by hand is help that goes on listing a flag after the flag has been renamed.
   // This reads the same tables `parseCommand` reads, so the text drifts only by failing here.
   const each = harness();
-  const run = each.run(["--help"]);
+  const run = await each.run(["--help"]);
   // A flag is named by either spelling, exactly as `canonicalFlag` accepts either: the usage text
   // writes `--team-name` and the file and the parser both know `--teamName`. Pinning one spelling
   // would fail a rewording rather than the drift this is here for.
@@ -563,13 +565,13 @@ test("the usage text names every verb and every flag the parser actually accepts
 });
 
 
-test("the usage text sends the reader to the documented wrapper, never to a bare orca", () => {
+test("the usage text sends the reader to the documented wrapper, never to a bare orca", async () => {
   // Help is what a person follows when nothing else is on screen, so the command it names has to be
   // the command this repository documents. A bare `orca` is the screen reader on Linux, and it is
   // not the executable the plugin resolves (D19), so help that told a person to type it would teach
   // a mistake whose only symptom is a host that appears to have no agents at all.
   const each = harness();
-  const help = each.run(["--help"]).out;
+  const help = (await each.run(["--help"])).out;
   assert.doesNotMatch(help, /(^|[\s`])orca\s+agent\b/, "the help tells the reader to run a bare `orca`");
   assert.match(
     help,
@@ -586,11 +588,11 @@ test("the usage text sends the reader to the documented wrapper, never to a bare
   );
   each.tree.remove();
 });
-test("create --list names the shipped presets without an error and writes nothing", () => {
+test("create --list names the shipped presets without an error and writes nothing", async () => {
   // The tester had to pass `--preset bogus` to make an error enumerate the presets. Listing them
   // is not an error to recover from, so it answers on its own, at exit 0, with nothing written.
   const each = harness();
-  const run = each.run(["create", "--list"]);
+  const run = await each.run(["create", "--list"]);
   assert.equal(run.code, EXIT_OK, `listing presets must not be a failure: ${run.err}`);
   assert.equal(run.err, "", "the list is an answer, not a refusal");
   for (const preset of PRESETS) {
@@ -602,21 +604,21 @@ test("create --list names the shipped presets without an error and writes nothin
   each.tree.remove();
 });
 
-test("create --list answers with no --file and no --yes, and still writes nothing", () => {
+test("create --list answers with no --file and no --yes, and still writes nothing", async () => {
   const fs = recordingWriteFs();
   const each = harness({ writeFs: fs });
-  const run = each.run(["create", "--list"]);
+  const run = await each.run(["create", "--list"]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.deepEqual(fs.writes(), [], "the preset list is not a write");
   each.tree.remove();
 });
 
-test("create says where the team file it wrote lives and how the next command finds it", () => {
+test("create says where the team file it wrote lives and how the next command finds it", async () => {
   // The tester got the file's location out of an error string naming AGENT_PROFILES_TEAM and the
   // walk-up. `create` is the moment a first-time person is asking, so it says it unprompted.
   const each = harness();
   const target = join(each.tree.dir, "fresh", "my-team.team.json");
-  const run = each.run(["create", "--preset", "starter-five", "--file", target, "--yes"]);
+  const run = await each.run(["create", "--preset", "starter-five", "--file", target, "--yes"]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /created .*my-team\.team\.json/);
   assert.match(run.out, /A new team file goes at the root of the folder the lead works from/);
@@ -626,9 +628,9 @@ test("create says where the team file it wrote lives and how the next command fi
   each.tree.remove();
 });
 
-test("the usage text says where a team file lives, not only the no-file refusal", () => {
+test("the usage text says where a team file lives, not only the no-file refusal", async () => {
   const each = harness();
-  const run = each.run(["--help"]);
+  const run = await each.run(["--help"]);
   // All five, not one of them: the walk-up is the step a person's first file is actually found by,
   // and a help text that quietly loses it sends them to put the file somewhere the next command
   // cannot read back. Each phrase is the one teamLocationSteps states for that step.
@@ -643,17 +645,17 @@ test("the usage text says where a team file lives, not only the no-file refusal"
   }
   each.tree.remove();
 });
-test("create never overwrites a file that is already there", () => {
+test("create never overwrites a file that is already there", async () => {
   const each = harness();
   const before = each.bytes();
-  const run = each.run(["create", "--preset", "starter-five", "--file", each.target, "--yes"]);
+  const run = await each.run(["create", "--preset", "starter-five", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.equal(each.bytes(), before, "the existing team is untouched");
   each.tree.remove();
 });
 
-test("a create refuses a file that appeared after the command looked, and leaves it alone", () => {
+test("a create refuses a file that appeared after the command looked, and leaves it alone", async () => {
   const each = harness();
   const into = join(each.tree.dir, "race/team.team.json");
   const sentinel = "written by somebody else while the command was deciding\n";
@@ -676,7 +678,7 @@ test("a create refuses a file that appeared after the command looked, and leaves
       return nodeWriteFs.exists(path);
     },
   };
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: raced });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: raced });
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.doesNotMatch(run.out, /created /, "a refused create does not report a file created");
@@ -684,10 +686,10 @@ test("a create refuses a file that appeared after the command looked, and leaves
   each.tree.remove();
 });
 
-test("a created team file gets the mode an ordinary write gives it", () => {
+test("a created team file gets the mode an ordinary write gives it", async () => {
   const each = harness();
   const into = join(each.tree.dir, "mode/team.team.json");
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
   assert.equal(run.code, EXIT_OK, run.err);
   // The exclusive create asks for 0o600 because it also serves temp files; a team file a
   // person shares through git is not one of those.
@@ -703,12 +705,12 @@ test("a created team file gets the mode an ordinary write gives it", () => {
 // reported as an empty path, a create that chmodded somebody else's file through a name that had
 // been pointed at it, and a refusal that named the problem but not the way out.
 
-test("a create whose bytes landed and then failed says the bytes there are not the ones it promised", () => {
+test("a create whose bytes landed and then failed says the bytes there are not the ones it promised", async () => {
   const each = harness();
   const into = join(each.tree.dir, "halfway/team.team.json");
   const writer = faultedCreateFs(into, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(
@@ -723,7 +725,7 @@ test("a create whose bytes landed and then failed says the bytes there are not t
   // What the command would have written, from the same command writing it successfully next
   // door: the leftover has to be the beginning of exactly that, and shorter than it.
   const whole = join(each.tree.dir, "whole/team.team.json");
-  const done = each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]);
+  const done = await each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]);
   assert.equal(done.code, EXIT_OK, done.err);
   const left = statSync(into).size;
   assert.ok(left > 0 && left < statSync(whole).size, `the file on the disk is not the partial one the command described: ${String(left)} bytes`);
@@ -732,12 +734,12 @@ test("a create whose bytes landed and then failed says the bytes there are not t
   each.tree.remove();
 });
 
-test("a create that landed every byte and then failed leaves the complete file and says it wrote", () => {
+test("a create that landed every byte and then failed leaves the complete file and says it wrote", async () => {
   const each = harness();
   const into = join(each.tree.dir, "fsync/team.team.json");
   const writer = faultedCreateFs(into, { at: "write", keep: "all", message: "fsync failed", code: "EIO" });
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(
@@ -754,12 +756,12 @@ test("a create that landed every byte and then failed leaves the complete file a
   each.tree.remove();
 });
 
-test("a create that could not set the mode says the file is there, the bytes are, and the bits are not", () => {
+test("a create that could not set the mode says the file is there, the bytes are, and the bits are not", async () => {
   const each = harness();
   const into = join(each.tree.dir, "perm/team.team.json");
   const writer = faultedCreateFs(into, { at: "mode", message: "Operation not permitted", code: "EPERM" });
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.match(run.err, /holds exactly the bytes this command was going to write/, `the command did not say the team is on the disk: ${run.err}`);
@@ -771,7 +773,7 @@ test("a create that could not set the mode says the file is there, the bytes are
   each.tree.remove();
 });
 
-test("a create sets the mode on the file it opened, not on whatever the name points at afterwards", () => {
+test("a create sets the mode on the file it opened, not on whatever the name points at afterwards", async () => {
   const each = harness();
   const into = join(each.tree.dir, "symlink/team.team.json");
   const victim = join(each.tree.dir, "symlink/someone-elses-notes.txt");
@@ -793,7 +795,7 @@ test("a create sets the mode on the file it opened, not on whatever the name poi
     },
   };
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(statSync(victim).mode & 0o777, 0o600, `the command changed the mode of a file it did not make: ${(statSync(victim).mode & 0o777).toString(8)}`);
   assert.ok(lstatSync(into).isSymbolicLink(), "the name is not the link the rival put there, so this test is not measuring the swap");
@@ -810,7 +812,7 @@ test("a create sets the mode on the file it opened, not on whatever the name poi
   each.tree.remove();
 });
 
-test("a create that finds a directory in the path says it could not read the entry, not that the path is empty", () => {
+test("a create that finds a directory in the path says it could not read the entry, not that the path is empty", async () => {
   const each = harness();
   const into = join(each.tree.dir, "directory/team.team.json");
   const writer = faultedCreateFs(into, {
@@ -824,7 +826,7 @@ test("a create that finds a directory in the path says it could not read the ent
     },
   });
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(lstatSync(into).isDirectory(), "the directory did not stay in the path, so this test is not measuring an unreadable entry");
@@ -836,7 +838,7 @@ test("a create that finds a directory in the path says it could not read the ent
   each.tree.remove();
 });
 
-test("a create that finds a dangling link in the path says it could not read the entry", () => {
+test("a create that finds a dangling link in the path says it could not read the entry", async () => {
   const each = harness();
   const into = join(each.tree.dir, "dangling/team.team.json");
   const writer = faultedCreateFs(into, {
@@ -850,7 +852,7 @@ test("a create that finds a dangling link in the path says it could not read the
     },
   });
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(lstatSync(into).isSymbolicLink(), "the link did not stay in the path, so this test is not measuring an unreadable entry");
@@ -859,7 +861,7 @@ test("a create that finds a dangling link in the path says it could not read the
   each.tree.remove();
 });
 
-test("every answer that leaves a file behind names the path, says what to do, and claims nothing it cannot know", () => {
+test("every answer that leaves a file behind names the path, says what to do, and claims nothing it cannot know", async () => {
   const cases: { readonly name: string; readonly fault: CreateFault }[] = [
     { name: "halfway", fault: { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" } },
     { name: "fsync", fault: { at: "write", keep: "all", message: "fsync failed", code: "EIO" } },
@@ -872,7 +874,7 @@ test("every answer that leaves a file behind names the path, says what to do, an
   for (const each of cases) {
     const harnessFor = harness();
     const into = join(harnessFor.tree.dir, `${each.name}/team.team.json`);
-    const run = harnessFor.run(["create", "--preset", "starter-five", "--file", into, "--yes"], {
+    const run = await harnessFor.run(["create", "--preset", "starter-five", "--file", into, "--yes"], {
       writeFs: faultedCreateFs(into, each.fault),
     });
     assert.equal(run.code, EXIT_REFUSED, `${each.name}: ${run.out}\n${run.err}`);
@@ -889,11 +891,11 @@ test("every answer that leaves a file behind names the path, says what to do, an
   }
 });
 
-test("a create reads the file back and says it reads back with the bytes it was given", () => {
+test("a create reads the file back and says it reads back with the bytes it was given", async () => {
   const each = harness();
   const into = join(each.tree.dir, "readback/team.team.json");
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
 
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   assert.ok(
@@ -904,7 +906,7 @@ test("a create reads the file back and says it reads back with the bytes it was 
   each.tree.remove();
 });
 
-test("a create whose name is swapped between the write and the read says it did not read back, and touches nobody's file", () => {
+test("a create whose name is swapped between the write and the read says it did not read back, and touches nobody's file", async () => {
   const each = harness();
   const into = join(each.tree.dir, "swap/team.team.json");
   const rival = join(each.tree.dir, "swap/someone-elses.team.json");
@@ -926,7 +928,7 @@ test("a create whose name is swapped between the write and the read says it did 
     },
   };
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`created ${into}, and it reads back`), `the command printed a plain success for a file it could not verify: ${run.out}`);
@@ -940,7 +942,7 @@ test("a create whose name is swapped between the write and the read says it did 
   each.tree.remove();
 });
 
-test("a create does not read a team file back through a link somebody else put in its place", () => {
+test("a create does not read a team file back through a link somebody else put in its place", async () => {
   const each = harness();
   const into = join(each.tree.dir, "linked/team.team.json");
   const victim = join(each.tree.dir, "linked/someone-elses-notes.txt");
@@ -950,7 +952,7 @@ test("a create does not read a team file back through a link somebody else put i
   // call the create verified; the entry question, asked without following anything, is what stops
   // a file nobody made from being read as the team file.
   const whole = join(each.tree.dir, "whole/team.team.json");
-  assert.equal(each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]).code, EXIT_OK);
+  assert.equal((await each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"])).code, EXIT_OK);
   const intended = readFileSync(whole, "utf8");
   writeFileSync(victim, intended, { mode: 0o600 });
   const real = recordingWriteFs();
@@ -965,7 +967,7 @@ test("a create does not read a team file back through a link somebody else put i
     },
   };
 
-  const run = each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`created ${into}, and it reads back`), `a link was read as the created team file: ${run.out}`);
@@ -977,10 +979,10 @@ test("a create does not read a team file back through a link somebody else put i
   each.tree.remove();
 });
 
-test("create --from keeps the copied team's bytes and its key order, and renames only the team", () => {
+test("create --from keeps the copied team's bytes and its key order, and renames only the team", async () => {
   const each = harness();
   const into = join(each.tree.dir, "copied.team.json");
-  const run = each.run(["create", "--from", each.target, "--file", into, "--team-name", "Copied team", "--yes"]);
+  const run = await each.run(["create", "--from", each.target, "--file", into, "--team-name", "Copied team", "--yes"]);
   assert.equal(run.code, EXIT_OK, run.err);
   const source = JSON.parse(each.bytes()) as Record<string, unknown>;
   const copy = JSON.parse(each.bytes(into)) as Record<string, unknown>;
@@ -994,9 +996,9 @@ test("create --from keeps the copied team's bytes and its key order, and renames
   each.tree.remove();
 });
 
-test("member add writes a member with exactly the fields that were named", () => {
+test("member add writes a member with exactly the fields that were named", async () => {
   const each = harness();
-  const run = each.run([
+  const run = await each.run([
     "member", "add", "Planner",
     "--agent", "pi",
     "--whenToUse", "Breaks the work into steps and names the order to do them in.",
@@ -1016,14 +1018,14 @@ test("member add writes a member with exactly the fields that were named", () =>
   each.tree.remove();
 });
 
-test("member add refuses without the fields a member cannot be without", () => {
+test("member add refuses without the fields a member cannot be without", async () => {
   const each = harness();
   for (const argv of [
     ["member", "add", "Planner", "--whenToUse", "Plans the work in a fixed order.", "--writes", "false"],
     ["member", "add", "Planner", "--agent", "pi", "--writes", "false"],
     ["member", "add", "Planner", "--agent", "pi", "--whenToUse", "Plans the work in a fixed order."],
   ]) {
-    const run = each.run([...argv, "--file", each.target, "--yes"]);
+    const run = await each.run([...argv, "--file", each.target, "--yes"]);
     assert.equal(run.code, EXIT_REFUSED, `member add accepted ${argv.join(" ")}:\n${run.out}`);
     const missing = !argv.includes("--agent") ? "agent" : !argv.includes("--whenToUse") ? "whenToUse" : "writes";
     assert.match(run.err, new RegExp(`member add needs --${missing}`));
@@ -1032,10 +1034,10 @@ test("member add refuses without the fields a member cannot be without", () => {
   each.tree.remove();
 });
 
-test("member set touches one field and leaves every other byte of the file alone", () => {
+test("member set touches one field and leaves every other byte of the file alone", async () => {
   const each = harness();
   const before = each.bytes();
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   const after = each.bytes();
   const changed = after
@@ -1047,67 +1049,67 @@ test("member set touches one field and leaves every other byte of the file alone
   each.tree.remove();
 });
 
-test("member set names an optional field empty to clear it, and leaves required ones to the validator", () => {
+test("member set names an optional field empty to clear it, and leaves required ones to the validator", async () => {
   const each = harness();
-  const cleared = each.run(["member", "set", "Reviewer", "--not-for", "", "--file", each.target, "--yes"]);
+  const cleared = await each.run(["member", "set", "Reviewer", "--not-for", "", "--file", each.target, "--yes"]);
   assert.equal(cleared.code, EXIT_OK, cleared.err);
   const reviewer = (JSON.parse(each.bytes())["members"] as Record<string, unknown>[])[1] ?? {};
   assert.ok(!("notFor" in reviewer), "naming an optional field empty deletes the key rather than storing an empty string");
 
-  const blanked = each.run(["member", "set", "Reviewer", "--whenToUse", "", "--file", each.target, "--yes"]);
+  const blanked = await each.run(["member", "set", "Reviewer", "--whenToUse", "", "--file", each.target, "--yes"]);
   assert.equal(blanked.code, EXIT_INVALID, "a member without a whenToUse is not a member the lead can choose");
   each.tree.remove();
 });
 
-test("member set with no field is a refusal, not a save", () => {
+test("member set with no field is a refusal, not a save", async () => {
   const each = harness();
-  const run = each.run(["member", "set", "Reviewer", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /names no field to change/);
   assert.equal(each.fs.writes().length, 0);
   each.tree.remove();
 });
 
-test("member remove takes the member out and revalidates what is left", () => {
+test("member remove takes the member out and revalidates what is left", async () => {
   const each = harness();
-  const run = each.run(["member", "remove", "Reviewer", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "remove", "Reviewer", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   const members = (JSON.parse(each.bytes())["members"] as { name: string }[]) ?? [];
   assert.deepEqual(members.map((member) => member.name), ["Engineer"]);
   each.tree.remove();
 });
 
-test("member disable hides a member and member enable brings it back by removing the key", () => {
+test("member disable hides a member and member enable brings it back by removing the key", async () => {
   const each = harness();
-  const off = each.run(["member", "disable", "Reviewer", "--file", each.target, "--yes"]);
+  const off = await each.run(["member", "disable", "Reviewer", "--file", each.target, "--yes"]);
   assert.equal(off.code, EXIT_OK, off.err);
   let reviewer = (JSON.parse(each.bytes())["members"] as Record<string, unknown>[])[1] ?? {};
   assert.equal(reviewer["enabled"], false, "disabled is written down, not deleted");
 
   each.clearBackups();
-  const on = each.run(["member", "enable", "Reviewer", "--file", each.target, "--yes"]);
+  const on = await each.run(["member", "enable", "Reviewer", "--file", each.target, "--yes"]);
   assert.equal(on.code, EXIT_OK, on.err);
   reviewer = (JSON.parse(each.bytes())["members"] as Record<string, unknown>[])[1] ?? {};
   assert.ok(!("enabled" in reviewer), "absent means enabled, so enabling deletes the key");
   each.tree.remove();
 });
 
-test("--enabled and member enable are the same operation, in both directions", () => {
+test("--enabled and member enable are the same operation, in both directions", async () => {
   const each = harness();
-  const off = each.run(["member", "set", "Reviewer", "--enabled", "false", "--file", each.target, "--yes"]);
+  const off = await each.run(["member", "set", "Reviewer", "--enabled", "false", "--file", each.target, "--yes"]);
   assert.equal(off.code, EXIT_OK, off.err);
   assert.equal(((JSON.parse(each.bytes())["members"] as Record<string, unknown>[])[1] ?? {})["enabled"], false);
 
   each.clearBackups();
-  const on = each.run(["member", "set", "Reviewer", "--enabled", "true", "--file", each.target, "--yes"]);
+  const on = await each.run(["member", "set", "Reviewer", "--enabled", "true", "--file", each.target, "--yes"]);
   assert.equal(on.code, EXIT_OK, on.err);
   assert.ok(!("enabled" in ((JSON.parse(each.bytes())["members"] as Record<string, unknown>[])[1] ?? {})));
   each.tree.remove();
 });
 
-test("lead set writes only the lead fields that were named", () => {
+test("lead set writes only the lead fields that were named", async () => {
   const each = harness();
-  const run = each.run(["lead", "set", "--agent", "pi", "--instructions", "Dispatch the smallest member that can do the work.", "--file", each.target, "--yes"]);
+  const run = await each.run(["lead", "set", "--agent", "pi", "--instructions", "Dispatch the smallest member that can do the work.", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   const lead = (JSON.parse(each.bytes())["lead"] as Record<string, unknown>) ?? {};
   assert.equal(lead["agent"], "pi");
@@ -1118,10 +1120,10 @@ test("lead set writes only the lead fields that were named", () => {
 
 // ------------------------------------------------------------------ the refusals
 
-test("a folder holding two team files is refused by the CLI and by the server alike", () => {
+test("a folder holding two team files is refused by the CLI and by the server alike", async () => {
   const each = harness();
   each.tree.write("work/second.team.json", validTeamText({ team: { name: "Second team" } }));
-  const run = each.run(["validate"], { cwd: join(each.tree.dir, "work") });
+  const run = await each.run(["validate"], { cwd: join(each.tree.dir, "work") });
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(
     run.err,
@@ -1136,19 +1138,19 @@ test("a folder holding two team files is refused by the CLI and by the server al
   each.tree.remove();
 });
 
-test("a member name two members hold is refused by position, not guessed at", () => {
+test("a member name two members hold is refused by position, not guessed at", async () => {
   const team = validTeam();
   const members = team["members"] as Record<string, unknown>[];
   members[1] = { ...(members[1] ?? {}), "name": "Engineer" };
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = each.run(["member", "disable", "Engineer", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "disable", "Engineer", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /Engineer is held by 2 members \(indexes 0, 1\)\. Name the member with --index/);
   assert.equal(each.fs.writes().length, 0);
 
   // Naming the position settles the ambiguity, and the run then does what it always does with a
   // proposal: ask the validator, which refuses this file because two members hold one name.
-  const named = each.run(["member", "disable", "Engineer", "--index", "1", "--file", each.target, "--yes"]);
+  const named = await each.run(["member", "disable", "Engineer", "--index", "1", "--file", each.target, "--yes"]);
   assert.equal(named.code, EXIT_INVALID, `${named.out}\n${named.err}`);
   assert.doesNotMatch(named.err, /Name the member with --index/, "the ambiguity refusal is gone once the position is named");
   assert.match(named.out, /used by another member/, "and the validator's own finding is what stops the write");
@@ -1156,51 +1158,51 @@ test("a member name two members hold is refused by position, not guessed at", ()
   each.tree.remove();
 });
 
-test("a member nobody named is refused with the names the team does hold", () => {
+test("a member nobody named is refused with the names the team does hold", async () => {
   const each = harness();
-  const run = each.run(["member", "set", "Doctor", "--model", "x", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Doctor", "--model", "x", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /no member is named Doctor; the team holds: Engineer, Reviewer\. Nothing was written\./);
   assert.equal(each.fs.writes().length, 0);
   each.tree.remove();
 });
 
-test("an index outside the member list is refused", () => {
+test("an index outside the member list is refused", async () => {
   const each = harness();
-  const run = each.run(["member", "disable", "Reviewer", "--index", "9", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "disable", "Reviewer", "--index", "9", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /there is no member at index 9; the team holds 2/);
   each.tree.remove();
 });
 
-test("a file that is not JSON is refused in the one sentence about it", () => {
+test("a file that is not JSON is refused in the one sentence about it", async () => {
   const each = harness({ team: "{ not json\n" });
-  const run = each.run(["member", "set", "Reviewer", "--model", "x", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "x", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, new RegExp(`${each.target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} is not valid JSON`));
   assert.equal(each.fs.writes().length, 0);
   each.tree.remove();
 });
 
-test("a file that is JSON but not a team is refused as what it is", () => {
+test("a file that is JSON but not a team is refused as what it is", async () => {
   const each = harness({ team: '{ "team": { "name": "Almost" } }\n' });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /is not readable as a team: /);
   each.tree.remove();
 });
 
-test("a target that is not there is refused, and says nothing was written", () => {
+test("a target that is not there is refused, and says nothing was written", async () => {
   const each = harness();
   const missing = join(each.tree.dir, "work/gone.team.json");
-  const run = each.run(["member", "set", "Reviewer", "--model", "x", "--file", missing, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "x", "--file", missing, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /there is no readable file at/);
   assert.equal(each.fs.writes().length, 0);
   each.tree.remove();
 });
 
-test("the read refusal is chosen by the failure's kind, never by its wording", () => {
+test("the read refusal is chosen by the failure's kind, never by its wording", async () => {
   // The three sentences `loadTeamFile` writes today happen to be tellable apart by their prose,
   // so a CLI that recognised them by matching that prose passes every case above and still
   // changes behaviour the first time one of those sentences is rephrased. Each input here wears
@@ -1223,11 +1225,11 @@ test("the read refusal is chosen by the failure's kind, never by its wording", (
   );
 });
 
-test("a proposal that fails the save gate is refused with or without --yes", () => {
+test("a proposal that fails the save gate is refused with or without --yes", async () => {
   for (const yes of [false, true]) {
     const each = harness();
     const argv = ["member", "set", "Reviewer", "--model", "", "--file", each.target];
-    const run = yes ? each.run([...argv, "--yes"]) : each.run(argv);
+    const run = yes ? await each.run([...argv, "--yes"]) : await each.run(argv);
     assert.equal(run.code, EXIT_INVALID, `exit code for --yes=${String(yes)}`);
     assert.match(run.out, /would not be a valid team:/, "the report lines are on stdout");
     assert.match(run.out, /effort/, "and they name the field that fails");
@@ -1236,42 +1238,42 @@ test("a proposal that fails the save gate is refused with or without --yes", () 
   }
 });
 
-test("a definite private locator in a field refuses the write", () => {
+test("a definite private locator in a field refuses the write", async () => {
   const each = harness();
-  const run = each.run(["member", "set", "Reviewer", "--instructions", `read ${HOST.home}/notes first`, "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--instructions", `read ${HOST.home}/notes first`, "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /refusing to write .*: members\.1\.instructions matches home directory; rewrite the field and run again\./);
   assert.equal(each.fs.writes().length, 0);
   each.tree.remove();
 });
 
-test("a possible match warns and lets the owner decide", () => {
+test("a possible match warns and lets the owner decide", async () => {
   const each = harness();
-  const run = each.run(["member", "set", "Reviewer", "--instructions", "ask for the api_key: alpha-9 value", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--instructions", "ask for the api_key: alpha-9 value", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   assert.match(run.err, /warning: members\.1\.instructions may match/);
   each.tree.remove();
 });
 
-test("an unknown verb, flag or value is a usage refusal", () => {
+test("an unknown verb, flag or value is a usage refusal", async () => {
   const each = harness();
-  assert.match(each.run(["frobnicate"]).err, /unknown verb "frobnicate"/);
-  assert.match(each.run(["validate", "--colour", "red", "--file", each.target]).err, /validate has no --colour flag/);
-  assert.match(each.run(["member", "flip", "Reviewer", "--file", each.target]).err, /member has no "flip" action/);
-  assert.match(each.run(["member", "set", "Reviewer", "--selection", "sometimes", "--file", each.target]).err, /--selection must be one of auto, named-only/);
-  assert.match(each.run(["member", "set", "Reviewer", "--index", "one", "--file", each.target]).err, /needs a whole number/);
+  assert.match((await each.run(["frobnicate"])).err, /unknown verb "frobnicate"/);
+  assert.match((await each.run(["validate", "--colour", "red", "--file", each.target])).err, /validate has no --colour flag/);
+  assert.match((await each.run(["member", "flip", "Reviewer", "--file", each.target])).err, /member has no "flip" action/);
+  assert.match((await each.run(["member", "set", "Reviewer", "--selection", "sometimes", "--file", each.target])).err, /--selection must be one of auto, named-only/);
+  assert.match((await each.run(["member", "set", "Reviewer", "--index", "one", "--file", each.target])).err, /needs a whole number/);
   for (const argv of [["validate", "extra"], ["show", "extra"], ["lead", "set", "extra"]]) {
-    assert.equal(each.run(argv).code, EXIT_REFUSED, `${argv.join(" ")} was accepted`);
+    assert.equal((await each.run(argv)).code, EXIT_REFUSED, `${argv.join(" ")} was accepted`);
   }
   each.tree.remove();
 });
 
 // ------------------------------------------------------------------ the writes
 
-test("a dry run prints the diff and writes nothing to the file", () => {
+test("a dry run prints the diff and writes nothing to the file", async () => {
   const each = harness();
   const before = each.bytes();
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /would write /);
   assert.match(run.out, /nothing was written; re-run with --yes/);
@@ -1289,14 +1291,14 @@ test("a dry run prints the diff and writes nothing to the file", () => {
   each.tree.remove();
 });
 
-test("the diff a dry run prints is the diff git was asked for", () => {
+test("the diff a dry run prints is the diff git was asked for", async () => {
   const each = harness();
   const asked: [string, string][] = [];
   const diff = (current: string, proposed: string): DiffResult => {
     asked.push([current, proposed]);
     return { kind: "diff", text: "--- a\n+++ b\n+hello from the diff\n" };
   };
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], { diff });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], { diff });
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /\+hello from the diff/, "whatever the runner returns is what is printed");
   assert.equal(asked.length, 1);
@@ -1314,10 +1316,10 @@ test("the diff a dry run prints is the diff git was asked for", () => {
   each.tree.remove();
 });
 
-test("when git cannot answer, the whole proposal is printed instead", () => {
+test("when git cannot answer, the whole proposal is printed instead", async () => {
   const each = harness();
   let proposal = "";
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
     diff: (_current, text) => {
       proposal = text;
       return { kind: "unavailable", reason: "this test's git is not there" };
@@ -1379,7 +1381,7 @@ function realGitWithoutAPath(command: string, args: readonly string[], opts?: Ru
   };
 }
 
-test("git that could not read a side is no diff, whatever its exit status said", () => {
+test("git that could not read a side is no diff, whatever its exit status said", async () => {
   const tree = tempTree("agent-profiles-cli-");
   const proposal = '{"team":{"name":"review"},"lead":{"name":"Lead","agent":"pi"},"members":[]}\n';
   try {
@@ -1424,7 +1426,7 @@ test("git that could not read a side is no diff, whatever its exit status said",
   }
 });
 
-test("a target that vanishes before the preview prints the proposal whole and writes nothing", () => {
+test("a target that vanishes before the preview prints the proposal whole and writes nothing", async () => {
   const each = harness();
   const original = each.bytes();
   let proposal = "";
@@ -1437,7 +1439,7 @@ test("a target that vanishes before the preview prints the proposal whole and wr
       return gitDiffRunner(realGit)(current, text);
     },
   };
-  const dry = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], vanish);
+  const dry = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], vanish);
   assert.match(dry.err, /no diff available/, `a diff that could not be made is announced as one: ${dry.err}`);
   assert.ok(dry.out.includes(proposal), "the entire proposed text is printed in the preview's place");
   assert.equal(dry.code, EXIT_OK, "a dry run that wrote nothing is not itself a failure");
@@ -1445,7 +1447,7 @@ test("a target that vanishes before the preview prints the proposal whole and wr
   // The confirmed run is the one that could have written: the file is gone by the time the write
   // would have started, and it is refused before any name is created.
   writeFileSync(each.target, original);
-  const confirmed = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], vanish);
+  const confirmed = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], vanish);
   assert.match(confirmed.err, /no diff available/, "the confirmed run is told the same thing");
   assert.ok(confirmed.out.includes(proposal), "and it prints the proposal too, rather than an empty preview to approve");
   assert.equal(confirmed.code, EXIT_REFUSED, `the confirmed run refuses: ${confirmed.code} ${confirmed.out} ${confirmed.err}`);
@@ -1455,11 +1457,11 @@ test("a target that vanishes before the preview prints the proposal whole and wr
   each.tree.remove();
 });
 
-test("a git that never started leaves the caller to print the proposal whole", () => {
+test("a git that never started leaves the caller to print the proposal whole", async () => {
   const each = harness();
   const noGit = gitDiffRunner(realGitWithoutAPath);
   let handed = "";
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
     diff: (current, text) => {
       handed = text;
       return noGit(current, text);
@@ -1484,7 +1486,7 @@ test("a git that never started leaves the caller to print the proposal whole", (
 
 
 
-test("the git runner asks for a no-index diff of the file against the proposal on standard input", () => {
+test("the git runner asks for a no-index diff of the file against the proposal on standard input", async () => {
   const seen: [string, readonly string[], { input?: string } | undefined][] = [];
   const differing = gitDiffRunner((command, args, opts) => {
     seen.push([command, args, opts]);
@@ -1513,10 +1515,10 @@ test("the git runner asks for a no-index diff of the file against the proposal o
   if (exploded.kind === "unavailable") assert.match(exploded.reason, /not a repository/);
 });
 
-test("a write backs the file up first, through the one writer", () => {
+test("a write backs the file up first, through the one writer", async () => {
   const each = harness();
   const before = each.bytes();
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   const backup = `${each.target}.bak-20261207T050000000Z`;
   assert.match(run.out, new RegExp(`the file it replaced is at ${backup.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
@@ -1527,7 +1529,7 @@ test("a write backs the file up first, through the one writer", () => {
   each.tree.remove();
 });
 
-test("a write that fails halfway leaves the original file intact", () => {
+test("a write that fails halfway leaves the original file intact", async () => {
   const each = harness();
   const before = each.bytes();
   const broken: WriteFs = {
@@ -1539,15 +1541,15 @@ test("a write that fails halfway leaves the original file intact", () => {
       nodeWriteFs.rename(from, to);
     },
   };
-  assert.throws(
-    () => each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: broken }),
+  await assert.rejects(
+    async () => { await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: broken }); },
     /disk said no/,
   );
   assert.equal(each.bytes(), before, "the team file is still the file it was");
   each.tree.remove();
 });
 
-test("a file that changed since it was read is refused at the check before the write", () => {
+test("a file that changed since it was read is refused at the check before the write", async () => {
   const each = harness();
   const before = each.bytes();
   // One read answers the file as it was when the run started, the next answers the outside
@@ -1566,18 +1568,18 @@ test("a file that changed since it was read is refused at the check before the w
       return nodeWriteFs.read(path);
     },
   };
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: stale });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: stale });
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /changed since it was read\. Nothing was overwritten; run again to edit the current file\./);
   assert.equal(each.bytes(), before, "the outside save is still there");
   each.tree.remove();
 });
 
-test("an edit reads the file back and says it reads back with the bytes it was given", () => {
+test("an edit reads the file back and says it reads back with the bytes it was given", async () => {
   const each = harness();
   const backup = `${each.target}.bak-20261207T050000000Z`;
 
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
 
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   assert.ok(
@@ -1587,7 +1589,7 @@ test("an edit reads the file back and says it reads back with the bytes it was g
   each.tree.remove();
 });
 
-test("an edit whose file is swapped in after the write says it did not read back, and does not call it a saved edit", () => {
+test("an edit whose file is swapped in after the write says it did not read back, and does not call it a saved edit", async () => {
   const each = harness();
   const before = each.bytes();
   const backup = `${each.target}.bak-20261207T050000000Z`;
@@ -1609,7 +1611,7 @@ test("an edit whose file is swapped in after the write says it did not read back
     },
   };
 
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command called a swapped-in file a saved edit: ${run.out}`);
@@ -1628,7 +1630,7 @@ test("an edit whose file is swapped in after the write says it did not read back
   each.tree.remove();
 });
 
-test("an edit does not read its file back through a link somebody else put in its place", () => {
+test("an edit does not read its file back through a link somebody else put in its place", async () => {
   const each = harness();
   const victim = join(each.tree.dir, "work/someone-elses-notes.txt");
   // The exact bytes this edit would write, taken from the same edit run successfully on a copy
@@ -1636,7 +1638,7 @@ test("an edit does not read its file back through a link somebody else put in it
   // follows the name finds the team file it wanted, and so does the re-parse: the entry question,
   // asked without following anything, is the only thing that notices.
   const twin = each.tree.write("twin/review.team.json", validTeamText());
-  assert.equal(each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", twin, "--yes"]).code, EXIT_OK);
+  assert.equal((await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", twin, "--yes"])).code, EXIT_OK);
   const intended = readFileSync(twin, "utf8");
   writeFileSync(victim, intended, { mode: 0o600 });
   const real = recordingWriteFs();
@@ -1651,7 +1653,7 @@ test("an edit does not read its file back through a link somebody else put in it
     },
   };
 
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `a link was read as the edited team file: ${run.out}`);
@@ -1664,37 +1666,37 @@ test("an edit does not read its file back through a link somebody else put in it
   each.tree.remove();
 });
 
-test("a backup name that is already taken stops the write rather than covering it", () => {
+test("a backup name that is already taken stops the write rather than covering it", async () => {
   const each = harness();
   each.tree.write("work/review.team.json.bak-20261207T050000000Z", "someone else's backup\n");
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /already exists, so no backup could be taken\. Nothing was written\./);
   assert.equal(each.bytes(join(each.tree.dir, "work/review.team.json.bak-20261207T050000000Z")), "someone else's backup\n");
   each.tree.remove();
 });
 
-test("asking for a change the file already holds writes nothing at all", () => {
+test("asking for a change the file already holds writes nothing at all", async () => {
   const each = harness();
-  const run = each.run(["member", "set", "Reviewer", "--model", "hosted-model", "--file", each.target, "--yes"]);
+  const run = await each.run(["member", "set", "Reviewer", "--model", "hosted-model", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   assert.match(run.out, /already holds exactly these bytes; nothing was written/);
   assert.deepEqual(each.fs.writes(), [], "not even a temp file");
   each.tree.remove();
 });
 
-test("a resolved file is reported with the step that found it", () => {
+test("a resolved file is reported with the step that found it", async () => {
   const each = harness();
-  const run = each.run(["validate"], { env: { AGENT_PROFILES_TEAM: each.target } });
+  const run = await each.run(["validate"], { env: { AGENT_PROFILES_TEAM: each.target } });
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /\(environment\)/, "an owner who set the variable sees that it was what answered");
   each.tree.remove();
 });
 
-test("the file beside the running CLI is the step after the environment", () => {
+test("the file beside the running CLI is the step after the environment", async () => {
   const each = harness();
   const beside = each.tree.write("stable/team.json", validTeamText({ team: { name: "Beside the CLI" } }));
-  const run = each.run(["validate"]);
+  const run = await each.run(["validate"]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, new RegExp(`${beside.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(beside\\)`));
   each.tree.remove();
@@ -1702,7 +1704,7 @@ test("the file beside the running CLI is the step after the environment", () => 
 
 // ------------------------------------------------------------------ one source of truth
 
-test("what validate prints is gateIssues' answer and nothing else", () => {
+test("what validate prints is gateIssues' answer and nothing else", async () => {
   const team = validTeam();
   const members = team["members"] as Record<string, unknown>[];
   members[1] = { ...(members[1] ?? {}), "name": "Engineer" };
@@ -1711,20 +1713,20 @@ test("what validate prints is gateIssues' answer and nothing else", () => {
 
   const expected = gateIssues(validateTeam(JSON.parse(text)), "save").map((issue) => `${issue.path}: ${issue.message}`);
   assert.ok(expected.length > 0, "the fixture must actually trip the save gate");
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_INVALID);
   for (const line of expected) assert.ok(run.out.includes(line), `validate hid a save-gate finding: ${line}\n${run.out}`);
   assert.equal(run.out.split("\n").filter((line) => expected.includes(line)).length, expected.length);
   each.tree.remove();
 });
 
-test("the CLI and the team checker report the same layers of the same file", () => {
+test("the CLI and the team checker report the same layers of the same file", async () => {
   const team = validTeam();
   const members = team["members"] as Record<string, unknown>[];
   members[1] = { ...(members[1] ?? {}), "name": "Engineer" };
   const text = `${JSON.stringify(team, null, 2)}\n`;
   const each = harness({ team: text });
-  const run = each.run(["validate", "--file", each.target]);
+  const run = await each.run(["validate", "--file", each.target]);
 
   const entries = reportEntries(reportLayers(validateTeam(JSON.parse(text))));
   assert.ok(entries.some((entry) => entry.marker === ""), "a structure finding carries no marker");
@@ -1743,7 +1745,7 @@ test("the CLI and the team checker report the same layers of the same file", () 
   each.tree.remove();
 });
 
-test("the shared identity gatherer and the worker's reader answer the same facts", () => {
+test("the shared identity gatherer and the worker's reader answer the same facts", async () => {
   const system = { hostname: () => hostname(), userName: () => userInfo().username };
   const envs: Record<string, string | undefined>[] = [
     { HOME: "/host/home", HOSTNAME: "sandbox-host", USER: "tester-one" },
@@ -1756,7 +1758,7 @@ test("the shared identity gatherer and the worker's reader answer the same facts
   }
 });
 
-test("the CLI writes only through the one writer", () => {
+test("the CLI writes only through the one writer", async () => {
   const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
   assert.ok(!source.includes('from "node:fs"'), "the CLI imports no filesystem module of its own");
   for (const api of GUARDED_WRITE_APIS) {
@@ -1765,7 +1767,7 @@ test("the CLI writes only through the one writer", () => {
   assert.match(source, /from "\.\.\/worker\/fs-writer\.ts"/, "and it reaches the disk through the single writer");
 });
 
-test("a backup whose mode step failed says what failed, not that the name was taken", () => {
+test("a backup whose mode step failed says what failed, not that the name was taken", async () => {
   const each = harness();
   const before = each.bytes();
   const backup = `${each.target}.bak-20261207T050000000Z`;
@@ -1780,7 +1782,7 @@ test("a backup whose mode step failed says what failed, not that the name was ta
     },
   };
 
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.doesNotMatch(run.err, /already exists, so no backup could be taken/, `a mode failure was reported as a name already taken: ${run.err}`);
@@ -1798,7 +1800,7 @@ test("a backup whose mode step failed says what failed, not that the name was ta
   each.tree.remove();
 });
 
-test("a recovery copy that does not read back is refused before the team file is touched", () => {
+test("a recovery copy that does not read back is refused before the team file is touched", async () => {
   const each = harness();
   const before = each.bytes();
   const backup = `${each.target}.bak-20261207T050000000Z`;
@@ -1816,7 +1818,7 @@ test("a recovery copy that does not read back is refused before the team file is
     },
   };
 
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
+  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`wrote ${each.target}; the file it replaced is at`), `the command promised a backup it could not vouch for: ${run.out}`);

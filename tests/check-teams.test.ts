@@ -14,6 +14,7 @@ import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { checkAll, parseArgs } from "../tools/check-teams.ts";
+import { codePresetProvider } from "../src/shared/preset-provider.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const tool = fileURLToPath(new URL("../tools/check-teams.ts", import.meta.url));
@@ -187,11 +188,11 @@ test("the tool is what `npm run teams` runs", () => {
   assert.equal(manifest.scripts?.teams, "node tools/check-teams.ts");
 });
 
-test("checkAll and parseArgs are importable without printing, for a caller that wants the code", () => {
+test("checkAll and parseArgs are importable without printing, for a caller that wants the code", async () => {
   assert.equal(parseArgs([]).localDir.includes("local"), true);
   assert.equal(parseArgs(["--local", "/tmp/teams"]).localDir, "/tmp/teams");
   assert.throws(() => parseArgs(["--local"]), /needs a directory/);
-  assert.equal(checkAll({ localDir: `${repoRoot}/no-such-folder` }), 0, "the presets alone are enough to pass");
+  assert.equal(await checkAll({ localDir: `${repoRoot}/no-such-folder`, presets: codePresetProvider() }), 0, "the presets alone are enough to pass");
 });
 
 
