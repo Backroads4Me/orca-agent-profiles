@@ -228,14 +228,53 @@ export type PreWriteState =
     { kind: "blocked"; cause: string };
 
 /**
+ * Every state this module handed out, and the path it was handed out for.
+ *
+ * A state is an observation because `preWriteState` made it, not because it has the right shape. An
+ * object literal, a spread clone and a JSON round trip all have the shape, and the first of those is
+ * exactly how a caller that never asked would rename over a file it never read. The map is
+ * module-private and weakly keyed, so a state is forgotten with the object itself and nothing here
+ * holds anyone's bytes alive. `writeFileIfChanged` honours a state only when this map knows it *and*
+ * knows it for the very path being written, which also stops one path's answer being spent at another.
+ */
+const observations = new WeakMap<PreWriteState, string>();
+
+/** Record an answer as this module's own observation of `path`, and hand out the object it made. */
+function issuedFor(path: string, state: PreWriteState): PreWriteState {
+  // The bytes are held as a copy and the object is frozen. An answer whose `kind` or bytes could be
+  // edited afterwards would put a caller's wish back in the place of an observation, and a typed
+  // array cannot be frozen with elements in it, so the bytes are copied rather than frozen.
+  const held: PreWriteState = state.kind === "read" ? { kind: "read", bytes: new Uint8Array(state.bytes) } : state;
+  Object.freeze(held);
+  observations.set(held, path);
+  return held;
+}
+
+/** Whether `state` is the object `preWriteState` issued for `path`, rather than a value shaped like one. */
+function isIssuedFor(state: PreWriteState | undefined, path: string): state is PreWriteState {
+  return state !== undefined && observations.get(state) === path;
+}
+
+/**
  * Ask the filesystem, before anything is written, which of the three states `path` is in.
  *
  * The entry question is asked first because it is the one that can prove absence: `lstat` needs
  * nothing of the file itself beyond a traversable parent, so a folder nobody may list still
  * answers plainly, while a read of an unreadable file answers nothing at all. Only that answer's
- * no-such-name codes make a write safe to create into.
+ * no-such-name codes make a write safe to create into. The object that comes back is also marked as
+ * this module's own observation of `path`, which is what lets `writeFileIfChanged` tell an answer it
+ * was given from a value that merely has the shape.
  */
 export function preWriteState(path: string, fs: WriteFs): PreWriteState {
+  return issuedFor(path, observePreWrite(path, fs));
+}
+
+/**
+ * The three-way question itself, asked of `fs`. Every answer leaves this module through
+ * `preWriteState`, and only there is it recorded, so a state built anywhere else is a shape with no
+ * provenance behind it.
+ */
+function observePreWrite(path: string, fs: WriteFs): PreWriteState {
   const at = fs.entry(path);
   if (at.kind === "absent") return { kind: "absent" };
   if (at.kind === "unreadable") return { kind: "blocked", cause: "the lookup of the entry did not complete" };
@@ -290,22 +329,28 @@ let tempCounter = 0;
  * A target whose state is neither proven absence nor bytes in hand throws `WriteBlocked` before
  * the directory is made, so nothing here renames over a file nobody was able to read. D75 states
  * what this does not buy: the state was observed before the rename, and against a writer
- * independent of this call the two are not one operation.
+ * independent of this call the two are not one operation. A caller may hand down a state it already
+ * observed, so that one answer settles both its own checks and these, and that answer is honoured only
+ * when this module issued it for this very path: a literal, a clone or a round-tripped copy is a shape
+ * and not an observation, and the writer asks its own question instead. The writer's asking is the
+ * guarantee, not a step a caller can talk it out of taking.
  */
 export function writeFileIfChanged(
   path: string,
   bytes: Uint8Array | string,
   fs: WriteFs = nodeWriteFs,
   desiredMode?: number,
-  /** The state the caller already observed at `path`, so one answer decides both checks. */
+  /** The state the caller already observed at `path`, as the object `preWriteState` handed back for
+   * that path. A value of the same shape is not an observation and buys nothing. */
   observed?: PreWriteState,
 ): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   // Nobody's file is replaced on an unanswered question. The state is the caller's when the caller
   // already asked, so the ownership check and this decision rest on one observation instead of two
-  // taken a moment apart; asking here is the floor under a caller that did not.
-  const state = observed ?? preWriteState(path, fs);
+  // taken a moment apart. A state this module never issued is a shape rather than an answer, and the
+  // writer asks the question itself; that asking, not the caller's, is what no file is replaced upon.
+  const state = isIssuedFor(observed, path) ? observed : preWriteState(path, fs);
   if (state.kind === "blocked") throw new WriteBlocked(path, state.cause);
   fs.mkdir(dir);
 
