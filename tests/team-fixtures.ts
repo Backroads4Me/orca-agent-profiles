@@ -50,6 +50,7 @@ export function recordingWriteFs(): RecordingWriteFs {
     },
     exists: (path) => nodeWriteFs.exists(path),
     read: (path) => nodeWriteFs.read(path),
+    readNoFollow: (path) => nodeWriteFs.readNoFollow(path),
     mode: (path) => nodeWriteFs.mode(path),
     mkdir(dir) {
       records.push({ op: "mkdir", path: dir });
@@ -151,6 +152,7 @@ export function silentWriteFs(): RecordingWriteFs {
     },
     exists: (path) => records.some((record) => record.op === "rename" && record.path === path),
     read: () => undefined,
+    readNoFollow: () => undefined,
     mode: () => undefined,
     mkdir: (dir) => void records.push({ op: "mkdir", path: dir }),
     createExclusive: (path, bytes) => void records.push({ op: "createExclusive", path, bytes: bytes.length }),

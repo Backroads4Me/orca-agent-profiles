@@ -1,11 +1,10 @@
 # The worker save contract
 
-Every team-file write a surface asks the worker to make goes through
-`src/worker/save-contract.ts`: a proposal is produced by `previewTeamWrite` and
-put on disk by `saveTeamWrite`. This document is the boundary a caller builds
-against, and the wire types are in `src/shared/protocol.ts`. A surface that
-writes a team file does it through here, and nothing in `src/panel/` or
-`src/editor/` opens a team file for writing.
+Team-file writes a surface asks the worker to make use the shared logic in
+`src/worker/save-contract.ts`. `previewTeamWrite` and `saveTeamWrite` form the
+preview/save route; `setMember` uses the validation and write stages without
+that preview. The wire types are in `src/shared/protocol.ts`, and nothing in
+`src/panel/` or `src/editor/` opens a team file for writing.
 
 The command line writes team files too, from a process with no worker in it. It is
 not a second set of rules: `src/cli/team-cli.ts` judges its proposal with the same
@@ -194,7 +193,11 @@ display and for `approved`; they report content, and only `readToken` authorizes
    would change that file. A create also removes nothing, for the same reason in reverse: which
    file the name points at now is not knowable, so the file a failed create leaves stays where a
    person can see it, and the answer describes it and names the remedy.
-10. Read the file back and compare. The answer reports what the disk holds.
+10. Open the final path without following a final-component symlink, check that
+    the opened descriptor is a regular file, and compare its freshly read bytes.
+    If the platform cannot supply the no-follow flags, the read-back fails closed.
+    The result is a point-in-time observation of the opened file, not proof that
+    the path still names it afterwards. Parent path components may still be links.
 
 Steps 3, 8 and 10 are three checks, not one. Step 3 catches a file that moved
 between the caller's read and this call. Step 8 catches a file that moved while
@@ -224,16 +227,16 @@ question a refusal leaves is exactly whether anything happened to the file.
 | `unreadable` | false | The path is there and could not be read. Carries `cause`. |
 | `refused` | false | A rule declined the write. Carries `refusal`, one of `SAVE_REFUSAL_NAMES`. |
 | `write-failed` | false | The write threw. The old file is whole: a rename that failed replaced nothing. The temp file stays where it is and the answer names it, because clearing that name means resolving it, and a name this call does not own may hold somebody else's file. A create belongs here only when the path never got its bytes. |
-| `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` with what is actually there. |
+| `written-but-readback-failed` | true | A rename happened and the bytes could not be verified. Carries `current` only when the descriptor yielded bytes. |
 | `written-but-unfinished` | true | A create put bytes on the file and then failed. The entry stays: a create removes nothing. The answer says what the path holds - the promised bytes, other bytes, or nothing readable - and tells the person to remove that file or create the team under another name. |
 
 `created` and `saved` are claims about an action and a look, never about identity. `created`
 says this call opened the name under `O_EXCL`, wrote the bytes to that descriptor, and set its
 mode there; it says nothing about which file the name points at afterwards, because nothing
 available can tell that - a name can be unlinked and the filesystem hands the same inode to the
-next file. `saved` adds the separate look: the path was read back and held the intended bytes.
-A surface may show the read-back as what is at the path; it may not show either answer as proof
-that the file there is the one the plugin made.
+next file. `saved` adds the separate look: a file opened at the path supplied the intended
+bytes. The path can change again before the answer is displayed, and neither answer proves
+that the file at the path is the one the plugin made.
 
 The two rows carrying `wrote: true` are the ones a caller must not smooth over. Neither
 is a refusal, and neither says the file was left as it is, because by then a rename has
