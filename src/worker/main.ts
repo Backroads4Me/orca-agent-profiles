@@ -509,12 +509,15 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
     // `node` on this very path, and bytes the plugin cannot attest to are not bytes to execute.
     // Both stop here, carrying the installer's own words into the problem list.
     if (install.status === "refused" || install.status === "unverified") {
-      // The installer's own words say what the path would not confirm; this clause says what that
-      // leaves unstarted, so an owner reading the panel knows the plugin's server is not running
-      // rather than waiting on one. It claims no write either way: the bytes are simply unconfirmed.
-      problems.push(
-        `${stablePath}: ${install.reason ?? "the stable copy could not be installed"}; the stable MCP server is not running, because the plugin cannot confirm the bytes at that path`,
-      );
+      // Each outcome says the cause it actually has, and both say what is not running. A refusal
+      // read the file and found an ownership header that bars this plugin's write, so its clause
+      // names that conflict; only an unverified copy may be called unconfirmed, because only there
+      // did a read fail to answer. Neither claims a write the installer did not report.
+      const cause =
+        install.status === "refused"
+          ? "an ownership conflict at that path bars this plugin's copy"
+          : "the plugin cannot confirm the bytes at that path";
+      problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}; the stable MCP server is not running, because ${cause}`);
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
 
