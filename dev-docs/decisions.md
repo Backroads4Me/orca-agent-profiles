@@ -949,9 +949,10 @@ the wording must not claim otherwise.
 
 - `unreadable`, `malformed` and `incompatible` are unreachable from the static code source at run
   time. The presets are compiled constants in the file named above, so a preset read cannot fail to
-  arrive, fail to parse, or answer a version this build cannot read. Those three states are
-  exercised at the consumer boundary with an injected fake provider, which is where a consumer's
-  handling of a failed preset read becomes a checked thing rather than a branch no test reaches.
+  arrive, fail to parse, or answer a version this build cannot read. Those states are to be exercised
+  at the consumer boundary with an injected fake provider, never fabricated in the code source; the
+  obligation lives in slice 1's test case for each provider failure and both consumers in
+  `dev-docs/recovery-build-plan.md`.
 - `runCli` runs each command with `execFileSync`, so gathering a host fact blocks the worker's event
   loop for up to `HOST_COMMAND_TIMEOUT_MS` (15s) per binary (`src/shared/cli.ts`, and the constant in
   `src/shared/model-sources.ts`). A worker that is gathering a host fact is answering nothing else.
