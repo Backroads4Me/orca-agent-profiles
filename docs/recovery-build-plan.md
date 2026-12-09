@@ -52,7 +52,23 @@ checks do not prove live Orca behavior.
    proposed text to a diff process on standard input or otherwise avoid a
    cleanup by pathname; if a diff cannot run, show the full proposal. Test
    both the failure and the successful preview paths.
-2. **Build the first usable path (Phases 2b and 3a).** Use
+2. **Bring an existing roster into the UI.** Support a reviewed conversion of
+   an owner's existing roles JSON as well as a fresh starter. The owner
+   explicitly selects the source and destination; the source is never edited.
+   Preserve each role's name, guidance, agent, model, effort and write intent,
+   including named-only roles and fallbacks where the target schema supports
+   them. Do not infer named-only status from prose without owner confirmation.
+   Ask for the lead's details and for any choice the legacy file does not
+   determine. Report fields or policy text that cannot be represented
+   without silently dropping it, and require the owner to resolve or explicitly
+   accept each omission before saving. Show the complete proposed team, then
+   validate and write it through the same proposal and confirmation flow.
+   Tests use synthetic rosters only; no personal team or model ids are
+   bundled. Do not change the active bot or its dispatch configuration during
+   conversion. Installing and switching the lead are separate owner-approved
+   actions in Phase 4. Implement conversion and its proposal first; connect it
+   to the UI in the next slice.
+3. **Build the first usable path (Phases 2b and 3a).** Use
    `src/shared/presets.ts`, `src/shared/model-sources.ts`,
    `src/cli/team-cli.ts`, `src/worker/save-contract.ts`,
    `src/shared/protocol.ts`, and `src/panel/` as the starting points. Add
@@ -66,12 +82,12 @@ checks do not prove live Orca behavior.
    approved it. Use fake hosts to test one, several, no and unverified agent
    choices, plus stale proposals, invalid input and read-back failures. Get
    the slice reviewed before starting 3b.
-3. **Complete team editing (Phase 3b).** Add blank creation, duplicate,
+4. **Complete team editing (Phase 3b).** Add blank creation, duplicate,
    import, export, validation and the remaining brief fields through the same
    worker and schema. Test strict unknown-key refusal, remapping or disabling
    unresolved imports before installation, export scrubber findings and the
    owner action for each accepted finding. The renderer must not write files.
-4. **Install and dispatch (Phase 4).** Bind each lead's registration to the
+5. **Install and dispatch (Phase 4).** Bind each lead's registration to the
    selected canonical file and bot, not an inferred nearby file. At install,
    preview all writes and registration, require confirmation, verify the bot
    exists, write the installed copy and check byte equality. Dispatch reads
@@ -83,7 +99,7 @@ checks do not prove live Orca behavior.
    bound canonical file when MCP is unavailable. Test two bots and opposing candidate
    files, external edits, failed host checks, fallback profiles, named-only
    selection, worktree/write-scope rules and observed `worker-show` settings.
-5. **Finish (Phase 5).** Run the six gates below on the actual implementation
+6. **Finish (Phase 5).** Run the six gates below on the actual implementation
    checkout, then report the exact commit, dirty state, skipped checks and
    remaining risks. Ask the owner to perform the live checks; do not claim
    completion before they pass.
