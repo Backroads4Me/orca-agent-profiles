@@ -7,13 +7,14 @@
 // does happen must be temp-plus-rename, so a crash leaves the old file whole.
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { loadTeamFile, listTeamFiles, nearestTeamFile, saveTeamFile, teamFileText } from "../src/worker/teams.ts";
-import { realReadFs, recordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
+import { WriteBlocked } from "../src/worker/fs-writer.ts";
+import { realReadFs, recordingWriteFs, type RecordingWriteFs, validTeam, validTeamText } from "./team-fixtures.ts";
 
 test("a readable team file comes back with the validator's parsed team", () => {
   const tree = tempTree("agent-profiles-teams-");
@@ -188,6 +189,54 @@ test("the write is a temp file in the target directory, renamed into place", () 
   }
 });
 
+
+/**
+ * The shared writer refuses a target nobody could read.
+ *
+ * Each installer asks the pre-write question of its own; this is the floor under a caller that does
+ * not. `writeFileIfChanged` asks the same question, and a state the filesystem would not answer for
+ * stops it before the folder is made. It throws rather than returning `wrote: false`, because the
+ * meaning a save already gives to "did not write" is "nothing needed writing", and a file the plugin
+ * never opened is not that.
+ */
+
+test("a save over a file the plugin cannot read throws, and leaves the file as it was", () => {
+  const tree = tempTree("agent-profiles-teams-");
+  const path = join(tree.dir, "work.team.json");
+  writeFileSync(path, "somebody else's bytes, sealed against this plugin\n");
+  chmodSync(path, 0o000);
+  const fs = recordingWriteFs();
+  try {
+    assert.throws(
+      () => saveTeamFile(path, teamFileText(validTeam()), fs),
+      (error: unknown) => error instanceof WriteBlocked && error.target === path,
+      "the refusal names the path it left alone, so the save answer can say so",
+    );
+    assert.deepEqual(fs.records, [], `no folder, no temp file and no rename: ${JSON.stringify(fs.records)}`);
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  assert.equal(readFileSync(path, "utf8"), "somebody else's bytes, sealed against this plugin\n", "the file nobody could read is the file still there");
+  tree.remove();
+});
+
+test("a save whose target gives no bytes is refused by the writer, with no temp file left beside it", () => {
+  const tree = tempTree("agent-profiles-teams-");
+  const path = join(tree.dir, "work.team.json");
+  writeFileSync(path, "somebody else's bytes\n");
+  const inner = recordingWriteFs();
+  // One filesystem, two answers: an entry that says a file stands here, and a read that will not
+  // say what it holds. The writer has to stop on the answer that refused.
+  const fs: RecordingWriteFs = { ...inner, read: (at) => (at === path ? undefined : inner.read(at)) };
+  try {
+    assert.throws(() => saveTeamFile(path, teamFileText(validTeam()), fs), WriteBlocked);
+    assert.deepEqual(inner.records, [], `nothing was created and nothing renamed: ${JSON.stringify(inner.records)}`);
+    assert.deepEqual(readdirSync(tree.dir), ["work.team.json"], "no dot-prefixed temp name appeared beside the file");
+    assert.equal(readFileSync(path, "utf8"), "somebody else's bytes\n");
+  } finally {
+    tree.remove();
+  }
+});
 test("team text is two-space JSON with a final newline", () => {
   const text = teamFileText(validTeam());
   assert.ok(text.endsWith("}\n"), "a file with no final newline shows as modified in every diff");

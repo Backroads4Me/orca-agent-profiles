@@ -18,7 +18,7 @@
 // because a contributed server that fails to start produces no Orca log line at all.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -636,4 +636,90 @@ test("the registered bot command names node from PATH and quotes both paths", ()
   assert.ok(command.startsWith("node "), "the command names node itself, not the Electron binary (amendment 27)");
   assert.match(command, /"\/srv\/some one\/\.orca\/scripts\/agent-profiles\/mcp-server\.mjs"/, "the server path is quoted against the space in it");
   assert.match(command, /--team "\/srv\/some one\/team\.team\.json"$/, "and the team path is quoted, because Orca splits the command itself (amendment 45)");
+});
+
+
+/**
+ * What stands at the path, asked before anything is written.
+ *
+ * The read that decides whether to look for an ownership header used to answer "no bytes" for a
+ * file nobody may open, for a read that went wrong, and for an absent name alike. Absence and a
+ * failed lookup then looked the same, the header question was skipped, and the rename put this
+ * plugin's bytes where a stranger's file stood, with no read-back afterwards able to say what was
+ * there. `preWriteState` in `src/worker/fs-writer.ts` keeps the three apart: the filesystem's own
+ * no-such-name answer creates, bytes in hand decide ownership, and anything else stops the run
+ * with nothing written at all.
+ */
+
+test("a stable copy nobody may read is blocked before anything is written", () => {
+  const tree = tempTree("agent-profiles-mcp-barred-");
+  const path = target(tree);
+  writeFileSync(path, "another vendor's server, sealed against this plugin\n");
+  chmodSync(path, 0o000);
+  const fs = recordingWriteFs();
+  try {
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, false, "this run wrote nothing, which is a different claim from the file being ours");
+    assert.match(outcome.reason ?? "", /could not be read to learn whose file it is/, "the answer says the ownership question could not be settled");
+    assert.deepEqual(fs.records, [], `a blocked install leaves no folder, no temp file and no rename: ${JSON.stringify(fs.records)}`);
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  assert.equal(
+    readFileSync(path, "utf8"),
+    "another vendor's server, sealed against this plugin\n",
+    "the file the plugin could not read is the file that is still there",
+  );
+  tree.remove();
+});
+
+test("a stable copy whose bytes never come back is blocked, whatever the entry claims", () => {
+  const tree = tempTree("agent-profiles-mcp-silent-");
+  const path = target(tree);
+  writeFileSync(path, "another vendor's server\n");
+  const inner = recordingWriteFs();
+  // One filesystem giving two answers: `lstat` says a file stands here and the read will not say
+  // what it holds. The write has to believe the answer that refused, not the one that answered.
+  const fs: RecordingWriteFs = { ...inner, read: (at) => (at === path ? undefined : inner.read(at)) };
+  try {
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.match(outcome.reason ?? "", /the file gave no bytes/, `the cause is the read that failed: ${outcome.reason}`);
+    assert.deepEqual(inner.records, [], `no temp file and no rename: ${JSON.stringify(inner.records)}`);
+    assert.equal(readFileSync(path, "utf8"), "another vendor's server\n", "the bytes the plugin never saw are still the bytes on disk");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the three states keep their three endings for the stable copy", () => {
+  const tree = tempTree("agent-profiles-mcp-states-");
+  try {
+    // Proven absence creates: nothing stands at the name, and the install makes the folder too.
+    const fresh = stableCopyPath(rootsOf(tree));
+    const created = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path: fresh, fs: recordingWriteFs() });
+    assert.equal(created.status, "installed", JSON.stringify(created));
+
+    // A file this plugin owns takes newer bytes, which is the same path one step later.
+    const updated = installStableCopy({
+      server: "export function main() {\n  return 'a newer server';\n}\n",
+      ownership: OWNER,
+      path: fresh,
+      fs: recordingWriteFs(),
+    });
+    assert.equal(updated.status, "installed", JSON.stringify(updated));
+    assert.match(readFileSync(fresh, "utf8"), /a newer server/, "an owned file is updated, not turned away");
+
+    // A readable file with no header is somebody else's: the read succeeded, so the answer is a
+    // refusal about ownership rather than a report about a lookup.
+    const foreign = join(dirname(fresh), "other-server.mjs");
+    writeFileSync(foreign, "console.log('nobody from agent-profiles wrote this');\n");
+    const refused = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path: foreign, fs: recordingWriteFs() });
+    assert.equal(refused.status, "refused", JSON.stringify(refused));
+    assert.match(refused.reason ?? "", /carries no agent-profiles ownership header/, "a read that answered gives an ownership answer");
+    assert.equal(readFileSync(foreign, "utf8"), "console.log('nobody from agent-profiles wrote this');\n");
+  } finally {
+    tree.remove();
+  }
 });

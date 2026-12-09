@@ -1109,3 +1109,141 @@ test("the checklist document states each must-not-load row's tripwire", () => {
     );
   }
 });
+
+
+/**
+ * The skill and the team CLI are asked the same question the stable copy is asked.
+ *
+ * All three installed files answer one pre-write question, so no installer can be the one that
+ * renames over a file it never read. The skill's answer carries the most weight: a shared
+ * `SKILL.md` that nobody could read would otherwise be replaced and then linked into every harness
+ * root, spreading the overwritten guidance across the whole machine.
+ */
+
+test("a skill nobody may read is blocked before anything is written", () => {
+  const tree = tempTree("agent-profiles-skill-barred-");
+  const path = skillTarget(tree);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "# Somebody else's guidance, sealed against this plugin\n");
+  chmodSync(path, 0o000);
+  const fs = recordingWriteFs();
+  try {
+    const outcome = installSkill({ skill: shipped(), ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, false, "this run wrote nothing, which is a different claim from the file being ours");
+    assert.match(outcome.reason ?? "", /could not be read to learn whose file it is/, "the answer says the ownership question could not be settled");
+    assert.deepEqual(fs.records, [], `a blocked install leaves no folder, no temp file and no rename: ${JSON.stringify(fs.records)}`);
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  assert.equal(
+    readFileSync(path, "utf8"),
+    "# Somebody else's guidance, sealed against this plugin\n",
+    "the guidance the plugin could not read is the guidance that is still there",
+  );
+  tree.remove();
+});
+
+test("a team CLI nobody may read is blocked before anything is written", () => {
+  const tree = tempTree("agent-profiles-cli-barred-");
+  const path = teamCliPath(rootsFor(tree));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "#!/usr/bin/env node\n// somebody else's command, sealed against this plugin\n");
+  chmodSync(path, 0o000);
+  const fs = recordingWriteFs();
+  try {
+    const outcome = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.equal(outcome.wrote, false, "an unreadable command is not a command this run replaced");
+    assert.match(outcome.reason ?? "", /could not be read to learn whose file it is/);
+    assert.deepEqual(fs.records, [], `a blocked install leaves no folder, no temp file and no rename: ${JSON.stringify(fs.records)}`);
+  } finally {
+    chmodSync(path, 0o755);
+  }
+  assert.match(
+    readFileSync(path, "utf8"),
+    /somebody else's command, sealed against this plugin/,
+    "the command the plugin could not read is the command still on the path the skill names",
+  );
+  tree.remove();
+});
+
+test("a skill whose bytes never come back is blocked, and no harness root is linked to it", () => {
+  const tree = tempTree("agent-profiles-skill-silent-");
+  const roots: PathRoots = { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
+  const path = join(sharedSkillDir(roots), SKILL_FILE);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "# Somebody else's guidance\n");
+  const inner = recordingWriteFs();
+  // `lstat` answers a file, the read answers nothing. The installer that treats those two answers
+  // as one replaces a stranger's guidance and then points both harnesses at the result.
+  const fs: RecordingWriteFs = { ...inner, read: (at) => (at === path ? undefined : inner.read(at)) };
+  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+  try {
+    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(install.skill.status, "blocked", JSON.stringify(install.skill));
+    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away: ${JSON.stringify(install.links)}`);
+    assert.equal(install.problems.length, 1, `the owner hears one sentence about it: ${install.problems.join("; ")}`);
+    assert.match(install.problems[0] ?? "", /could not be read to learn whose file it is/);
+    assert.deepEqual(inner.records, [], `no temp file, no rename and no symlink: ${JSON.stringify(inner.records)}`);
+    assert.equal(readFileSync(path, "utf8"), "# Somebody else's guidance\n", "the stranger's guidance stands");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team CLI whose bytes never come back is blocked, and its bytes stand", () => {
+  const tree = tempTree("agent-profiles-cli-silent-");
+  const path = teamCliPath(rootsFor(tree));
+  mkdirSync(dirname(path), { recursive: true });
+  const foreign = "#!/usr/bin/env node\n// somebody else's command\n";
+  writeFileSync(path, foreign);
+  const inner = recordingWriteFs();
+  const fs: RecordingWriteFs = { ...inner, read: (at) => (at === path ? undefined : inner.read(at)) };
+  try {
+    const outcome = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "blocked", JSON.stringify(outcome));
+    assert.match(outcome.reason ?? "", /the file gave no bytes/, `the cause is the read that failed: ${outcome.reason}`);
+    assert.deepEqual(inner.records, [], `no temp file and no rename: ${JSON.stringify(inner.records)}`);
+    assert.equal(readFileSync(path, "utf8"), foreign, "the command the plugin never saw is still the command on disk");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("absence, ownership and a foreign file keep their three endings for the skill and the CLI", () => {
+  const tree = tempTree("agent-profiles-skill-states-");
+  try {
+    // Proven absence creates, folder and all.
+    const skillPath = skillTarget(tree);
+    const created = installSkill({ skill: shipped(), ownership: OWNERSHIP, path: skillPath, fs: recordingWriteFs() });
+    assert.equal(created.status, "installed", JSON.stringify(created));
+
+    // A file this plugin owns is updated rather than turned away: the same path, one step later.
+    const owned = installSkill({ skill: `${shipped()}\nA line the owner added by hand.\n`, ownership: OWNERSHIP, path: skillPath, fs: recordingWriteFs() });
+    assert.equal(owned.status, "installed", JSON.stringify(owned));
+    assert.match(readFileSync(skillPath, "utf8"), /A line the owner added by hand/, "the owned file took the newer text");
+
+    // A readable file with no header is somebody else's, and the answer says whose, not that a
+    // lookup failed.
+    const foreignSkill = join(dirname(skillPath), "other", SKILL_FILE);
+    mkdirSync(dirname(foreignSkill), { recursive: true });
+    writeFileSync(foreignSkill, "# A skill from another plugin\n");
+    const refused = installSkill({ skill: shipped(), ownership: OWNERSHIP, path: foreignSkill, fs: recordingWriteFs() });
+    assert.equal(refused.status, "refused", JSON.stringify(refused));
+    assert.match(refused.reason ?? "", /carries no agent-profiles ownership header/);
+
+    // The command has the same three endings.
+    const cliPath = teamCliPath(rootsFor(tree));
+    const cliCreated = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path: cliPath, fs: recordingWriteFs() });
+    assert.equal(cliCreated.status, "installed", JSON.stringify(cliCreated));
+    const foreignCli = join(dirname(cliPath), "other-command.mjs");
+    writeFileSync(foreignCli, "#!/usr/bin/env node\n// not ours\n");
+    const cliRefused = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path: foreignCli, fs: recordingWriteFs() });
+    assert.equal(cliRefused.status, "refused", JSON.stringify(cliRefused));
+    assert.match(cliRefused.reason ?? "", /carries no agent-profiles ownership header/);
+  } finally {
+    tree.remove();
+  }
+});

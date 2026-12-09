@@ -47,8 +47,8 @@ import {
   resolveSkillPath,
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
-import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
-import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, installedOutcome, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
+import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installOwnedFile, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
 
 /** The line that opens and closes a skill's YAML frontmatter block. */
 const FRONTMATTER_DELIMITER = "---";
@@ -156,40 +156,11 @@ export function installSkill(options: {
   const path = options.path ?? resolveSkillPath();
   const wanted = skillBytesWithHeader(options.skill, options.ownership);
 
-  const current = fs.read(path);
-  if (current !== undefined) {
-    const refusal = foreignBytes(path, current, options.ownership, readMarkdownOwnership);
-    if (refusal !== undefined) {
-      return { path, status: "refused", reason: refusal.reason, ...(refusal.ownership === undefined ? {} : { ownership: refusal.ownership }) };
-    }
-  }
-
-  const wrote = writeFileIfChanged(path, wanted, fs);
-  return installedOutcome(path, wanted, wrote, options.ownership, fs);
+  return installOwnedFile({ path, wanted, ownership: options.ownership, fs, readHeader: readMarkdownOwnership });
 }
 
 /** The mode an installed command needs: runnable by its owner, readable by a harness. */
 const EXECUTABLE_MODE = 0o755;
-
-/** Why an existing file may not be replaced, or nothing when it may. */
-function foreignBytes(
-  path: string,
-  current: Uint8Array,
-  ownership: Ownership,
-  read: (bytes: Uint8Array) => Ownership | undefined,
-): { reason: string; ownership?: Ownership } | undefined {
-  const owner = read(current);
-  if (owner === undefined) {
-    return { reason: `${path} carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
-  }
-  if (owner.plugin !== ownership.plugin) {
-    return { reason: `${path} belongs to plugin "${owner.plugin}", not "${ownership.plugin}"`, ownership: owner };
-  }
-  if (compareVersions(owner.version, ownership.version) > 0) {
-    return { reason: `${path} was installed by a newer version (${owner.version}) than this one (${ownership.version})`, ownership: owner };
-  }
-  return undefined;
-}
 
 /**
  * Install the built team CLI at the path the skill names, or explain why it will not.
@@ -217,16 +188,7 @@ export function installTeamCli(options: {
   const bytes = typeof options.teamCli === "string" ? new TextEncoder().encode(options.teamCli) : options.teamCli;
   const wanted = ownedBytesWithHeader(bytes, options.ownership);
 
-  const current = fs.read(path);
-  if (current !== undefined) {
-    const refusal = foreignBytes(path, current, options.ownership, readOwnership);
-    if (refusal !== undefined) {
-      return { path, status: "refused", reason: refusal.reason, ...(refusal.ownership === undefined ? {} : { ownership: refusal.ownership }) };
-    }
-  }
-
-  const wrote = writeFileIfChanged(path, wanted, fs, EXECUTABLE_MODE);
-  return installedOutcome(path, wanted, wrote, options.ownership, fs);
+  return installOwnedFile({ path, wanted, ownership: options.ownership, fs, readHeader: readOwnership, desiredMode: EXECUTABLE_MODE });
 }
 
 /** What one harness root's entry for the skill did. */

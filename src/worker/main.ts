@@ -504,20 +504,25 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
 
   try {
     const install = installStableCopy({ server: deps.serverBytes(), ownership: PLUGIN_OWNERSHIP, path: stablePath, fs: deps.writeFs });
-    // A refusal wrote nothing, and an unverified copy is one whose bytes could not be read back
-    // after the rename. Neither is a server this check may then start: the probe below spawns
-    // `node` on this very path, and bytes the plugin cannot attest to are not bytes to execute.
-    // Both stop here, carrying the installer's own words into the problem list.
-    if (install.status === "refused" || install.status === "unverified") {
-      // Each outcome says the cause it actually has, and both say what is not running. A refusal
-      // read the file and found an ownership header that bars this plugin's write, so its clause
-      // names that conflict; only an unverified copy may be called unconfirmed, because only there
-      // did a read fail to answer. Neither claims a write the installer did not report.
+    // Three endings stop here, and none of them is a server this check may go on to start: the
+    // probe below spawns `node` on this very path. A `refused` copy wrote nothing because the file
+    // there carries a header that is not this plugin's. A `blocked` copy wrote nothing because the
+    // filesystem would not say what stands at the path, so whose file it is was never established.
+    // An `unverified` copy is one whose bytes this run cannot confirm. Each line carries the cause
+    // it actually has, and none borrows another's words.
+    //
+    // What the line says about the server is what this check knows, which is only what it did: it
+    // started nothing and verified nothing. A server started before this check, by the host or by
+    // any other process, may well be running on that path, and no branch here knows or controls it.
+    if (install.status === "refused" || install.status === "unverified" || install.status === "blocked") {
       const cause =
         install.status === "refused"
           ? "an ownership conflict at that path bars this plugin's copy"
-          : "the plugin cannot confirm the bytes at that path";
-      problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}; the stable MCP server is not running, because ${cause}`);
+          : install.status === "blocked"
+            ? "the plugin cannot say whose file stands at that path"
+            : "this run could not confirm the bytes at that path";
+      const claim = install.status === "unverified" ? "did not start or verify" : "did not start";
+      problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}; this check ${claim} the stable MCP server, because ${cause}`);
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
 
@@ -532,10 +537,14 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
       // The command the guidance names is the other half of the same install: a skill that tells
       // an agent to run a path nothing wrote is an instruction nobody can follow.
       const cli = installTeamCli({ teamCli: deps.teamCliBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
-      if (cli.status === "refused" || cli.status === "unverified") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
+      if (cli.status === "refused" || cli.status === "unverified" || cli.status === "blocked") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
     } catch (error) {
       problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // The path is opened a second time here, after any read-back above. What this proves is that a
+    // file answered at this moment, not that the bytes about to be executed are the bytes that were
+    // read, and the folder names above the path can be repointed between the two moments as well.
+    // Both are accepted limits rather than conditions to chase; D75 keeps them in the record.
     const probe = await deps.probe(stablePath, deps.env);
     if (!probe.ok) problems.push(`${stablePath}: ${probe.reason}`);
     return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
