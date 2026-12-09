@@ -89,13 +89,13 @@ one worker task.
 
 ### 1. Presets and host facts
 
-First dispatch: a read-only trace of `src/shared/presets.ts`,
-`src/cli/team-cli.ts`, the worker's storage API and their tests. Report how
-both CLI and worker can access one plugin-storage-backed preset source, the
-smallest implementable provider interface, and any host limitation with
-evidence. Change nothing. Do not prescribe a second store or silent fallback.
-Use that answer to brief the first implementation task; consult the owner if
-the required shared source cannot be implemented without changing the brief.
+The read-only trace of `src/shared/presets.ts`, `src/cli/team-cli.ts`, the
+worker's storage API and their tests is complete and independently verified.
+The shared-source question is closed: D26's blessed amendment 22 makes the
+preset source the shipped code, read alike by the team CLI and the in-host
+consumers, so neither a second store nor a silent fallback belongs here. What
+remains in this slice is the provider itself and the host-facts dependency,
+each injected, with the acceptance cases below.
 
 - Put preset listing and lookup behind one injected provider with `list()` and
   `get(id)`. The preset source is the shipped code, as D26 blesses: the
