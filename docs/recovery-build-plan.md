@@ -6,18 +6,97 @@ Deliver the product in `agent-profiles-plugin-brief.md`: a user can create or im
 
 The brief is the acceptance authority. The decision that the UI only displays team files conflicts with the brief's UI editing and team actions. Treat that as a product deviation to correct, not as a platform restriction.
 
+## Start here: junior developer runbook
+
+Start from the current `main` branch after checking `git status --short`.
+The recovery work is integrated here; do not restart it from old worktrees or
+historical handoffs. A single developer may implement and test the slices
+below without creating workers. Do not merge or publish without the owner's
+permission.
+
+### Current state
+
+Phase 1 readiness and Phase 2 authoring/dispatch guidance are integrated.
+A worker preview/save contract exists, but the panel's
+`setMember` toggle bypasses preview. The guidance is not an end-to-end
+first-team flow and the dispatch skill is not yet installed for a lead.
+Phases 2b, 3a, 3b, 4 and 5 are unfinished.
+
+Read-back opens a regular file without following its final-component symlink
+and checks its bytes on that descriptor. Parent components can still be
+symlinks, and the pathname can change after the observation.
+
+Run the gates below against the actual commit being handed off. Automated
+checks do not prove live Orca behavior.
+
+### Work in this order
+
+1. **Close the known write-path gaps.** In `src/worker/skill-copy.ts` and
+   `src/worker/mcp-copy.ts`, verify installed bytes after writing and report a
+   distinct unverified result rather than success if read-back fails. In
+   `src/shared/team-target.ts`, distinguish absent paths from permission and
+   other filesystem errors. In `src/cli/team-cli.ts`, remove the unsafe
+   pathname-based scratch cleanup; do not assume a private temporary directory
+   protects against another process with the same user ID. Add focused tests
+   for each failure and run the relevant test files. Preserve exclusive create,
+   foreign-file ownership checks, file modes, and the difference between a
+   refusal before a write and an unverifiable result after one.
+   Do not make a single `putFile` rewrite a prerequisite. Extract a shared
+   helper only when it simplifies a demonstrated duplication without merging
+   different policies.
+2. **Build the first usable path (Phases 2b and 3a).** Use
+   `src/shared/presets.ts`, `src/shared/model-sources.ts`,
+   `src/cli/team-cli.ts`, `src/worker/save-contract.ts`,
+   `src/shared/protocol.ts`, and `src/panel/` as the starting points. Add
+   supported CLI discovery for installed agents and models and a whole-team
+   proposal/apply path; reuse existing host facts and validation. Make the
+   no-team panel offer starter creation and editing of agent, model, effort,
+   instructions and enabled state. The panel shows the exact target and change,
+   requires a separate confirmation, and invalidates it on edits, target
+   changes or a new preview. Route the existing toggle through that flow.
+   A worker token binds a preview to its proposal; it does not prove a person
+   approved it. Use fake hosts to test one, several, no and unverified agent
+   choices, plus stale proposals, invalid input and read-back failures. Get
+   the slice reviewed before starting 3b.
+3. **Complete team editing (Phase 3b).** Add blank creation, duplicate,
+   import, export, validation and the remaining brief fields through the same
+   worker and schema. Test strict unknown-key refusal, remapping or disabling
+   unresolved imports before installation, export scrubber findings and the
+   owner action for each accepted finding. The renderer must not write files.
+4. **Install and dispatch (Phase 4).** Bind each lead's registration to the
+   selected canonical file and bot, not an inferred nearby file. At install,
+   preview all writes and registration, require confirmation, verify the bot
+   exists, write the installed copy and check byte equality. Dispatch reads
+   the canonical file; report copy drift or an inability to check it, and
+   offer reinstall without silently replacing the copy. A missing, invalid,
+   unreadable or bot-mismatched canonical binding fails without falling back
+   to an installed snapshot or another candidate. Install the dispatch skill
+   and register the read-only MCP server. Test two bots and opposing candidate
+   files, external edits, failed host checks, fallback profiles, named-only
+   selection, worktree/write-scope rules and observed `worker-show` settings.
+5. **Finish (Phase 5).** Run the six gates below on the actual implementation
+   checkout, then report the exact commit, dirty state, skipped checks and
+   remaining risks. Ask the owner to perform the live checks; do not claim
+   completion before they pass.
+
+For each slice, make a small change, add tests that fail without the behavior,
+run its focused checks, and review the diff before starting the next slice.
+Use temporary test files and fake executables only. If a failed write leaves a
+temporary file, report its exact path and possible sensitive contents; do not
+delete it based only on observed bytes or inode identity.
+
 ## Platform capability
 
 Orca does not expose a native agent-profile record that this plugin can create. A team is this plugin's own JSON format, which is a different thing. The plugin runs a trusted worker with Node.js access and already writes files through `src/worker/fs-writer.ts`; `src/worker/main.ts` uses that writer for the member toggle, and activation writes the plugin's stable server, CLI and skill copies. The panel runs in a renderer and asks the worker to perform file operations.
 
-Therefore, "the plugin cannot write team files" is not a platform limitation shown by this repository. The one-toggle rule is a product choice made to avoid stale form edits, not a consequence of Orca forbidding writes. Keep the shared atomic writer and the validator. The current member toggle does not compare the file's bytes immediately before it saves, so the new proposal and save contract must add and test the stale-read check, the preview and path targeting rather than assume they exist. Orca's user approval and plugin trust model remain in force.
+Therefore, "the plugin cannot write team files" is not a platform limitation shown by this repository. The one-toggle rule is a product choice, not a consequence of Orca forbidding writes. Keep the shared atomic writer and validator. Route the existing toggle through the proposal and save contract, with a stale-read check, preview and explicit target. Orca's plugin trust model remains in force.
 
 ## Verified starting point
 
 - The team CLI has help, preset listing, dry-run creation and file-location guidance.
 - A dry run of the starter preset creates a well-formed file with blank agent choices. It is not dispatchable until the lead and at least one enabled member have usable agent choices.
 - The MCP server returns profile guidance and launch settings. It does not launch a worker. The lead's dispatch instructions must use the returned settings when it calls Orca's worker-start command.
-- The no-team panel now points the owner to the authoring skill. The skill edits files but does not design a roster or complete the launch and dispatch path.
+- The no-team panel points the owner to the authoring skill. The skill has roster-design guidance, but not the complete first-team or dispatch path.
 - The CLI distinguishes known blocked, verified and unverified runnability. Preserve that distinction.
 - Tests use temporary directories and fake executables. They do not prove the live Orca panel or live MCP delivery; the owner performs those checks.
 
@@ -76,15 +155,15 @@ Add the team actions promised by the brief: new from blank or preset, duplicate,
 
 Do not build a second write path or duplicate schema validation in the renderer. Prefer the CLI's shared edit operations where the UI can call them safely; otherwise extract shared proposal logic rather than copying it.
 
-**Acceptance:** a concurrent file edit is refused without data loss; invalid edits are refused; optional fields clear predictably; import requires resolution of host-specific choices; export scans for private locators; every displayed success matches the worker's read-back answer.
+**Acceptance:** Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection. Invalid edits are refused; optional fields clear predictably; import requires resolution of host-specific choices; export scans for private locators; every displayed success matches the worker's read-back answer.
 
 ### Phase 4: finish install and dispatch
 
-Complete the brief's lead installation flow: preview every affected path, write only on owner confirmation, preserve hand-edited files, read back writes, and register the stable MCP server when needed. Add the shipped lead dispatch skill or equivalent instructions. It lists enabled profiles first, reads settings only for the chosen profile, applies write scope and selection rules, calls worker-start itself, and reports what actually ran.
+Complete the brief's lead installation flow: preview every affected path and its diff, write only on owner confirmation, read back writes, and register the stable MCP server when needed. Never claim hand-edited files are preserved if an approved installation replaces them. Add the shipped lead dispatch skill or equivalent instructions. It lists enabled profiles first, reads settings only for the chosen profile, applies write scope and selection rules, calls worker-start itself, and reports what actually ran.
 
 The MCP server remains read-only. It supplies guidance and settings; it does not start workers or modify team files. The dispatch instructions are the bridge between MCP and worker-start.
 
-Settle with the Architect, before building, how the stable server finds the right bot's team (the resolver searches relative to the server or working directory unless told), and test two bots and two candidate files in one directory. Turn the brief's remaining dispatch and install requirements into fake-command tests: the file fallback when the MCP server is unavailable, fallback-profile handling, owner authorization for `named-only` members, worktree selection by `writes`, the post-run check of write scope, reading the effective settings back from `worker-show`, byte equality of installed copies, and the missing-bot refusal.
+Bind the stable server to the explicitly selected canonical file and bot for a lead, and test two bots and two candidate files in one directory. Turn the brief's remaining dispatch and install requirements into fake-command tests: the file fallback when the MCP server is unavailable, fallback-profile handling, owner authorization for `named-only` members, worktree selection by `writes`, the post-run check of write scope, reading the effective settings back from `worker-show`, byte equality of installed copies at install, drift reporting, and the missing-bot refusal.
 
 **Acceptance:** protocol negotiation and both MCP tools pass built-stdio tests; a lead can choose one profile and dispatch a worker with that profile's agent, model, effort and instructions; the owner can verify the launch in Orca.
 
@@ -107,9 +186,10 @@ The handoff names the exact commit, changed files, gates and results, skips and 
 
 Answered on 2026-12-08 at the owner's request. The lead builds to these and does not reopen them.
 
-1. **Save gate.** Save checks structure only. A team written on one machine must stay savable on another that lacks an agent, and import depends on that. Host findings are shown beside the save, and `clean` and `runnable` (and installing the team to a lead) require them to pass. The brief's section 9 line "Save rejects invalid host settings" is superseded by this; the owner amends the brief, and until then this plan governs this one point.
+1. **Save gate.** Save checks structure only. A team written on one machine must stay savable on another that lacks an agent, and import depends on that. Host findings are shown beside the save, and `clean` and `runnable` (and installing the team to a lead) require them to pass. The brief's section 9 reflects this decision.
 2. **Strict schema.** Keep it. A file with an unknown key is refused by name and left untouched, and the editor never rewrites it. Forward compatibility is handled by raising `schemaVersion`, not by tolerating unknown keys. Revisit only when a version 2 is designed.
 3. **Starter with several fitting agents.** Never auto-pick. The proposal lists the installed agents and the owner chooses once; one "use this agent for every unassigned slot" choice is allowed so a first team takes a single decision. The model is always left to the agent's own default.
+4. **Dispatch freshness.** The lead dispatches from the explicitly bound canonical file. Installation verifies an identical bot copy; the plugin reports copy drift or an inability to check it and offers reinstall. It never silently falls back to a stale installed copy.
 
 ## Owner live-check list
 
@@ -120,25 +200,15 @@ Automated tests cannot cover these. The owner runs them after the build, in Orca
 3. An edit in the panel is previewed, saved and re-read, and a file edited elsewhere in between is refused.
 4. The lead lists profiles through the MCP server and starts a worker with a chosen profile's agent, model and effort.
 
-## Team boundaries
+## Review and integration
 
-The lead owns scope, cross-worker interfaces, integration and the final handoff. Assign one owner per file group:
-
-| Worker | Owns | Does not own |
-|---|---|---|
-| Validator | CLI readiness output and focused CLI tests | Panel, schema migration or documentation |
-| Writer | Worker proposal/save API, atomicity and concurrency tests | Renderer copy or MCP protocol |
-| UI | Panel and editor flows plus renderer tests, after the writer contract is stable | Direct filesystem writes or a second schema |
-| Onboarding | Expert skill, roster guidance and lead dispatch instructions | Writer implementation or panel components |
-| Verifier | Read-only test and build review after integration | Production code changes |
-
-The build team is defined in the ignored `local/build.team.json`. Map the slices to it: Core Engineer owns the Validator, Writer, Install and Onboarding slices (`src/cli/`, `src/worker/`, `src/shared/`, `src/mcp-server/`, `skills/`, `docs/`, `tools/`, `build.mjs`, `orca-plugin.json`), including presets and the decision register, UI Engineer owns `src/panel/` and `src/editor/`, Test Writer writes tests from the acceptance criteria, Verifier runs the gates, Reviewer reviews each slice on a model that did not write it, and Security Reviewer reviews the slices that touch writes, paths, import, export or the worker boundary, using `ocr review` as one input. Architect settles the writer contract before the UI starts. Consultant and Senior Dev are escalation only: Senior Dev needs the failing command and its output in its brief.
-
-Do not run two workers on the same files. Each slice's workers edit only the test files their slice names; two workers never edit the same file in one phase.
-
-## Worktrees and integration
-
-The owner's started Phase 1 changes are committed on the working branch before the build starts. The lead creates an integration branch from that commit. Each writing worker works in its own worktree on a child branch of the integration branch, commits there, and reports the commit. The lead merges a verified child branch into the integration branch without editing conflicts: a conflict goes back to the owning worker. The Verifier and Reviewers pin the integration commit. Read-only roles use the main checkout and change nothing. The writer contract lands before the UI consumes it. The lead integrates each completed slice and runs its focused tests before assigning the next dependent slice.
+One developer can complete this plan in the existing recovery checkout. Ask
+for an independent review of the write boundary before the panel relies on it
+and of each finished UI or installation slice. A reviewer reports reproducible
+issues and tests, not just a green suite. If work is delegated, assign
+non-overlapping files and do not have two writers change the same file.
+Preserve the existing worktree changes. Any later branch integration, release,
+or publication needs the owner's approval.
 
 ## Stop conditions
 
