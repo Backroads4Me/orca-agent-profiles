@@ -179,10 +179,11 @@ const presetDocumentSchema = z.object({ presets: z.array(presetEntrySchema, { er
  * one place the module's shallow schema and the deep declared type meet.
  */
 function asPreset(entry: z.output<typeof presetEntrySchema>): Preset {
-  // SAFETY: the schema has read `id` and `name` as non-blank text and the team's header as an object
-  // carrying a text description, which are the fields a preset surface dereferences. The rest of
-  // `TeamFile` is what the shipped data declares and what `validateTeam` confirms before a byte is
-  // written, so the cast states a fact the save gate enforces rather than one this module assumes.
+  // SAFETY: the schema has read `id` and `name` as non-blank text, and `team` as an object carrying a
+  // header object whose `description` is text when the entry gives one - a preset with no description
+  // is legal, and the CLI prints it as having none. The rest of `TeamFile` is what the shipped data
+  // declares and what `validateTeam` confirms before a byte is written, so the cast states a fact the
+  // save gate enforces rather than one this module assumes.
   return entry as unknown as Preset;
 }
 
