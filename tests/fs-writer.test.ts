@@ -307,3 +307,75 @@ test("a readable foreign file is the writer's to replace and the installer's to 
     tree.remove();
   }
 });
+
+test("a handle settles one decision, and the call after it asks again", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const OLD = "the bytes standing on disk first\n";
+  const NEW = "the bytes the first call wrote\n";
+  tree.write("work.mjs", OLD);
+  const inner = recordingRealFs();
+  let reads = 0;
+  const fs: WriteFs = { ...inner.fs, read: (at) => { reads += 1; return inner.fs.read(at); } };
+  try {
+    const issued = preWriteState(path, fs);
+    assert.equal(reads, 1, "asking the question costs one read");
+
+    const first = writeFileIfChanged(path, NEW, fs, undefined, issued);
+    assert.equal(first.wrote, true, "the first call acts on the answer it was given");
+    assert.equal(reads, 1, "and rests on that answer instead of reading the file a second time");
+    assert.equal(readFileSync(path, "utf8"), NEW, "so the new bytes are on disk");
+
+    // The reviewer's sequence: one handle, two calls. The snapshot behind it still says OLD, so a
+    // writer that honoured a spent handle would answer that the file already holds those bytes while
+    // it holds NEW, and would keep answering that however often it was asked.
+    const second = writeFileIfChanged(path, OLD, fs, undefined, issued);
+    assert.equal(second.wrote, true, "the answer that justified the first write is stale, so the writer asked again");
+    assert.notEqual(second.reason, "the file already holds these bytes", "and the file did not hold them");
+    assert.ok(reads >= 2, `the spent handle bought a fresh observation, reads=${String(reads)}`);
+    assert.equal(readFileSync(path, "utf8"), OLD, "and the older bytes are the bytes on disk now");
+
+    // The run is not left owing either: the newest bytes are not on disk, and a writer still leaning
+    // on its first snapshot would call putting them there unnecessary.
+    const third = writeFileIfChanged(path, NEW, fs, undefined, issued);
+    assert.equal(third.wrote, true, "an answer nobody may lean on twice never reports a stale file as current");
+    assert.equal(readFileSync(path, "utf8"), NEW, "and the wanted bytes are there in the end");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an answer from one adapter is no answer for the adapter a write goes through", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const DISK = "what the real file holds\n";
+  const MIRROR = "what the mirror says is there\n";
+  // A second adapter with its own view of one name: it answers MIRROR where the disk answers DISK.
+  const mirrorBytes = new TextEncoder().encode(MIRROR);
+  const viewOf = (at: string, bytes: Uint8Array): WriteFs => ({
+    ...nodeWriteFs,
+    read: (path) => (path === at ? new Uint8Array(bytes) : nodeWriteFs.read(path)),
+  });
+  try {
+    const path = join(tree.dir, "work.mjs");
+    tree.write("work.mjs", DISK);
+    const fromMirror = preWriteState(path, viewOf(path, mirrorBytes));
+    assert.equal(fromMirror.kind, "read", "the mirror says bytes stand at the name");
+    const toDisk = writeFileIfChanged(path, MIRROR, nodeWriteFs, undefined, fromMirror);
+    assert.equal(toDisk.wrote, true, "the real file was never observed, so the writer observed it");
+    assert.notEqual(toDisk.reason, "the file already holds these bytes", "another adapter's bytes are not this file's bytes");
+    assert.equal(readFileSync(path, "utf8"), MIRROR, "and the write happened because the disk held something else");
+
+    // The other direction settles a different way: asked through the mirror, the answer is that its
+    // bytes already stand there, so the real file is left alone. A writer that took the disk's answer
+    // for the mirror's question would have renamed straight over it.
+    const quiet = join(tree.dir, "quiet.mjs");
+    tree.write("quiet.mjs", DISK);
+    const fromDisk = preWriteState(quiet, nodeWriteFs);
+    assert.equal(fromDisk.kind, "read", "the disk says bytes stand at that name");
+    const toMirror = writeFileIfChanged(quiet, MIRROR, viewOf(quiet, mirrorBytes), undefined, fromDisk);
+    assert.equal(toMirror.wrote, false, "asked of the mirror, the wanted bytes are already what it reports");
+    assert.equal(readFileSync(quiet, "utf8"), DISK, "and nothing reached the real file, which the mirror does not write");
+  } finally {
+    tree.remove();
+  }
+});
