@@ -3,18 +3,23 @@
 // Presets are shipped code, not plugin storage: `dev-docs/decisions.md` D26 with blessed
 // amendment 22 is the operative rule, and its reason is the one a reader needs, namely that
 // a preset held in the plugin's own source is reviewable and versioned with the plugin. The
-// owner's brief still describes presets as kept in plugin storage at
-// `/home/ted/src/ops/orca/notes/agent-profiles-plugin-brief.md:143-145`; that line is the
-// deviation the owner blessed, and it is the only reason a detached process can be served at
-// all: the team CLI is a separate Node program with no host object (`src/cli/team-cli.ts:7-9`),
-// and plugin storage is reachable only from the worker, the panel and the editor
-// (`.orca/types/orca-host/index.d.ts`, the `surfaces` of each `storage.*` method).
+// owner's brief still describes presets as kept in plugin storage (brief section 5, "Team file
+// and import/export", the starter-teams line); that line is the deviation the owner blessed, and
+// it is the only reason a detached process can be served at all: the team CLI is a separate Node
+// program with no host object (`src/cli/team-cli.ts:7-9`), and the plugin's private store is
+// reachable only from the worker, the panel and the editor.
 //
 // A consumer takes a `PresetProvider` and asks it for what it needs; it never imports the
-// preset data. `src/shared/presets.ts` is imported by this module and by no other file under
-// `src/`, which `tests/preset-provider.test.ts` holds by walking the import graph. The team
+// preset data. This module is the only file under `src/` that reads `src/shared/presets.ts` as
+// data; the one other import of it is the `copyPreset` transform, which turns a preset the provider
+// already handed over into a new team file. `tests/preset-provider.test.ts` holds that by walking
+// the import graph. The team
 // CLI is the detached consumer, and the panel's create-from-preset flow takes the same
 // interface, so the two cannot end up reading different lists.
+//
+// A failed read is handled here too, in one place: `listPresets`, `selectPreset` and
+// `presetRefusal` turn a provider's answer into what a surface says and does next. A state
+// answered inside one surface instead would be answered differently by the next one.
 //
 // Every read answers with a result. Nothing here throws, and nothing here supplies a default:
 // a provider that caught an error and returned the shipped list would put the code constants
@@ -47,6 +52,9 @@
 
 import { PRESETS, type Preset } from "./presets.ts";
 
+/** The shape of one shipped team, named here so a surface needs only this module to import. */
+export type { Preset };
+
 /** The preset document version this build reads. A future source's document names its own. */
 export const PRESET_SCHEMA_VERSION = 1;
 
@@ -72,10 +80,12 @@ export type PresetGetResult = { state: "ok"; preset: Preset } | PresetFailure;
 /**
  * The injected preset source. A consumer holds one of these and no other route to a preset.
  *
- * The methods answer a promise because the surfaces that read a preset are host surfaces, and
- * the host's own store is asynchronous (`.orca/types/orca-services/index.d.ts`, `StorageApi`).
- * There is no synchronous sibling: a second, synchronous surface is how a detached consumer and
- * an in-host consumer end up on different providers again.
+ * The methods answer a promise because the one credible second source is the host's own store,
+ * whose read answers a promise (`StorageApi.get` of the Orca host's services API). A synchronous
+ * interface could not host that read inside a worker without blocking or being rewritten, which is
+ * the redesign the five result states exist to avoid. There is no synchronous sibling either: a
+ * second, synchronous surface is how a detached consumer and an in-host consumer end up on
+ * different providers again.
  */
 export type PresetProvider = {
   list(): Promise<PresetListResult>;
@@ -199,4 +209,77 @@ export function codePresetProvider(): PresetProvider {
     list: async () => readPresetDocument(shippedDocument()),
     get: async (id: string) => pickPreset(readPresetDocument(shippedDocument()), id),
   };
+}
+
+/** The name of a failure, for a consumer that picks its answer by state. */
+export type PresetFailureState = PresetFailure["state"];
+
+/** What a surface is left holding when it asked for the list and none came. */
+export type PresetListAnswer =
+  | { ok: true; presets: readonly Preset[] }
+  | { ok: false; state: PresetFailureState; refusal: string };
+
+/** What a surface is left holding when it asked for one preset by id and none came. */
+export type PresetSelectAnswer =
+  | { ok: true; preset: Preset }
+  | { ok: false; state: PresetFailureState; refusal: string };
+
+/**
+ * The one sentence a failed preset read earns.
+ *
+ * This is the whole handling of the five states, and every consumer reaches a person through it:
+ * the team CLI prints what it returns and the panel's create-from-preset flow answers with it.
+ * A state handled inside a surface instead of here is how one screen can fall back while the
+ * other refuses, which is the property both consumers are held to.
+ *
+ * Each sentence names the fact that separates its state and the step that follows from it, so an
+ * unreadable source never reads as an empty one and a version this build cannot read never reads
+ * as a broken file. No sentence carries a preset, so a consumer that prints one has printed
+ * nothing it could have used.
+ */
+export function presetRefusal(failure: PresetFailure): string {
+  switch (failure.state) {
+    case "absent":
+      return "the plugin's preset source answered that it holds no presets, so there is nothing to create from";
+    case "unreadable":
+      return `the plugin's presets could not be read: ${failure.reason}`;
+    case "malformed":
+      return `the plugin's presets are not in the form this build reads: ${failure.detail}`;
+    case "incompatible":
+      return `the plugin's presets are written for document version ${failure.found}, and this build reads only version ${failure.supported}; update the plugin, or read the presets with the version that wrote them`;
+    case "duplicateId":
+      return `two of the plugin's presets share the id "${failure.id}" (${failure.count} entries), so neither one can be chosen`;
+  }
+}
+
+/**
+ * The shipped list, or the one true reason there is none.
+ *
+ * The `state` travels beside the sentence so a surface can choose a control or a tone without
+ * reading its own wording back; the sentence is what a person is shown.
+ */
+export async function listPresets(provider: PresetProvider): Promise<PresetListAnswer> {
+  const answer = await provider.list();
+  if (answer.state === "ok") return { ok: true, presets: answer.presets };
+  return { ok: false, state: answer.state, refusal: presetRefusal(answer) };
+}
+
+/**
+ * One preset by id, or the reason that id has no answer.
+ *
+ * An id nothing holds is answered with the ids that are held, which is what makes `absent`
+ * something a person can act on instead of a dead end. Those names come from a `list()` on the
+ * same provider, so the refusal and the list a person was just shown cannot disagree. When that
+ * read fails as well the refusal says so, rather than naming a preset it does not have.
+ */
+export async function selectPreset(provider: PresetProvider, id: string): Promise<PresetSelectAnswer> {
+  const answer = await provider.get(id);
+  if (answer.state === "ok") return { ok: true, preset: answer.preset };
+  if (answer.state !== "absent") return { ok: false, state: answer.state, refusal: presetRefusal(answer) };
+  const listed = await provider.list();
+  if (listed.state !== "ok") {
+    return { ok: false, state: "absent", refusal: `there is no preset "${id}", and the preset list could not be consulted either (${presetRefusal(listed)})` };
+  }
+  const ids = listed.presets.map((preset) => preset.id).join(", ");
+  return { ok: false, state: "absent", refusal: `there is no preset "${id}"; the plugin ships ${ids}` };
 }
