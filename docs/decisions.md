@@ -1524,7 +1524,7 @@ name", and which `dev/browser-targets.ts` and `tests/team-editor.test.ts` both r
 Status: accepted, the owner's ruling on how a team file opens, landed by `57a101a` and pinned by
 `tests/walkthrough-manifest.test.ts`.
 
-**D75 - an install asks what stands at the path before it writes, and keeps three limits in the open.**
+**D75 - an install asks what stands at the path before it writes, and keeps four limits in the open.**
 
 Three files are installed into folders this plugin shares with other people's installers: the stable
 copy of the MCP server, the shared `SKILL.md`, and the team CLI. All three are written by the same
@@ -1628,7 +1628,7 @@ and why an unreadable file is a reason to stop rather than a licence to create. 
 can only be judged from bytes that came back, and nothing read afterwards can say what stood at a name
 this run replaced without asking.
 
-**Three limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
+**Four limits, stated rather than assumed.** None is a bug to chase, and each is a thing the code and
 the wording must not claim otherwise.
 
 - The state and the rename are two operations. Between them a process that can write the folder can
@@ -1644,6 +1644,19 @@ the wording must not claim otherwise.
   the moment of a no-follow read; a name replaced with a file of the same bytes right after the rename
   reads back the same and is reported the same. No surface may call that the identity of the file or a
   promise about what happens next.
+- Permission bits are attested together with the bytes, or the write does not happen. One bits question
+  is asked, `WriteFs.mode` in `src/worker/fs-writer.ts`, and it is answered of a file opened without
+  following a final-component link, the same discipline the entry and byte looks keep. The answer
+  `preWriteState` issues carries those bits beside its bytes, `WriteOutcome.mode` carries the bits the
+  write decided on, and `readBack` is handed them, so `installed`, `saved` and `unchanged` each mean
+  bytes and bits together. What this module cannot do is learn the bits of a file that stands under a
+  link without following the link, so a name that is a link when the bits would be known answers nothing
+  and `runWrite` throws `WriteModeUnknown` before the folder, before the temp file and before the rename;
+  the installer reports that run `blocked`, and a file that comes back carrying permission bits nobody
+  here chose is `unverified` rather than `installed`. A bits question asked of the *name* instead, which
+  is what `statSync` answers, follows the link and returns the bits of a file this call has no claim on,
+  so it is not the mechanism; the honest alternative to this limit is a way to attest bits without
+  following, not a heuristic about when following looks safe.
 
 Because of the second limit, a status line about an install says what this check did, not what is
 running: `this check did not start the stable MCP server` for a refusal or a blocked path, and `this
@@ -1660,8 +1673,18 @@ cannot say which of those two happened, and they are facts a person acts on diff
 Rejected: a read failure counted as absence, which is the hole this entry closes; deleting a name the
 run did not create in order to tidy up after a blocked write, which is the finding D55 records about
 the temp file; an `lstat` before and an `fstat` after an ordinary open as a substitute for the no-follow
-read, which still races and confirms a descriptor rather than the path; and any sentence claiming a
-foreign file is protected absolutely, which the first limit forbids.
+read, which still races and confirms a descriptor rather than the path; a bits question asked of the
+name at the moment of the write, which follows a link into a file nobody offered; and any sentence
+claiming a foreign file is protected absolutely, which the first limit forbids.
+
+**A failed write says what its temp file is.** The exclusive open refusing a name somebody already took
+is the one failure that proves this call never wrote a byte to that name, so the answer calls it a temp
+name that was already taken and says this call wrote nothing to it; a failure after the open is this
+call's own residue, and is named as this call's temp file. `describeTempTaken` and `describeTempLeft` in
+`src/worker/fs-writer.ts` hold the two sentences, and `WriteFailure` chooses between them with
+`isExistsError`, the code `createFileIfAbsent` already reads. Neither name is removed here, for the
+reason D55 records: resolving a name this call does not own is how a rival's file gets deleted, and the
+two sentences send a person to different acts on the same-looking leftover.
 Status: accepted, and pinned per installer by `tests/mcp-copy.test.ts` ("a
 stable copy nobody may read is blocked before anything is written", "a stable copy whose bytes never
 come back is blocked, whatever the entry claims"), `tests/skill-copy.test.ts` ("a skill nobody may read
@@ -1681,4 +1704,20 @@ the next call asks the question again", "a blocked answer is spent as well: when
 same answer buys a fresh look", "a settled answer hands no bytes to a new ownership judgement, and a live
 one still does", "every answer that says bytes are in hand carries them, so the no-bytes branch stays a
 tripwire"), and in the installers by `tests/mcp-copy.test.ts` ("an install whose pairing went stale
-mid-write is refused before anything is touched, and the stranger keeps its file").
+mid-write is refused before anything is touched, and the stranger keeps its file"). The permission-bit
+half is pinned at the writer's own door by `tests/fs-writer.test.ts` ("a name pointed at a 0o666 file at
+the moment of the write leaves the bits the record knew", "a name turned into a link between the entry
+question and the bits question is refused, not answered from the link", "a file widened between the
+answer and the write is left at the bits the answer knew", "a name that is a link when its bits would be
+learned is refused before anything is made", "a caller-chosen mode needs no bits question at write time,
+and the answer says so", "a write onto proven absence asks the path no second question, even when a file
+appeared", "the bits a write decided on travel with its answer, whichever ending it took"), in the
+installers by `tests/mcp-copy.test.ts` ("an install whose file comes back at widened bits is unverified,
+and the answer names the bits", "an install onto a name that is a link is blocked before the folder, the
+temp file and the rename", "an adapter that will not answer the bits question leaves the install
+unverified, not installed"), and at the save door by `tests/save-contract.test.ts` ("a byte-equal no-op
+whose read-back cannot be read says nothing was written", "a save the writer found already matching is
+unchanged, whatever the proposal expected", "a save onto a name that is a link is refused before a temp
+file is opened, and says bits not bytes", "a save whose file comes back at other bits is not reported as
+saved"). The two temp sentences are held by `tests/fs-writer.test.ts` ("a temp name the open refused is a
+name taken, and a temp file this call wrote is its own").
