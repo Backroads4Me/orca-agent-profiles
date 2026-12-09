@@ -466,6 +466,55 @@ test("the in-host consumer offers nothing and builds nothing from a source that 
   assert.ok(blank.err.join("\n").includes("holds no presets"), `the panel said something other than empty: ${blank.err}`);
 });
 
+// ---------------------------------------------------------------- an answer of the wrong shape
+
+test("the CLI refuses a provider whose list() answers a get-shaped ok, and is never crashed by one", async () => {
+  const listSaidGet = { list: async () => ({ state: "ok", preset: foreignPreset() }), get: async () => ({ state: "absent" }) };
+  const each = cliWith(listSaidGet as unknown as PresetProvider);
+  const run = await each.run(["create", "--list"]);
+  assert.equal(run.code, EXIT_REFUSED, `a listing that carried no list was reported as a success: ${run.out}`);
+  assert.equal(run.out, "", "the run printed a listing it never had");
+  assert.match(run.err, /not in the form this build reads/, `the wrong shape was refused in other words: ${run.err}`);
+  assert.match(run.err, /presets list/, `the refusal did not name the payload that was missing: ${run.err}`);
+  for (const id of SHIPPED_IDS) {
+    assert.ok(!run.err.includes(id), `the refusal named the shipped preset ${id}`);
+  }
+  assert.deepEqual(each.writes(), [], "a refused listing wrote somewhere");
+  each.remove();
+});
+
+test("the CLI refuses a provider whose get() answers a list-shaped ok, and writes no team file", async () => {
+  const getSaidList = {
+    list: async () => ({ state: "ok", presets: [foreignPreset()] }),
+    get: async () => ({ state: "ok", presets: [foreignPreset()] }),
+  };
+  const each = cliWith(getSaidList as unknown as PresetProvider);
+  const into = join(each.dir, "new/team.team.json");
+  const run = await each.run(["create", "--preset", FOREIGN_ID, "--file", into, "--yes"]);
+  assert.equal(run.code, EXIT_REFUSED, `a team file came from an answer that held no preset: ${run.out}`);
+  assert.match(run.err, /not in the form this build reads/, `the wrong shape was refused in other words: ${run.err}`);
+  assert.match(run.err, /without a preset/, `the refusal did not name the payload that was missing: ${run.err}`);
+  assert.match(run.err, /Nothing was written/);
+  assert.deepEqual(each.writes(), [], "a refused create wrote a team file");
+  each.remove();
+});
+
+test("the in-host consumer refuses both wrong shapes rather than holding one", async () => {
+  const listSaidGet = { list: async () => ({ state: "ok", preset: foreignPreset() }), get: async () => ({ state: "absent" }) };
+  const listed = panelLines();
+  const offered = await panelConsumer({ presets: listSaidGet as unknown as PresetProvider, ...listed }).offerPresets();
+  assert.equal(offered, false, "the panel was told it had a list to offer");
+  assert.deepEqual(listed.out, [], "an offer was drawn from an answer that carried no list");
+  assert.match(listed.err.join("\n"), /not in the form this build reads/, `the panel explained it differently: ${listed.err}`);
+
+  const getSaidList = { list: async () => ({ state: "absent" }), get: async () => ({ state: "ok", presets: [foreignPreset()] }) };
+  const blank = panelLines();
+  const created = await panelConsumer({ presets: getSaidList as unknown as PresetProvider, ...blank }).createFrom(FOREIGN_ID);
+  assert.equal(created.ok, false, "the panel built a team from an answer that carried no preset");
+  assert.equal(created.team, undefined, "a team arrived from an answer that held none");
+  assert.match(blank.err.join("\n"), /without a preset/, `the panel explained it differently: ${blank.err}`);
+});
+
 test("the structure check does not call a source that holds nothing clean", async () => {
   const tree = tempTree("agent-profiles-check-teams-empty-");
   // The checker prints its own report; what a run of `npm run teams` answers with is the code.
