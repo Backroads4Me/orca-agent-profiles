@@ -17,8 +17,10 @@
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -73,6 +75,8 @@ export type WriteFs = {
   exists(path: string): boolean;
   /** The file's bytes, or `undefined` when it is absent. */
   read(path: string): Uint8Array | undefined;
+  /** Read a regular file without following a final-component symlink. */
+  readNoFollow(path: string): Uint8Array | undefined;
   /** The file's permission bits, or `undefined` when it is absent. */
   mode(path: string): number | undefined;
   /** Create `dir` and any missing parent. */
@@ -111,6 +115,19 @@ export const nodeWriteFs: WriteFs = {
   read(path) {
     try {
       return readFileSync(path);
+    } catch {
+      return undefined;
+    }
+  },
+  readNoFollow(path) {
+    if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) return undefined;
+    try {
+      const handle = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        return fstatSync(handle).isFile() ? readFileSync(handle) : undefined;
+      } finally {
+        closeSync(handle);
+      }
     } catch {
       return undefined;
     }
@@ -194,13 +211,23 @@ let tempCounter = 0;
  * file's mode is carried onto the temp file before the rename, so a file someone made
  * group-readable stays group-readable instead of resetting on every install.
  */
-export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): WriteOutcome {
+export function writeFileIfChanged(
+  path: string,
+  bytes: Uint8Array | string,
+  fs: WriteFs = nodeWriteFs,
+  desiredMode?: number,
+): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   fs.mkdir(dir);
 
   const current = fs.read(path);
-  if (current !== undefined && equalBytes(current, data)) {
+  const currentMode = desiredMode === undefined ? undefined : fs.mode(path);
+  if (
+    current !== undefined &&
+    equalBytes(current, data) &&
+    (desiredMode === undefined || currentMode === desiredMode)
+  ) {
     return { path, wrote: false, reason: "the file already holds these bytes" };
   }
 
@@ -208,7 +235,7 @@ export function writeFileIfChanged(path: string, bytes: Uint8Array | string, fs:
   // a leftover is visible beside the file it was meant to become.
   tempCounter += 1;
   const temp = join(dir, `.${basename(path)}.${process.pid}.${tempCounter}.tmp`);
-  const mode = fs.mode(path) ?? NEW_FILE_MODE;
+  const mode = desiredMode ?? fs.mode(path) ?? NEW_FILE_MODE;
   try {
     fs.createExclusive(temp, data, mode);
     fs.rename(temp, path);
@@ -369,26 +396,24 @@ export function describeCreateWrite(path: string, created: WrittenAndLeft, voice
  */
 export type ReadBack = "holds-these-bytes" | "holds-other-bytes" | "cannot-read";
 
-/** The two filesystem questions a read-back asks, so the decision below has one home. */
+/** The filesystem questions a read-back asks. */
 export type PathProbe = {
   /** What stands at the path, the entry itself, with no link followed. */
   entry(path: string): FsEntry;
-  /** The bytes behind the path, or `undefined` when they cannot be read. */
-  read(path: string): Uint8Array | undefined;
+  /** Bytes read from a regular file without following a final-component symlink. */
+  readNoFollow(path: string): Uint8Array | undefined;
 };
 
 /**
  * Look at `path` after a write and say whether it holds `intended`.
  *
- * The entry is asked first, and without following a link, because the write went to a descriptor
- * and nothing proves the name still points at that file: a process that can write the directory
- * can put a link or a directory in its place, and the bytes behind such a name belong to whoever
- * put it there. So anything that is not a plain file is `cannot-read` rather than whatever it
- * happens to point at, and a match says the path holds these bytes - not that this call wrote them.
+ * The entry is asked first without following a link. The read itself also refuses links and
+ * checks the opened descriptor, because the name can change after the entry question. A match
+ * describes the opened file, not what the path necessarily holds afterwards.
  */
 export function readBack(path: string, intended: Uint8Array, probe: PathProbe): ReadBack {
   if (probe.entry(path).kind !== "file") return "cannot-read";
-  const found = probe.read(path);
+  const found = probe.readNoFollow(path);
   if (found === undefined) return "cannot-read";
   return equalBytes(found, intended) ? "holds-these-bytes" : "holds-other-bytes";
 }

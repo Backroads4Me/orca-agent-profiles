@@ -657,17 +657,15 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
   // lie, because a rename has already happened. So the answer reports the bytes that are
   // actually there under a name that says they were not verified.
   const wanted = new TextEncoder().encode(proposal.intended);
-  // Two questions, and neither may borrow the other's answer. The entry question goes to the
-  // writer, which asks the path itself rather than whatever a link at that name leads to. The
-  // bytes are read only after that question, by this same probe, through the reader every other
-  // read of this file goes through. Nothing here may hold a value taken before the write: a
-  // read-back that compares cached bytes reports `saved` for a file somebody else put at the name.
+  // The byte read opens without following a final-component link, even if the entry changes
+  // after the initial check. It is a fresh observation, not the pre-write stale check.
   let seen: string | undefined;
   const back = readBack(proposal.path, wanted, {
     entry: (at) => deps.writeFs.entry(at),
-    read: (at) => {
-      seen = deps.readFs.read(at);
-      return seen === undefined ? undefined : new TextEncoder().encode(seen);
+    readNoFollow: (at) => {
+      const bytes = deps.writeFs.readNoFollow(at);
+      seen = bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+      return bytes;
     },
   });
   if (back !== "holds-these-bytes") {

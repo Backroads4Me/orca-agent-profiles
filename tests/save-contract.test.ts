@@ -411,22 +411,15 @@ test("bytes that landed and do not match are reported as a failed read-back, not
 
   // The rename happened and then something else wrote different bytes: after a rename a
   // refusal would be false, so the answer must say what landed instead.
-  const lying = { ...realReadFs, isCorrupt: false } as typeof realReadFs & { isCorrupt: boolean };
-  const realRead = lying.read.bind(lying);
-  lying.read = (at: string) => {
-    const value = realRead(at);
-    if (at === path && lying.isCorrupt) return value === undefined ? value : `${value}\n`;
-    return value;
-  };
   const writer = recordingWriteFs();
   const records = writer.records;
-  const realRename = writer.rename.bind(writer);
-  writer.rename = (from: string, to: string) => {
-    realRename(from, to);
-    lying.isCorrupt = true;
+  const realRead = writer.readNoFollow.bind(writer);
+  writer.readNoFollow = (at) => {
+    const bytes = realRead(at);
+    return at === path && bytes !== undefined ? Buffer.concat([bytes, Buffer.from("\n")]) : bytes;
   };
 
-  const answer = saveTeamWrite(h.deps({ readFs: lying, writeFs: writer }), { target: { path }, change, ...consent });
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "written-but-readback-failed", `a mismatched read-back was not named: ${JSON.stringify(records)}`);
   assert.equal(answer.wrote, true, "a write that landed said it wrote nothing");
@@ -440,17 +433,11 @@ test("an unreadable file after the write is reported as a failed read-back", asy
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
   const consent = consentFor(h.deps(), path, change);
 
-  const vanished = { ...realReadFs, gone: false } as typeof realReadFs & { gone: boolean };
-  const realRead = vanished.read.bind(vanished);
-  vanished.read = (at: string) => (at === path && vanished.gone ? undefined : realRead(at));
   const writer = recordingWriteFs();
-  const realRename = writer.rename.bind(writer);
-  writer.rename = (from: string, to: string) => {
-    realRename(from, to);
-    vanished.gone = true;
-  };
+  const realRead = writer.readNoFollow.bind(writer);
+  writer.readNoFollow = (at) => (at === path ? undefined : realRead(at));
 
-  const answer = saveTeamWrite(h.deps({ readFs: vanished, writeFs: writer }), { target: { path }, change, ...consent });
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
 
   assert.equal(answer.outcome, "written-but-readback-failed");
   assert.equal(answer.wrote, true);
@@ -1342,6 +1329,33 @@ test("a file swapped in between the write and the read-back is not answered as a
   assert.equal(answer.wrote, true, "the rename happened, so the answer may not claim nothing was written");
   assert.equal(readFileSync(path, "utf8"), rivalBytes, "the bytes standing at the name are not the rival's, so the test's premise moved");
   assert.ok(!(answer.reason ?? "").includes("left as it is"), "a file this worker no longer controls was called left as it is");
+});
+
+test("read-back does not follow a link swapped in after the entry check", async () => {
+  const h = await harness();
+  const path = h.file("team.team.json", validTeamText());
+  const privatePath = h.file("private.txt", "private fixture contents\n");
+  const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
+  const consent = consentFor(h.deps(), path, change);
+  const writer = recordingWriteFs();
+  const realEntry = writer.entry.bind(writer);
+  let swapped = false;
+  writer.entry = (at) => {
+    const entry = realEntry(at);
+    if (at === path && !swapped && writer.records.some((record) => record.op === "rename" && record.path === path)) {
+      swapped = true;
+      unlinkSync(path);
+      symlinkSync(privatePath, path);
+    }
+    return entry;
+  };
+
+  const answer = saveTeamWrite(h.deps({ writeFs: writer }), { target: { path }, change, ...consent });
+
+  assert.ok(swapped);
+  assert.equal(answer.outcome, "written-but-readback-failed");
+  assert.equal(answer.current, undefined);
+  assert.equal(readFileSync(privatePath, "utf8"), "private fixture contents\n");
 });
 
 test("a write that fails leaves its temp file where it is and names it, rather than clearing a name it does not own", async () => {

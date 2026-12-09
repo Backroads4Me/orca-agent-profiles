@@ -227,10 +227,7 @@ export function installTeamCli(options: {
     }
   }
 
-  const outcome = writeFileIfChanged(path, wanted, fs);
-  // A person, or a harness that execs the file rather than starting `node` on it, needs the
-  // executable bit; the writer alone sets permission bits, so it is set here and nowhere else.
-  if ((fs.mode(path) ?? 0) !== EXECUTABLE_MODE) fs.chmod(path, EXECUTABLE_MODE);
+  const outcome = writeFileIfChanged(path, wanted, fs, EXECUTABLE_MODE);
   return outcome.wrote
     ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
     : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
