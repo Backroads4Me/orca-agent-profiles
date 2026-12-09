@@ -71,6 +71,9 @@ async function harness(): Promise<Harness> {
     readFs: realReadFs,
     writeFs: recordingWriteFs(),
     hostFacts: () => HOST,
+    // No facts by default: every other test in this file checks the write path with no
+    // host answer at all, which is the state that keeps host rules unverified.
+    teamHostFacts: () => undefined,
     writesForbidden: underPluginCheck,
     tokenKey: newTokenKey(),
   };
@@ -529,6 +532,7 @@ test("the member toggle goes through the contract's checks", async () => {
     readFs: realReadFs,
     writeFs: recordingWriteFs(),
     hostFacts: () => HOST,
+    teamHostFacts: () => undefined,
   } as unknown as WorkerDeps;
 
   // Switching off the last member the lead can send work to is the save the switch used
@@ -571,11 +575,14 @@ test("a host finding travels beside the save and never gates it", async () => {
   const change = [{ kind: "member field", member: { name: "Reviewer" }, field: "model", value: "gpt-mini" }] as const;
   const consent = consentFor(h.deps(), path, change);
 
-  const answer = saveTeamWrite(h.deps(), {
+  // The facts arrive through the worker's own dependency, which is now the only way
+  // they can reach a check: the request carries no host field.
+  const answer = saveTeamWrite(h.deps({
+    teamHostFacts: () => hostFacts({ listings: { pi: { state: "listed", models: ["some-other-model"] }, antigravity: { state: "failed", reason: "agy models exited 1" } } }),
+  }), {
     target: { path },
     change,
     ...consent,
-    host: hostFacts({ listings: { pi: { state: "listed", models: ["some-other-model"] }, antigravity: { state: "failed", reason: "agy models exited 1" } } }),
   });
 
   // The model the change asks for is not on this host's list, and the save still happens:
@@ -905,6 +912,7 @@ test("the worker answers exactly the requests the protocol lists, and nothing ou
     teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\n"),
     probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
     hostFacts: () => ({ home: h.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+    teamHostFacts: () => undefined,
   });
 
   const registered = [...orca.requests.keys()];
@@ -960,6 +968,7 @@ function workerSurface(dir: string): { writer: ReturnType<typeof recordingWriteF
     teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\n"),
     probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
     hostFacts: () => ({ home: dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+    teamHostFacts: () => undefined,
   });
   return {
     writer,
@@ -1645,6 +1654,7 @@ test("the member toggle on a 0o666 file whose bits will not come back is refused
     readFs: realReadFs,
     writeFs: writer,
     hostFacts: () => HOST,
+    teamHostFacts: () => undefined,
   } as unknown as WorkerDeps;
 
   // The in-UI write: a switch that asks for a real change. A run that cannot learn the file's bits
@@ -1672,6 +1682,7 @@ test("the member toggle for a value the file already holds is answered before th
     readFs: realReadFs,
     writeFs: writer,
     hostFacts: () => HOST,
+    teamHostFacts: () => undefined,
   } as unknown as WorkerDeps;
 
   // Where this answer comes from, pinned so a change here is a decision: a press that asks for the

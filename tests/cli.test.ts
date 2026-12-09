@@ -372,6 +372,21 @@ test("a hung child is killed and reported as a timeout, not as an exit code", ()
   }
 });
 
+test("a child that floods the output cap is a failed run, never a crash", () => {
+  const cli = fakeCli({});
+  try {
+    // 2 MiB on stdout against the explicit 1 MiB cap: the caller gets a result it can
+    // report as a failed gather, not an exception from the child's output volume.
+    cli.responder("orca-ide", "yes | head -c 2000000");
+    const result = runCli(join(cli.dir, "orca-ide"), ["--flood"], { env: cli.env, timeoutMs: 20_000 });
+    assert.equal(result.exit, null, "an output overflow is reported through the no-exit path");
+    assert.equal(result.spawnError, "ENOBUFS");
+    assert.equal(noExitText(result), "did not run (ENOBUFS)");
+  } finally {
+    cli.dispose();
+  }
+});
+
 test("a child killed by a signal that is not the timeout is reported by its signal, never as ETIMEDOUT", () => {
   const cli = fakeCli({});
   try {
