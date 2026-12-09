@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { nodeWriteFs, observedBytes, preWriteState, WriteBlocked, writeFileIfChanged, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
+import { installOwnedFile, ownedBytesWithHeader, readOwnership, type Ownership } from "../src/worker/mcp-copy.ts";
 
 /**
  * The writer, at its own door.
@@ -15,6 +16,8 @@ import { nodeWriteFs, observedBytes, preWriteState, WriteBlocked, writeFileIfCha
  * because the rule that decides whether a file is replaced is the writer's own: an answer counts only
  * if `preWriteState` issued it for the very path being written. A caller that invents one finds the
  * writer asking its own question, and finding nothing safe, writing nothing.
+ * One test stands on both sides of the line between those two layers, because where the writer's duty
+ * ends and the installer's begins is itself a rule, and D75 records what each half guarantees.
  */
 
 /** A stranger's file, and the bytes this plugin would have written over it. */
@@ -270,6 +273,36 @@ test("an issued answer's bytes belong to the writer, and scribbling on them chan
     assert.equal(inner.ops.filter((op) => op.startsWith("createExclusive")).length, 1, "the bytes went to one temp file");
     assert.equal(inner.ops.filter((op) => op.startsWith("rename")).length, 1, "and arrived by rename");
     assert.deepEqual(Array.from(observedBytes(issued) ?? []), Array.from(new TextEncoder().encode(OLD)), "and the record behind the handle still says what was there before this run wrote");
+  } finally {
+    tree.remove();
+  }
+});
+
+const OWNERSHIP: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
+
+test("a readable foreign file is the writer's to replace and the installer's to refuse", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const FOREIGN = "another vendor's server, with no agent-profiles header in it\n";
+  const wanted = ownedBytesWithHeader("export function main() {\n  return 1;\n}\n", OWNERSHIP);
+  const direct = join(tree.dir, "direct", "mcp-server.mjs");
+  const installed = join(tree.dir, "installed", "mcp-server.mjs");
+  tree.write(join("direct", "mcp-server.mjs"), FOREIGN);
+  tree.write(join("installed", "mcp-server.mjs"), FOREIGN);
+  try {
+    // The writer's half. It looked at the file, the file answered with bytes, and the writer has no
+    // policy about whose bytes they are: a file it can read is the caller's to replace.
+    const written = writeFileIfChanged(direct, wanted, nodeWriteFs);
+    assert.equal(written.wrote, true, "the writer replaced a readable file whose owner it never asked about");
+    assert.deepEqual(Array.from(nodeWriteFs.read(direct) ?? []), Array.from(wanted), "and the path now holds the plugin's bytes");
+
+    // The installer's half, over the same bytes. The header is asked before anything is written, and a
+    // stranger's file is left exactly where it stood. That the two answers differ is the boundary D75
+    // records, and neither half can be traded for the other: the writer cannot tell whose file this is,
+    // and the installer cannot be reached by a caller who only wants bytes at a path.
+    const refused = installOwnedFile({ path: installed, wanted, ownership: OWNERSHIP, fs: nodeWriteFs, readHeader: readOwnership });
+    assert.equal(refused.status, "refused", "the layer that asks whose file it is says no to the same bytes");
+    assert.match(refused.reason ?? "", /carries no agent-profiles ownership header/, "and it names the ownership conflict as the cause");
+    assert.equal(readFileSync(installed, "utf8"), FOREIGN, "so the stranger's file stands exactly as it was");
   } finally {
     tree.remove();
   }

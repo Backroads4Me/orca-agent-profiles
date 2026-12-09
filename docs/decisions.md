@@ -1553,6 +1553,21 @@ honours a supplied state only when that registry holds the very object for the v
 a value a caller built, cloned, or round-tripped buys nothing, and the writer asks its own question
 instead. The writer's asking is the guarantee, not a step a caller can talk it out of taking, and the
 membership test and the path test are separate, so one path's answer cannot be spent at another.
+The bytes behind an answer are kept in that record and never travel to the caller: a handle is a frozen
+receipt of the kind, the path, and for a blocked lookup the cause, and `observedBytes` is the only road
+to the bytes, minting a fresh copy on each call. A typed array with elements cannot be frozen, so an
+answer whose bytes the caller could hold is an answer the caller could rewrite before handing it back,
+and the writer would then compare against the rewrite.
+
+**What the writer guarantees, and what it does not.** The writer guarantees an observation: the three-way
+question is always asked, and no caller can fabricate the answer or edit the bytes behind it. The writer
+does not decide whose file the path is: called directly, it replaces a file it can read. Ownership is
+`installOwnedFile`'s policy, and a caller that needs an ownership decision goes through `installOwnedFile`
+rather than the writer. The same three sentences stand above `writeFileIfChanged` in
+`src/worker/fs-writer.ts`, and `tests/decisions.test.ts` requires them word for word in both places.
+`a readable foreign file is the writer's to replace and the installer's to refuse` in
+`tests/fs-writer.test.ts` puts one file's bytes through both layers, so the boundary is a checked thing
+and not a comment somebody may improve away.
 
 A read that answers `undefined` settles nothing by itself: a file nobody may open, a read that went
 wrong, and an absent name all answer that way, and the three have three different endings. Only the
@@ -1604,4 +1619,6 @@ written", "a skill whose bytes never come back is blocked, and no harness root i
 nothing"), and at the writer's own door by `tests/fs-writer.test.ts` ("a fabricated absence is no
 answer: it cannot replace a foreign file the plugin cannot read", "a fabricated read is no evidence
 either: it cannot make a changed file look unchanged", "an issued state is the writer's answer, and a
-copy of that state is not", "an answer about one path is not spent at another").
+copy of that state is not", "an answer about one path is not spent at another", "an issued answer's bytes
+belong to the writer, and scribbling on them changes nothing", "a readable foreign file is the writer's to
+replace and the installer's to refuse").

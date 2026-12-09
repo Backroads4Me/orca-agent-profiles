@@ -356,19 +356,26 @@ let tempCounter = 0;
  * A target whose state is neither proven absence nor bytes in hand throws `WriteBlocked` before
  * the directory is made, so nothing here renames over a file nobody was able to read. D75 states
  * what this does not buy: the state was observed before the rename, and against a writer
- * independent of this call the two are not one operation. A caller may hand down a state it already
- * observed, so that one answer settles both its own checks and these, and that answer is honoured only
- * when this module issued it for this very path: a literal, a clone or a round-tripped copy is a shape
- * and not an observation, and the writer asks its own question instead. The writer's asking is the
- * guarantee, not a step a caller can talk it out of taking.
+ * independent of this call the two are not one operation. A caller may hand down the handle
+ * `preWriteState` issued for this very path, and then the answer it already paid for settles both
+ * its own checks and these; that handle is honoured only when this module made it for this very
+ * path, so a literal, a clone or a round-tripped copy is a shape and not an observation, and the
+ * writer asks its own question instead. The writer's asking is the guarantee, not a step a caller
+ * can talk it out of taking. The bytes it compares are the bytes it read, held in the private record
+ * behind the handle, so what a caller does to a copy of them changes no decision.
+ *
+ * The writer guarantees an observation: the three-way question is always asked, and no caller can
+ * fabricate the answer or edit the bytes behind it. The writer does not decide whose file the path
+ * is: called directly, it replaces a file it can read. Ownership is `installOwnedFile`'s policy, and
+ * a caller that needs an ownership decision goes through `installOwnedFile` rather than the writer.
  */
 export function writeFileIfChanged(
   path: string,
   bytes: Uint8Array | string,
   fs: WriteFs = nodeWriteFs,
   desiredMode?: number,
-  /** The state the caller already observed at `path`, as the object `preWriteState` handed back for
-   * that path. A value of the same shape is not an observation and buys nothing. */
+  /** The handle `preWriteState` issued for this very path. A value of the same shape is not an
+   * observation and buys nothing, and a handle carries no bytes of its own to argue from. */
   observed?: PreWriteState,
 ): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
