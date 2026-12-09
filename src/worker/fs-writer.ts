@@ -221,38 +221,63 @@ export type WriteOutcome = {
  * condition to chase.
  */
 export type PreWriteState =
-  | { kind: "absent" }
-  | /** The bytes standing at the path, which is what an ownership header is judged from. */
-    { kind: "read"; bytes: Uint8Array }
+  | { readonly kind: "absent"; readonly path: string }
+  | /** Bytes stood at the path. They come from `observedBytes`, never from this object. */
+    { readonly kind: "read"; readonly path: string }
   | /** A lookup that did not complete, or an entry whose bytes never came back. */
-    { kind: "blocked"; cause: string };
+    { readonly kind: "blocked"; readonly path: string; readonly cause: string };
+
+/** The three-way answer itself, before it becomes an issued handle. */
+type PreWriteAnswer = { kind: "absent" } | { kind: "read" } | { kind: "blocked"; cause: string };
+
+/** What the writer keeps behind an issued handle: the path it was asked about, and the bytes it read. */
+type Observation = { path: string; bytes?: Uint8Array };
 
 /**
- * Every state this module handed out, and the path it was handed out for.
+ * Every answer this module handed out, and what it saw.
  *
- * A state is an observation because `preWriteState` made it, not because it has the right shape. An
+ * A handle is an observation because `preWriteState` made it, not because it has the right shape. An
  * object literal, a spread clone and a JSON round trip all have the shape, and the first of those is
- * exactly how a caller that never asked would rename over a file it never read. The map is
- * module-private and weakly keyed, so a state is forgotten with the object itself and nothing here
- * holds anyone's bytes alive. `writeFileIfChanged` honours a state only when this map knows it *and*
- * knows it for the very path being written, which also stops one path's answer being spent at another.
+ * how a caller that never asked would rename over a file it never read. The bytes live here and
+ * nowhere else, because a typed array with elements cannot be frozen: an answer whose bytes travelled
+ * to the caller is an answer the caller could rewrite before handing it back, and the writer would
+ * then compare against the rewrite. The map is module-private and weakly keyed, so a record goes away
+ * with the handle it belongs to. `writeFileIfChanged` honours a handle only when this map knows it
+ * *and* knows it for the very path being written, which also stops one path's answer being spent at
+ * another.
  */
-const observations = new WeakMap<PreWriteState, string>();
+const observations = new WeakMap<PreWriteState, Observation>();
 
-/** Record an answer as this module's own observation of `path`, and hand out the object it made. */
-function issuedFor(path: string, state: PreWriteState): PreWriteState {
-  // The bytes are held as a copy and the object is frozen. An answer whose `kind` or bytes could be
-  // edited afterwards would put a caller's wish back in the place of an observation, and a typed
-  // array cannot be frozen with elements in it, so the bytes are copied rather than frozen.
-  const held: PreWriteState = state.kind === "read" ? { kind: "read", bytes: new Uint8Array(state.bytes) } : state;
-  Object.freeze(held);
-  observations.set(held, path);
-  return held;
+/** Issue the handle for one answer, and keep the bytes it read on this side of the boundary. */
+function issuedFor(path: string, answer: PreWriteAnswer, bytes: Uint8Array | undefined): PreWriteState {
+  const handle: PreWriteState =
+    answer.kind === "absent"
+      ? Object.freeze({ kind: "absent", path })
+      : answer.kind === "read"
+        ? Object.freeze({ kind: "read", path })
+        : Object.freeze({ kind: "blocked", path, cause: answer.cause });
+  observations.set(handle, bytes === undefined ? { path } : { path, bytes: new Uint8Array(bytes) });
+  return handle;
 }
 
-/** Whether `state` is the object `preWriteState` issued for `path`, rather than a value shaped like one. */
-function isIssuedFor(state: PreWriteState | undefined, path: string): state is PreWriteState {
-  return state !== undefined && observations.get(state) === path;
+/** The record behind an issued answer, and nothing when the answer was not issued for `path`. */
+function issuedRecord(state: PreWriteState | undefined, path: string): Observation | undefined {
+  const held = state === undefined ? undefined : observations.get(state);
+  return held !== undefined && held.path === path ? held : undefined;
+}
+
+/**
+ * The bytes an issued answer read, as a copy the caller may keep or scribble on.
+ *
+ * This is the only road to the bytes, and it mints a fresh array each call, so what a caller does to
+ * what it gets changes nothing the writer decides. The ownership header is judged from bytes that no
+ * longer stand anywhere the caller can reach. `undefined` means the answer was absence or a blocked
+ * lookup, or that the handle was never issued, and an ownership question put to `undefined` is a
+ * question nobody answered.
+ */
+export function observedBytes(state: PreWriteState): Uint8Array | undefined {
+  const held = observations.get(state)?.bytes;
+  return held === undefined ? undefined : new Uint8Array(held);
 }
 
 /**
@@ -261,38 +286,40 @@ function isIssuedFor(state: PreWriteState | undefined, path: string): state is P
  * The entry question is asked first because it is the one that can prove absence: `lstat` needs
  * nothing of the file itself beyond a traversable parent, so a folder nobody may list still
  * answers plainly, while a read of an unreadable file answers nothing at all. Only that answer's
- * no-such-name codes make a write safe to create into. The object that comes back is also marked as
- * this module's own observation of `path`, which is what lets `writeFileIfChanged` tell an answer it
- * was given from a value that merely has the shape.
+ * no-such-name codes make a write safe to create into. What comes back is a handle this module
+ * issued for `path`, which is what lets `writeFileIfChanged` tell an answer it was given from a value
+ * that merely has the shape, and the bytes it read stay behind the handle, reachable through
+ * `observedBytes` alone.
  */
 export function preWriteState(path: string, fs: WriteFs): PreWriteState {
-  return issuedFor(path, observePreWrite(path, fs));
+  const seen = observePreWrite(path, fs);
+  return issuedFor(path, seen.answer, seen.bytes);
 }
 
 /**
  * The three-way question itself, asked of `fs`. Every answer leaves this module through
- * `preWriteState`, and only there is it recorded, so a state built anywhere else is a shape with no
- * provenance behind it.
+ * `preWriteState`, and only there is it issued, so an answer built anywhere else has no provenance
+ * and no bytes behind it.
  */
-function observePreWrite(path: string, fs: WriteFs): PreWriteState {
+function observePreWrite(path: string, fs: WriteFs): { answer: PreWriteAnswer; bytes?: Uint8Array } {
   const at = fs.entry(path);
-  if (at.kind === "absent") return { kind: "absent" };
-  if (at.kind === "unreadable") return { kind: "blocked", cause: "the lookup of the entry did not complete" };
-  if (at.kind === "directory") return { kind: "blocked", cause: "a directory stands at the path" };
-  if (at.kind === "other") return { kind: "blocked", cause: "something that is neither file nor directory stands at the path" };
+  if (at.kind === "absent") return { answer: { kind: "absent" } };
+  if (at.kind === "unreadable") return { answer: { kind: "blocked", cause: "the lookup of the entry did not complete" } };
+  if (at.kind === "directory") return { answer: { kind: "blocked", cause: "a directory stands at the path" } };
+  if (at.kind === "other") return { answer: { kind: "blocked", cause: "something that is neither file nor directory stands at the path" } };
   const bytes = fs.read(path);
-  if (bytes !== undefined) return { kind: "read", bytes };
+  if (bytes !== undefined) return { answer: { kind: "read" }, bytes };
   if (at.kind === "symlink" && at.target !== undefined) {
     // A link that leads nowhere has no file behind it to own anything: the name at the end of the
     // chain is proven absent, and the stale link is an entry this plugin may replace. A link into
     // a file the plugin cannot open stays blocked, because whoever holds that file was never asked.
     const end = at.target === "" ? { kind: "other" as const } : fs.entry(isAbsolute(at.target) ? at.target : join(dirname(path), at.target));
-    if (end.kind === "absent") return { kind: "absent" };
+    if (end.kind === "absent") return { answer: { kind: "absent" } };
     return end.kind === "symlink"
-      ? { kind: "blocked", cause: "the link does not end at a file the plugin can read" }
-      : { kind: "blocked", cause: `the link leads to a ${end.kind} whose bytes did not come back` };
+      ? { answer: { kind: "blocked", cause: "the link does not end at a file the plugin can read" } }
+      : { answer: { kind: "blocked", cause: `the link leads to a ${end.kind} whose bytes did not come back` } };
   }
-  return { kind: "blocked", cause: "the file gave no bytes" };
+  return { answer: { kind: "blocked", cause: "the file gave no bytes" } };
 }
 
 /**
@@ -350,11 +377,13 @@ export function writeFileIfChanged(
   // already asked, so the ownership check and this decision rest on one observation instead of two
   // taken a moment apart. A state this module never issued is a shape rather than an answer, and the
   // writer asks the question itself; that asking, not the caller's, is what no file is replaced upon.
-  const state = isIssuedFor(observed, path) ? observed : preWriteState(path, fs);
+  const state = observed !== undefined && issuedRecord(observed, path) !== undefined ? observed : preWriteState(path, fs);
   if (state.kind === "blocked") throw new WriteBlocked(path, state.cause);
   fs.mkdir(dir);
 
-  const current = state.kind === "read" ? state.bytes : fs.read(path);
+  // A handle is a receipt, not a container: the bytes behind it are the ones this module read, and
+  // they are read out of the private record, so no array the caller holds can decide this question.
+  const current = state.kind === "read" ? observations.get(state)?.bytes : fs.read(path);
   const currentMode = desiredMode === undefined ? undefined : fs.mode(path);
   if (
     current !== undefined &&

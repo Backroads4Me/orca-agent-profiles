@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { nodeWriteFs, preWriteState, WriteBlocked, writeFileIfChanged, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
+import { nodeWriteFs, observedBytes, preWriteState, WriteBlocked, writeFileIfChanged, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
 
 /**
  * The writer, at its own door.
@@ -95,13 +95,11 @@ test("a fabricated read is no evidence either: it cannot make a changed file loo
   tree.write("work.mjs", SEALED);
   const { fs, ops } = recordingRealFs();
   try {
-    // The claim is that the file already holds `WANTED`. A writer that believed it would answer "the
-    // file already holds these bytes" and leave the stranger's bytes standing, so the file itself is
-    // what settles this: the writer reads it and finds different bytes.
-    const outcome = writeFileIfChanged(path, WANTED, fs, undefined, {
-      kind: "read",
-      bytes: new TextEncoder().encode(WANTED),
-    } as PreWriteState);
+    // The claim is bytes in hand, which is all a caller can now assert: the type has no place left to
+    // put bytes, so a value with this shape cannot carry an answer, only imitate one. A writer that
+    // believed it would answer "the file already holds these bytes" and leave the stranger's bytes
+    // standing, so the file itself is what settles this: the writer reads it, and finds other bytes.
+    const outcome = writeFileIfChanged(path, WANTED, fs, undefined, { kind: "read", path } as PreWriteState);
     assert.equal(outcome.wrote, true, "the writer read the file for itself and found other bytes there");
     assert.equal(readFileSync(path, "utf8"), WANTED, "and the file now holds what the caller asked for");
     assert.equal(ops.filter((op) => op.startsWith("createExclusive")).length, 1, "the bytes went to one temp file");
@@ -221,6 +219,57 @@ test("the writer's own three endings still work: create, replace, and do nothing
       [],
       `the no-op wrote no bytes anywhere, folder call aside: ${JSON.stringify(ops.slice(before))}`,
     );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an issued answer's bytes belong to the writer, and scribbling on them changes nothing", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const OLD = "the bytes standing on disk\n";
+  // The same width as OLD, so rewriting one into the other with `.set` is a substitution and not a
+  // resize, which is what the review's probe did.
+  const NEW = "the bytes the caller wants\n";
+  assert.equal(NEW.length, OLD.length, "the two texts stand the same width on purpose");
+  tree.write("work.mjs", OLD);
+  // One array behind every read, the way a cache would serve them, so anything that can see that
+  // array can edit what a reader believes it read. The writer keeps its own copy from the first answer.
+  const shared = new TextEncoder().encode(OLD);
+  const inner = recordingRealFs();
+  const fs: WriteFs = { ...inner.fs, read: (at) => (at === path ? shared : inner.fs.read(at)) };
+  try {
+    const issued = preWriteState(path, fs);
+    assert.equal(issued.kind, "read", "the file answered, so the answer is bytes in hand");
+    assert.equal("bytes" in issued, false, "and the handle the caller holds carries none of them");
+    assert.ok(Object.isFrozen(issued), "the handle itself cannot be edited either");
+
+    const first = observedBytes(issued);
+    const second = observedBytes(issued);
+    assert.ok(first !== undefined && second !== undefined, "an issued read answer has bytes to hand out");
+    assert.notEqual(first, second, "each call mints a fresh copy, so no two holders share one array");
+    assert.deepEqual(Array.from(first ?? []), Array.from(new TextEncoder().encode(OLD)), "and the copy is what the writer read");
+
+    // The attack the review ran, in every shape a caller can reach: rewrite the bytes behind a
+    // genuinely issued answer with `.set` and with indexed assignment, rewrite the copies it hands
+    // out, rewrite the array the filesystem is serving, and hand the same answer back. The wanted
+    // bytes are the rewritten ones, so a writer comparing against anything but its own snapshot
+    // answers that the file already holds them.
+    const forged = new TextEncoder().encode(NEW);
+    const handle = issued as unknown as { bytes?: Uint8Array };
+    handle.bytes?.set(forged);
+    if (handle.bytes !== undefined) handle.bytes[0] = forged[0] ?? 0;
+    if (first !== undefined) first.set(forged);
+    if (second !== undefined) second[0] = forged[0] ?? 0;
+    shared.set(forged);
+
+    const outcome = writeFileIfChanged(path, NEW, fs, undefined, issued);
+    assert.equal(outcome.wrote, true, "the writer compared against the bytes it read, which were the old ones");
+    assert.notEqual(outcome.reason, "the file already holds these bytes", "a file the writer never saw is not reported as current");
+    assert.equal(readFileSync(path, "utf8"), NEW, "and the wanted bytes are the bytes on disk");
+    assert.equal(inner.ops.filter((op) => op.startsWith("createExclusive")).length, 1, "the bytes went to one temp file");
+    assert.equal(inner.ops.filter((op) => op.startsWith("rename")).length, 1, "and arrived by rename");
+    assert.deepEqual(Array.from(observedBytes(issued) ?? []), Array.from(new TextEncoder().encode(OLD)), "and the record behind the handle still says what was there before this run wrote");
   } finally {
     tree.remove();
   }
