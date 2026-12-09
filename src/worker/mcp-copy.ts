@@ -26,7 +26,7 @@ import { delimiter, join } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { observedBytes, preWriteState, readBack, writeObservedFile, WriteBlocked, WriteStalePairing, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { observedBytes, preWriteState, readBack, writeObservedFile, WriteBlocked, WriteModeUnknown, WriteStalePairing, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -190,7 +190,11 @@ export function installedOutcome(
   ownership: Ownership,
   probe: PathProbe,
 ): InstallOutcome {
-  const back = readBack(path, wanted, probe);
+  // Bytes and bits are attested by the same look. The read-back is handed the bits this run's decision
+  // settled on, so a file that comes back carrying permission bits nobody here chose is no more
+  // `installed` than one carrying other bytes. A run that wrote nothing and whose record knew no bits
+  // asks the byte question alone, which is the one question it is entitled to ask.
+  const back = readBack(path, wanted, probe, wrote.mode);
   if (back === "holds-these-bytes") {
     return wrote.wrote
       ? { path, status: "installed", wrote: true, temp: wrote.temp, ownership }
@@ -209,7 +213,11 @@ export function installedOutcome(
     reason:
       back === "cannot-read"
         ? `${did} the bytes at the path could not be read back, so they are unverified`
-        : `${did} the file does not hold the bytes this run expected there`,
+        : back === "holds-other-bytes"
+          ? `${did} the file does not hold the bytes this run expected there`
+          : back === "holds-other-bits"
+            ? `${did} the file holds the bytes this run expected under permission bits that are not the ones this run decided on, so neither is confirmed`
+            : `${did} the file would not say what permission bits it carries, so they are unverified`,
   };
 }
 
@@ -294,9 +302,16 @@ export function installOwnedFile(options: {
       if (error instanceof WriteBlocked) {
         return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${error.causeText}` };
       }
+      // A name whose permission bits are only reachable by following a link is the writer refusing to
+      // leave bits it never decided, and it refuses before the folder, the temp file and the rename, so
+      // nothing of this call is on the disk. The owner sees the same fail-closed family as a lookup that
+      // would not answer, with the bits named as the cause rather than a read that failed.
+      if (error instanceof WriteModeUnknown) {
+        return { path, status: "blocked", wrote: false, reason: `the file's permission bits could not be learned without following the link, so nothing was written: ${error.causeText}` };
+      }
       if (error instanceof WriteStalePairing) {
         if (attempt >= PAIRING_ATTEMPTS) {
-          return { path, status: "blocked", wrote: false, reason: `the answer this install holds for the path is no longer the current one, so nothing was written: ${error.causeText}` };
+          return { path, status: "blocked", wrote: false, reason: `this install could not establish a current answer for the path in ${PAIRING_ATTEMPTS} attempts, so nothing was written: ${error.causeText}` };
         }
         continue;
       }

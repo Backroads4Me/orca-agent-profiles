@@ -649,6 +649,14 @@ export type WriteAnswer = {
    * rename already happened.
    */
   wrote: boolean;
+  /**
+   * Whose look the writer's decision rested on, in the writer's own words: `false` when the write
+   * decided from the answer it was handed, `true` when it asked the filesystem again. It is stated only
+   * where a writer door made such a decision, so its absence says the answer came by another road - a
+   * create proves the name free with its exclusive open and asked nothing beforehand. The claims it
+   * covers are the bytes and the permission bits together, which is what lets `saved` be read as both.
+   */
+  reobserved?: boolean;
   /** The refusal's name, when `outcome` is `refused`. */
   refusal?: SaveRefusalName | EditRefusal;
   /** One sentence for a surface to show, in the worker's words. */

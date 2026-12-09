@@ -56,7 +56,7 @@ import {
 } from "../shared/team-target.ts";
 import { applyChange } from "../shared/proposal.ts";
 import { createTeamFile, loadTeamFile, teamFileText, type CreateOutcome } from "./teams.ts";
-import { describeCreateReadBack, describeCreateWrite, equalBytes, readBack, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, readBack, readBackBytes, writeFileIfChanged, WriteModeUnknown, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 import {
   FILE_LEFT_AS_IT_IS,
   type ProposalRequest as WireProposalRequest,
@@ -562,11 +562,15 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     disk: string | undefined,
     reason?: string,
     refusal?: SaveAnswer["refusal"],
+    /** Whose look the writer's decision rested on, as the writer said it. Absent on an answer that came
+     * through a create, which proved the name free with the exclusive open rather than by looking. */
+    reobserved?: boolean,
   ): SaveAnswer => ({
     outcome,
     path: proposal.path,
     origin: proposal.origin,
     wrote,
+    ...(reobserved === undefined ? {} : { reobserved }),
     ...(refusal === undefined ? {} : { refusal }),
     ...(reason === undefined ? {} : { reason }),
     ...(disk === undefined ? {} : { current: { text: disk, token: proposalToken(disk) } }),
@@ -629,6 +633,11 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     }
   };
 
+  // What the writer said it did, kept instead of reconstructed. `wrote` is the writer's own answer to
+  // "did this run put bytes at the path", `reobserved` says whose look that decision rested on, and
+  // `mode` is the permission bits it settled on. Deciding any of the three from the proposal's snapshot
+  // would have the door answer a question it never asked.
+  let decision: { wrote: boolean; reobserved?: boolean; mode?: number };
   if (proposal.creating) {
     let created: CreateOutcome;
     try {
@@ -641,10 +650,23 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     }
     const stopped = createAnswer(created);
     if (stopped !== undefined) return stopped;
+    // The exclusive open is what proved the name free and put the bytes down, so this run wrote. It
+    // asked no question of the path beforehand, so the answer carries no provenance claim at all.
+    decision = { wrote: true };
   } else {
     try {
-      writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs);
+      const wrote: WriteOutcome = writeFileIfChanged(proposal.path, proposal.intended, deps.writeFs);
+      decision = {
+        wrote: wrote.wrote,
+        reobserved: wrote.reobserved,
+        ...(wrote.mode === undefined ? {} : { mode: wrote.mode }),
+      };
     } catch (error) {
+      // Permission bits that are only reachable by following a link stop the writer before the folder,
+      // the temp file and the rename, so this is a run that wrote nothing at all and says so.
+      if (error instanceof WriteModeUnknown) {
+        return reported("write-failed", false, deps.readFs.read(proposal.path), `${proposal.path} was not written: ${error.causeText}. ${FILE_LEFT_AS_IT_IS}`);
+      }
       // The rename is what failed, so the target never changed hands and the answer may say the
       // file is as it was. The error names the temp file this call left beside it, which the call
       // does not remove: resolving that name to clean up could delete a file it never made.
@@ -653,37 +675,67 @@ export function writeProposal(deps: SaveContractDeps, proposal: ValidatedProposa
     }
   }
 
-  // The read-back. Everything above could still be refused; from here a refusal would be a
-  // lie, because a rename has already happened. So the answer reports the bytes that are
-  // actually there under a name that says they were not verified.
+  // The read-back: the same question the installer asks, with the same two answers. The bytes, and the
+  // bits the writer decided on, are both asked of the file this run left behind. A run that renamed is
+  // reporting what it renamed and a run that took the byte-equal no-op is reporting what it found, and
+  // neither gets to claim the other's outcome.
   const wanted = new TextEncoder().encode(proposal.intended);
   // The byte read opens without following a final-component link, even if the entry changes
-  // after the initial check. It is a fresh observation, not the pre-write stale check.
+  // after the initial check. It is a fresh observation, not the pre-write stale check. The bits are
+  // asked of that same opened file, so a name turned into a link after the write answers nothing.
   let seen: string | undefined;
-  const back = readBack(proposal.path, wanted, {
+  const probe: PathProbe = {
     entry: (at) => deps.writeFs.entry(at),
     readNoFollow: (at) => {
       const bytes = deps.writeFs.readNoFollow(at);
       seen = bytes === undefined ? undefined : new TextDecoder().decode(bytes);
       return bytes;
     },
-  });
-  if (back !== "holds-these-bytes") {
-    let reason: string;
-    if (proposal.creating) {
-      // The person is holding a name they were told was a new team file, so this is the case
-      // where the way out has to be in the sentence.
-      reason = describeCreateReadBack(proposal.path, back, { actor: "this worker" });
-    } else if (back === "cannot-read") {
-      reason = `${proposal.path} was written and could not be read back`;
-    } else {
-      reason = `${proposal.path} does not hold the bytes that were written to it`;
+    mode: (at) => deps.writeFs.mode(at),
+  };
+  if (proposal.creating) {
+    // A create leaves the file at the mode this module gives every new file, and the person is holding a
+    // name they were told was a new team file, so the way out belongs in the sentence.
+    const created = readBackBytes(proposal.path, wanted, probe);
+    if (created !== "holds-these-bytes") {
+      return reported("written-but-readback-failed", true, seen, describeCreateReadBack(proposal.path, created, { actor: "this worker" }));
     }
-    return reported("written-but-readback-failed", true, seen, reason);
+  } else {
+    const back = readBack(proposal.path, wanted, probe, decision.mode);
+    if (back !== "holds-these-bytes") {
+      // Which of these sentences is true is the writer's business, not the proposal's. "Was written" is a
+      // claim about a rename, and only the run that could have done one may make it.
+      const said = decision.wrote
+        ? {
+            unreadable: "was written and could not be read back",
+            otherBytes: "does not hold the bytes that were written to it",
+            otherBits: "was written and holds the bytes that were written to it, but not the permission bits this run decided on",
+            unknownBits: "was written, its bytes read back, and its permission bits could not be read back",
+          }
+        : {
+            unreadable: "was left as it stood and could not be read back, so this run confirms nothing about it",
+            otherBytes: "does not hold the bytes this run was asked to leave there, and this run wrote none of them",
+            otherBits: "holds the bytes this run was asked to leave under permission bits this run did not decide, and this run wrote none of them",
+            unknownBits: "was left as it stood, its bytes read back, and its permission bits could not be read back",
+          };
+      const reason =
+        back === "cannot-read"
+          ? `${proposal.path} ${said.unreadable}`
+          : back === "holds-other-bytes"
+            ? `${proposal.path} ${said.otherBytes}`
+            : back === "holds-other-bits"
+              ? `${proposal.path} ${said.otherBits}`
+              : `${proposal.path} ${said.unknownBits}`;
+      return reported("written-but-readback-failed", decision.wrote, seen, reason, undefined, decision.reobserved);
+    }
   }
 
-  const unchanged = equalBytes(new TextEncoder().encode(proposal.current), wanted);
-  return reported(unchanged ? "unchanged" : "saved", !unchanged, seen, unchanged ? "the file already holds these bytes" : undefined);
+  // The writer's answer decides which of these two the run is. A run that renamed nothing is `unchanged`
+  // whatever the proposal expected to have to do, and a run that renamed is `saved` even when the bytes
+  // it renamed in happened to match what the proposal had read from the file.
+  return decision.wrote
+    ? reported("saved", true, seen, undefined, undefined, decision.reobserved)
+    : reported("unchanged", false, seen, "the file already holds these bytes", undefined, decision.reobserved);
 }
 
 /**

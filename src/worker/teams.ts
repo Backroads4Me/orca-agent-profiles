@@ -103,6 +103,9 @@ export type SaveOutcome = {
   /** `saved` replaced the file, `unchanged` is the byte-equal no-op. */
   status: "saved" | "unchanged";
   reason?: string;
+  /** The permission bits the write's decision settled on, as the writer's record saw them. A surface
+   * that reads the file back attests these along with the bytes, which is what makes `saved` mean both. */
+  mode?: number;
 };
 
 /**
@@ -114,7 +117,13 @@ export type SaveOutcome = {
  */
 export function saveTeamFile(path: string, text: string, fs: WriteFs = nodeWriteFs): SaveOutcome {
   const outcome = writeFileIfChanged(path, text, fs);
-  return outcome.wrote ? { path, status: "saved" } : { path, status: "unchanged", reason: outcome.reason };
+  // The bits the writer's decision settled on travel with the answer, so the surface that reads the
+  // file back afterwards attests bytes and bits from one look rather than asking a second question and
+  // calling the file confirmed on the strength of the first.
+  const mode = outcome.mode === undefined ? {} : { mode: outcome.mode };
+  return outcome.wrote
+    ? { path, status: "saved", ...mode }
+    : { path, status: "unchanged", reason: outcome.reason, ...mode };
 }
 
 /**

@@ -85,7 +85,7 @@ import {
   type LoadedTeamFile,
   type ReadFs,
 } from "../shared/team-target.ts";
-import { describeCreateReadBack, describeCreateWrite, equalBytes, isExistsError, nodeWriteFs, readBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
+import { describeCreateReadBack, describeCreateWrite, equalBytes, isExistsError, nodeWriteFs, readBack, readBackBytes, type ByteReadBack, type ReadBack, type WriteFs } from "../worker/fs-writer.ts";
 import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOutcome } from "../worker/teams.ts";
 
 /** Nothing refused the file. Not a claim that the team can run: see the exit-code rule above. */
@@ -1001,6 +1001,15 @@ function createFailure(path: string, created: CreateOutcome): string | undefined
  */
 function describeEditReadBack(path: string, back: Exclude<ReadBack, "holds-these-bytes">, backup: string): string {
   const restore = `The bytes it replaced are at ${backup}: copy that file back to ${path} to have the team as it was, then run the edit again`;
+  // The bytes arrived and the bits did not, which is its own fact and not a byte failure wearing a
+  // disguise: the person needs to know the file is readable and their bytes are in it, and that the mode
+  // is the one thing this command will not vouch for.
+  if (back === "holds-other-bits" || back === "bits-unknown") {
+    const said = back === "holds-other-bits"
+      ? "does not carry the permission bits this command decided on"
+      : "would not say what permission bits it carries";
+    return `${path} was written and holds the bytes this command wrote, but it ${said}, so this command cannot call the file's mode its own. Check the mode yourself before trusting the file. ${restore}`;
+  }
   if (back === "cannot-read") {
     return `${path} was written and nothing readable stands at it now, so this command cannot say what is there. ${restore}`;
   }
@@ -1061,7 +1070,7 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
   // about the exclusive open; what the path gives back is a second question, and a person who
   // reads "created" is entitled to believe a team file is standing there. A create has no earlier
   // file to fall back on, so the sentence that says it did not read back carries the two ways out.
-  const back = readBack(path, bytesOf(text), deps.writeFs);
+  const back = readBackBytes(path, bytesOf(text), deps.writeFs);
   if (back !== "holds-these-bytes") return refuse(deps, describeCreateReadBack(path, back, { actor: "this command" }));
   deps.out(`${MESSAGE_PREFIX} created ${path}, and it reads back with the bytes that were written to it`);
   // Where the file went, said at the one moment a first-time person is asking it: the file is
@@ -1083,7 +1092,7 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
  * Everything else carries the filesystem's own words and adds what the name holds now, so a backup
  * whose bytes landed before the mode step failed is not reported as a name that already existed.
  */
-function backupRefusal(path: string, backup: string, back: ReadBack, words: string | undefined): string {
+function backupRefusal(path: string, backup: string, back: ByteReadBack, words: string | undefined): string {
   let observed: string;
   if (back === "holds-these-bytes") {
     observed = `Its bytes read back as the copy of ${path} this command tried to leave, so the bytes landed and the step after them failed`;
@@ -1167,12 +1176,12 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
     // kind ends up removing the wrong file.
     if (isExistsError(error)) return refuse(deps, `${backup} already exists, so no backup could be taken. Nothing was written.`);
     const words = error instanceof Error ? error.message : String(error);
-    return refuse(deps, backupRefusal(path, backup, readBack(backup, current, deps.writeFs), words));
+    return refuse(deps, backupRefusal(path, backup, readBackBytes(backup, current, deps.writeFs), words));
   }
   // The copy is read back before the file it protects is touched. An edit the person cannot undo is
   // not an edit, and nothing above this line has changed the team file, so a copy that fails here
   // is still refused rather than promised.
-  const copied = readBack(backup, current, deps.writeFs);
+  const copied = readBackBytes(backup, current, deps.writeFs);
   if (copied !== "holds-these-bytes") return refuse(deps, backupRefusal(path, backup, copied, undefined));
 
   const outcome = saveTeamFile(path, text, deps.writeFs);
@@ -1184,7 +1193,10 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
   // and the bytes compared here are this call's own `text`, never the `current` the stale check
   // held. A file swapped in after the write that happens to be valid JSON would otherwise pass the
   // re-parse below and be reported as a saved edit.
-  const back = readBack(path, bytesOf(text), deps.writeFs);
+  // Bytes and bits, one question from one look: the writer says what bits it decided the file should
+  // carry, and this asks the file it opened whether it carries them. An edit that renamed the file and
+  // left other bits behind is refused here rather than reported as a saved edit.
+  const back = readBack(path, bytesOf(text), deps.writeFs, outcome.mode);
   if (back !== "holds-these-bytes") return refuse(deps, describeEditReadBack(path, back, backup));
   deps.out(`${MESSAGE_PREFIX} wrote ${path}; the file it replaced is at ${backup}, and it reads back with the bytes that were written to it`);
   return confirmWrite(deps, path);

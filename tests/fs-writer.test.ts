@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, WriteBlocked, WriteFailure, writeFileIfChanged, WriteStalePairing, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
+import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, WriteBlocked, WriteFailure, writeFileIfChanged, WriteModeUnknown, WriteStalePairing, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
 import { installOwnedFile, ownedBytesWithHeader, readOwnership, type Ownership } from "../src/worker/mcp-copy.ts";
 
 /**
@@ -583,6 +583,229 @@ test("every answer that says bytes are in hand carries them, so the no-bytes bra
       assert.ok(bytes !== undefined, `${name}: an answer that says bytes are in hand has them`);
       assert.equal(new TextDecoder().decode(bytes), content, `${name}: and they are the file's own bytes, no bytes included`);
     }
+  } finally {
+    tree.remove();
+  }
+});
+
+/**
+ * The permission bits, at the writer's own door.
+ *
+ * A write leaves two things at a path: the bytes it was handed and the bits it decided to leave. Both
+ * come out of the one answer the record holds, because a bits question asked of the *name* follows a
+ * final-component link, and a rival that can write the directory can point the name at a world-readable
+ * file between the answer and the write. The guarantee is that the bits applied came from the same look
+ * the rest of the decision came from, and that the bits left on disk are ones the read-back can attest on
+ * the file that was actually written.
+ */
+
+test("a name pointed at a 0o666 file at the moment of the write leaves the bits the record knew", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const wide = join(tree.dir, "world-readable.txt");
+  tree.write("work.mjs", "the bytes as their owner keeps them\n", 0o600);
+  tree.write("world-readable.txt", "a file anybody on this machine may read\n", 0o666);
+  const { fs, ops } = recordingRealFs();
+  try {
+    const issued = preWriteState(path, fs);
+    assert.equal(issued.kind, "read", "the answer is bytes in hand, taken while the name was still a file");
+    // The rival acts after the answer was paid for: the name is turned into a link at the wide file.
+    // A mode read at write time would be the wide file's, and the rename would leave a private
+    // document world-readable while the answer said `installed`.
+    unlinkSync(path);
+    symlinkSync(wide, path);
+    const mark = ops.length;
+    const outcome = writeObservedFile({ path, bytes: WANTED, fs, observed: issued });
+    assert.equal(outcome.wrote, true, "the answer this run holds is the current one, so the write goes ahead");
+    assert.equal(outcome.mode, 0o600, "the bits applied are the ones the record brought, not the ones down the link");
+    assert.equal(nodeWriteFs.mode(path), 0o600, "and the file standing at the name really carries them");
+    assert.equal(readFileSync(wide, "utf8"), "a file anybody on this machine may read\n", "the file the link pointed at is untouched");
+    assert.equal(nodeWriteFs.mode(wide), 0o666, "and nobody widened its bits either");
+    assert.deepEqual(ops.slice(mark).filter((op) => op.startsWith("chmod")), [], "no permission was ever set by pathname");
+  } finally {
+    tree.remove();
+  }
+});
+test("a name turned into a link between the entry question and the bits question is refused, not answered from the link", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const wide = join(tree.dir, "world-readable.txt");
+  tree.write("work.mjs", "the bytes as their owner keeps them\n", 0o600);
+  tree.write("world-readable.txt", "a file anybody on this machine may read\n", 0o666);
+  const inner = recordingRealFs();
+  let turned = false;
+  // The rival writes the directory between the two looks that make up one answer: the entry said a file,
+  // and by the time the bits are asked the name is a link at a world-readable file. A bits question
+  // answered of the *name* would return the link's own permission bits, which on this system are 0o777,
+  // and the run would install a private file at them and call that `installed`.
+  const fs: WriteFs = {
+    ...inner.fs,
+    read: (at) => {
+      const bytes = nodeWriteFs.read(at);
+      if (at === path && !turned) {
+        turned = true;
+        unlinkSync(path);
+        symlinkSync(wide, path);
+      }
+      return bytes;
+    },
+  };
+  try {
+    assert.throws(
+      () => writeFileIfChanged(path, WANTED, fs),
+      (error: unknown) => error instanceof WriteModeUnknown,
+      "the run said the bits could not be learned rather than learning them down somebody else's link",
+    );
+    assert.ok(turned, "the name was never turned into a link, so this test measured an ordinary write");
+    assert.deepEqual(inner.ops, [], "no folder, no temp file and no rename: the refusal happened before any of them");
+    assert.ok(lstatSync(path).isSymbolicLink(), "the rival's link still stands at the name");
+    assert.equal(nodeWriteFs.mode(wide), 0o666, "and the world-readable file was not widened further, nor used for anything");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file widened between the answer and the write is left at the bits the answer knew", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  tree.write("work.mjs", "the bytes as their owner keeps them\n", 0o600);
+  const { fs, ops } = recordingRealFs();
+  try {
+    const issued = preWriteState(path, fs);
+    // No link involved: the rival simply widens the file itself after the answer was paid for. A write
+    // that resolved the bits by looking at the path now would take the widened ones, and the read-back
+    // would agree with them, because the file it opened really does carry them.
+    chmodSync(path, 0o666);
+    const mark = ops.length;
+    const outcome = writeObservedFile({ path, bytes: WANTED, fs, observed: issued });
+    assert.equal(outcome.wrote, true, "the answer is current, so the write goes ahead");
+    assert.equal(outcome.mode, 0o600, "the bits decided are the ones this run brought with it, not the rival's");
+    assert.equal(nodeWriteFs.mode(path), 0o600, "and that is what the renamed file actually carries");
+    assert.equal(readFileSync(path, "utf8"), WANTED, "the bytes are the ones this run was asked to leave");
+    assert.deepEqual(ops.slice(mark).filter((op) => op.startsWith("chmod")), [], "no permission was set by pathname");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a name that is a link when its bits would be learned is refused before anything is made", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  const held = join(tree.dir, "elsewhere.mjs");
+  tree.write("elsewhere.mjs", "the bytes the link leads to\n", 0o600);
+  symlinkSync(held, join(tree.dir, "work.mjs"));
+  const { fs, ops } = recordingRealFs();
+  try {
+    assert.throws(
+      () => writeFileIfChanged(path, WANTED, fs),
+      (error: unknown) =>
+        error instanceof WriteModeUnknown &&
+        /link/.test(error.causeText) &&
+        !/read back|could not be read|cannot confirm|unverified/.test(error.message),
+      "the run says the bits could not be learned without following the link, and never a read that failed",
+    );
+    assert.deepEqual(ops, [], "nothing was made: no folder, no temp file, no rename, not even a question of its own");
+    assert.ok(lstatSync(path).isSymbolicLink(), "the owner's own link stands exactly where it stood");
+    assert.equal(readFileSync(held, "utf8"), "the bytes the link leads to\n", "and the file under it is untouched");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a caller-chosen mode needs no bits question at write time, and the answer says so", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "team-cli.mjs");
+  tree.write("team-cli.mjs", "#!/usr/bin/env node\n// the old build\n", 0o600);
+  const inner = recordingRealFs();
+  const bitsAsked: string[] = [];
+  const fs: WriteFs = { ...inner.fs, mode: (at) => { bitsAsked.push(at); return nodeWriteFs.mode(at); } };
+  try {
+    const issued = preWriteState(path, fs);
+    bitsAsked.length = 0;
+    const outcome = writeObservedFile({ path, bytes: "#!/usr/bin/env node\n// the new build\n", fs, desiredMode: 0o755, observed: issued });
+    assert.equal(outcome.wrote, true, "the file was replaced");
+    assert.equal(outcome.reobserved, false, "the whole decision, bits included, came from the answer it was handed");
+    assert.deepEqual(bitsAsked, [], `no bits question was asked of the path once the answer was in hand: ${JSON.stringify(bitsAsked)}`);
+    assert.equal(outcome.mode, 0o755, "and the bits it says it left are the caller's, not the file's");
+    assert.equal(nodeWriteFs.mode(path), 0o755, "which is what the file on disk carries");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a write onto proven absence asks the path no second question, even when a file appeared", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "mcp-server.mjs");
+  const inner = recordingRealFs();
+  const reads: string[] = [];
+  const fs: WriteFs = { ...inner.fs, read: (at) => { reads.push(at); return nodeWriteFs.read(at); } };
+  try {
+    const issued = preWriteState(path, fs);
+    assert.equal(issued.kind, "absent", "the filesystem itself answered that the name is not there");
+    reads.length = 0;
+    // A file appears in the window carrying exactly the bytes this call was asked to leave. Going back
+    // to the name for them would let a reading the record never took turn this into a no-op.
+    writeFileSync(path, WANTED);
+    const outcome = writeObservedFile({ path, bytes: WANTED, fs, observed: issued });
+    assert.equal(outcome.reobserved, false, "the decision is the answer's, so the answer says whose it was");
+    assert.equal(outcome.wrote, true, "and the run that renamed its own bytes says it renamed them");
+    assert.deepEqual(reads, [], `absence was answered once: the write did not ask the name for bytes again: ${JSON.stringify(reads)}`);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the bits a write decided on travel with its answer, whichever ending it took", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  tree.write("work.mjs", "the first bytes\n", 0o640);
+  const { fs } = recordingRealFs();
+  try {
+    const replaced = writeFileIfChanged(path, "the second bytes\n", fs);
+    assert.equal(replaced.wrote, true, "the file was replaced");
+    assert.equal(replaced.mode, 0o640, "and the answer carries the group-readable bits it inherited from the record");
+    assert.equal(nodeWriteFs.mode(path), 0o640, "which is what the file on disk carries");
+    const same = writeFileIfChanged(path, "the second bytes\n", fs);
+    assert.equal(same.wrote, false, "the byte-equal run is the no-op");
+    assert.equal(same.mode, 0o640, "and it says which bits it compared when it decided to leave the file alone");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a temp name the open refused is a name taken, and a temp file this call wrote is its own", () => {
+  const tree = tempTree("agent-profiles-writer-");
+  const path = join(tree.dir, "work.mjs");
+  tree.write("work.mjs", "the bytes on disk\n", 0o600);
+  const taken = (): WriteFs => ({
+    ...nodeWriteFs,
+    createExclusive: () => {
+      throw Object.assign(new Error("EEXIST: file already exists, open"), { code: "EEXIST" });
+    },
+  });
+  const renameFailed = (): WriteFs => ({
+    ...nodeWriteFs,
+    rename: () => {
+      throw new Error("the rename did not land");
+    },
+  });
+  try {
+    assert.throws(
+      () => writeFileIfChanged(path, WANTED, taken()),
+      (error: unknown) =>
+        error instanceof WriteFailure &&
+        /The temp name \S+ was already taken and this call wrote nothing to it/.test(error.message) &&
+        !/This call's temp file was/.test(error.message),
+      "a name this call never wrote a byte to is not called this call's temp file",
+    );
+    assert.throws(
+      () => writeFileIfChanged(path, WANTED, renameFailed()),
+      (error: unknown) =>
+        error instanceof WriteFailure &&
+        /This call's temp file was \S+; nothing was removed/.test(error.message) &&
+        !/was already taken/.test(error.message),
+      "a name this call did write to is named as its own residue",
+    );
   } finally {
     tree.remove();
   }
