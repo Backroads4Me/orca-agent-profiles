@@ -96,6 +96,22 @@ export type ReadFs = {
 export { isReadCause, READ_CAUSES, type ReadCause } from "./protocol.ts";
 
 
+/**
+ * Whether the filesystem's answer means nothing stands at the path.
+ *
+ * `ENOENT` says the name is not there and `ENOTDIR` says a component above it is not a
+ * directory, so neither leaves a file to find. Every other refusal - `EACCES` on a parent,
+ * `ELOOP`, `EIO`, `ENAMETOOLONG` - is the lookup itself failing, which is a different fact and
+ * gets a different sentence: told the file is absent a person stops looking for it, told it is
+ * unreadable they go at the permissions. The writer's `entryKindOfLstatError` in
+ * `src/worker/fs-writer.ts` asks this same question of an `lstat`, so the two surfaces cannot
+ * come to disagree about what a code means.
+ */
+export function isAbsenceError(error: unknown): boolean {
+  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 /** The real filesystem, read-only. Reads are not guarded; only the write APIs are. */
 export const nodeReadFs: ReadFs = {
   exists: (path) => existsSync(path),
@@ -121,8 +137,13 @@ export const nodeReadFs: ReadFs = {
     let status;
     try {
       status = statSync(path);
-    } catch {
-      return "no file at this path";
+    } catch (error) {
+      // Only the filesystem's own no-such-name answers say a path holds nothing. A parent
+      // nobody may open, a link that circles, an I/O error or a name too long are this call
+      // being unable to look, and answering them with "no file at this path" tells a person who
+      // named a file that the file does not exist. `isAbsenceError` holds the codes, and it is
+      // the same question the writer's `entryKindOfLstatError` asks of an `lstat`.
+      return isAbsenceError(error) ? "no file at this path" : "not readable";
     }
     if (status.isDirectory()) return "a directory";
     if (!status.isFile()) return "not a file";

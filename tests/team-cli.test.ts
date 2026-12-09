@@ -1277,24 +1277,39 @@ test("a dry run prints the diff and writes nothing to the file", () => {
   assert.equal(each.bytes(), before, "the file is byte-for-byte what it was");
   const onto = each.fs.writes().filter((record) => record.path === each.target);
   assert.deepEqual(onto, [], `a dry run renamed onto the target: ${JSON.stringify(onto)}`);
-  const temps = each.fs.records.filter((record) => record.path.includes(".proposed-"));
-  assert.ok(temps.some((record) => record.op === "createExclusive"), "the diff still got its temp sibling");
-  assert.ok(temps.some((record) => record.op === "remove"), "and the temp sibling was cleaned up");
+  // The proposal reaches the diff process on standard input, so the run never holds a name of
+  // its own beside the team file. A private temporary directory does not protect such a name
+  // from another process running as the same user id, and the only ways out of a name the run
+  // made are a delete by pathname or leaving the proposal's bytes on the disk.
+  const scratch = each.fs.records.filter((record) => record.path.includes(".proposed-"));
+  assert.deepEqual(scratch, [], `the run wrote a scratch copy of the proposal beside the team file: ${JSON.stringify(scratch)}`);
+  const removals = each.fs.records.filter((record) => record.op === "remove");
+  assert.deepEqual(removals, [], `the run removed a name by pathname: ${JSON.stringify(removals)}`);
   each.tree.remove();
 });
 
 test("the diff a dry run prints is the diff git was asked for", () => {
   const each = harness();
-  const asked: [string, readonly string[]][] = [];
+  const asked: [string, string][] = [];
   const diff = (current: string, proposed: string): DiffResult => {
-    asked.push([current, [proposed]]);
+    asked.push([current, proposed]);
     return { kind: "diff", text: "--- a\n+++ b\n+hello from the diff\n" };
   };
   const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], { diff });
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /\+hello from the diff/, "whatever the runner returns is what is printed");
   assert.equal(asked.length, 1);
-  assert.equal(asked[0]?.[0], each.target);
+  assert.equal(asked[0]?.[0], each.target, "the file compared against is the team file the owner named");
+  // What the diff process is handed is the proposal's own bytes. A path to a copy of them would
+  // mean a file on the disk that this run then has some way to clear.
+  const handed = asked[0]?.[1] ?? "";
+  assert.match(handed, /"another-model"/, "the diff is handed the proposal's bytes, not a name for them");
+  assert.doesNotMatch(handed, new RegExp(escapeRegExp(each.tree.dir)), "no path into the tree is handed over, so nothing is opened beside the team file");
+  const proposed = JSON.parse(handed) as { members: { name: string; model?: string }[] };
+  assert.ok(
+    proposed.members.some((member) => member.name === "Reviewer" && member.model === "another-model"),
+    "what is handed over is the proposed team file, parseable as the file the run would have written",
+  );
   each.tree.remove();
 });
 
@@ -1303,27 +1318,41 @@ test("when git cannot answer, the whole proposal is printed instead", () => {
   const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target]);
   assert.match(run.err, /no diff available/);
   assert.match(run.out, /"name": "Reviewer"/, "the proposal itself is on stdout, so the owner can still read it");
+  // A run whose diff cannot start still prints the whole proposal, and it still writes nothing:
+  // the proposal reaches the diff process on standard input, so there is no copy of it beside the
+  // team file for the run to clear by pathname.
+  const left = readdirSync(dirname(each.target)).filter((name) => name.includes(".proposed-"));
+  assert.deepEqual(left, [], `a diff that could not run left the proposal on the disk: ${left.join(", ")}`);
+  const removals = each.fs.records.filter((record) => record.op === "remove");
+  assert.deepEqual(removals, [], `a diff that could not run removed a name by pathname: ${JSON.stringify(removals)}`);
   each.tree.remove();
 });
 
-test("the git runner asks for a no-index diff and reports a git that is not there", () => {
-  const seen: [string, readonly string[]][] = [];
-  const differing = gitDiffRunner((command, args) => {
-    seen.push([command, args]);
+test("the git runner asks for a no-index diff of the file against the proposal on standard input", () => {
+  const seen: [string, readonly string[], { input?: string } | undefined][] = [];
+  const differing = gitDiffRunner((command, args, opts) => {
+    seen.push([command, args, opts]);
     return { exit: 1, stdout: "the patch", stderr: "" };
   });
-  assert.deepEqual(differing("/a/team.json", "/a/team.json.proposed"), { kind: "diff", text: "the patch" });
-  assert.deepEqual(seen[0], ["git", ["diff", "--no-index", "--", "/a/team.json", "/a/team.json.proposed"]]);
+  const proposedText = '{"members":[{"name":"Reviewer","model":"another-model"}]}\n';
+  assert.deepEqual(differing("/a/team.json", proposedText), { kind: "diff", text: "the patch" });
+  // The second side is `-`, which git reads from the child's standard input: the proposal is
+  // what the process is fed, never a file it is pointed at, so the run leaves nothing to delete.
+  assert.deepEqual(
+    seen[0],
+    ["git", ["diff", "--no-index", "--", "/a/team.json", "-"], { input: proposedText }],
+    "the proposal went to the diff process on standard input rather than as a path beside the team file",
+  );
 
-  const absent = gitDiffRunner(() => ({ exit: null, stdout: "", stderr: "", spawnError: "ENOENT" }))("/a", "/b");
+  const absent = gitDiffRunner(() => ({ exit: null, stdout: "", stderr: "", spawnError: "ENOENT" }))("/a", "the proposal");
   assert.equal(absent.kind, "unavailable");
   if (absent.kind === "unavailable") assert.match(absent.reason, /ENOENT/);
 
   const refused = gitDiffRunner(() => {
     throw new Error("refused: git lives outside the temp directory");
-  })("/a", "/b");
+  })("/a", "the proposal");
   assert.equal(refused.kind, "unavailable", "a refused program is no diff, not a crash");
-  const exploded = gitDiffRunner(() => ({ exit: 7, stdout: "", stderr: "fatal: not a repository" }))("/a", "/b");
+  const exploded = gitDiffRunner(() => ({ exit: 7, stdout: "", stderr: "fatal: not a repository" }))("/a", "the proposal");
   assert.equal(exploded.kind, "unavailable");
   if (exploded.kind === "unavailable") assert.match(exploded.reason, /not a repository/);
 });

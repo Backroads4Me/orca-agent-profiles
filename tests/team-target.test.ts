@@ -9,7 +9,7 @@
 // each other rather than against their own copies.
 
 import assert from "node:assert/strict";
-import { chmodSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -18,7 +18,8 @@ import { tempTree } from "../dev/fixtures.ts";
 import { main as runCli } from "../src/cli/team-cli.ts";
 import { resolveTeamSource } from "../src/mcp-server/server.ts";
 import { teamAnswer } from "../src/worker/main.ts";
-import { nearestTeamFile } from "../src/shared/team-target.ts";
+import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause } from "../src/shared/team-target.ts";
+import { entryKindOfLstatError } from "../src/worker/fs-writer.ts";
 import { relativeImports } from "./import-graph.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
 import { assertNoForbiddenClaims, assertNoForbiddenWords, stateRow } from "./state-table.ts";
@@ -195,4 +196,63 @@ test("the shared walk still answers the one file and the ambiguous directory", (
     "two candidates are named rather than one being guessed at",
   );
   tree.remove();
+});
+
+// ------------------------------------------------------- why a path could not be read
+test("only the filesystem's own no-such-name codes say a path holds nothing", () => {
+  const errorWith = (code: string | undefined): unknown => (code === undefined ? new Error("the filesystem said nothing") : Object.assign(new Error(code), { code }));
+  for (const code of ["ENOENT", "ENOTDIR"]) {
+    assert.equal(isAbsenceError(errorWith(code)), true, `${code} is the filesystem saying the name is not there`);
+  }
+  for (const code of ["EACCES", "ELOOP", "EIO", "ENAMETOOLONG", "EPERM", "EBUSY", "ENOTEMPTY"]) {
+    assert.equal(isAbsenceError(errorWith(code)), false, `${code} is the lookup failing, which is not the file being absent`);
+  }
+  assert.equal(isAbsenceError(errorWith(undefined)), false, "an error carrying no code says nothing about the name");
+  assert.equal(isAbsenceError("ENOENT"), false, "a bare string is not the filesystem's answer");
+  assert.equal(isAbsenceError(undefined), false, "and neither is nothing at all");
+});
+
+test("the writer and the reader sort one filesystem answer one way", () => {
+  // Two surfaces ask the same question, one of an `lstat` and one of a `stat`: does this code
+  // mean the name is free, or that the plugin could not look. One table decides both, so a code
+  // cannot mean "absent" to the bar and "unreadable" to the worker.
+  for (const code of ["ENOENT", "ENOTDIR", "EACCES", "ELOOP", "EIO", "ENAMETOOLONG", "EPERM"]) {
+    const error = Object.assign(new Error(code), { code });
+    assert.equal(
+      entryKindOfLstatError(error) === "absent",
+      isAbsenceError(error),
+      `${code} is sorted differently by the writer's entryKindOfLstatError and the reader's isAbsenceError`,
+    );
+  }
+});
+
+test("a folder the owner cannot open is unreadable, and never reported as an empty path", () => {
+  const tree = tempTree("agent-profiles-target-");
+  const barred = join(tree.dir, "barred");
+  mkdirSync(barred);
+  try {
+    const named = join(barred, "review.team.json");
+    chmodSync(barred, 0o000);
+    // The person named a file inside a folder nobody may open. Told it does not exist they stop
+    // looking for a file that may be there; the claim the plugin can support is that it could not look.
+    assert.equal(readCause(named, nodeReadFs), "not readable", "the lookup itself was refused, so the answer says it could not read");
+  } finally {
+    chmodSync(barred, 0o755);
+    tree.remove();
+  }
+});
+
+test("a name below a plain file is absent, which is one of the filesystem's own no-such-name answers", () => {
+  const tree = tempTree("agent-profiles-target-");
+  try {
+    const file = join(tree.dir, "not-a-folder");
+    writeFileSync(file, "a file, not a directory\n");
+    assert.equal(
+      readCause(join(file, "review.team.json"), nodeReadFs),
+      "no file at this path",
+      "the component above the name is not a directory, so there is nothing below it to find",
+    );
+  } finally {
+    tree.remove();
+  }
 });

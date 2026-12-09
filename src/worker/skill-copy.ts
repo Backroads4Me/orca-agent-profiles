@@ -48,7 +48,7 @@ import {
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
 import { nodeWriteFs, writeFileIfChanged, type WriteFs } from "./fs-writer.ts";
-import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
+import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, compareVersions, installedOutcome, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
 
 /** The line that opens and closes a skill's YAML frontmatter block. */
 const FRONTMATTER_DELIMITER = "---";
@@ -164,10 +164,8 @@ export function installSkill(options: {
     }
   }
 
-  const outcome = writeFileIfChanged(path, wanted, fs);
-  return outcome.wrote
-    ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
-    : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
+  const wrote = writeFileIfChanged(path, wanted, fs);
+  return installedOutcome(path, wanted, wrote, options.ownership, fs);
 }
 
 /** The mode an installed command needs: runnable by its owner, readable by a harness. */
@@ -227,10 +225,8 @@ export function installTeamCli(options: {
     }
   }
 
-  const outcome = writeFileIfChanged(path, wanted, fs, EXECUTABLE_MODE);
-  return outcome.wrote
-    ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
-    : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
+  const wrote = writeFileIfChanged(path, wanted, fs, EXECUTABLE_MODE);
+  return installedOutcome(path, wanted, wrote, options.ownership, fs);
 }
 
 /** What one harness root's entry for the skill did. */
@@ -334,9 +330,11 @@ export function installSkillSet(options: {
   }
 
   const skill = installSkill({ skill: options.skill, ownership: options.ownership, path, fs });
-  if (skill.status === "refused") {
-    // Linking a harness at a file the plugin refused to write would hand another harness someone
-    // else's guidance, so the links wait for the shared copy to be ours.
+  // The links wait for the shared copy to be both ours and verified. A harness pointed at bytes
+  // this plugin cannot attest to reads guidance it cannot attribute to anyone, which is the same
+  // risk a refusal turns away, so neither a copy that was refused nor one whose bytes could not
+  // be read back gets an entry made to it.
+  if (skill.status !== "installed" && skill.status !== "unchanged") {
     const reason = skill.reason ?? "the shared skill could not be installed";
     return {
       skill,

@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { isAbsenceError } from "../shared/team-target.ts";
 /** The APIs this module alone may import from `node:fs`. */
 export const GUARDED_WRITE_APIS = [
   "appendFile",
@@ -446,8 +447,7 @@ export function describeCreateReadBack(path: string, back: Exclude<ReadBack, "ho
  * get the same answer.
  */
 export function entryKindOfLstatError(error: unknown): FsEntry["kind"] {
-  const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
-  return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
+  return isAbsenceError(error) ? "absent" : "unreadable";
 }
 
 /** What a write says about the temp name it left on the disk. */
