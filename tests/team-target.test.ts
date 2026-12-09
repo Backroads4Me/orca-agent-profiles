@@ -16,6 +16,7 @@ import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { main as runCli } from "../src/cli/team-cli.ts";
+import { codePresetProvider } from "../src/shared/preset-provider.ts";
 import { handleLine, resolveTeamSource } from "../src/mcp-server/server.ts";
 import { teamAnswer } from "../src/worker/main.ts";
 import { isAbsenceError, nearestTeamFile, nodeReadFs, readCause, resolveTeamTarget } from "../src/shared/team-target.ts";
@@ -35,7 +36,7 @@ import { assertNoForbiddenClaims, assertNoForbiddenWords, stateRow } from "./sta
  * filesystem gave.
  */
 
-test("a beside file the filesystem will not answer for is the file the resolver stops at", () => {
+test("a beside file the filesystem will not answer for is the file the resolver stops at", async () => {
   const tree = tempTree("agent-profiles-beside-");
   const cwd = join(tree.dir, "project");
   mkdirSync(cwd, { recursive: true });
@@ -93,7 +94,7 @@ test("a beside file the filesystem will not answer for is the file the resolver 
  * same claim: the file the install named is the file they read, unreadable or not, and a lookup
  * that failed is never reported as a file that was never installed.
  */
-function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: string, beside: string): void {
+async function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: string, beside: string): Promise<void> {
   const worker = teamAnswer({ env: {}, cwd, selfDir: besideDir, readFs: realReadFs });
   assert.equal(worker.state, "unreadable", `the worker answers for the file it could not read: ${JSON.stringify(worker)}`);
   if (worker.state === "unreadable") {
@@ -113,7 +114,7 @@ function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: strin
   assert.doesNotMatch(said, /review\.team\.json/, `it does not answer with the lower-priority team: ${said}`);
 
   const err: string[] = [];
-  const code = runCli(["validate"], {
+  const code = await runCli(["validate"], {
     env: {},
     cwd,
     selfDir: besideDir,
@@ -125,6 +126,7 @@ function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: strin
     hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => new Date("2026-12-07T05:00:00.000Z"),
+    presets: codePresetProvider(),
   });
   const printed = err.join("\n");
   assert.equal(code, 2, `the CLI refuses: ${code} ${printed}`);
@@ -133,7 +135,7 @@ function assertBlockedBesideIsAnsweredAtItsOwnPath(cwd: string, besideDir: strin
   assert.doesNotMatch(printed, /review\.team\.json/, `and it does not answer the lower-priority file instead: ${printed}`);
 }
 
-test("a beside file nobody may read is refused at its own path by all three surfaces", () => {
+test("a beside file nobody may read is refused at its own path by all three surfaces", async () => {
   const tree = tempTree("agent-profiles-beside-claims-");
   const cwd = join(tree.dir, "project");
   mkdirSync(cwd, { recursive: true });
@@ -144,14 +146,14 @@ test("a beside file nobody may read is refused at its own path by all three surf
   writeFileSync(beside, validTeamText());
   chmodSync(locked, 0o000);
   try {
-    assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, locked, beside);
+    await assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, locked, beside);
   } finally {
     chmodSync(locked, 0o755);
     tree.remove();
   }
 });
 
-test("a beside file that circles back on itself is refused at its own path by all three surfaces", () => {
+test("a beside file that circles back on itself is refused at its own path by all three surfaces", async () => {
   const tree = tempTree("agent-profiles-beside-loop-");
   const cwd = join(tree.dir, "project");
   mkdirSync(cwd, { recursive: true });
@@ -163,7 +165,7 @@ test("a beside file that circles back on itself is refused at its own path by al
   const looped = join(tangles, "team.json");
   symlinkSync(looped, looped);
   try {
-    assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, tangles, looped);
+    await assertBlockedBesideIsAnsweredAtItsOwnPath(cwd, tangles, looped);
   } finally {
     tree.remove();
   }
@@ -188,7 +190,7 @@ function definers(declaration: string): string[] {
   return sourceFiles().filter((file) => pattern.test(readFileSync(join(repoRoot, file), "utf8")));
 }
 
-test("the team-file walk and the states it ends on are defined once, in the shared resolver", () => {
+test("the team-file walk and the states it ends on are defined once, in the shared resolver", async () => {
   // One implementation of each, and it is the shared module's. A second `nearestTeamFile` is
   // how the panel and the server come to name different files for one folder, and a second
   // copy of the failure states is how the two sets start meaning different things.
@@ -197,7 +199,7 @@ test("the team-file walk and the states it ends on are defined once, in the shar
   }
 });
 
-test("the worker's team module hands out the shared walk instead of carrying its own", () => {
+test("the worker's team module hands out the shared walk instead of carrying its own", async () => {
   // `teams.ts` stays the module a caller imports for team files by re-exporting the resolver.
   // Its own walk is what these tests exist to keep out.
   const source = readFileSync(join(repoRoot, "src/worker/teams.ts"), "utf8");
@@ -205,7 +207,7 @@ test("the worker's team module hands out the shared walk instead of carrying its
   assert.match(source, /export \{[^}]*nearestTeamFile[^}]*\} from "\.\.\/shared\/team-target\.ts"/, "and re-exports the walk from it");
 });
 
-test("the two file-naming surfaces import the shared resolver directly", () => {
+test("the two file-naming surfaces import the shared resolver directly", async () => {
   // The MCP server cannot reach `teams.ts` at all - it would drag the write APIs into a
   // bundle checked for their absence - so it resolves through the shared module, and the CLI
   // resolves through the same call rather than a second order.
@@ -215,7 +217,7 @@ test("the two file-naming surfaces import the shared resolver directly", () => {
   }
 });
 
-test("an unlistable directory is the same answer to the worker, the MCP server and the CLI", () => {
+test("an unlistable directory is the same answer to the worker, the MCP server and the CLI", async () => {
   // The ending S8 added is the one a copied walk loses first: a directory the search could not
   // open says nothing about what it holds, so "no team file" would be a claim nobody checked.
   // All three surfaces must name the same folder rather than one of them reporting nothing.
@@ -238,7 +240,7 @@ test("an unlistable directory is the same answer to the worker, the MCP server a
     assert.ok(server.error.includes(lockedDir), `the server names the folder it could not list: ${server.error}`);
 
     const err: string[] = [];
-    const code = runCli(["validate"], {
+    const code = await runCli(["validate"], {
       env: {},
       cwd: lockedDir,
       selfDir: join(elsewhere, ".."),
@@ -250,6 +252,7 @@ test("an unlistable directory is the same answer to the worker, the MCP server a
       hostFacts: () => ({ reason: "this test asked no host" }),
       diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
       now: () => new Date("2026-12-07T05:00:00.000Z"),
+      presets: codePresetProvider(),
     });
     assert.equal(code, 2, "the CLI refuses");
     assert.ok(err.join("\n").includes(lockedDir), `the CLI names the same folder: ${err.join("\n")}`);
@@ -270,7 +273,7 @@ test("an unlistable directory is the same answer to the worker, the MCP server a
  * search could not list is the one answer that cannot say anything about what the folder holds,
  * and it is the only refusal either file-naming surface writes by hand.
  */
-test("the unlistable refusal makes no claim about what the folder holds, on either file-naming surface", () => {
+test("the unlistable refusal makes no claim about what the folder holds, on either file-naming surface", async () => {
   const tree = tempTree("agent-profiles-unlistable-claims-");
   tree.write("project/locked/keep", "");
   const lockedDir = join(tree.dir, "project", "locked");
@@ -283,7 +286,7 @@ test("the unlistable refusal makes no claim about what the folder holds, on eith
 
     const server = resolveTeamSource({ argv: [], env: {}, serverDir: join(elsewhere, ".."), cwd: lockedDir, readFs: realReadFs });
     const err: string[] = [];
-    const code = runCli(["validate"], {
+    const code = await runCli(["validate"], {
       env: {},
       cwd: lockedDir,
       selfDir: join(elsewhere, ".."),
@@ -295,6 +298,7 @@ test("the unlistable refusal makes no claim about what the folder holds, on eith
       hostFacts: () => ({ reason: "this test asked no host" }),
       diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
       now: () => new Date("2026-12-07T05:00:00.000Z"),
+      presets: codePresetProvider(),
     });
 
     // A refusal is the only answer either surface may give over a folder it could not list, and
@@ -320,7 +324,7 @@ test("the unlistable refusal makes no claim about what the folder holds, on eith
   }
 });
 
-test("the shared walk still answers the one file and the ambiguous directory", () => {
+test("the shared walk still answers the one file and the ambiguous directory", async () => {
   // The two endings the resolver already had are unchanged by the merge, and they are the ones
   // the CLI and the server answer from, so they are pinned where all three surfaces read.
   const tree = tempTree("agent-profiles-walk-");
@@ -343,7 +347,7 @@ test("the shared walk still answers the one file and the ambiguous directory", (
 });
 
 // ------------------------------------------------------- why a path could not be read
-test("only the filesystem's own no-such-name codes say a path holds nothing", () => {
+test("only the filesystem's own no-such-name codes say a path holds nothing", async () => {
   const errorWith = (code: string | undefined): unknown => (code === undefined ? new Error("the filesystem said nothing") : Object.assign(new Error(code), { code }));
   for (const code of ["ENOENT", "ENOTDIR"]) {
     assert.equal(isAbsenceError(errorWith(code)), true, `${code} is the filesystem saying the name is not there`);
@@ -356,7 +360,7 @@ test("only the filesystem's own no-such-name codes say a path holds nothing", ()
   assert.equal(isAbsenceError(undefined), false, "and neither is nothing at all");
 });
 
-test("the writer and the reader sort one filesystem answer one way", () => {
+test("the writer and the reader sort one filesystem answer one way", async () => {
   // Two surfaces ask the same question, one of an `lstat` and one of a `stat`: does this code
   // mean the name is free, or that the plugin could not look. One table decides both, so a code
   // cannot mean "absent" to the bar and "unreadable" to the worker.
@@ -370,7 +374,7 @@ test("the writer and the reader sort one filesystem answer one way", () => {
   }
 });
 
-test("a folder the owner cannot open is unreadable, and never reported as an empty path", () => {
+test("a folder the owner cannot open is unreadable, and never reported as an empty path", async () => {
   const tree = tempTree("agent-profiles-target-");
   const barred = join(tree.dir, "barred");
   mkdirSync(barred);
@@ -386,7 +390,7 @@ test("a folder the owner cannot open is unreadable, and never reported as an emp
   }
 });
 
-test("a name below a plain file is absent, which is one of the filesystem's own no-such-name answers", () => {
+test("a name below a plain file is absent, which is one of the filesystem's own no-such-name answers", async () => {
   const tree = tempTree("agent-profiles-target-");
   try {
     const file = join(tree.dir, "not-a-folder");

@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { gateIssues, validateTeam, type UnverifiedEntry, type ValidationIssue } from "../src/shared/schema.ts";
-import { PRESETS, type Preset } from "../src/shared/presets.ts";
+import { codePresetProvider, listPresets, type Preset, type PresetProvider } from "../src/shared/preset-provider.ts";
 import { TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
 import { reportEntries, reportLayers, reportParts } from "../src/shared/report.ts";
 
@@ -96,9 +96,17 @@ export function parseArgs(argv: string[]): { localDir: string } {
 }
 
 /** Check every team this tool knows about. Returns the process exit code. */
-export function checkAll(options: { localDir: string }): number {
+export async function checkAll(options: { localDir: string; presets: PresetProvider }): Promise<number> {
   const local = localSubjects(options.localDir);
-  const subjects = [...presetSubjects(PRESETS), ...local.subjects];
+  // A preset source that cannot answer is a failure of this check rather than a skip: the teams
+  // that ship with the plugin are part of what it checks, and a run that printed nothing about
+  // them would read as clean. The refusal is reported on the one line a subject that could not be
+  // read gets everywhere else in this report.
+  const listed = await listPresets(options.presets);
+  const subjects: Subject[] = listed.ok
+    ? presetSubjects(listed.presets)
+    : [{ label: "presets", team: undefined, parseError: listed.refusal }];
+  subjects.push(...local.subjects);
   let failures = 0;
   for (const subject of subjects) {
     if (subject.parseError !== undefined) {
@@ -128,5 +136,5 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     console.error(`check-teams: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(2);
   }
-  process.exit(checkAll(options));
+  process.exit(await checkAll({ localDir: options.localDir, presets: codePresetProvider() }));
 }

@@ -63,7 +63,8 @@ import { runCli, type CliResult, type RunOptions } from "../shared/cli.ts";
 import { SELECTIONS } from "../shared/defaults.ts";
 import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
 import { gatherHostFacts } from "../shared/model-sources.ts";
-import { PRESETS, copyPreset, presetById } from "../shared/presets.ts";
+import { copyPreset } from "../shared/presets.ts";
+import { codePresetProvider, listPresets, selectPreset, type PresetProvider } from "../shared/preset-provider.ts";
 import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
@@ -439,6 +440,12 @@ export type CliDeps = {
   diff(current: string, proposed: string): DiffResult;
   /** The clock a backup's name is taken from. */
   now(): Date;
+  /**
+   * The teams that ship with the plugin. Every preset this command reads comes from here: a
+   * run with no provider injected is a type error, which is what keeps the CLI and the panel
+   * reading one list (`src/shared/preset-provider.ts`).
+   */
+  presets: PresetProvider;
 };
 
 function systemText(read: () => string): string | undefined {
@@ -513,6 +520,7 @@ export function productionDeps(overrides: Partial<CliDeps> = {}): CliDeps {
     },
     diff: gitDiffRunner(),
     now: () => new Date(),
+    presets: codePresetProvider(),
     ...overrides,
   };
 }
@@ -673,16 +681,13 @@ function parseSource(text: string, path: string): { value: Record<string, unknow
 }
 
 /** The proposal `create` builds, from a preset or a copy of another team. */
-function buildCreation(command: WriteTeam, deps: CliDeps): Edit {
+async function buildCreation(command: WriteTeam, deps: CliDeps): Promise<Edit> {
   if (command.preset !== undefined) {
-    const preset = presetById(command.preset);
-    if (preset === undefined) {
-      const ids = PRESETS.map((each) => each.id).join(", ");
-      return { ok: false, reason: `there is no preset "${command.preset}"; the plugin ships ${ids}. Nothing was written` };
-    }
-    const team = asRecord(copyPreset(preset) as unknown);
+    const chosen = await selectPreset(deps.presets, command.preset);
+    if (!chosen.ok) return { ok: false, reason: `${chosen.refusal}. Nothing was written` };
+    const team = asRecord(copyPreset(chosen.preset) as unknown);
     if (command.teamName !== undefined) team["team"] = { ...asRecord(team["team"]), "name": command.teamName };
-    return { ok: true, proposed: team, summary: `the ${preset.id} preset (${preset.name})` };
+    return { ok: true, proposed: team, summary: `the ${chosen.preset.id} preset (${chosen.preset.name})` };
   }
 
   const from = resolveAgainst(deps.cwd, command.from ?? "");
@@ -1016,7 +1021,7 @@ function describeEditReadBack(path: string, back: Exclude<ReadBack, "holds-these
   return `${path} was written and does not hold the bytes this command wrote. This command does not delete a file by name, so whatever stands at the path is still there. ${restore}`;
 }
 
-function runCreate(command: WriteTeam, deps: CliDeps): number {
+async function runCreate(command: WriteTeam, deps: CliDeps): Promise<number> {
   if (command.file === undefined || command.file.trim() === "") {
     return refuse(deps, "create names its target with --file; nothing was written");
   }
@@ -1031,7 +1036,7 @@ function runCreate(command: WriteTeam, deps: CliDeps): number {
     return refuse(deps, `${path} already exists; create never overwrites. Choose another file name or edit the existing team.`);
   }
 
-  const built = buildCreation(command, deps);
+  const built = await buildCreation(command, deps);
   if (!built.ok) return refuse(deps, built.reason);
 
   const answer = validateTeam(built.proposed);
@@ -1203,7 +1208,7 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
 }
 
 /** One verb's whole run. */
-export function run(command: Command, deps: CliDeps): number {
+export async function run(command: Command, deps: CliDeps): Promise<number> {
   if (command.verb === "validate") return runValidate(command, deps);
   if (command.verb === "show") return runShow(command, deps);
   if (command.verb === "create") return "list" in command ? runListPresets(deps) : runCreate(command, deps);
@@ -1227,27 +1232,30 @@ function runHelp(deps: CliDeps): number {
  * The shipped presets, named and described, with nothing written.
  *
  * A person choosing a preset cannot name one yet, so this cannot be an error to recover from; the
- * ids and their one-line descriptions have to be reachable on their own. The ids come from
- * `PRESETS` itself, the same list `--preset` resolves against, so the two cannot disagree.
+ * ids and their one-line descriptions have to be reachable on their own. They come from the same
+ * provider `--preset` resolves against, so the list a person is shown and the id that command
+ * accepts cannot disagree.
  */
-function runListPresets(deps: CliDeps): number {
-  for (const preset of PRESETS) deps.out(`  ${preset.id}  ${preset.name}: ${preset.team.team.description ?? "no description"}`);
+async function runListPresets(deps: CliDeps): Promise<number> {
+  const listed = await listPresets(deps.presets);
+  if (!listed.ok) return refuse(deps, listed.refusal);
+  for (const preset of listed.presets) deps.out(`  ${preset.id}  ${preset.name}: ${preset.team.team.description ?? "no description"}`);
   deps.out(`${MESSAGE_PREFIX} create one of these with create --preset <id> --file <path>; nothing was written`);
   return EXIT_OK;
 }
 
-/** Parse and run one command, answering with the process exit code. */
-export function main(argv: readonly string[], deps: CliDeps = productionDeps()): number {
+/** Parse and run one command, answering with the process exit code once the provider has answered. */
+export async function main(argv: readonly string[], deps: CliDeps = productionDeps()): Promise<number> {
   const command = parseCommand(argv);
   if ("usage" in command) {
     deps.err(`${MESSAGE_PREFIX} ${command.usage}`);
     return EXIT_REFUSED;
   }
-  return run(command, deps);
+  return await run(command, deps);
 }
 
 // Only run when this file is the program: importing it must stay free of side effects, which is
 // how a test drives it the way `tools/check-teams.ts` is driven.
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  process.exit(main(process.argv.slice(2)));
+  process.exit(await main(process.argv.slice(2)));
 }
