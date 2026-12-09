@@ -16,7 +16,7 @@
 // because the spy above only means something while nothing else can write (amendment 50).
 
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,7 @@ import {
   productionDeps,
   readHostFacts,
   resolveTeamFile,
+  runCheck,
   statusFrom,
   teamAnswer,
   underPluginCheck,
@@ -56,7 +57,8 @@ import {
 import { BAR_ONLY, CLAIMS, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
 import { heldCount, reportedCount } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
-import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -183,6 +185,78 @@ test("with the guard off, the same activation installs the copy and asks it whet
     assert.ok(fs.writes().length > 0, "the copy was written");
     assert.ok(probed >= 1, "and the copy was probed");
     assert.ok(result.stablePath !== undefined && readFileSync(result.stablePath, "utf8").includes("the server bytes"));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a stable copy the disk will not confirm is unverified, and the check never starts it", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const inner = recordingWriteFs();
+  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
+  // The install itself is the real writer; only the look after the rename is refused, which is
+  // the shape of a read-back failure: a rename that happened and a path that will not say what
+  // it holds. It is not the same fact as a refusal, which wrote nothing.
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
+    assert.notEqual(check.install.status, "installed", "bytes the path would not confirm are never called installed");
+    assert.ok(
+      check.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
+      `the check counts the copy it could not confirm as a problem: ${JSON.stringify(check.status.problems)}`,
+    );
+    assert.equal(probed, 0, "the check does not start a server whose bytes it cannot attest to");
+    assert.ok(existsSync(stable), "the copy is left where the owner can look at it");
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "remove"),
+      [],
+      "and the check removed no name to make the answer look clean",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team CLI the disk will not confirm is a problem the check carries, beside a copy that is fine", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  const inner = recordingWriteFs();
+  const cli = join(tree.dir, ".orca", "scripts", "agent-profiles", TEAM_CLI_FILE);
+  const fs: RecordingWriteFs = {
+    ...inner,
+    readNoFollow: (path) => (path === cli ? undefined : inner.readNoFollow(path)),
+  };
+  let probed = 0;
+  try {
+    teamFile(tree, VALID_TEAM);
+    const deps = depsFor(tree, {
+      env: { HOME: tree.dir },
+      writeFs: fs,
+      probe: async () => {
+        probed += 1;
+        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
+      },
+    });
+    const check = await runCheck(deps);
+    assert.equal(check.install.status, "installed", `the stable copy reads back, so the check goes on with it: ${JSON.stringify(check.install)}`);
+    assert.ok(
+      check.status.problems.some((line) => line.includes(cli) && line.includes("could not be read back")),
+      `the command the skill names is reported by its own path: ${JSON.stringify(check.status.problems)}`,
+    );
+    assert.ok(probed >= 1, "a copy that reads back is still asked whether it is alive");
   } finally {
     tree.remove();
   }

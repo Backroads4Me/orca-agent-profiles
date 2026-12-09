@@ -40,7 +40,7 @@ import {
   type Ownership,
 } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
-import { recordingWriteFs } from "./team-fixtures.ts";
+import { recordingWriteFs, type RecordingWriteFs } from "./team-fixtures.ts";
 
 const OWNER: Ownership = { plugin: "agent-profiles", pluginName: "Agent Profiles", version: "0.1.0" };
 const SERVER_BYTES = "export function main() {\n  return 'the server';\n}\n";
@@ -171,6 +171,90 @@ test("a newer version's copy is left alone, and an older one is replaced", () =>
     tree.remove();
   }
 });
+
+/**
+ * The real writer with one path's read-back answers fixed.
+ *
+ * The create, the sync and the rename stay the real writer's, so an install under test really
+ * puts its bytes on the disk and only the two questions asked afterwards are steered: what stands
+ * at the name, and what reading it yields. `nothing stands` answers with an entry that is not a
+ * file, `no bytes` with a name that will not open, and `other bytes` with somebody else's file.
+ */
+function readBackFs(target: string, answer: "nothing stands" | "no bytes" | "other bytes"): RecordingWriteFs {
+  const inner = recordingWriteFs();
+  return {
+    ...inner,
+    entry: (path) =>
+      path === target && answer === "nothing stands"
+        ? { kind: "symlink", target: join(dirname(target), "someone-elses-server.mjs") }
+        : inner.entry(path),
+    readNoFollow: (path) => {
+      if (path !== target) return inner.readNoFollow(path);
+      if (answer === "no bytes") return undefined;
+      if (answer === "other bytes") return new TextEncoder().encode("// somebody else's server\n");
+      return inner.readNoFollow(path);
+    },
+  };
+}
+
+test("an install asks the path for its bytes, after the rename, before calling them installed", () => {
+  const tree = tempTree("agent-profiles-copy-");
+  const path = target(tree);
+  const inner = recordingWriteFs();
+  const seen: string[] = [];
+  const fs: RecordingWriteFs = {
+    ...inner,
+    rename: (from, to) => {
+      seen.push("rename");
+      inner.rename(from, to);
+    },
+    readNoFollow: (at) => {
+      seen.push(at === path ? "read-back of the copy" : "read-back elsewhere");
+      return inner.readNoFollow(at);
+    },
+  };
+  try {
+    const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+    assert.equal(outcome.status, "installed", JSON.stringify(outcome));
+    assert.deepEqual(
+      seen,
+      ["rename", "read-back of the copy"],
+      "the bytes are asked of the path after the rename put them there, not of a value read beforehand",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+for (const [answer, words] of [
+  ["nothing stands", /could not be read back/],
+  ["no bytes", /could not be read back/],
+  ["other bytes", /does not hold the bytes/],
+] as const) {
+  test(`an install the copy answers with ${answer} is unverified, never installed`, () => {
+    const tree = tempTree("agent-profiles-copy-");
+    const path = target(tree);
+    const fs = readBackFs(path, answer);
+    try {
+      const outcome = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
+      assert.equal(outcome.status, "unverified", `${answer}: a rename the path cannot confirm is not a success: ${JSON.stringify(outcome)}`);
+      assert.match(outcome.reason ?? "", words, "the reason names which of the two the path would not confirm");
+      assert.ok(outcome.temp !== undefined, "the name the bytes arrived through is still named in the answer");
+      assert.equal(
+        readFileSync(path, "utf8"),
+        `${ownershipHeader(OWNER)}${SERVER_BYTES}`,
+        "the copy the run wrote stays where it is: an unverified answer removes nothing",
+      );
+      assert.deepEqual(
+        fs.records.filter((record) => record.op === "remove"),
+        [],
+        "and no name was cleared to make the answer look clean",
+      );
+    } finally {
+      tree.remove();
+    }
+  });
+}
 
 test("versions compare as numbers, not as text", () => {
   assert.equal(compareVersions("0.10.0", "0.9.0"), 1, "0.10 is after 0.9, which a text compare gets wrong");

@@ -794,12 +794,12 @@ or before Orca is open. Because this surface writes, four rules decide whether a
 file it was asked to touch, and each is held where it runs:
 
 - Nothing is written without `--yes`. Every edit prints the proposal and the diff it would apply, then
-  stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at `:1054` and `:1154`) saying so, so a
+  stops at `dryRunStop` (`src/cli/team-cli.ts:768-771`, reached at `:1034` and `:1134`) saying so, so a
   person reads the change before it exists. The save gate is not a confirmation prompt: a proposal the
-  validator's save layer refuses is refused with or without `--yes` (`:1130-1137` and `:1038-1043`).
+  validator's save layer refuses is refused with or without `--yes` (`:1110-1117` and `:1018-1023`).
 - The stale read is the last moment at which a write can be refused. Immediately before the write the
   command reads the file again and compares those bytes with the bytes it read at the start of the run
-  (`src/cli/team-cli.ts:1163-1165`), so a save that landed from the panel while the command was deciding
+  (`src/cli/team-cli.ts:1143-1145`), so a save that landed from the panel while the command was deciding
   is a refusal - `changed since it was read. Nothing was overwritten` - rather than a lost edit, and a
   file that went away in the meantime is refused the same way. Each of those sentences is true of the
   refusal it prints: the command wrote nothing. Past the check the write is a rename, so a write by
@@ -811,15 +811,15 @@ file it was asked to touch, and each is held where it runs:
   (`src/worker/teams.ts:137-139`) instead, which creates the file with `O_EXCL` so a file
   that appeared after the command looked is refused rather than replaced. The module
   imports no filesystem write API of its own; every byte it puts on a disk goes through `WriteFs`.
-- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:891-895`), and only then
-  does a host-layer issue join `blocking` (`:896`); a write is gated by the structure layer alone
+- Host facts are opt-in. `validate` gathers them only when `--host` is given (`:871-875`), and only then
+  does a host-layer issue join `blocking` (`:876`); a write is gated by the structure layer alone
   (`gateIssues` at `gate: "save"`, `src/shared/schema.ts:539-542`), so a host nobody asked about cannot
   refuse a save. The owner's own identity facts are a different gate and stay shut by default: the
-  proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:723-738`,
-  called at `:1044` and `:1139`) and a definite match refuses it, while a class that could not be read
+  proposal is scanned for definite private locators before any write (`src/cli/team-cli.ts:732-747`,
+  called at `:1024` and `:1119`) and a definite match refuses it, while a class that could not be read
   prints a note and invents no match.
 - Which file a verb edits is the shared resolver's answer. `targetOf` calls `resolveTeamTarget`
-  (`src/cli/team-cli.ts:678-681`, `src/shared/team-target.ts:351-400`): the file flag, then a path a
+  (`src/cli/team-cli.ts:687-690`, `src/shared/team-target.ts:372-421`): the file flag, then a path a
   person typed into the panel's Team file box, then `AGENT_PROFILES_TEAM`, then the file beside the
   running program, then the walk upward from the working directory. It is the order the read-only
   MCP server and the worker resolve with too, so one folder cannot be answered differently by two

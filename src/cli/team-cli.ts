@@ -56,10 +56,10 @@
 // is reviewed and shared through git.
 
 import { hostname, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { runCli, type CliResult } from "../shared/cli.ts";
+import { runCli, type CliResult, type RunOptions } from "../shared/cli.ts";
 import { SELECTIONS } from "../shared/defaults.ts";
 import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
 import { gatherHostFacts } from "../shared/model-sources.ts";
@@ -430,9 +430,14 @@ export type CliDeps = {
   identity(): IdentityHostFacts;
   /** The host facts the validator's host rules need, or why nothing answered. */
   hostFacts(): { host?: HostFacts; reason?: string };
-  /** A reviewable diff between the file's current bytes and a proposed sibling. */
+  /**
+   * A reviewable diff between the file's current bytes and the proposed text. The proposal is
+   * handed over as text, not as a path: a scratch file beside the team file would hold unscrubbed
+   * bytes under a name this run can only clear by pathname, which is how somebody else's file
+   * gets deleted.
+   */
   diff(current: string, proposed: string): DiffResult;
-  /** The clock a backup's and a temp file's name is taken from. */
+  /** The clock a backup's name is taken from. */
   now(): Date;
 };
 
@@ -446,19 +451,23 @@ function systemText(read: () => string): string | undefined {
 }
 
 /**
- * The git diff of two files, through the shared command runner.
+ * The git diff between a file and a proposed text, through the shared command runner.
  *
- * `git diff --no-index` exits 1 when the files differ, which is the answer rather than a
+ * The proposal reaches `git` on standard input as `-`, so no copy of it is ever put on the disk.
+ * A scratch file beside the team file would carry a proposal whose private locators may not have
+ * been scrubbed yet, and the only ways out of such a name are to delete it by pathname, which can
+ * land on a file another process made, or to leave it there; neither is asked of this run.
+ * `git diff --no-index` exits 1 when the two sides differ, which is the answer rather than a
  * failure; anything above that, or a process that never started, means there is no diff to show
- * and the caller prints the proposed file whole instead.
+ * and the caller prints the proposal whole instead.
  */
 export function gitDiffRunner(
-  run: (command: string, args: readonly string[]) => CliResult = (command, args) => runCli(command, args),
-): (current: string, proposed: string) => DiffResult {
-  return (current, proposed) => {
+  run: (command: string, args: readonly string[], opts?: RunOptions) => CliResult = (command, args, opts) => runCli(command, args, opts),
+): (current: string, proposedText: string) => DiffResult {
+  return (current, proposedText) => {
     let result: CliResult;
     try {
-      result = run("git", ["diff", "--no-index", "--", current, proposed]);
+      result = run("git", ["diff", "--no-index", "--", current, "-"], { input: proposedText });
     } catch (error) {
       // A refused or missing program answers the same as one that never started: no diff.
       return { kind: "unavailable", reason: error instanceof Error ? error.message : String(error) };
@@ -509,7 +518,7 @@ function printReport(deps: CliDeps, answer: Pick<ValidationResult, "issues" | "u
   }
 }
 
-/** The stamp a backup's or a temp file's name carries: sortable, and the same through one run. */
+/** The stamp a backup's name carries: sortable, and the same through one run. */
 function stamp(deps: CliDeps): string {
   return deps.now().toISOString().replace(/[-:.]/g, "").replace(/Z$/, "Z");
 }
@@ -737,25 +746,6 @@ function scanProposal(proposed: unknown, deps: CliDeps): Scan {
   };
 }
 
-/** Put `text` beside `path` under a name nobody else can be holding, or say that nothing took. */
-function tempBeside(deps: CliDeps, path: string, text: string): string | undefined {
-  const base = `${basename(path)}.proposed-${stamp(deps)}`;
-  const bytes = bytesOf(text);
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const candidate = join(dirname(path), attempt === 0 ? base : `${base}-${attempt}`);
-    try {
-      // 0o600, the mode a scratch proposal file is worth having: it is deleted after the run and
-      // carries the proposal, which may hold private locators a scrub has not seen yet.
-      deps.writeFs.createExclusive(candidate, bytes, 0o600);
-      return candidate;
-    } catch {
-      // A name another process took is worth retrying; four in one second is enough for that,
-      // and past it the caller prints the proposal rather than failing the run.
-    }
-  }
-  return undefined;
-}
-
 /** The proposal's diff against the file it would replace, printed for whoever is watching. */
 function printDiff(deps: CliDeps, path: string, text: string, isNew: boolean): void {
   if (isNew) {
@@ -766,23 +756,13 @@ function printDiff(deps: CliDeps, path: string, text: string, isNew: boolean): v
     }
     return;
   }
-  const tempPath = tempBeside(deps, path, text);
-  if (tempPath === undefined) {
-    deps.err(`${MESSAGE_PREFIX} no copy of the proposal could be written beside ${path}; the whole proposal follows instead`);
-    deps.out(text);
+  const result = deps.diff(path, text);
+  if (result.kind === "diff") {
+    deps.out(result.text);
     return;
   }
-  try {
-    const result = deps.diff(path, tempPath);
-    if (result.kind === "diff") {
-      deps.out(result.text);
-      return;
-    }
-    deps.err(`${MESSAGE_PREFIX} no diff available (${result.reason}); the whole proposal follows instead`);
-    deps.out(text);
-  } finally {
-    deps.writeFs.remove(tempPath);
-  }
+  deps.err(`${MESSAGE_PREFIX} no diff available (${result.reason}); the whole proposal follows instead`);
+  deps.out(text);
 }
 
 function dryRunStop(deps: CliDeps, path: string): number {

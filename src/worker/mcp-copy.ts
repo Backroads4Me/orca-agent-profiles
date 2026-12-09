@@ -26,7 +26,7 @@ import { delimiter, join } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { writeFileIfChanged, type WriteFs, nodeWriteFs } from "./fs-writer.ts";
+import { readBack, writeFileIfChanged, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -131,15 +131,57 @@ export function compareVersions(a: string, b: string): number {
 /** What an install attempt did. */
 export type InstallOutcome = {
   path: string;
-  /** `installed` wrote the file, `unchanged` is the byte-equal no-op, `refused` wrote nothing. */
-  status: "installed" | "unchanged" | "refused";
-  /** Why nothing was written, for `refused` and `unchanged`. */
+  /**
+   * `installed` wrote the file and read these bytes back from the path, `unchanged` is the
+   * byte-equal no-op, `refused` wrote nothing, and `unverified` means a rename happened and the
+   * read-back could not confirm what the path holds. `unverified` is not a success and no
+   * surface may report it as one: it is the answer for bytes that are on the disk as far as
+   * this call knows, which is a different claim from `refused`, where nothing was written.
+   */
+  status: "installed" | "unchanged" | "refused" | "unverified";
+  /** Why nothing was written, for `refused` and `unchanged`; for `unverified`, what the read-back could not confirm. */
   reason?: string;
-  /** The temp file that was renamed into place, for `installed`. */
+  /** The temp file that was renamed into place, for `installed`, and for `unverified`, where the rename happened and the bytes did not confirm. */
   temp?: string;
   /** The header the file now carries, when one could be read. */
   ownership?: Ownership;
 };
+
+/**
+ * Say what a finished install left at `path`, from the bytes the path gives back.
+ *
+ * The rename has already happened by the time this is asked, so the only question left is
+ * whether the name can be read and whether it holds the intended bytes. `readBack` answers that,
+ * opening the file without following a final-component link; a name that will not answer, or
+ * answers with other bytes, is reported as `unverified` rather than as `installed`. Nothing here
+ * removes or replaces anything: a rename this call made is not undone, and the path is left for
+ * the owner to look at, exactly as the writer leaves a failed create.
+ *
+ * Every installer of the plugin's own artifacts asks through here - the stable server copy, the
+ * skill and the team CLI - so the three cannot arrive at three different meanings of
+ * "installed".
+ */
+export function installedOutcome(
+  path: string,
+  wanted: Uint8Array,
+  wrote: WriteOutcome,
+  ownership: Ownership,
+  probe: PathProbe,
+): InstallOutcome {
+  if (!wrote.wrote) return { path, status: "unchanged", reason: wrote.reason, ownership };
+  const back = readBack(path, wanted, probe);
+  if (back === "holds-these-bytes") return { path, status: "installed", temp: wrote.temp, ownership };
+  return {
+    path,
+    status: "unverified",
+    temp: wrote.temp,
+    ownership,
+    reason:
+      back === "cannot-read"
+        ? `${path} was written and could not be read back, so its bytes are unverified`
+        : `${path} does not hold the bytes that were written to it`,
+  };
+}
 
 /**
  * Install `server` at the stable copy path, or explain why it will not.
@@ -189,10 +231,8 @@ export function installStableCopy(options: {
     }
   }
 
-  const outcome = writeFileIfChanged(path, wanted, fs);
-  return outcome.wrote
-    ? { path, status: "installed", temp: outcome.temp, ownership: options.ownership }
-    : { path, status: "unchanged", reason: outcome.reason, ownership: options.ownership };
+  const wrote = writeFileIfChanged(path, wanted, fs);
+  return installedOutcome(path, wanted, wrote, options.ownership, fs);
 }
 
 /** Where the built server is read from, beside the worker this module is bundled into. */

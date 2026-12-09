@@ -470,7 +470,10 @@ export function resolveTeamFile(
  *
  * The guard is consulted once, here, and it stops both the write and the child process. A
  * refused install is a problem carrying the reason the refusal gave, because "someone
- * else's file is in the way" is exactly the answer the owner needs.
+ * else's file is in the way" is exactly the answer the owner needs. So is an install whose bytes
+ * could not be read back after the rename: it is reported by what the path gave back, never as a
+ * success, and it stops the probe as well, because starting the file is not how an unverifiable
+ * file gets checked.
  */
 export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<CheckResult> {
   const problems: string[] = [];
@@ -501,7 +504,11 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
 
   try {
     const install = installStableCopy({ server: deps.serverBytes(), ownership: PLUGIN_OWNERSHIP, path: stablePath, fs: deps.writeFs });
-    if (install.status === "refused") {
+    // A refusal wrote nothing, and an unverified copy is one whose bytes could not be read back
+    // after the rename. Neither is a server this check may then start: the probe below spawns
+    // `node` on this very path, and bytes the plugin cannot attest to are not bytes to execute.
+    // Both stop here, carrying the installer's own words into the problem list.
+    if (install.status === "refused" || install.status === "unverified") {
       problems.push(`${stablePath}: ${install.reason ?? "the stable copy could not be installed"}`);
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
@@ -517,7 +524,7 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
       // The command the guidance names is the other half of the same install: a skill that tells
       // an agent to run a path nothing wrote is an instruction nobody can follow.
       const cli = installTeamCli({ teamCli: deps.teamCliBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
-      if (cli.status === "refused") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
+      if (cli.status === "refused" || cli.status === "unverified") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
     } catch (error) {
       problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }

@@ -28,7 +28,7 @@ import {
 } from "../src/worker/skill-copy.ts";
 import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
-import { recordingWriteFs } from "./team-fixtures.ts";
+import { recordingWriteFs, type RecordingWriteFs } from "./team-fixtures.ts";
 
 // Where the repository is, so a runner that starts the tests from elsewhere still finds the
 // shipped text: `npm test` goes through the Orca CLI, which does not promise this directory.
@@ -129,6 +129,118 @@ test("installing the same bytes again writes nothing", () => {
     "a re-install that changes nothing touches no disk",
   );
   tree.remove();
+});
+
+/**
+ * The real writer with one path's read-back answers fixed.
+ *
+ * The create, the sync and the rename stay the real writer's, so an install under test really
+ * puts its bytes on the disk and only the two questions asked afterwards are steered: what stands
+ * at the name, and what reading it yields. `no bytes` is a name that will not open and `other
+ * bytes` is somebody else's file behind the name.
+ */
+function readBackFs(target: string, answer: "no bytes" | "other bytes"): RecordingWriteFs {
+  const inner = recordingWriteFs();
+  return {
+    ...inner,
+    readNoFollow: (path) => {
+      if (path !== target) return inner.readNoFollow(path);
+      if (answer === "no bytes") return undefined;
+      return new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: Not what was written.\n---\n\nSomeone else's guidance.\n");
+    },
+  };
+}
+
+for (const answer of ["no bytes", "other bytes"] as const) {
+  test(`a skill the path answers with ${answer} is unverified, and nothing is linked to it`, () => {
+    const tree = tempTree("agent-profiles-skill-");
+    const fs = readBackFs(skillTarget(tree), answer);
+    try {
+      const outcome = installSkill({ skill: shipped(), ownership: OWNERSHIP, path: skillTarget(tree), fs });
+      assert.equal(outcome.status, "unverified", `${answer}: a rename the path cannot confirm is not a success: ${JSON.stringify(outcome)}`);
+      assert.match(outcome.reason ?? "", /could not be read back|does not hold the bytes/);
+      assert.ok(outcome.temp !== undefined, "the name the bytes arrived through is still named in the answer");
+      assert.ok(existsSync(skillTarget(tree)), "the file the run wrote is left where it is: an unverified answer removes nothing");
+      assert.deepEqual(
+        fs.records.filter((record) => record.op === "remove"),
+        [],
+        "and no name was cleared to make the answer look clean",
+      );
+    } finally {
+      tree.remove();
+    }
+  });
+}
+
+test("a skill that reads back as written is installed, and the read is asked after the rename", () => {
+  const tree = tempTree("agent-profiles-skill-");
+  const path = skillTarget(tree);
+  const inner = recordingWriteFs();
+  const seen: string[] = [];
+  const fs: RecordingWriteFs = {
+    ...inner,
+    rename: (from, to) => {
+      seen.push("rename");
+      inner.rename(from, to);
+    },
+    readNoFollow: (at) => {
+      seen.push(at === path ? "read-back of the skill" : "read-back elsewhere");
+      return inner.readNoFollow(at);
+    },
+  };
+  try {
+    const outcome = installSkill({ skill: shipped(), ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "installed", JSON.stringify(outcome));
+    assert.deepEqual(
+      seen,
+      ["rename", "read-back of the skill"],
+      "the bytes are asked of the path after the rename put them there, not of a value read beforehand",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a team CLI the path cannot confirm is unverified, and its mode is not claimed either", () => {
+  const tree = tempTree("agent-profiles-skill-");
+  const path = join(tree.dir, "scripts", "agent-profiles", TEAM_CLI_FILE);
+  const fs = readBackFs(path, "other bytes");
+  try {
+    const outcome = installTeamCli({ teamCli: "#!/usr/bin/env node\nconsole.log('the team cli');\n", ownership: OWNERSHIP, path, fs });
+    assert.equal(outcome.status, "unverified", JSON.stringify(outcome));
+    assert.match(outcome.reason ?? "", /does not hold the bytes/);
+    assert.ok(outcome.temp !== undefined, "the temp name the command arrived through is named");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an unverified shared skill gets no harness link, because a link would publish bytes nobody owns", () => {
+  const tree = tempTree("agent-profiles-set-");
+  const roots = rootsFor(tree);
+  const shared = join(sharedSkillDir(roots), SKILL_FILE);
+  const fs = readBackFs(shared, "no bytes");
+  try {
+    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
+    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
+    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(install.skill.status, "unverified", JSON.stringify(install.skill));
+    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
+    assert.ok(
+      install.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
+      `every skipped link says the shared copy is why: ${JSON.stringify(install.links)}`,
+    );
+    assert.equal(install.problems.length, 1, JSON.stringify(install.problems));
+    assert.match(install.problems[0] ?? "", /could not be read back/, "the problem line is the installer's own words about the path");
+    assert.ok((install.problems[0] ?? "").includes(shared), `and it names the file the owner has to look at: ${install.problems[0]}`);
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "symlink"),
+      [],
+      "no harness root was pointed at guidance the plugin cannot attest to",
+    );
+  } finally {
+    tree.remove();
+  }
 });
 
 test("the header is added once, however often the bytes pass through", () => {

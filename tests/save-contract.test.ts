@@ -733,22 +733,22 @@ type CitedClaim = {
 };
 
 const D55_CITED_CLAIMS: readonly CitedClaim[] = [
-  { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:788-791`", file: "src/cli/team-cli.ts", from: 788, to: 791, holds: "nothing was written; re-run with --yes" },
-  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:788-791`, reached at ", citation: "`:1054`", file: "src/cli/team-cli.ts", from: 1054, to: 1054, holds: "dryRunStop(deps, path)" },
-  { claim: "reached at `:1054` and ", citation: "`:1154`", file: "src/cli/team-cli.ts", from: 1154, to: 1154, holds: "dryRunStop(deps, path)" },
-  { claim: "refused with or without `--yes` (", citation: "`:1130-1137`", file: "src/cli/team-cli.ts", from: 1130, to: 1137, holds: 'gateIssues(answer, "save")' },
-  { claim: "refused with or without `--yes` (`:1130-1137` and ", citation: "`:1038-1043`", file: "src/cli/team-cli.ts", from: 1038, to: 1043, holds: 'gateIssues(answer, "save")' },
-  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1163-1165`", file: "src/cli/team-cli.ts", from: 1163, to: 1165, holds: "changed since it was read" },
+  { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:768-771`", file: "src/cli/team-cli.ts", from: 768, to: 771, holds: "nothing was written; re-run with --yes" },
+  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:768-771`, reached at ", citation: "`:1034`", file: "src/cli/team-cli.ts", from: 1034, to: 1034, holds: "dryRunStop(deps, path)" },
+  { claim: "reached at `:1034` and ", citation: "`:1134`", file: "src/cli/team-cli.ts", from: 1134, to: 1134, holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`:1110-1117`", file: "src/cli/team-cli.ts", from: 1110, to: 1117, holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`:1110-1117` and ", citation: "`:1018-1023`", file: "src/cli/team-cli.ts", from: 1018, to: 1023, holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1143-1145`", file: "src/cli/team-cli.ts", from: 1143, to: 1145, holds: "changed since it was read" },
   { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
   { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
-  { claim: "`validate` gathers them only when `--host` is given (", citation: "`:891-895`", file: "src/cli/team-cli.ts", from: 891, to: 895, holds: "if (command.host)" },
-  { claim: "does a host-layer issue join `blocking` (", citation: "`:896`", file: "src/cli/team-cli.ts", from: 896, to: 896, holds: 'layer === "host"' },
+  { claim: "`validate` gathers them only when `--host` is given (", citation: "`:871-875`", file: "src/cli/team-cli.ts", from: 871, to: 875, holds: "if (command.host)" },
+  { claim: "does a host-layer issue join `blocking` (", citation: "`:876`", file: "src/cli/team-cli.ts", from: 876, to: 876, holds: 'layer === "host"' },
   { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
-  { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:723-738`", file: "src/cli/team-cli.ts", from: 723, to: 738, holds: 'tier === "definite"' },
-  { claim: "(`src/cli/team-cli.ts:723-738`, called at ", citation: "`:1044`", file: "src/cli/team-cli.ts", from: 1044, to: 1044, holds: "scanProposal(built.proposed" },
-  { claim: "called at `:1044` and ", citation: "`:1139`", file: "src/cli/team-cli.ts", from: 1139, to: 1139, holds: "scanProposal(edit.proposed" },
-  { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:678-681`", file: "src/cli/team-cli.ts", from: 678, to: 681, holds: "resolveTeamTarget(" },
-  { claim: "(`src/cli/team-cli.ts:678-681`, ", citation: "`src/shared/team-target.ts:351-400`", file: "src/shared/team-target.ts", from: 351, to: 400, holds: "unlistable" },
+  { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:732-747`", file: "src/cli/team-cli.ts", from: 732, to: 747, holds: 'tier === "definite"' },
+  { claim: "(`src/cli/team-cli.ts:732-747`, called at ", citation: "`:1024`", file: "src/cli/team-cli.ts", from: 1024, to: 1024, holds: "scanProposal(built.proposed" },
+  { claim: "called at `:1024` and ", citation: "`:1119`", file: "src/cli/team-cli.ts", from: 1119, to: 1119, holds: "scanProposal(edit.proposed" },
+  { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:687-690`", file: "src/cli/team-cli.ts", from: 687, to: 690, holds: "resolveTeamTarget(" },
+  { claim: "(`src/cli/team-cli.ts:687-690`, ", citation: "`src/shared/team-target.ts:372-421`", file: "src/shared/team-target.ts", from: 372, to: 421, holds: "unlistable" },
 ];
 
 /** D53's one citation. Its claim is about the hand-back, so the range is the hand-back. */
