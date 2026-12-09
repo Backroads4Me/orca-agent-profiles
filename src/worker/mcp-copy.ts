@@ -26,7 +26,7 @@ import { delimiter, join } from "node:path";
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
 import { resolveStableServerPath } from "../shared/paths-node.ts";
-import { preWriteState, readBack, writeFileIfChanged, WriteBlocked, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
+import { observedBytes, preWriteState, readBack, writeFileIfChanged, WriteBlocked, nodeWriteFs, type PathProbe, type WriteFs, type WriteOutcome } from "./fs-writer.ts";
 
 /** Who owns the stable copy: the values stamped into its header. */
 export type Ownership = {
@@ -253,7 +253,14 @@ export function installOwnedFile(options: {
     return { path, status: "blocked", wrote: false, reason: `the file could not be read to learn whose file it is, so nothing was written: ${state.cause}` };
   }
   if (state.kind === "read") {
-    const owner = options.readHeader(state.bytes);
+    const bytes = observedBytes(state);
+    if (bytes === undefined) {
+      // A `read` answer from `preWriteState` always carries its bytes, so a handle without them was
+      // never issued. The ownership question then has nothing to ask, which is the blocked answer -
+      // not a refusal, because nothing was judged, and not a pass, because nothing was read.
+      return { path, status: "blocked", wrote: false, reason: "the file could not be read to learn whose file it is, so nothing was written: the answer carried no bytes" };
+    }
+    const owner = options.readHeader(bytes);
     if (owner === undefined) {
       return { path, status: "refused", reason: `the file carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
     }
