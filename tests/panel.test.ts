@@ -1576,6 +1576,7 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       serverBytes: () => new Uint8Array(),
       probe: async () => ({ ok: true, protocolVersion: "2025-06-18", serverName: "agent-profiles" }),
       hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
+      teamHostFacts: () => undefined,
       skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\n\nthe skill text\n"),
       teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
     };
