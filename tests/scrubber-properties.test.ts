@@ -10,7 +10,7 @@
 //   P5 - definite parity. The scrubber and the gate return the same shared-format
 //        findings on the same text, multiline text included.
 //
-// The coverage table is read from `docs/decisions.md`, so a row added there without a
+// The coverage table is read from `dev-docs/decisions.md`, so a row added there without a
 // generator, or a generator with no row, fails here. Every fixture is generated at run
 // time, so this file carries no secret shape for the gate to find.
 
@@ -340,9 +340,9 @@ const ROWS: Record<string, Row> = {
 
 type CoverageRow = { id: string; class: string; issuer: string; shape: string; source: string };
 
-/** The coverage table's rows and source-tag URL index as `docs/decisions.md` writes them. */
+/** The coverage table's rows and source-tag URL index as `dev-docs/decisions.md` writes them. */
 function coverageTable(): { rows: Map<string, CoverageRow>; urls: Map<string, string> } {
-  const doc = readFileSync(new URL("../docs/decisions.md", import.meta.url), "utf8");
+  const doc = readFileSync(new URL("../dev-docs/decisions.md", import.meta.url), "utf8");
   const section = doc.slice(doc.indexOf("**D50"), doc.indexOf("**D20"));
   const rows = new Map<string, CoverageRow>();
   for (const line of section.split("\n")) {
@@ -364,7 +364,7 @@ function coverageTable(): { rows: Map<string, CoverageRow>; urls: Map<string, st
   return { rows, urls };
 }
 
-test("P2: the coverage table in docs/decisions.md and the generators name the same rows, classes and citations", () => {
+test("P2: the coverage table in dev-docs/decisions.md and the generators name the same rows, classes and citations", () => {
   const { rows, urls } = coverageTable();
   assert.ok(rows.size >= 15, `the coverage table was read (${rows.size} rows)`);
   assert.deepEqual([...rows.keys()].sort(), Object.keys(ROWS).sort(), "a generator per row, and a row per generator");

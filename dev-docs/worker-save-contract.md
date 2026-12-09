@@ -30,7 +30,7 @@ paraphrase it into a stronger claim:
 > Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection.
 
 The same sentence is the Phase 3 acceptance line in
-`docs/recovery-build-plan.md`. The two are checked character for character by
+`dev-docs/recovery-build-plan.md`. The two are checked character for character by
 `tests/save-contract.test.ts`.
 
 What that leaves out is deliberate. Between the final pre-write check and the
@@ -251,7 +251,7 @@ decided from the answer it was handed, `true` when it asked the filesystem again
 sentence, `the file already holds these bytes`, is a claim about one look at the path, and the field is
 what makes it checkable rather than generous. A no-op makes nothing, the parent folder included.
 
-`D75` in `docs/decisions.md` holds all of this as a decision with the tests that pin it, beside the three
+`D75` in `dev-docs/decisions.md` holds all of this as a decision with the tests that pin it, beside the three
 limits this contract already states: the observation and the rename are separate operations, a read-back
 attests to byte equality at one moment rather than to the identity of a file, and the probe opens the path
 again afterwards.

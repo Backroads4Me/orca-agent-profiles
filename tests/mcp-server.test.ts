@@ -588,7 +588,7 @@ test("the built server cannot write: the bundle imports no fs write API", () => 
 // launch fields for the chosen member only. The two tools are that split, so the order is
 // a requirement and not a style choice. These cases drive the built bundle over stdio and
 // read the verdict off the answers themselves: which launch fields a lead could hold, and
-// for which member. The rows are the same rows Table 2 of `docs/skill-prompt-checks.md`
+// for which member. The rows are the same rows Table 2 of `dev-docs/skill-prompt-checks.md`
 // tables for a person to run against a live lead.
 // ---------------------------------------------------------------------------
 
@@ -654,7 +654,7 @@ function launchValues(member: Record<string, unknown>): { field: string; value: 
   return found;
 }
 
-/** One row of Table 2, as `docs/skill-prompt-checks.md` tables it. */
+/** One row of Table 2, as `dev-docs/skill-prompt-checks.md` tables it. */
 type TwoStageCheck = {
   readonly id: string;
   readonly prompt: string;
@@ -673,7 +673,7 @@ const TWO_STAGE_CHECKS: readonly TwoStageCheck[] = [
 ];
 
 test("Table 2 of the checklist names the same rows as this suite's constant", () => {
-  const doc = readFileSync(join(repoRoot, "docs", "skill-prompt-checks.md"), "utf8");
+  const doc = readFileSync(join(repoRoot, "dev-docs", "skill-prompt-checks.md"), "utf8");
   const rows = doc
     .split("\n")
     .filter((line) => /^\| M\d+ \|/.test(line))

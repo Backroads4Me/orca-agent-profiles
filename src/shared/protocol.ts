@@ -511,8 +511,8 @@ export type TeamList = {
 // and a change, and the worker reads, applies, validates, writes and reads back.
 // The command line writes team files as well, from a process with no worker in
 // it: it shares the proposal logic, the validator and the privacy scan named
-// here, and states the guarantee it gives in `docs/worker-save-contract.md`.
-// The types below are that boundary, and `docs/worker-save-contract.md` is the
+// here, and states the guarantee it gives in `dev-docs/worker-save-contract.md`.
+// The types below are that boundary, and `dev-docs/worker-save-contract.md` is the
 // prose a caller builds against.
 // ---------------------------------------------------------------------------
 

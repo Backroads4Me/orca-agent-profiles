@@ -1197,7 +1197,7 @@ test("the panel never tells a person to pull a lever this surface does not have"
  *
  * `src/panel/panel.tsx` exports the one copy the screen renders; this is the copy the owner signed
  * off, and the test below requires the two to be the same string. That is the shape D72
- * (main:docs/decisions.md:1000) set for `OPEN_TEAM_SENTENCE`, where the register carries the
+ * (main:dev-docs/decisions.md:1000) set for `OPEN_TEAM_SENTENCE`, where the register carries the
  * sentence and is held to the constant by equality: a rewording then fails by name instead of
  * passing a pattern nobody thought to ban.
  */
@@ -1211,7 +1211,7 @@ function noTeamFileStates(view: TestPanel): TestElement[] {
 test("no team file: the screen says the approved sentence, held to the constant by equality", async () => {
   // The silence this exists to end. The worker walked the directory tree, found no `.team.json` in
   // any directory it could list, and answered `none` - the one state that may say there is no team
-  // file (main:docs/decisions.md:958, D56) - and until now the page offered nothing to do about it.
+  // file (main:dev-docs/decisions.md:958, D56) - and until now the page offered nothing to do about it.
   const view = await openPanel(
     answers({
       [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" },

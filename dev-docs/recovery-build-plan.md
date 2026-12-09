@@ -5,7 +5,7 @@
 Deliver the UI, portable team files, reviewed roster conversion, lead
 installation and dispatch in the owner's plugin brief. The brief wins if a
 decision record or code disagrees. The CLI and skill are alternatives to the
-UI, not substitutes for it. `docs/decisions.md` records past decisions; read
+UI, not substitutes for it. `dev-docs/decisions.md` records past decisions; read
 the entries relevant to a slice, not the entire history for every task.
 
 First deliver an end-to-end MVP: create a starter team in the UI, configure
@@ -26,7 +26,7 @@ toggle without preview; the team authoring UI, reviewed legacy roster
 conversion, and lead install/dispatch flow are unfinished. Automated checks
 do not establish live Orca behavior.
 
-The accepted limits in D75 and `docs/worker-save-contract.md` remain in force:
+The accepted limits in D75 and `dev-docs/worker-save-contract.md` remain in force:
 read-back attests bytes and permission bits at one moment, not file identity
 or future execution; parent links and the check-to-rename window remain.
 An already-satisfied toggle returns a field-level `unchanged` before the save

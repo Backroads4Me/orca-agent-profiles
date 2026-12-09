@@ -319,7 +319,7 @@ export const CREDENTIAL_KEY_SOURCE = String.raw`(?<![A-Za-z0-9])[A-Za-z0-9_.-]*?
 
 /**
  * The definite credential formats, in claim order. The names are the vocabulary a
- * scrub report shows and an acceptance is named by. `docs/decisions.md` (D50) lists
+ * scrub report shows and an acceptance is named by. `dev-docs/decisions.md` (D50) lists
  * each format with its issuer, shape and published source, and
  * `tests/scrubber-properties.test.ts` generates every row (P2).
  */
