@@ -1528,7 +1528,7 @@ Status: accepted, the owner's ruling on how a team file opens, landed by `57a101
 
 Three files are installed into folders this plugin shares with other people's installers: the stable
 copy of the MCP server, the shared `SKILL.md`, and the team CLI. All three are written by the same
-two steps, `preWriteState` then `writeFileIfChanged`, both in `src/worker/fs-writer.ts`, and both are
+two steps, `preWriteState` then `writeObservedFile`, both in `src/worker/fs-writer.ts`, and both are
 reached through `installOwnedFile` in `src/worker/mcp-copy.ts`, which the stable copy, the skill and
 the CLI each call, so no installer can be the one that forgot to ask.
 
@@ -1548,16 +1548,68 @@ judgement about bytes this run put there. `writeFileIfChanged` asks the same que
 "nothing needed writing" would report an unchanged file it never touched.
 
 An answer counts because `preWriteState` gave it, not because it has the right shape. Each answer is
-recorded in a module-private registry alongside the path it was observed at, and `writeFileIfChanged`
-honours a supplied state only when that registry holds the very object for the very path being written;
-a value a caller built, cloned, or round-tripped buys nothing, and the writer asks its own question
-instead. The writer's asking is the guarantee, not a step a caller can talk it out of taking, and the
-membership test and the path test are separate, so one path's answer cannot be spent at another.
+recorded in a module-private registry alongside the path it was observed at, the adapter that answered,
+and whether it has settled a decision, and `writeFileIfChanged`
+honours a supplied state only when that registry holds the very object for the very path being written,
+for the very adapter the write goes through, and unsettled by any earlier decision; a value a caller
+built, cloned, or round-tripped is no answer at all, an answer from another adapter is somebody else's
+view of one name, and a settled answer is one a decision has already been made on. The writer's asking is
+the guarantee, not a step a caller can talk it out of taking, and the membership, path, adapter and
+settled tests are separate, so one path's answer cannot be spent at another and one adapter's view cannot
+settle another adapter's question.
 The bytes behind an answer are kept in that record and never travel to the caller: a handle is a frozen
 receipt of the kind, the path, and for a blocked lookup the cause, and `observedBytes` is the only road
 to the bytes, minting a fresh copy on each call. A typed array with elements cannot be frozen, so an
 answer whose bytes the caller could hold is an answer the caller could rewrite before handing it back,
 and the writer would then compare against the rewrite.
+
+**Two doors, one rule about an answer.** A write that claims nothing about ownership and a write that
+does come through different doors, and what differs is what a mismatch costs. **A policy write goes
+through `writeObservedFile`, which requires the answer to be this module's own, asked at this path, of
+this adapter, and settled by no earlier write, and refuses before the folder is made, before any temp
+file is opened and before any rename.** It refuses with `WriteStalePairing`, whose wording names the
+pairing and never a read that failed, because a refusal reads nothing: the operations recorded across one
+are empty, which is what makes "before any filesystem mutation" a measurement rather than a claim. **A
+refused pairing retires the judgement rather than patching it: `installOwnedFile` takes the whole
+ownership decision again from a fresh observation, and an install that cannot pair within
+`PAIRING_ATTEMPTS` rounds reports `blocked` instead of writing.** A stale judgement describes a file this
+write would not have seen, so it is not repaired, and the bound is what keeps the retry honest against a
+rival that keeps making the answer stale. The writer's own door, `writeFileIfChanged`, keeps asking itself
+when an answer handed to it has gone stale, because a caller with no policy has no policy to be
+inconsistent about. `a policy write refuses an answer an earlier write already settled, before it touches
+the filesystem`, `a policy write refuses an answer from another path, another adapter, or nobody, before
+it touches the filesystem`, `a write that fails partway spends its answer, and the next call asks the
+question again` and `a blocked answer is spent as well: when the block clears, the same answer buys a
+fresh look` in `tests/fs-writer.test.ts` hold the doors and the spending, and `an install whose pairing
+went stale mid-write is refused before anything is touched, and the stranger keeps its file` in
+`tests/mcp-copy.test.ts` puts a rival's headerless file at a path this plugin owns, settles the answer in
+between, and requires the stranger's bytes to still be what stands there afterwards. That last case is
+reachable only by driving the two layers in the installer's order: `installOwnedFile` issues its answer
+one statement before using it, through one adapter, and only the writer settles an answer, so no outside
+actor can stale the install's own pairing. The refusal is therefore a contract held against the next
+caller who caches an answer, retries around a blocked path, or routes a write through a second adapter,
+which is the shape the adjudication reached by hand.
+
+**A settled answer is evidence for nothing further: `observedBytes` withholds its bytes once a write has
+decided on them, so one answer settles one question at either door.** The spending that decides a write is
+the same spending that retires the bytes, or one answer could buy a write and then be read again to judge
+whose file the path is, which is the same mixing seen from the other layer. **Every outcome says whose
+look at the path it rests on: `reobserved` is `false` when the write decided from the answer it was handed
+and `true` when it asked the filesystem again.** The no-op's sentence, `the file already holds these
+bytes`, is a present-tense claim about disk that is really a claim about one look at it, and the field is
+what lets that sentence stand without saying more than the code knows; the sentence itself is unchanged,
+because what was missing was not honesty but the one boolean that made it checkable. A no-op records
+nothing at all now, the parent folder included, since the folder is made on the way to a temp file and a
+run that decided to leave a file alone has no business creating anything beside it.
+
+**A handle with no bytes behind it is a programming error, not an I/O condition, and the `blocked` wording
+it produces is a tripwire rather than a diagnosis.** `observePreWrite` answers `read` only when `fs.read`
+gave bytes, so an issued `read` answer always carries them, and `every answer that says bytes are in hand
+carries them, so the no-bytes branch stays a tripwire` in `tests/fs-writer.test.ts` holds that, which is
+what keeps the branch from widening into something reachable. It stays a returned `blocked` rather than a
+throw for the same reason the other refusals do: this layer already fails closed, the owner-visible
+family is `refused`, `unverified` and `blocked`, and a throw here would trade a refused install for a
+crash in the activation path, where the person running Orca sees no answer at all.
 
 **What the writer guarantees, and what it does not.** The writer guarantees an observation: the three-way
 question is always asked, and no caller can fabricate the answer or edit the bytes behind it. The writer
@@ -1621,4 +1673,12 @@ answer: it cannot replace a foreign file the plugin cannot read", "a fabricated 
 either: it cannot make a changed file look unchanged", "an issued state is the writer's answer, and a
 copy of that state is not", "an answer about one path is not spent at another", "an issued answer's bytes
 belong to the writer, and scribbling on them changes nothing", "a readable foreign file is the writer's to
-replace and the installer's to refuse").
+replace and the installer's to refuse", "a policy write refuses an answer an earlier write already
+settled, before it touches the filesystem", "a policy write refuses an answer from another path, another
+adapter, or nobody, before it touches the filesystem", "a policy write that keeps its answer decides from
+it, asks nothing more, and says which look it used", "a write that fails partway spends its answer, and
+the next call asks the question again", "a blocked answer is spent as well: when the block clears, the
+same answer buys a fresh look", "a settled answer hands no bytes to a new ownership judgement, and a live
+one still does", "every answer that says bytes are in hand carries them, so the no-bytes branch stays a
+tripwire"), and in the installers by `tests/mcp-copy.test.ts` ("an install whose pairing went stale
+mid-write is refused before anything is touched, and the stranger keeps its file").

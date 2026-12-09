@@ -191,7 +191,13 @@ export const nodeWriteFs: WriteFs = {
   },
 };
 
-/** What one write attempt did. */
+/**
+ * What one write attempt did.
+ *
+ * Every outcome says whose look at the path it rests on: `reobserved` is `false` when the write decided
+ * from the answer it was handed and `true` when it asked the filesystem again. The byte-equal no-op says
+ * the file already holds these bytes, and that is a claim about a look at the path, so this says whose.
+ */
 export type WriteOutcome = {
   path: string;
   /** Whether the file was replaced. `false` is the byte-equal no-op. */
@@ -312,6 +318,8 @@ function takeRecord(state: PreWriteState, path: string, fs: WriteFs): boolean {
  * longer stand anywhere the caller can reach. `undefined` means the answer was absence or a blocked
  * lookup, that the handle was never issued, or that an earlier write already settled it: an ownership
  * question is put to a live answer or not at all.
+ * A settled answer is evidence for nothing further: `observedBytes` withholds its bytes once a write has
+ * decided on them, so one answer settles one question at either door.
  */
 export function observedBytes(state: PreWriteState): Uint8Array | undefined {
   const held = observations.get(state);
@@ -462,6 +470,10 @@ export function writeFileIfChanged(
  * the whole decision again from a fresh observation. `writeFileIfChanged` is the door for a caller that
  * claims nothing about ownership: it asks its own question, because a caller with no policy has no
  * policy to be inconsistent about.
+ *
+ * A policy write goes through `writeObservedFile`, which requires the answer to be this module's own,
+ * asked at this path, of this adapter, and settled by no earlier write, and refuses before the folder
+ * is made, before any temp file is opened and before any rename.
  */
 export function writeObservedFile(options: {
   /** Where the bytes go. */

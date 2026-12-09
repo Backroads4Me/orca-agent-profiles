@@ -267,3 +267,76 @@ test("the writer's boundary is written where the writer is read", () => {
   // the writer's to replace and the installer's to refuse" is what shows the two layers answer as the
   // sentences say they do.
 });
+
+test("the pairing rule is written where both doors are read", () => {
+  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const start = record.indexOf("**D75 - ");
+  assert.notEqual(start, -1, "the record holds no D75, so the pairing rule has nowhere to be recorded");
+  const rest = record.slice(start);
+  const stop = rest.search(/\n(?=\*\*D\d+ - |## )/);
+
+  // Both sides wrap, so runs of whitespace fold and a comment's `*` bullets come off. Bold marks the
+  // sentence that carries a rule, and a reader does not read the asterisks, so they fold away too.
+  const fold = (text: string) => text.replace(/^[ \t]*\*[ \t]?/gm, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  const d75 = fold(stop < 0 ? rest : rest.slice(0, stop));
+  const writerSource = readFileSync(join(repoRoot, "src/worker/fs-writer.ts"), "utf8");
+  const installerSource = readFileSync(join(repoRoot, "src/worker/mcp-copy.ts"), "utf8");
+  const docAbove = (source: string, marker: string, label: string): string => {
+    const at = source.indexOf(marker);
+    assert.notEqual(at, -1, `${marker} has been renamed or removed, so the comment that states ${label} hangs over nothing`);
+    const opened = source.lastIndexOf("/**", at);
+    const closed = source.lastIndexOf("*/", at);
+    assert.ok(opened !== -1 && closed > opened, `no doc comment sits above ${marker}, so ${label} has gone unwritten`);
+    return fold(source.slice(opened + 3, closed));
+  };
+  const policy = docAbove(writerSource, "export function writeObservedFile(", "what a policy write owes the answer it was handed");
+  const bytes = docAbove(writerSource, "export function observedBytes(", "what a settled answer may still be used for");
+  const outcome = docAbove(writerSource, "export type WriteOutcome =", "whose look an outcome rests on");
+  const installer = docAbove(installerSource, "export function installOwnedFile(", "what an install does with a pairing it cannot honour");
+
+  // Each sentence is required word for word in the record and beside the code it describes. A paraphrase
+  // is not near enough: "the writer checks the answer before it writes" reads true whether or not the
+  // refusal lands before the folder, which is the half a caller cannot see from outside the module.
+  const PAIRING: readonly string[] = [
+    "A policy write goes through `writeObservedFile`, which requires the answer to be this module's own, asked at this path, of this adapter, and settled by no earlier write, and refuses before the folder is made, before any temp file is opened and before any rename.",
+    "A refused pairing retires the judgement rather than patching it: `installOwnedFile` takes the whole ownership decision again from a fresh observation, and an install that cannot pair within `PAIRING_ATTEMPTS` rounds reports `blocked` instead of writing.",
+    "A settled answer is evidence for nothing further: `observedBytes` withholds its bytes once a write has decided on them, so one answer settles one question at either door.",
+    "Every outcome says whose look at the path it rests on: `reobserved` is `false` when the write decided from the answer it was handed and `true` when it asked the filesystem again.",
+  ];
+  const PLACES: readonly (readonly [string, string])[] = [
+    ["D75", d75],
+    ["the comment above writeObservedFile", policy],
+  ];
+  // Each sentence has its own second home, because each is read at a different door.
+  const SECOND: readonly (readonly [string, string])[] = [
+    ["the comment above writeObservedFile", policy],
+    ["the comment above installOwnedFile", installer],
+    ["the comment above observedBytes", bytes],
+    ["the comment above WriteOutcome", outcome],
+  ];
+  PAIRING.forEach((sentence, index) => {
+    for (const [name, text] of [PLACES[0], SECOND[index]] as const) {
+      assert.ok(
+        text.includes(sentence),
+        `${name} no longer carries ${JSON.stringify(sentence)} word for word, so the rule about which answer a write may lean on lives in only one of the two places a reader looks`,
+      );
+    }
+  });
+
+  // The internal invariant, recorded once and pinned by a test rather than by prose alone: an answer that
+  // says bytes are in hand has them, so the branch saying otherwise stays what it is, a tripwire.
+  assert.ok(
+    d75.includes("A handle with no bytes behind it is a programming error, not an I/O condition, and the `blocked` wording it produces is a tripwire rather than a diagnosis."),
+    "D75 no longer records the never-issued answer as this module's own fault rather than an I/O condition, so a reader cannot tell the tripwire from a filesystem answer",
+  );
+  const writerTests = readFileSync(join(repoRoot, "tests/fs-writer.test.ts"), "utf8");
+  assert.match(
+    writerTests,
+    /every answer that says bytes are in hand carries them, so the no-bytes branch stays a tripwire/,
+    "the invariant that keeps the no-bytes branch narrow is asserted by no test, so the branch can widen in silence",
+  );
+  for (const [name, text] of [["D75", d75], ["the comment above installOwnedFile", installer]] as const) {
+    assert.match(text, /PAIRING_ATTEMPTS/, `${name} describes the retry without naming the bound that keeps it honest`);
+  }
+  assert.match(d75, /reobserved/, "D75 says an outcome names whose look it rests on without naming the field that does it");
+});
