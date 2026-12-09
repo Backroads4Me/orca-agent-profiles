@@ -18,11 +18,17 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  NO_PRESET_PROVIDER_REASON,
   PRESET_SCHEMA_VERSION,
   codePresetProvider,
+  listPresets,
+  presetRefusal,
   readPresetDocument,
+  selectPreset,
+  usablePresetProvider,
   type PresetAnswer,
   type PresetListResult,
+  type PresetProvider,
 } from "../src/shared/preset-provider.ts";
 import { PRESETS } from "../src/shared/presets.ts";
 import { validTeam } from "./team-fixtures.ts";
@@ -210,4 +216,96 @@ test("the provider is the only shipped surface that reads the preset data", () =
   const cli = readFileSync(join(repoRoot, "src", "cli", "team-cli.ts"), "utf8");
   const named = /\{([^}]*)\} from "\.\.\/shared\/presets\.ts"/.exec(cli)?.[1] ?? "";
   assert.deepEqual(named.split(",").map((each) => each.trim()).filter(Boolean), ["copyPreset"], "the CLI reached past the copy transform into the preset data itself");
+});
+
+// ---------------------------------------------------------------- nothing to offer
+
+/** A source over data, reading its document the way the shipped source reads its own. */
+function documentProvider(answer: PresetAnswer): PresetProvider {
+  return {
+    list: async () => readPresetDocument(answer),
+    get: async (id: string) => {
+      const listed = readPresetDocument(answer);
+      if (listed.state !== "ok") return listed;
+      const preset = listed.presets.find((each) => each.id === id);
+      return preset === undefined ? { state: "absent" } : { state: "ok", preset };
+    },
+  };
+}
+
+test("a document that carries no entries is absent, not a success that lists nothing", () => {
+  const answer = readPresetDocument(documentOf([]));
+  assert.deepEqual(answer, { state: "absent" }, "an empty document answered as a list, which is the misleading success this refuses");
+  assert.ok(!("presets" in answer), "an empty document still carried a list for a surface to print");
+});
+
+test("an empty document at a version this build cannot read is still that version's own fact", () => {
+  assert.deepEqual(
+    readPresetDocument(documentOf([], PRESET_SCHEMA_VERSION + 1)),
+    { state: "incompatible", found: PRESET_SCHEMA_VERSION + 1, supported: PRESET_SCHEMA_VERSION },
+    "an empty document hid the version a reader needs to be told about",
+  );
+});
+
+test("listing a source that holds nothing refuses, in the words that say nothing is held", async () => {
+  const written: PresetProvider = { list: async () => ({ state: "ok", presets: [] }), get: async () => ({ state: "absent" }) };
+  for (const [label, source] of [["a hand-written answer", written], ["a document", documentProvider(documentOf([]))]] as const) {
+    const listed = await listPresets(source);
+    assert.equal(listed.ok, false, `${label}: a source with nothing to offer was reported as a listing`);
+    if (listed.ok) continue;
+    assert.equal(listed.state, "absent", `${label}: nothing to offer was reported as ${listed.state}`);
+    assert.equal(listed.refusal, presetRefusal({ state: "absent" }), `${label}: the empty listing was explained in other words`);
+    assert.ok(!("presets" in listed), `${label}: a refused listing still carried a list`);
+  }
+});
+
+test("asking a source that holds nothing for one id says so, and names no preset it does not have", async () => {
+  const chosen = await selectPreset(documentProvider(documentOf([])), "starter-five");
+  assert.equal(chosen.ok, false, "a preset came out of a source that holds none");
+  if (chosen.ok) return;
+  assert.equal(chosen.state, "absent");
+  assert.match(chosen.refusal, /there is no preset "starter-five"/);
+  assert.match(chosen.refusal, /holds no presets/, `the empty source was described as something other than empty: ${chosen.refusal}`);
+  assert.ok(!chosen.refusal.includes("the plugin ships "), `the refusal offered a ship list built from nothing: ${chosen.refusal}`);
+});
+
+// ---------------------------------------------------------------- a run that was handed no source
+
+test("the provider a consumer is handed passes through unchanged, so an injection is never replaced", () => {
+  const injected: PresetProvider = { list: async () => ({ state: "absent" }), get: async () => ({ state: "absent" }) };
+  assert.equal(usablePresetProvider(injected), injected, "a real provider was swapped for another source");
+});
+
+test("a consumer handed no provider refuses in the provider's own words instead of crashing", async () => {
+  const nothing = undefined as unknown as PresetProvider;
+  const listed = await listPresets(nothing);
+  assert.equal(listed.ok, false, "a run with no source was told it had a listing");
+  if (listed.ok) return;
+  assert.equal(listed.state, "unreadable", "a source that was never handed over is one that could not be consulted");
+  assert.equal(listed.refusal, presetRefusal({ state: "unreadable", reason: NO_PRESET_PROVIDER_REASON }), "the refusal is not the sentence that state earns");
+  for (const shipped of ["starter-five", "reference-nine"]) {
+    assert.ok(!listed.refusal.includes(shipped), `a run with no source fell back to the shipped preset ${shipped}`);
+  }
+
+  const chosen = await selectPreset(nothing, "starter-five");
+  assert.equal(chosen.ok, false, "a run with no source handed out a preset");
+  if (chosen.ok) return;
+  assert.equal(chosen.state, "unreadable");
+  assert.ok(chosen.refusal.includes(NO_PRESET_PROVIDER_REASON), `the refusal did not say the source was never injected: ${chosen.refusal}`);
+});
+
+test("a source that throws or answers something that is not a result could not be consulted", async () => {
+  const thrower = { list: () => { throw new Error("the store went away"); }, get: async () => ({ state: "absent" }) };
+  const listed = await listPresets(thrower as unknown as PresetProvider);
+  assert.equal(listed.ok, false, "a source that threw was reported as a listing");
+  if (listed.ok) return;
+  assert.equal(listed.state, "unreadable");
+  assert.match(listed.refusal, /the store went away/, `the source's own words did not travel: ${listed.refusal}`);
+
+  const junk = { list: async () => ({ state: "not-a-state" }), get: async () => undefined };
+  const answered = await listPresets(junk as unknown as PresetProvider);
+  assert.equal(answered.ok, false, "an answer with a state nobody defines was reported as a listing");
+  if (answered.ok) return;
+  assert.equal(answered.state, "unreadable", `a nonsense answer was reported as ${answered.state}`);
+  assert.ok(!("presets" in answered), "a refused listing carried a list");
 });

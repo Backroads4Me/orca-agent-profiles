@@ -49,6 +49,14 @@
 // handling of a state is actually observable. `duplicateId` is reachable in the same two ways:
 // the shipped list cannot hold one, and the refusal is written so a source with real entries can
 // be added without changing this interface.
+//
+// Two further rules live here because they belong to the interface rather than to any surface. A
+// document that carries no entries answers `absent`, never an ok with an empty list: a listing that
+// names nothing and exits 0, and a structure check that calls zero presets clean, both read as good
+// news to a person who was given nothing. And a consumer handed no provider at all is answered with
+// `unreadable`, because the types cannot prevent that handover - `Partial<CliDeps>` takes an
+// explicit `undefined` and `tsconfig.json` does not enable `exactOptionalPropertyTypes` - so a
+// missing injection is a refusal in these words rather than a TypeError inside the source.
 
 import { PRESETS, type Preset } from "./presets.ts";
 
@@ -179,6 +187,11 @@ export function readPresetDocument(answer: PresetAnswer): PresetListResult {
   if (version !== PRESET_SCHEMA_VERSION) return { state: "incompatible", found: version, supported: PRESET_SCHEMA_VERSION };
   const shared = sharedId(presets);
   if (shared !== undefined) return { state: "duplicateId", id: shared.id, count: shared.count };
+  // A document with no entries has nothing to offer, which is `absent` rather than a success with
+  // an empty list: `absent` is the state whose sentence already says the source holds no presets,
+  // so the rule needs no vocabulary of its own. The version is read first, so a document at a
+  // version this build cannot read stays `incompatible`, which is the fact a person can act on.
+  if (presets.length === 0) return { state: "absent" };
   return { state: "ok", presets };
 }
 
@@ -224,6 +237,78 @@ export type PresetSelectAnswer =
   | { ok: true; preset: Preset }
   | { ok: false; state: PresetFailureState; refusal: string };
 
+
+/** The states a result may claim, so an answer from a source is checked before it is trusted. */
+const RESULT_STATES: readonly string[] = ["ok", "absent", "unreadable", "malformed", "incompatible", "duplicateId"];
+
+/**
+ * Whether an answer is a result this interface defines: one of the six states, and for an ok
+ * answer the field that state promises to carry.
+ */
+function isPresetResult(answer: unknown): boolean {
+  if (!isRecord(answer) || typeof answer["state"] !== "string" || !RESULT_STATES.includes(answer["state"])) return false;
+  if (answer["state"] !== "ok") return true;
+  return Array.isArray(answer["presets"]) || isRecord(answer["preset"]);
+}
+
+/** What a source's own failure is worth as a reason. */
+function reasonOf(error: unknown): string {
+  return error instanceof Error && error.message.trim() !== "" ? error.message : String(error);
+}
+
+/** Whether a handover is something a consumer can ask for presets at all. */
+function answersTheInterface(candidate: unknown): candidate is PresetProvider {
+  return isRecord(candidate) && typeof candidate["list"] === "function" && typeof candidate["get"] === "function";
+}
+
+/** What a surface says when it was never handed a source to ask. */
+export const NO_PRESET_PROVIDER_REASON =
+  "no preset provider was injected into this run, so the plugin's preset source was never consulted";
+
+/**
+ * The provider a consumer is allowed to hold.
+ *
+ * A handover that is not a provider - `undefined` from an override that erased the default, a
+ * `CliDeps` object built by hand, a cast that outran the types - becomes a source that answers
+ * every question with `unreadable`, so the consumer refuses in the vocabulary every other failure
+ * is refused in. Nothing here falls back to the shipped list: a run that was never given a source
+ * has no reason to be answering with it, and a `TypeError` inside the source is not a refusal.
+ */
+export function usablePresetProvider(candidate: unknown): PresetProvider {
+  if (answersTheInterface(candidate)) return candidate;
+  const failure: PresetFailure = { state: "unreadable", reason: NO_PRESET_PROVIDER_REASON };
+  return { list: async () => failure, get: async () => failure };
+}
+
+/** Ask one source for the list. A source that throws or answers nonsense could not be consulted. */
+async function askList(source: PresetProvider): Promise<PresetListResult> {
+  let answer: unknown;
+  try {
+    answer = await source.list();
+  } catch (error) {
+    return { state: "unreadable", reason: `asking the preset source for its list failed: ${reasonOf(error)}` };
+  }
+  // SAFETY: `isPresetResult` has just read the `state` this answer claims and, for an ok answer,
+  // the field that state promises. TypeScript cannot tie a judgement made over `unknown` back to
+  // the method that was asked, so which of the two results stands here is stated, not proven.
+  return isPresetResult(answer) ? (answer as PresetListResult) : { state: "unreadable", reason: "the preset source answered the listing with something that is not a result" };
+}
+
+/** Ask one source for one id, with the same courtesy about what it answers with. */
+async function askGet(source: PresetProvider, id: string): Promise<PresetGetResult> {
+  let answer: unknown;
+  try {
+    answer = await source.get(id);
+  } catch (error) {
+    return { state: "unreadable", reason: `asking the preset source for "${id}" failed: ${reasonOf(error)}` };
+  }
+  return isPresetResult(answer) ? (answer as PresetGetResult) : { state: "unreadable", reason: `the preset source answered for "${id}" with something that is not a result` };
+}
+
+/** A failed read as a consumer is left holding it: the state, and the sentence that state earns. */
+function refused(failure: PresetFailure): { ok: false; state: PresetFailureState; refusal: string } {
+  return { ok: false, state: failure.state, refusal: presetRefusal(failure) };
+}
 /**
  * The one sentence a failed preset read earns.
  *
@@ -259,9 +344,15 @@ export function presetRefusal(failure: PresetFailure): string {
  * reading its own wording back; the sentence is what a person is shown.
  */
 export async function listPresets(provider: PresetProvider): Promise<PresetListAnswer> {
-  const answer = await provider.list();
+  const source = usablePresetProvider(provider);
+  const answer = await askList(source);
+  // A source that answers with no entries has nothing to offer, so it is refused as `absent`
+  // rather than carried on as a success. This is the rule `readPresetDocument` applies to a
+  // document, applied to the answer as well, so a hand-written source cannot be the listing that
+  // names nothing and exits 0, or the structure check that calls zero presets clean.
+  if (answer.state === "ok" && answer.presets.length === 0) return refused({ state: "absent" });
   if (answer.state === "ok") return { ok: true, presets: answer.presets };
-  return { ok: false, state: answer.state, refusal: presetRefusal(answer) };
+  return refused(answer);
 }
 
 /**
@@ -273,12 +364,17 @@ export async function listPresets(provider: PresetProvider): Promise<PresetListA
  * read fails as well the refusal says so, rather than naming a preset it does not have.
  */
 export async function selectPreset(provider: PresetProvider, id: string): Promise<PresetSelectAnswer> {
-  const answer = await provider.get(id);
+  const source = usablePresetProvider(provider);
+  const answer = await askGet(source, id);
   if (answer.state === "ok") return { ok: true, preset: answer.preset };
-  if (answer.state !== "absent") return { ok: false, state: answer.state, refusal: presetRefusal(answer) };
-  const listed = await provider.list();
-  if (listed.state !== "ok") {
-    return { ok: false, state: "absent", refusal: `there is no preset "${id}", and the preset list could not be consulted either (${presetRefusal(listed)})` };
+  if (answer.state !== "absent") return refused(answer);
+  const listed = await listPresets(source);
+  if (!listed.ok) {
+    if (listed.state === "absent") {
+      // Nothing is held at all, so the second sentence is the same one a failed listing earns.
+      return { ok: false, state: "absent", refusal: `there is no preset "${id}", and ${presetRefusal({ state: "absent" })}` };
+    }
+    return { ok: false, state: "absent", refusal: `there is no preset "${id}", and the preset list could not be consulted either (${listed.refusal})` };
   }
   const ids = listed.presets.map((preset) => preset.id).join(", ");
   return { ok: false, state: "absent", refusal: `there is no preset "${id}"; the plugin ships ${ids}` };

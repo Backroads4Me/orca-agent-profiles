@@ -64,7 +64,7 @@ import { SELECTIONS } from "../shared/defaults.ts";
 import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
 import { gatherHostFacts } from "../shared/model-sources.ts";
 import { copyPreset } from "../shared/presets.ts";
-import { codePresetProvider, listPresets, selectPreset, type PresetProvider } from "../shared/preset-provider.ts";
+import { codePresetProvider, listPresets, selectPreset, usablePresetProvider, type PresetProvider } from "../shared/preset-provider.ts";
 import { reportEntries, reportLayers } from "../shared/report.ts";
 import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
@@ -501,6 +501,15 @@ export function gitDiffRunner(
 /** The dependencies the installed CLI runs with. */
 export function productionDeps(overrides: Partial<CliDeps> = {}): CliDeps {
   const env = process.env;
+  // The preset source is taken out of the overrides and installed after them, so no spread can put
+  // nothing over it. `Partial<CliDeps>` accepts `{ presets: undefined }` because `tsconfig.json`
+  // does not enable `exactOptionalPropertyTypes`, so the two requests are told apart by the key: a
+  // caller who did not mention `presets` is the installed CLI asking for the source it ships with,
+  // and a caller who named the key and handed over nothing is erasing that source, which is refused
+  // as one that could not be consulted rather than answered with the shipped list. A caller who
+  // means a different source hands over one that answers `list()` and `get()`.
+  const { presets: suppliedPresets, ...rest } = overrides;
+  const presets = Object.hasOwn(overrides, "presets") ? usablePresetProvider(suppliedPresets) : codePresetProvider();
   return {
     env,
     cwd: process.cwd(),
@@ -520,9 +529,21 @@ export function productionDeps(overrides: Partial<CliDeps> = {}): CliDeps {
     },
     diff: gitDiffRunner(),
     now: () => new Date(),
-    presets: codePresetProvider(),
-    ...overrides,
+    ...rest,
+    presets,
   };
+}
+
+/**
+ * The preset source this run was handed.
+ *
+ * `CliDeps.presets` is required, and `productionDeps` will not hand over one that an override
+ * erased, but a `CliDeps` object can also be assembled by hand or arrive through a cast, and the
+ * types do not hear about an explicit `undefined`. A run with no source refuses in the provider's
+ * own words and on the same exit code as any other refusal; it does not crash reading presets.
+ */
+function presetSource(deps: CliDeps): PresetProvider {
+  return usablePresetProvider(deps.presets);
 }
 
 /** A refusal, in the one voice: prefixed, on stderr, and explicit that nothing was written. */
@@ -683,7 +704,7 @@ function parseSource(text: string, path: string): { value: Record<string, unknow
 /** The proposal `create` builds, from a preset or a copy of another team. */
 async function buildCreation(command: WriteTeam, deps: CliDeps): Promise<Edit> {
   if (command.preset !== undefined) {
-    const chosen = await selectPreset(deps.presets, command.preset);
+    const chosen = await selectPreset(presetSource(deps), command.preset);
     if (!chosen.ok) return { ok: false, reason: `${chosen.refusal}. Nothing was written` };
     const team = asRecord(copyPreset(chosen.preset) as unknown);
     if (command.teamName !== undefined) team["team"] = { ...asRecord(team["team"]), "name": command.teamName };
@@ -1237,7 +1258,7 @@ function runHelp(deps: CliDeps): number {
  * accepts cannot disagree.
  */
 async function runListPresets(deps: CliDeps): Promise<number> {
-  const listed = await listPresets(deps.presets);
+  const listed = await listPresets(presetSource(deps));
   if (!listed.ok) return refuse(deps, listed.refusal);
   for (const preset of listed.presets) deps.out(`  ${preset.id}  ${preset.name}: ${preset.team.team.description ?? "no description"}`);
   deps.out(`${MESSAGE_PREFIX} create one of these with create --preset <id> --file <path>; nothing was written`);
