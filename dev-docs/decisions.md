@@ -103,7 +103,7 @@ install layout at run time. `tests/paths.test.ts` builds the shared modules for 
 `tests/schema.test.ts` asserts that one path still resolves, so neither assumption can rot quietly.
 Vendoring zod's published tree stays rejected for D6's reasons; adding a test framework to dodge the rule would contradict D7.
 The same rule fixes a ceiling S8 has to design against. Bundling the whole of `src/shared` with zod 4.6.7
-for `platform: browser` measures 754,914 bytes in the panel's shape and 794,492 in the editor's;
+for `platform: browser` measures 755,405 bytes in the panel's shape and 795,001 in the editor's;
 `APS_SIZE_REPORT=1 npm test` prints both from `tests/paths.test.ts` itself, so the figures come off the
 build instead of being carried along by hand. Both figures belong to the sources rather than to the
 checkout: `dev/browser-targets.ts` gives every bundle an `absWorkingDir` of the repository root and
@@ -114,12 +114,12 @@ another working directory and requires the same bytes, with no path comment reac
 so a figure that belonged to a location rather than to the code fails the suite. Those two measure the
 shared modules in each build shape,
 not a shipped file: they move when `src/shared` moves and stand still when a frame's own code is
-deleted. What the host loads for the editor is measured separately, at 768,527 bytes, read off
+deleted. What the host loads for the editor is measured separately, at 769,036 bytes, read off
 `dist/team-editor.html` itself after a freshness check and printed by the same run from the frame's own
 test. A test compares each of these figures with a fresh measurement rather than trusting the copy here:
 the three figures exactly, because none of them measures something that jitters. The two shapes are the
 shared modules bundled from the sources, and the frame is esbuild output with nothing host-specific in
-it, which is why `dist/team-editor.html` came back with the same sha256 (`706f4e0235ae519f5a8fb75a83f4aa57af116d1366c2852e36ed207ac5563361`) and the same 768,527 bytes
+it, which is why `dist/team-editor.html` came back with the same sha256 (`6bf6a48cd6996c0aa88371d8000b5d11a0eb1842e6d04ae743d5a80fdce0da6b`) and the same 769,036 bytes
 across three clean rebuilds of one commit. A figure that differs by a single byte fails the suite, so an
 editor change moves the prose figure in the same commit. The two shapes differ because the
 panel keeps `orca` external and the frame keeps nothing external, which is also why a shared module that
