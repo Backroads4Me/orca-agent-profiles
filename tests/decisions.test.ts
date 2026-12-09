@@ -216,3 +216,54 @@ test("what the record says the item's command does is what the command does", ()
   // passages quote are the words the code speaks. It says nothing about anything else those passages assert,
   // and a paragraph can quote perfectly and be wrong beside the quote. See D72.
 });
+
+test("the writer's boundary is written where the writer is read", () => {
+  const record = readFileSync(`${repoRoot}/docs/decisions.md`, "utf8");
+  const start = record.indexOf("**D75 - ");
+  assert.notEqual(start, -1, "the record holds no D75, so the writer's half of the boundary has nowhere to be recorded");
+  const rest = record.slice(start);
+  const stop = rest.search(/\n(?=\*\*D\d+ - |## )/);
+
+  const writerSource = readFileSync(join(repoRoot, "src/worker/fs-writer.ts"), "utf8");
+  const at = writerSource.indexOf("export function writeFileIfChanged(");
+  assert.notEqual(at, -1, "writeFileIfChanged has been renamed or removed, so the comment that states the boundary hangs over nothing");
+  const opened = writerSource.lastIndexOf("/**", at);
+  const closed = writerSource.lastIndexOf("*/", at);
+  assert.ok(opened !== -1 && closed > opened, "no doc comment sits above writeFileIfChanged, so the boundary it states has gone unwritten");
+
+  // Both sides wrap, so runs of whitespace are folded and the comment's `*` bullets are stripped: a
+  // line break inside a sentence is a wrap rather than a second sentence, and a bullet left inside a
+  // quoted sentence turns it into words nobody wrote.
+  const fold = (text: string) => text.replace(/^[ \t]*\*[ \t]?/gm, "").replace(/\s+/g, " ").trim();
+  const d75 = fold(stop < 0 ? rest : rest.slice(0, stop));
+  const doc = fold(writerSource.slice(opened + 3, closed));
+
+  // Three sentences, required word for word in both places. Which layer guarantees what is the kind of
+  // thing a caller leans on without asking, and every finding in this slice has been a limit that
+  // lived in nobody's prose. A paraphrase is not near enough: "the writer checks the file before it
+  // writes" reads true beside either boundary and leaves a caller deciding ownership on their own.
+  const BOUNDARY: readonly string[] = [
+    "The writer guarantees an observation: the three-way question is always asked, and no caller can fabricate the answer or edit the bytes behind it.",
+    "The writer does not decide whose file the path is: called directly, it replaces a file it can read.",
+    "Ownership is `installOwnedFile`'s policy, and a caller that needs an ownership decision goes through `installOwnedFile` rather than the writer.",
+  ];
+  for (const sentence of BOUNDARY) {
+    assert.ok(
+      d75.includes(sentence),
+      `D75 no longer carries ${JSON.stringify(sentence)} word for word, so the record no longer states which half of a write is whose`,
+    );
+    assert.ok(
+      doc.includes(sentence),
+      `the comment above writeFileIfChanged no longer carries ${JSON.stringify(sentence)} word for word, so a caller who uses the writer directly is not being told what it does not do`,
+    );
+  }
+  // The two layers named in both places: a paragraph that says the writer has no ownership policy
+  // without saying who does leaves the reader to guess, and the guess is usually the writer.
+  for (const [name, text] of [["D75", d75], ["the comment above writeFileIfChanged", doc]] as const) {
+    assert.match(text, /installOwnedFile/, `${name} states the writer's limit without naming the layer that owns the ownership decision`);
+  }
+  // What this check does not do, stated beside it: it proves these sentences stand in both places, and
+  // nothing about the rest of either paragraph. `tests/fs-writer.test.ts`'s "a readable foreign file is
+  // the writer's to replace and the installer's to refuse" is what shows the two layers answer as the
+  // sentences say they do.
+});
