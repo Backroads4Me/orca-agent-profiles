@@ -716,44 +716,46 @@ test("the register states what the stale read refuses and the window it cannot c
  * the register carried the same wrong number, and that line held a closing brace even in the
  * commit that first cited it. So each entry here states three things that have to agree: the
  * register's own words for what is being claimed, the citation the register prints for that
- * claim, and a phrase copied out of the code inside the cited range. The claim is located first
- * and the citation is taken from what follows it, so a phrase that merely happens to live near a
- * number cannot satisfy an entry, and neither can a number that drifted away from its symbol.
+ * claim, the citation the register prints for that claim, and a phrase copied out of the cited
+ * definition's own body. The claim is located first and the citation is taken from what follows it,
+ * so a phrase that merely happens to live near a symbol cannot satisfy an entry, and neither can a
+ * citation that names a definition the file does not carry. Citations name a file and a definition,
+ * never a line number: a number says where a sentence sat once, and the register outlives the move.
  */
 type CitedClaim = {
   /** The register's words for the claim, ending where its citation begins. */
   readonly claim: string;
-  /** The citation exactly as the register prints it. */
+  /** The citation exactly as the register prints it: a path and a definition, never a line number. */
   readonly citation: string;
   readonly file: string;
-  readonly from: number;
-  readonly to: number;
-  /** A phrase copied out of the code at that range, not a paraphrase of it. */
+  /** The definition the citation names, which the cited file has to carry. */
+  readonly symbol: string;
+  /** A phrase copied out of that definition's body, not a paraphrase of it. */
   readonly holds: string;
 };
 
 const D55_CITED_CLAIMS: readonly CitedClaim[] = [
-  { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:768-771`", file: "src/cli/team-cli.ts", from: 768, to: 771, holds: "nothing was written; re-run with --yes" },
-  { claim: "stops at `dryRunStop` (`src/cli/team-cli.ts:768-771`, reached at ", citation: "`:1034`", file: "src/cli/team-cli.ts", from: 1034, to: 1034, holds: "dryRunStop(deps, path)" },
-  { claim: "reached at `:1034` and ", citation: "`:1134`", file: "src/cli/team-cli.ts", from: 1134, to: 1134, holds: "dryRunStop(deps, path)" },
-  { claim: "refused with or without `--yes` (", citation: "`:1110-1117`", file: "src/cli/team-cli.ts", from: 1110, to: 1117, holds: 'gateIssues(answer, "save")' },
-  { claim: "refused with or without `--yes` (`:1110-1117` and ", citation: "`:1018-1023`", file: "src/cli/team-cli.ts", from: 1018, to: 1023, holds: 'gateIssues(answer, "save")' },
-  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:1143-1145`", file: "src/cli/team-cli.ts", from: 1143, to: 1145, holds: "changed since it was read" },
-  { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:115-118`", file: "src/worker/teams.ts", from: 115, to: 118, holds: "export function saveTeamFile" },
-  { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:137-139`", file: "src/worker/teams.ts", from: 137, to: 139, holds: "export function createTeamFile" },
-  { claim: "`validate` gathers them only when `--host` is given (", citation: "`:871-875`", file: "src/cli/team-cli.ts", from: 871, to: 875, holds: "if (command.host)" },
-  { claim: "does a host-layer issue join `blocking` (", citation: "`:876`", file: "src/cli/team-cli.ts", from: 876, to: 876, holds: 'layer === "host"' },
-  { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:539-542`", file: "src/shared/schema.ts", from: 539, to: 542, holds: 'gate === "save"' },
-  { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:732-747`", file: "src/cli/team-cli.ts", from: 732, to: 747, holds: 'tier === "definite"' },
-  { claim: "(`src/cli/team-cli.ts:732-747`, called at ", citation: "`:1024`", file: "src/cli/team-cli.ts", from: 1024, to: 1024, holds: "scanProposal(built.proposed" },
-  { claim: "called at `:1024` and ", citation: "`:1119`", file: "src/cli/team-cli.ts", from: 1119, to: 1119, holds: "scanProposal(edit.proposed" },
-  { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:687-690`", file: "src/cli/team-cli.ts", from: 687, to: 690, holds: "resolveTeamTarget(" },
-  { claim: "(`src/cli/team-cli.ts:687-690`, ", citation: "`src/shared/team-target.ts:372-421`", file: "src/shared/team-target.ts", from: 372, to: 421, holds: "unlistable" },
+  { claim: "stops at `dryRunStop` (", citation: "`src/cli/team-cli.ts:dryRunStop`", file: "src/cli/team-cli.ts", symbol: "dryRunStop", holds: "nothing was written; re-run with --yes" },
+  { claim: "reached from ", citation: "`src/cli/team-cli.ts:runCreate`", file: "src/cli/team-cli.ts", symbol: "runCreate", holds: "dryRunStop(deps, path)" },
+  { claim: "reached from `src/cli/team-cli.ts:runCreate` and ", citation: "`src/cli/team-cli.ts:runEdit`", file: "src/cli/team-cli.ts", symbol: "runEdit", holds: "dryRunStop(deps, path)" },
+  { claim: "refused with or without `--yes` (", citation: "`src/cli/team-cli.ts:runEdit`", file: "src/cli/team-cli.ts", symbol: "runEdit", holds: 'gateIssues(answer, "save")' },
+  { claim: "refused with or without `--yes` (`src/cli/team-cli.ts:runEdit` and ", citation: "`src/cli/team-cli.ts:runCreate`", file: "src/cli/team-cli.ts", symbol: "runCreate", holds: 'gateIssues(answer, "save")' },
+  { claim: "compares those bytes with the bytes it read at the start of the run (", citation: "`src/cli/team-cli.ts:runEdit`", file: "src/cli/team-cli.ts", symbol: "runEdit", holds: "changed since it was read" },
+  { claim: "The write itself is `saveTeamFile` (", citation: "`src/worker/teams.ts:saveTeamFile`", file: "src/worker/teams.ts", symbol: "saveTeamFile", holds: "writeFileIfChanged(path, text, fs)" },
+  { claim: "`create` writes with `createTeamFile` (", citation: "`src/worker/teams.ts:createTeamFile`", file: "src/worker/teams.ts", symbol: "createTeamFile", holds: "createFileIfAbsent(path, text, fs)" },
+  { claim: "`validate` gathers them only when `--host` is given (", citation: "`src/cli/team-cli.ts:runValidate`", file: "src/cli/team-cli.ts", symbol: "runValidate", holds: "if (command.host)" },
+  { claim: "does a host-layer issue join `blocking` (", citation: "`src/cli/team-cli.ts:runValidate`", file: "src/cli/team-cli.ts", symbol: "runValidate", holds: 'issue.layer === "host"' },
+  { claim: "a write is gated by the structure layer alone (`gateIssues` at `gate: \"save\"`, ", citation: "`src/shared/schema.ts:gateIssues`", file: "src/shared/schema.ts", symbol: "gateIssues", holds: 'gate === "save"' },
+  { claim: "scanned for definite private locators before any write (", citation: "`src/cli/team-cli.ts:scanProposal`", file: "src/cli/team-cli.ts", symbol: "scanProposal", holds: 'tier === "definite"' },
+  { claim: "(`src/cli/team-cli.ts:scanProposal`, called from ", citation: "`src/cli/team-cli.ts:runCreate`", file: "src/cli/team-cli.ts", symbol: "runCreate", holds: "scanProposal(built.proposed" },
+  { claim: "called from `src/cli/team-cli.ts:runCreate` and ", citation: "`src/cli/team-cli.ts:runEdit`", file: "src/cli/team-cli.ts", symbol: "runEdit", holds: "scanProposal(edit.proposed" },
+  { claim: "`targetOf` calls `resolveTeamTarget` (", citation: "`src/cli/team-cli.ts:targetOf`", file: "src/cli/team-cli.ts", symbol: "targetOf", holds: "resolveTeamTarget(" },
+  { claim: "(`src/cli/team-cli.ts:targetOf`, ", citation: "`src/shared/team-target.ts:resolveTeamTarget`", file: "src/shared/team-target.ts", symbol: "resolveTeamTarget", holds: "unlistable" },
 ];
 
-/** D53's one citation. Its claim is about the hand-back, so the range is the hand-back. */
+/** D53's one citation. Its claim is about the hand-back, so the cited definition is the reader. */
 const D53_CITED_CLAIMS: readonly CitedClaim[] = [
-  { claim: "returns not-ok with `${path}: ${message}` naming the key (", citation: "`src/worker/teams.ts:91-94`", file: "src/worker/teams.ts", from: 91, to: 94, holds: 'kind: "refused"' },
+  { claim: "returns not-ok with `${path}: ${message}` naming the key (", citation: "`src/worker/teams.ts:loadTeamFile`", file: "src/worker/teams.ts", symbol: "loadTeamFile", holds: 'kind: "refused"' },
 ];
 
 /** One decision's entry, from its heading to the next. */
@@ -764,7 +766,27 @@ function registerBlock(register: string, marker: string): string {
   return register.slice(start, next === -1 ? register.length : next);
 }
 
-const CITATION_PATTERN = /`[^`\n]*:\d+(?:-\d+)?`/;
+/** A citation as the register writes one: a backticked path and the definition it points into. */
+const CITATION_PATTERN = /`[^`\n]*:[A-Za-z_$][A-Za-z0-9_$]*`/;
+
+/**
+ * The body of one top-level definition, header line to the line that closes it.
+ *
+ * Enough of a shape to answer "does this definition hold this phrase", which is the question a
+ * citation answers for the register. A phrase found anywhere else in the file is not what the
+ * citation promised, so the search is bounded by the definition rather than by the file.
+ */
+function definitionBody(source: string, symbol: string): string | undefined {
+  const lines = source.split("\n");
+  const header = new RegExp(`^(?:export\\s+)?(?:async\\s+)?(?:function|const|type)\\s+${symbol}\\b`);
+  const from = lines.findIndex((line) => header.test(line));
+  if (from < 0) return undefined;
+  let to = from;
+  // A definition ends at the line that is only its closing brace. `}): TeamTarget {` closes an
+  // options object and opens the body, so it is not the end of the definition.
+  while (to + 1 < lines.length && !/^\}(?:;)?$/.test(lines[to + 1] ?? "")) to += 1;
+  return lines.slice(from, to + 1).join("\n");
+}
 
 test("every citation in D55 and D53 points at the code its own claim describes", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
@@ -798,12 +820,17 @@ test("every citation in D55 and D53 points at the code its own claim describes",
         `${cite.citation} is not the citation the register prints for ${JSON.stringify(cite.claim)}`,
       );
 
-      const lines = readFileSync(join(root, cite.file), "utf8").split("\n");
-      assert.ok(cite.from >= 1 && cite.from <= cite.to, `${cite.file}:${String(cite.from)}-${String(cite.to)} is not a range`);
-      assert.ok(cite.to <= lines.length, `${cite.file}:${String(cite.from)}-${String(cite.to)} runs past the end of the file`);
+      const source = readFileSync(join(root, cite.file), "utf8");
+      assert.equal(
+        cite.citation,
+        `\`${cite.file}:${cite.symbol}\``,
+        `${cite.citation} is not the path-and-definition shape this register cites by`,
+      );
+      const body = definitionBody(source, cite.symbol);
+      assert.ok(body !== undefined, `${cite.file} defines no ${cite.symbol}, which is what ${cite.citation} points at`);
       assert.ok(
-        lines.slice(cite.from - 1, cite.to).join("\n").includes(cite.holds),
-        `${cite.file}:${String(cite.from)}-${String(cite.to)} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
+        (body ?? "").includes(cite.holds),
+        `${cite.file}:${cite.symbol} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
       );
     }
   }

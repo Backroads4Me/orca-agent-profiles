@@ -457,9 +457,11 @@ function systemText(read: () => string): string | undefined {
  * A scratch file beside the team file would carry a proposal whose private locators may not have
  * been scrubbed yet, and the only ways out of such a name are to delete it by pathname, which can
  * land on a file another process made, or to leave it there; neither is asked of this run.
- * `git diff --no-index` exits 1 when the two sides differ, which is the answer rather than a
- * failure; anything above that, or a process that never started, means there is no diff to show
- * and the caller prints the proposal whole instead.
+ * `git diff --no-index` exits 1 when the two sides differ and 0 when they do not, so an exit of 1
+ * is the answer rather than a failure - but only beside a patch. A git that could not read one
+ * side also exits 1, with nothing on stdout and its complaint on stderr, and that, like an exit
+ * above 1 or a process that never started, means there is no diff to show, which the caller
+ * answers by printing the proposal whole.
  */
 export function gitDiffRunner(
   run: (command: string, args: readonly string[], opts?: RunOptions) => CliResult = (command, args, opts) => runCli(command, args, opts),
@@ -476,6 +478,15 @@ export function gitDiffRunner(
       return { kind: "unavailable", reason: result.spawnError === undefined ? "git did not answer" : `git did not run (${result.spawnError})` };
     }
     if (result.exit > 1) return { kind: "unavailable", reason: result.stderr.trim() === "" ? `git exited ${result.exit}` : result.stderr.trim() };
+    // Exit 1 is the answer when a patch came with it. The same exit arrives from a git that could
+    // not read one side - a current file that went away after the run read it - with stdout empty
+    // and the reason on stderr, and calling that an empty diff would show the owner a preview of
+    // nothing to approve. So the pair of them decides, and a silent exit 1 is no diff either.
+    if (result.exit === 1) {
+      const complaint = result.stderr.trim();
+      if (complaint !== "") return { kind: "unavailable", reason: complaint };
+      if (result.stdout.trim() === "") return { kind: "unavailable", reason: "git exited 1 without a patch" };
+    }
     return { kind: "diff", text: result.stdout };
   };
 }

@@ -36,6 +36,7 @@ import {
   type CliDeps,
   type DiffResult,
 } from "../src/cli/team-cli.ts";
+import type { CliResult, RunOptions } from "../src/shared/cli.ts";
 import { recordingWriteFs, realReadFs, validTeam, validTeamText, type CreateFault, type RecordingWriteFs } from "./team-fixtures.ts";
 import { copyPreset, PRESETS, presetById } from "../src/shared/presets.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
@@ -1315,9 +1316,26 @@ test("the diff a dry run prints is the diff git was asked for", () => {
 
 test("when git cannot answer, the whole proposal is printed instead", () => {
   const each = harness();
-  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target]);
+  let proposal = "";
+  const run = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
+    diff: (_current, text) => {
+      proposal = text;
+      return { kind: "unavailable", reason: "this test's git is not there" };
+    },
+  });
   assert.match(run.err, /no diff available/);
-  assert.match(run.out, /"name": "Reviewer"/, "the proposal itself is on stdout, so the owner can still read it");
+  // What is printed is the whole proposal, not the one field the command moved: a print that
+  // dropped every untouched field would still satisfy an assertion picking a line out of it.
+  assert.ok(run.out.includes(proposal), "the entire proposed text is on stdout, so the owner can still read what was not shown as a diff");
+  const wanted = JSON.parse(validTeamText()) as TeamFile;
+  const reviewer = wanted.members.find((member) => member.name === "Reviewer");
+  assert.ok(reviewer !== undefined, "the fixture holds the member this command edits");
+  reviewer.model = "another-model";
+  assert.deepEqual(
+    JSON.parse(proposal),
+    wanted,
+    "the text handed to git and printed in its place is the whole file with one field moved, the lead, the team name and the other members included",
+  );
   // A run whose diff cannot start still prints the whole proposal, and it still writes nothing:
   // the proposal reaches the diff process on standard input, so there is no copy of it beside the
   // team file for the run to clear by pathname.
@@ -1327,6 +1345,97 @@ test("when git cannot answer, the whole proposal is printed instead", () => {
   assert.deepEqual(removals, [], `a diff that could not run removed a name by pathname: ${JSON.stringify(removals)}`);
   each.tree.remove();
 });
+
+/**
+ * The real `git`, started by this test rather than by the plugin's own runner.
+ *
+ * `runCli` vets every program it would execute while `APS_TESTING` is set and refuses the host's
+ * `/usr/bin`, which is the right answer for a stand-in and a wall here: what has to be classified
+ * is what git itself answers with when it cannot read a side, and a stand-in written by the same
+ * hand that wrote the classifier cannot say what git does.
+ */
+function realGit(command: string, args: readonly string[], opts?: RunOptions): CliResult {
+  const child = spawnSync(command, [...args], { input: opts?.input, encoding: "utf8" });
+  return {
+    exit: child.status,
+    stdout: child.stdout ?? "",
+    stderr: child.stderr ?? "",
+    ...(child.error === undefined ? {} : { spawnError: String((child.error as { code?: unknown }).code ?? child.error) }),
+  };
+}
+
+test("git that could not read a side is no diff, whatever its exit status said", () => {
+  const tree = tempTree("agent-profiles-cli-");
+  const proposal = '{"team":{"name":"review"},"lead":{"name":"Lead","agent":"pi"},"members":[]}\n';
+  try {
+    // Real git, a current file that is not there: it exits 1, prints nothing on stdout and says
+    // why on stderr. An exit of 1 alone cannot tell that from "these two sides differ".
+    const missing = gitDiffRunner(realGit)(join(tree.dir, "gone.team.json"), proposal);
+    assert.equal(missing.kind, "unavailable", `a side git could not read is not a preview of a change: ${JSON.stringify(missing)}`);
+    if (missing.kind === "unavailable") {
+      assert.match(missing.reason, /could not access|error/i, `git's own words travel to whoever reads them: ${missing.reason}`);
+    }
+
+    // Real git, a current file whose bytes are barred. Only a real filesystem answers this one,
+    // and only for somebody who is not the superuser.
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const barred = tree.write("work/barred.team.json", validTeamText());
+      chmodSync(barred, 0o000);
+      try {
+        const unreadable = gitDiffRunner(realGit)(barred, proposal);
+        assert.equal(unreadable.kind, "unavailable", `a file git cannot open is not an empty diff: ${JSON.stringify(unreadable)}`);
+      } finally {
+        chmodSync(barred, 0o644);
+      }
+    }
+
+    // The answers the exit status really carries are still the answers it gives.
+    const current = tree.write("work/current.team.json", validTeamText());
+    assert.equal(gitDiffRunner(realGit)(current, proposal).kind, "diff", "a genuine difference is still shown as a diff");
+    const identical = gitDiffRunner(realGit)(current, readFileSync(current, "utf8"));
+    assert.equal(identical.kind, "diff", "both sides the same is git's own no-differences answer");
+    if (identical.kind === "diff") assert.equal(identical.text, "", "and it arrives as an empty patch from an exit of 0");
+
+    // A git that never started is no diff either, which is the answer the runner already gave.
+    const absent = gitDiffRunner(realGit)(current, proposal);
+    assert.equal(absent.kind, "diff", "and with both sides readable a real patch is still a diff");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a target that vanishes before the preview prints the proposal whole and writes nothing", () => {
+  const each = harness();
+  const original = each.bytes();
+  let proposal = "";
+  // The file goes after this run has read it and before it can show what it would change, which
+  // is the moment git has one side and not the other.
+  const vanish = {
+    diff: (current: string, text: string) => {
+      proposal = text;
+      rmSync(current, { force: true });
+      return gitDiffRunner(realGit)(current, text);
+    },
+  };
+  const dry = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], vanish);
+  assert.match(dry.err, /no diff available/, `a diff that could not be made is announced as one: ${dry.err}`);
+  assert.ok(dry.out.includes(proposal), "the entire proposed text is printed in the preview's place");
+  assert.equal(dry.code, EXIT_OK, "a dry run that wrote nothing is not itself a failure");
+
+  // The confirmed run is the one that could have written: the file is gone by the time the write
+  // would have started, and it is refused before any name is created.
+  writeFileSync(each.target, original);
+  const confirmed = each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target, "--yes"], vanish);
+  assert.match(confirmed.err, /no diff available/, "the confirmed run is told the same thing");
+  assert.ok(confirmed.out.includes(proposal), "and it prints the proposal too, rather than an empty preview to approve");
+  assert.equal(confirmed.code, EXIT_REFUSED, `the confirmed run refuses: ${confirmed.code} ${confirmed.out} ${confirmed.err}`);
+  assert.deepEqual(each.fs.writes(), [], `nothing was put at the target: ${JSON.stringify(each.fs.records)}`);
+  // Nothing was created in its place either: a proposal is not a file until the write is allowed.
+  assert.throws(() => readFileSync(each.target, "utf8"), "the refused run made no file at the target out of the proposal");
+  each.tree.remove();
+});
+
+
 
 test("the git runner asks for a no-index diff of the file against the proposal on standard input", () => {
   const seen: [string, readonly string[], { input?: string } | undefined][] = [];
