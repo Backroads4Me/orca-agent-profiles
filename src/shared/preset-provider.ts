@@ -58,10 +58,13 @@
 // explicit `undefined` and `tsconfig.json` does not enable `exactOptionalPropertyTypes` - so a
 // missing injection is a refusal in these words rather than a TypeError inside the source. And an
 // answer that is not the result its method promises - a listing whose ok carries one preset where a
-// list belongs, or a failure that withholds the reason its own state owes - is `malformed`, because
-// something was answered and what came back is not a preset document. Each method is read against its
-// own payload, which is the one way a source outside these constants can reach that state.
+// list belongs, an entry that is not a preset, or a failure that withholds the reason its own state
+// owes - is `malformed`, because something was answered and what came back is not a preset document.
+// One family of schemas says what a preset, a listing and an answer for one id are, and every route
+// into a consumer parses through it, which is the one way a source outside these constants can reach
+// that state.
 
+import { z } from "../../node_modules/zod/index.js";
 import { PRESETS, type Preset } from "./presets.ts";
 
 /** The shape of one shipped team, named here so a surface needs only this module to import. */
@@ -108,17 +111,91 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function nonEmptyText(value: unknown): boolean {
-  return typeof value === "string" && value.trim() !== "";
+/**
+ * The shape of a preset and of a provider's answer, written once as schemas instead of as
+ * if-statements. `readPresetDocument` reads a document through them and `askList` and `askGet` read a
+ * provider's answer through them, so a preset has one definition and a source that breaks its contract
+ * is refused in the provider's own vocabulary instead of crashing a consumer one field deeper. Zod is
+ * already the plugin's validator (`src/shared/schema.ts`), so this adds no dependency and bundles into
+ * both browser shapes as it does today.
+ */
+
+/** Text a preset can be chosen and named by: there is some, and something in it. */
+const namedText = z.string({ error: "is missing, not text, or blank" }).refine((value) => value.trim() !== "", { error: "is missing, not text, or blank" });
+
+/** The version a document declares, named by number rather than by a shrug. */
+const versionRule = "is missing, not a number, or not a positive whole number";
+const versionSchema = z.number({ error: versionRule }).int({ error: versionRule }).positive({ error: versionRule });
+
+/**
+ * A team as its two consumers actually read it: `runListPresets` prints `preset.team.team.description`
+ * and `copyPreset` copies `preset.team` whole, so the schema requires the header that description lives
+ * in and passes the rest of the bytes through untouched - `passthrough` because dropping unknown keys
+ * here would strip a member list off a team someone then writes. Whether those bytes are a *valid
+ * team* stays `validateTeam`'s question (`src/shared/schema.ts`), which the CLI's save gate and
+ * `tools/check-teams.ts` ask before anything is written, so a listing never turns `malformed` over a
+ * choice that reports as merely incomplete.
+ */
+const teamSchema = z
+  .object(
+    {
+      team: z
+        .object({ description: z.string({ error: "is not text" }).optional() }, { error: "is missing, and a preset's team needs a header to be named and described by" })
+        .passthrough(),
+    },
+    { error: "is missing, or is not an object" },
+  )
+  .passthrough();
+
+/** The one definition of a well-formed preset entry: what it is called, what it is named, its bytes. */
+const presetEntrySchema = z.object({ id: namedText, name: namedText, team: teamSchema }, { error: "is missing, or is not an object" }).passthrough();
+
+/** The five failures, each carrying the payload its own state owes, so a half-failure is refused too. */
+const presetFailureSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("absent") }),
+  z.object({ state: z.literal("unreadable"), reason: namedText }),
+  z.object({ state: z.literal("malformed"), detail: namedText }),
+  z.object({ state: z.literal("incompatible"), found: z.number({ error: "is not a number" }), supported: z.number({ error: "is not a number" }) }),
+  z.object({ state: z.literal("duplicateId"), id: namedText, count: z.number({ error: "is not a number" }) }),
+]);
+
+/** What `list()` owes: the entries it offers, or one of the five reasons there are none. */
+const presetListResultSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("ok"), presets: z.array(presetEntrySchema, { error: "is missing, or is not a list" }) }),
+  ...presetFailureSchema.options,
+]);
+
+/** What `get(id)` owes: the one preset it found, or the same five reasons. */
+const presetGetResultSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("ok"), preset: presetEntrySchema }),
+  ...presetFailureSchema.options,
+]);
+
+/** A shipped or stored document: the entries it carries, and the version it declares. */
+const presetDocumentSchema = z.object({ presets: z.array(presetEntrySchema, { error: "is missing, or is not a list" }), schemaVersion: versionSchema });
+
+/**
+ * One entry the entry schema has just read, handed on as the `Preset` its type declares. This is the
+ * one place the module's shallow schema and the deep declared type meet.
+ */
+function asPreset(entry: z.output<typeof presetEntrySchema>): Preset {
+  // SAFETY: the schema has read `id` and `name` as non-blank text and the team's header as an object
+  // carrying a text description, which are the fields a preset surface dereferences. The rest of
+  // `TeamFile` is what the shipped data declares and what `validateTeam` confirms before a byte is
+  // written, so the cast states a fact the save gate enforces rather than one this module assumes.
+  return entry as unknown as Preset;
 }
 
-/** What is wrong with one entry, or nothing when it is a preset. */
-function entryDefect(at: number, entry: unknown): string | undefined {
-  if (!isRecord(entry)) return `presets[${at}] is not an object`;
-  if (!nonEmptyText(entry["id"])) return `presets[${at}].id is missing, not text, or blank`;
-  if (!nonEmptyText(entry["name"])) return `presets[${at}].name is missing, not text, or blank`;
-  if (!isRecord(entry["team"])) return `presets[${at}].team is not an object`;
-  return undefined;
+/** The first thing a schema found wrong, said as the field it was read at and what that field owed. */
+function issueText(error: z.ZodError): string {
+  const issue = error.issues[0];
+  if (issue === undefined) return "the answer carried nothing this build could read";
+  let where = "";
+  for (const step of issue.path) {
+    const field = String(step);
+    where += typeof step === "number" ? `[${field}]` : where === "" ? field : `.${field}`;
+  }
+  return `${where === "" ? "the answer" : where} ${issue.message}`;
 }
 
 /** The id two or more entries share, or nothing when every id stands alone. */
@@ -166,29 +243,15 @@ export type PresetAnswer =
  */
 export function readPresetDocument(answer: PresetAnswer): PresetListResult {
   if (answer === null || answer === undefined) return { state: "absent" };
-  if (!isRecord(answer)) return { state: "malformed", detail: "the preset document is not an object" };
-
-  const answered = answer["presets"];
-  if (!Array.isArray(answered)) return { state: "malformed", detail: "presets is missing or is not a list" };
-  const version = answer["schemaVersion"];
-  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
-    return { state: "malformed", detail: "schemaVersion is missing, not a number, or not a positive whole number" };
+  // The document's own shape comes from the schemas, entries included, so a document read from storage
+  // or a file is held to exactly what a provider's `list()` is held to. The precedence is the module's:
+  // shape, then the version, then one id two entries share, then a document with nothing in it.
+  const read = presetDocumentSchema.safeParse(answer);
+  if (!read.success) return { state: "malformed", detail: issueText(read.error) };
+  const presets = read.data.presets.map(asPreset);
+  if (read.data.schemaVersion !== PRESET_SCHEMA_VERSION) {
+    return { state: "incompatible", found: read.data.schemaVersion, supported: PRESET_SCHEMA_VERSION };
   }
-
-  const entries: readonly unknown[] = answered;
-  const presets: Preset[] = [];
-  for (let at = 0; at < entries.length; at += 1) {
-    const entry = entries[at];
-    const defect = entryDefect(at, entry);
-    if (defect !== undefined) return { state: "malformed", detail: defect };
-    // SAFETY: `entryDefect` has just read this same entry's `id` and `name` as non-blank text and
-    // its `team` as an object, which are the three fields a `Preset` holds. TypeScript cannot tie
-    // a judgement made over `unknown` back to the value it was made about, so the fact that every
-    // field is present and of the right type is stated here rather than proven.
-    presets.push(entry as Preset);
-  }
-
-  if (version !== PRESET_SCHEMA_VERSION) return { state: "incompatible", found: version, supported: PRESET_SCHEMA_VERSION };
   const shared = sharedId(presets);
   if (shared !== undefined) return { state: "duplicateId", id: shared.id, count: shared.count };
   // A document with no entries has nothing to offer, which is `absent` rather than a success with
@@ -242,50 +305,6 @@ export type PresetSelectAnswer =
   | { ok: false; state: PresetFailureState; refusal: string };
 
 
-/** What is wrong with a failure answer, or nothing when it carries what its own state promises. */
-function failureDefect(state: string, answer: Record<string, unknown>): string | undefined {
-  switch (state) {
-    case "absent":
-      return undefined;
-    case "unreadable":
-      return nonEmptyText(answer["reason"]) ? undefined : "unreadable came without the reason it owes";
-    case "malformed":
-      return nonEmptyText(answer["detail"]) ? undefined : "malformed came without the detail it owes";
-    case "incompatible":
-      return typeof answer["found"] === "number" && typeof answer["supported"] === "number"
-        ? undefined
-        : "incompatible came without the version it found and the one this build reads";
-    case "duplicateId":
-      return nonEmptyText(answer["id"]) && typeof answer["count"] === "number"
-        ? undefined
-        : "duplicateId came without the shared id and the number of entries that hold it";
-    default:
-      return `it claims the state "${state}", which this interface does not define`;
-  }
-}
-
-/**
- * What is wrong with an answer to `list()`, or nothing when it is a listing. Each method is read
- * against its own payload, because a record-valued `preset` is not a list: accepting either shape
- * for either method lets a consumer read `presets.length` off an answer that never carried one, so
- * a source's contract violation would arrive at a person as a crash instead of a refusal.
- */
-function listDefect(answer: unknown): string | undefined {
-  if (!isRecord(answer)) return "the listing was not an object";
-  const state = answer["state"];
-  if (typeof state !== "string") return "the listing carried no state";
-  if (state === "ok") return Array.isArray(answer["presets"]) ? undefined : "the listing answered ok without a presets list";
-  return failureDefect(state, answer);
-}
-
-/** The same question put to an answer to `get(id)`, against the payload that method owes. */
-function getDefect(answer: unknown, id: string): string | undefined {
-  if (!isRecord(answer)) return `the answer for "${id}" was not an object`;
-  const state = answer["state"];
-  if (typeof state !== "string") return `the answer for "${id}" carried no state`;
-  if (state === "ok") return isRecord(answer["preset"]) ? undefined : `the answer for "${id}" answered ok without a preset`;
-  return failureDefect(state, answer);
-}
 
 /** What a source's own failure is worth as a reason. */
 function reasonOf(error: unknown): string {
@@ -326,13 +345,11 @@ async function askList(source: PresetProvider): Promise<PresetListResult> {
   }
   // A source that answered something other than a listing is `malformed`, the state that means
   // "something was answered and it is not a preset document": the read did happen, so the source was
-  // consulted, and what came back cannot be read. Refusing here is what keeps the cast below honest.
-  const defect = listDefect(answer);
-  if (defect !== undefined) return { state: "malformed", detail: `the preset source answered the listing wrongly: ${defect}` };
-  // SAFETY: `listDefect` has just read the state this answer claims and, for an ok answer, the
-  // presets list that state owes. TypeScript cannot tie a judgement made over `unknown` back to the
-  // method that was asked, so which of the two results stands here is stated, not proven.
-  return answer as PresetListResult;
+  // consulted, and what came back cannot be read. The listing and every entry in it come back through
+  // the schemas, so nothing below this line is a value the module has not read.
+  const read = presetListResultSchema.safeParse(answer);
+  if (!read.success) return { state: "malformed", detail: `the preset source answered the listing wrongly: ${issueText(read.error)}` };
+  return read.data.state === "ok" ? { state: "ok", presets: read.data.presets.map(asPreset) } : read.data;
 }
 
 /** Ask one source for one id, read against the payload that method owes it. */
@@ -343,13 +360,11 @@ async function askGet(source: PresetProvider, id: string): Promise<PresetGetResu
   } catch (error) {
     return { state: "unreadable", reason: `asking the preset source for "${id}" failed: ${reasonOf(error)}` };
   }
-  // The mirror of the listing: an ok that carries a list rather than one preset is the source
-  // breaking its own contract, and `malformed` is what that fact is called here.
-  const defect = getDefect(answer, id);
-  if (defect !== undefined) return { state: "malformed", detail: `the preset source answered wrongly: ${defect}` };
-  // SAFETY: `getDefect` has just read the state this answer claims and, for an ok answer, the preset
-  // that state owes, which is the payload the caller was promised for one id.
-  return answer as PresetGetResult;
+  // The mirror of the listing, against the payload this method owes: one preset, validated by the same
+  // entry schema the document and the listing use, or one of the five reasons there is none.
+  const read = presetGetResultSchema.safeParse(answer);
+  if (!read.success) return { state: "malformed", detail: `the preset source answered wrongly: ${issueText(read.error)}` };
+  return read.data.state === "ok" ? { state: "ok", preset: asPreset(read.data.preset) } : read.data;
 }
 
 /** A failed read as a consumer is left holding it: the state, and the sentence that state earns. */

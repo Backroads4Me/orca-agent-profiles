@@ -32,16 +32,12 @@ import {
   type PresetProvider,
 } from "../src/shared/preset-provider.ts";
 import { PRESETS } from "../src/shared/presets.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { ENTRY_ROWS, presetEntry as entry } from "./preset-entry-table.ts";
 import { relativeImports } from "./import-graph.ts";
 
 /** The five states, so a test can say "this answer, and none of the others". */
 const ALL_STATES = ["ok", "absent", "unreadable", "malformed", "incompatible", "duplicateId"] as const;
 
-/** One shipped-shaped entry as data: a preset is an id, a name, and a team's bytes. */
-function entry(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return { id, name: `${id} label`, team: structuredClone(validTeam()), ...overrides };
-}
 
 /** A preset document as a source would hand it over, with the two fields the reader needs. */
 function documentOf(presets: unknown, schemaVersion: unknown = PRESET_SCHEMA_VERSION): PresetAnswer {
@@ -339,7 +335,7 @@ test("a listing whose ok carries one preset instead of a list is malformed, and 
   assert.equal(listed.ok, false, "an ok that carried no list was reported as a listing");
   if (listed.ok) return;
   assert.equal(listed.state, "malformed", `a wrong-shaped answer was called ${listed.state}, which is not what a wrong shape is`);
-  assert.match(listed.refusal, /presets list/, `the refusal did not say the listing owed a list: ${listed.refusal}`);
+  assert.match(listed.refusal, /is not a list/, `the refusal did not say the listing owed a list: ${listed.refusal}`);
   assert.ok(!("presets" in listed), "a refused listing still carried a list");
 });
 
@@ -349,7 +345,7 @@ test("an answer for one id that carries a list instead of a preset is malformed,
   assert.equal(chosen.ok, false, "an ok that carried no preset was reported as a preset");
   if (chosen.ok) return;
   assert.equal(chosen.state, "malformed", `a wrong-shaped answer was called ${chosen.state}`);
-  assert.match(chosen.refusal, /without a preset/, `the refusal did not say the answer owed a preset: ${chosen.refusal}`);
+  assert.match(chosen.refusal, /preset is missing, or is not an object/, `the refusal did not say the answer owed a preset: ${chosen.refusal}`);
   assert.ok(!("preset" in chosen), "a refused answer still carried a preset");
 });
 
@@ -375,4 +371,47 @@ test("each method answers only for its own payload, so the two ok shapes cannot 
   if (asList.ok || asGet.ok) return;
   assert.equal(asList.state, "malformed");
   assert.equal(asGet.state, "malformed");
+});
+
+// ------------------------------------------------- one entry schema, three accept points
+
+/** A provider that answers with fixed data, which is how a schema is put to an answer. */
+function sourceAnswering(answers: { list?: unknown; get?: unknown }): PresetProvider {
+  return { list: async () => answers.list, get: async () => answers.get } as unknown as PresetProvider;
+}
+
+test("the document reader refuses every entry the entry schema refuses", () => {
+  for (const row of ENTRY_ROWS) {
+    const answer = readPresetDocument(documentOf([entry("shipped-shaped"), row.entry]));
+    assert.equal(answer.state, "malformed", `${row.label}: the document was answered ${answer.state}`);
+    if (answer.state !== "malformed") continue;
+    assert.match(answer.detail, row.says, `${row.label}: the detail did not say what was wrong: ${answer.detail}`);
+    assert.ok(answer.detail.includes("presets[1]"), `${row.label}: the detail did not say which entry: ${answer.detail}`);
+    assert.ok(!answer.detail.includes("undefined"), `${row.label}: the detail printed a missing field: ${answer.detail}`);
+  }
+});
+
+test("a list() cannot answer ok with an entry the entry schema refuses", async () => {
+  for (const row of ENTRY_ROWS) {
+    const listed = await listPresets(sourceAnswering({ list: { state: "ok", presets: [entry("shipped-shaped"), row.entry] } }));
+    assert.equal(listed.ok, false, `${row.label}: the listing carried it as a preset`);
+    if (listed.ok) continue;
+    assert.equal(listed.state, "malformed", `${row.label}: answered ${listed.state} rather than malformed`);
+    assert.match(listed.refusal, row.says, `${row.label}: the refusal did not say what was wrong: ${listed.refusal}`);
+    assert.ok(listed.refusal.includes("presets[1]"), `${row.label}: the refusal did not say which entry: ${listed.refusal}`);
+    assert.ok(!listed.refusal.includes("undefined"), `${row.label}: the refusal printed a missing field: ${listed.refusal}`);
+    assert.ok(!("presets" in listed), `${row.label}: a refused listing still carried a list`);
+  }
+});
+
+test("a get() cannot answer ok with an entry the entry schema refuses", async () => {
+  for (const row of ENTRY_ROWS) {
+    const chosen = await selectPreset(sourceAnswering({ get: { state: "ok", preset: row.entry } }), "one");
+    assert.equal(chosen.ok, false, `${row.label}: the answer handed it out as a preset`);
+    if (chosen.ok) continue;
+    assert.equal(chosen.state, "malformed", `${row.label}: answered ${chosen.state} rather than malformed`);
+    assert.match(chosen.refusal, row.says, `${row.label}: the refusal did not say what was wrong: ${chosen.refusal}`);
+    assert.ok(!chosen.refusal.includes("undefined"), `${row.label}: the refusal printed a missing field: ${chosen.refusal}`);
+    assert.ok(!("preset" in chosen), `${row.label}: a refused answer still carried a preset`);
+  }
 });
