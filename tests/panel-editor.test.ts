@@ -1,0 +1,485 @@
+// The panel's editable fields: what it draws when the worker hands over a team file's own text.
+//
+// The contract these tests hold is the label on each control, the value read out of the file,
+// and the two things an edit owes the person who made it. It survives a refresh of the bytes it
+// was read from. When the bytes behind the screen are no longer the ones that were read, either
+// because someone else wrote the file or because another file was opened, the edit is gone and
+// the panel says so; where the person made no edit there is nothing to say, and a value the
+// panel had to cut short is the file's own, not an edit. Nothing here saves: the save request is
+// answered only to record that it never came, and the cards the panel already drew stay drawn.
+//
+// `mount` runs the real panel runtime, so a control the panel does not draw is missing here the
+// way it would be missing in the sidebar, and a thrown render lands in `view.errors`.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
+// The harness arms test mode, which this file needs because it loads the worker for its status.
+import "../dev/fixtures.ts";
+import * as panel from "../src/panel/panel.tsx";
+import {
+  READINESS_REQUEST,
+  RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
+  SCRUB_REQUEST,
+  SET_MEMBER_REQUEST,
+  STATUS_REQUEST,
+  TEAM_DOCUMENT_REQUEST,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  type SaveDocumentInput,
+  type ScrubAnswer,
+  type SetMemberResult,
+  type TargetedRequest,
+  type TeamAnswer,
+  type TeamDocumentAnswer,
+  type TeamList,
+  type WorkerStatus,
+} from "../src/shared/protocol.ts";
+import * as worker from "../src/worker/main.ts";
+import { validTeam } from "./team-fixtures.ts";
+
+const FILE_A = "/project/work/delivery.team.json";
+const FILE_B = "/project/work/nightly.team.json";
+const HASH_A = "a".repeat(64);
+const HASH_B = "b".repeat(64);
+/** One field's value longer than the 1024 characters a control may carry. */
+const TOO_LONG = "u".repeat(1200);
+
+const TEAM_A = { name: "Delivery", description: "The team that ships this repository." };
+const LEAD_A = {
+  name: "Coordinator",
+  bot: "orca/team-delivery",
+  agent: "pi",
+  model: "local-model",
+  instructions: "Dispatch one member at a time and wait for it.",
+};
+/** No `enabled` key: the file is silent about it, and the schema decides it is on. */
+const MEMBER_1 = {
+  name: "Verifier",
+  whenToUse: "Reads the whole diff line by line and reports what it finds.",
+  notFor: "Writing the change it is reading.",
+  agent: "pi",
+  model: "local-model",
+  effort: "low",
+  instructions: "Quote every line a finding points at.",
+  writes: false,
+  folders: ["src/"],
+  fallback: { agent: "antigravity", model: "hosted-model", effort: "high", when: "when the local model is busy" },
+  icon: "search",
+  color: "blue",
+};
+const MEMBER_2 = {
+  name: "Builder",
+  whenToUse: "Writes the change, runs the tests and pushes the branch.",
+  notFor: "Reviewing its own change.",
+  agent: "antigravity",
+  model: "hosted-model",
+  effort: "high",
+  instructions: "Run the tests before pushing the branch.",
+  writes: true,
+  enabled: false,
+};
+const TEAM_B = { name: "Nightly", description: "The team that runs the overnight check." };
+const LEAD_B = {
+  name: "Overseer",
+  bot: "orca/team-nightly",
+  agent: "antigravity",
+  model: "hosted-model",
+  instructions: "Run the checks and report the first failure.",
+};
+const MEMBER_1_B = { name: "Watcher", whenToUse: "Runs the overnight suite.", notFor: "Fixing what it finds.", agent: "pi", model: "local-model", effort: "low", instructions: "Report only failures.", writes: false };
+const MEMBER_2_B = { name: "Sweeper", whenToUse: "Clears the artifacts the suite leaves.", notFor: "Reading the diff.", agent: "antigravity", model: "hosted-model", effort: "medium", instructions: "Delete nothing the suite still needs.", writes: true };
+
+/** The file the panel is handed for `path`, as the file holds it: the owner's own bytes. */
+function fileText(
+  team: Record<string, unknown>,
+  lead: Record<string, unknown>,
+  members: readonly Record<string, unknown>[],
+  preset: Record<string, unknown> = { id: "starter", name: "Starter" },
+): string {
+  return `${JSON.stringify(validTeam({ preset, team, lead, members }), null, 2)}\n`;
+}
+
+const TEXT_A = fileText(TEAM_A, LEAD_A, [MEMBER_1, MEMBER_2]);
+const TEXT_B = fileText(TEAM_B, LEAD_B, [MEMBER_1_B, MEMBER_2_B]);
+/** `TEXT_A` with one member's instructions past what a control may carry. */
+const TEXT_LONG = fileText(TEAM_A, LEAD_A, [MEMBER_1, { ...MEMBER_2, instructions: TOO_LONG }]);
+/** `TEXT_A` as it stands after someone else wrote the file. */
+const TEXT_REWRITTEN = fileText({ ...TEAM_A, name: "Delivery, rewritten" }, LEAD_A, [MEMBER_1, MEMBER_2]);
+
+/** What the panel reads out of a file: one entry per text field, and the label it is read under. */
+const TEXT_FIELDS: readonly (readonly [string, string])[] = [
+  ["Team name", TEAM_A.name],
+  ["Team description", TEAM_A.description],
+  ["Lead name", LEAD_A.name],
+  ["Lead bot", LEAD_A.bot],
+  ["Lead agent", LEAD_A.agent],
+  ["Lead model", LEAD_A.model],
+  ["Lead instructions", LEAD_A.instructions],
+  ["Member 1 name", MEMBER_1.name],
+  ["Member 1 when to use", MEMBER_1.whenToUse],
+  ["Member 1 not for", MEMBER_1.notFor],
+  ["Member 1 agent", MEMBER_1.agent],
+  ["Member 1 model", MEMBER_1.model],
+  ["Member 1 effort", MEMBER_1.effort],
+  ["Member 1 instructions", MEMBER_1.instructions],
+  ["Member 2 name", MEMBER_2.name],
+  ["Member 2 when to use", MEMBER_2.whenToUse],
+  ["Member 2 not for", MEMBER_2.notFor],
+  ["Member 2 agent", MEMBER_2.agent],
+  ["Member 2 model", MEMBER_2.model],
+  ["Member 2 effort", MEMBER_2.effort],
+  ["Member 2 instructions", MEMBER_2.instructions],
+];
+
+/** The two switches per member. Member 1's `enabled` is absent from the file, so it shows on. */
+const SWITCH_FIELDS: readonly (readonly [string, boolean])[] = [
+  ["Member 1 writes", false],
+  ["Member 1 enabled", true],
+  ["Member 2 writes", true],
+  ["Member 2 enabled", false],
+];
+
+/** Keys the file carries that no field is offered for, each with the word its label would carry. */
+const UNCONTROLLED_KEYS: readonly (readonly [string, RegExp])[] = [
+  ["preset", /\bpreset\b/i],
+  ["folders", /\bfolders\b/i],
+  ["fallback", /\bfallback\b/i],
+  ["icon", /\bicon\b/i],
+  ["color", /\bcolor\b/i],
+];
+
+type Doc = {
+  team: { name: string; description?: string };
+  lead: { name: string; bot: string; agent: string };
+  members: { name: string; writes: boolean; enabled?: boolean; whenToUse?: string; notFor?: string }[];
+};
+
+/** The team answer for the file at `path`, read from the bytes the worker is answering with. */
+function teamAnswerFor(doc: Doc, path: string): TeamAnswer {
+  return {
+    state: "team",
+    path,
+    origin: "working directory",
+    team: doc.team.name,
+    description: doc.team.description ?? "",
+    lead: doc.lead.name,
+    leadProfile: { name: doc.lead.name, bot: doc.lead.bot, agent: doc.lead.agent, dispatchSkill: true, projectMode: "pr-only" },
+    members: doc.members.map((member, index) => ({
+      name: member.name,
+      enabled: member.enabled ?? true,
+      selection: index === 0 ? "auto" : "named-only",
+      whenToUse: member.whenToUse ?? "",
+      notFor: member.notFor ?? "",
+      writes: member.writes,
+    })),
+    issues: [],
+  };
+}
+
+function statusFor(answer: TeamAnswer): WorkerStatus {
+  return worker.statusFrom(answer, [], []);
+}
+
+const SCAN: ScrubAnswer = { fields: 12, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
+
+type FileOnDisk = { text: string; hash: string };
+
+/**
+ * Every request the panel makes, answered, with the team files behind them.
+ *
+ * `files` is what the worker reads from, so a test moves a file under the panel by writing this
+ * map. The document and the team answer for one path are both read out of the same bytes, so the
+ * roster and the fields can never describe two different files.
+ */
+function editorRequests(
+  files: Map<string, FileOnDisk>,
+  options: { unavailable?: boolean } = {},
+): { requests: MockRequests; saved: SaveDocumentInput[]; asked: string[] } {
+  const saved: SaveDocumentInput[] = [];
+  const asked: string[] = [];
+  const pathOf = (input: TargetedRequest | undefined): string => input?.target?.path ?? FILE_A;
+  const docAt = (path: string): Doc => JSON.parse(files.get(path)?.text ?? files.get(FILE_A)?.text ?? "{}") as Doc;
+  const requests: MockRequests = {
+    [STATUS_REQUEST]: (input: TargetedRequest | undefined) => statusFor(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
+    [TEAM_LIST_REQUEST]: (input: TargetedRequest | undefined): TeamList => ({
+      current: pathOf(input),
+      dir: "/project/work",
+      files: [...files.keys()],
+    }),
+    [TEAM_STATUS_REQUEST]: (input: TargetedRequest | undefined) => teamAnswerFor(docAt(pathOf(input)), pathOf(input)),
+    [TEAM_DOCUMENT_REQUEST]: (input: TargetedRequest | undefined): TeamDocumentAnswer => {
+      const path = pathOf(input);
+      asked.push(path);
+      const team = teamAnswerFor(docAt(path), path);
+      const file = files.get(path);
+      if (options.unavailable === true) {
+        return { state: "unavailable", reason: "the file could not be read", team };
+      }
+      if (file === undefined) {
+        return { state: "unavailable", reason: `nothing is filed at ${path}`, team };
+      }
+      return { state: "document", path, text: file.text, hash: file.hash };
+    },
+    // Answered only so a save that did happen is a failed assertion rather than a rejected request.
+    [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
+      saved.push(structuredClone(input));
+      return { status: "refused", reason: "this step saves nothing", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
+    },
+    [SET_MEMBER_REQUEST]: (input: TargetedRequest | undefined): SetMemberResult => ({
+      status: "unchanged",
+      team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)),
+    }),
+    [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusFor(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
+    [SCRUB_REQUEST]: SCAN,
+    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: SCAN.fields },
+  };
+  return { requests, saved, asked };
+}
+
+function filesAsMounted(): Map<string, FileOnDisk> {
+  return new Map([
+    [FILE_A, { text: TEXT_A, hash: HASH_A }],
+    [FILE_B, { text: TEXT_B, hash: HASH_A }],
+  ]);
+}
+
+async function openPanel(requests: MockRequests): Promise<TestPanel> {
+  const view = await mount(panel, { host: mockHost({ requests }) });
+  await view.settled();
+  return view;
+}
+
+/** The panel's own refresh: the same request again against the same file. */
+async function refresh(view: TestPanel): Promise<void> {
+  await view.press({ type: "Button", text: "Refresh" });
+  await view.settled();
+}
+
+/** Open the second file the panel was offered, the way a person does: type the path, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
+  await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
+
+function controlFor(view: TestPanel, label: string): TestElement {
+  const found = view.find({ label });
+  if (found === null) {
+    assert.fail(`the panel draws no control labelled "${label}"; the labels on screen are ${labelsOnScreen(view).join(", ")}`);
+  }
+  return found;
+}
+
+function valueOf(view: TestPanel, label: string): unknown {
+  return view.valueOf(controlFor(view, label));
+}
+
+/** Every string the panel drew, so a claim about the screen is a claim about the tree. */
+function drawn(view: TestPanel): string[] {
+  const strings: string[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === "string") strings.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+  };
+  walk(view.tree());
+  return strings;
+}
+
+/** Every control label on screen, read out of the tree rather than guessed at by querying one. */
+function labelsOnScreen(view: TestPanel): string[] {
+  const labels: string[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) node.forEach(walk);
+    else if (node !== null && typeof node === "object") {
+      const record = node as Record<string, unknown>;
+      const props = record["props"];
+      if (props !== null && typeof props === "object") {
+        const label = (props as Record<string, unknown>)["label"];
+        if (typeof label === "string") labels.push(label);
+      }
+      Object.values(record).forEach(walk);
+    }
+  };
+  walk(view.tree());
+  return labels;
+}
+
+/** The lines the panel added since `atRest`, of the kind that would tell a person about an edit. */
+function editLinesSince(view: TestPanel, atRest: ReadonlySet<string>): string[] {
+  return drawn(view).filter((line) => !atRest.has(line) && /\bedit/i.test(line));
+}
+
+test("the document's text fills one control per editable field, under the label that names it", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    assert.deepEqual(view.errors, [], "the panel drew the file without throwing");
+    for (const [label, value] of TEXT_FIELDS) {
+      assert.equal(valueOf(view, label), value, `the field labelled "${label}" holds the file's own value`);
+    }
+    for (const [label, on] of SWITCH_FIELDS) {
+      assert.equal(valueOf(view, label), on, `the switch labelled "${label}" is where the file has it`);
+    }
+    // Members are numbered in the file's order, which is not the order a sorted roster shows.
+    assert.equal(valueOf(view, "Member 1 name"), "Verifier", "member 1 is the file's first member");
+    assert.equal(valueOf(view, "Member 2 name"), "Builder", "member 2 is the file's second");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an edit is still on screen after a refresh of the same bytes", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    await view.type(controlFor(view, "Team name"), "Renamed by hand", { replace: true });
+    await refresh(view);
+    assert.equal(valueOf(view, "Team name"), "Renamed by hand", "the refresh returned the same hash, so the edit stays");
+    assert.equal(valueOf(view, "Member 1 name"), MEMBER_1.name, "and the fields nobody touched still hold the file");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a refresh that answers another hash drops the edits, and says so", async () => {
+  const files = filesAsMounted();
+  const { requests } = editorRequests(files);
+  const view = await openPanel(requests);
+  try {
+    await refresh(view);
+    const atRest = new Set(drawn(view));
+    await view.type(controlFor(view, "Lead instructions"), "Add a line about the release.", { replace: true });
+    assert.equal(
+      valueOf(view, "Lead instructions"),
+      "Add a line about the release.",
+      "the edit is on screen while the file stands where it was read",
+    );
+    files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
+    await refresh(view);
+    assert.equal(
+      valueOf(view, "Team name"),
+      "Delivery, rewritten",
+      "the screen follows the bytes that are there now, not the ones that were read",
+    );
+    assert.equal(valueOf(view, "Lead instructions"), LEAD_A.instructions, "the edit is gone with the hash it was read from");
+    assert.ok(
+      editLinesSince(view, atRest).length > 0,
+      `an edit that was dropped is said on the screen; the new lines were ${editLinesSince(view, atRest).join(" | ")}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("opening another file drops the edits, and says so", async () => {
+  const { requests, asked } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    await refresh(view);
+    const atRest = new Set(drawn(view));
+    await view.type(controlFor(view, "Member 1 name"), "Renamed by hand", { replace: true });
+    await openFile(view, FILE_B);
+    assert.ok(asked.includes(FILE_B), "the panel asked the worker for the file that is on screen now");
+    assert.equal(valueOf(view, "Team name"), TEAM_B.name, "the second file's own team is what the fields hold");
+    assert.equal(valueOf(view, "Member 1 name"), MEMBER_1_B.name, "and the edited field holds the second file's first member");
+    assert.ok(
+      editLinesSince(view, atRest).length > 0,
+      `an edit dropped by opening another file is said on the screen; the new lines were ${editLinesSince(view, atRest).join(" | ")}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a value past the limit is cut short, its control is disabled, and it never counts as an edit", async () => {
+  const files = new Map([[FILE_A, { text: TEXT_LONG, hash: HASH_A }]]);
+  const { requests } = editorRequests(files);
+  const view = await openPanel(requests);
+  try {
+    const field = controlFor(view, "Member 2 instructions");
+    assert.equal(field.disabled, true, "the control nobody may safely edit is not offered for editing");
+    const shown = view.valueOf(field);
+    assert.equal(typeof shown, "string", `the cut value is text, not ${typeof shown}`);
+    assert.ok(
+      String(shown).length < TOO_LONG.length,
+      `the field shows a cut short value, not all ${String(TOO_LONG.length)} characters`,
+    );
+    assert.ok(
+      !String(shown).includes(TOO_LONG) && !field.text.includes(TOO_LONG),
+      "the whole of the value is not on screen",
+    );
+    await refresh(view);
+    const atRest = new Set(drawn(view));
+    files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
+    await refresh(view);
+    assert.deepEqual(
+      editLinesSince(view, atRest),
+      [],
+      "a value the panel cut short is the file's own, so nothing was dropped and nothing is said about edits",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a value past the limit does not stop the panel drawing the file", async () => {
+  const { requests } = editorRequests(new Map([[FILE_A, { text: TEXT_LONG, hash: HASH_A }]]));
+  const view = await openPanel(requests);
+  try {
+    assert.deepEqual(view.errors, [], "one field too long to show is not a render that fails");
+    assert.equal(valueOf(view, "Team name"), TEAM_A.name, "the team's own fields are drawn");
+    assert.equal(valueOf(view, "Member 1 name"), MEMBER_1.name, "and so are the members around the long one");
+    assert.equal(valueOf(view, "Member 2 name"), MEMBER_2.name, "including the member the long value belongs to");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("when the worker cannot hand over the document, none of these controls is drawn", async () => {
+  const { requests } = editorRequests(filesAsMounted(), { unavailable: true });
+  const view = await openPanel(requests);
+  try {
+    assert.deepEqual(view.errors, [], "a file the worker cannot hand over is answered, not crashed on");
+    for (const label of [...TEXT_FIELDS.map(([label]) => label), ...SWITCH_FIELDS.map(([label]) => label)]) {
+      assert.equal(view.find({ label }), null, `no control is labelled "${label}" when no document came`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an edit is kept on the screen alone: nothing is saved, and the cards the panel drew stay", async () => {
+  const { requests, saved } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    const stored = structuredClone(view.persisted);
+    await view.type(controlFor(view, "Lead instructions"), "Add a line about the release.", { replace: true });
+    await view.type(controlFor(view, "Member 2 effort"), "low", { replace: true });
+    await view.toggle(controlFor(view, "Member 1 writes"));
+    await view.settled();
+    assert.deepEqual(saved, [], "neither typing nor a switch press asks the worker to write the file");
+    assert.deepEqual(view.persisted, stored, "and nothing an edit touches is stored by the panel either");
+    const cards = view.findAll({ type: "Card" }).map((card) => card.label);
+    for (const card of ["Team files", "Lead", "Members"]) {
+      assert.ok(cards.includes(card), `the ${card} card is still drawn beside the fields; the cards are ${cards.join(", ")}`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a key no field is offered for draws no control", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    const labels = labelsOnScreen(view);
+    for (const [key, word] of UNCONTROLLED_KEYS) {
+      const named = labels.filter((label) => word.test(label));
+      assert.deepEqual(named, [], `the file carries "${key}" and the panel offers no control for it`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
