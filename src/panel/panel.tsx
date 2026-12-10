@@ -486,7 +486,7 @@ export default function Panel(): OrcaNode {
             exists, so no other panel and no status line inherits it. */}
         <Input
           label="Team file"
-          placeholder="an absolute path to a .team.json file"
+          placeholder="a team name, or an absolute path to a .team.json file"
           value={read(targetDraft)}
           disabled={read(busy)}
           maxLength={MAX_PROP}

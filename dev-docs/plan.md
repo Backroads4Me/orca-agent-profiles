@@ -48,7 +48,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | done; the owner's live check of open, edit, save and reopen passed on 2026-12-10 |
-| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | built; owner to try |
+| S4 | "New team" from a shipped preset: pick a preset and name the team, show it, save. A name is enough: it stands for `~/.agents/teams/<slug>.team.json`, and a full path still works | The new file passes `npm run teams` validation | built; owner to try |
 | S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; owner's live check pending |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
 
@@ -155,3 +155,14 @@ installed-copy drift reporting, the rest of the CLI.
   problem line, the `unverified` word the bar counts, and the claims of an unlistable folder.
 - `dev/panel.check.ts` draws the panel from hand-written mock answers that no longer match what the
   worker answers for the same file, so the check can pass a screen the worker never produces.
+- A slow preset answer can show the preset not chosen: `src/panel/new-team.tsx` draws the last
+  `newTeamPreview` answer that arrives, so choosing a second preset while the first answer is still
+  out leaves the first preset's team on screen under the second preset's name.
+- A create is not cancelled when the panel closes. The press carries the panel's abort signal, which
+  abandons the screen's side of the request, and the worker's `createTeam` handler never reads that
+  signal, so the file is written whatever the screen does next.
+- `src/editor/frame-sentences.ts` is imported by nothing.
+- Comments still name the deleted state table in `src/worker/main.ts`, `src/shared/protocol.ts` and
+  `src/editor/frame-sentences.ts`; S3 removed the table the sentences were read off.
+- The team editor's claim wording and its team block have no test: no case asks what `src/editor/team-editor.ts`
+  says a save claims, or draws the two `TEAM_FIELDS` entries (`Name` and `Description`) it renders.
