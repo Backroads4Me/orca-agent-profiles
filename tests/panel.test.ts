@@ -39,6 +39,8 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  TEAM_DOCUMENT_REQUEST,
+  type TeamDocumentAnswer,
   type ReadinessInput,
   type ScrubAnswer,
   type SetMemberResult,
@@ -256,6 +258,11 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     [STATUS_REQUEST]: said,
     [TEAM_LIST_REQUEST]: LIST,
     [TEAM_STATUS_REQUEST]: team,
+    // The fields beside the cards are drawn only from a document the worker handed
+    // over. These scenarios are about the cards and the roster, so the answer here is
+    // the honest one for a file whose text was never asked for: none came, and no
+    // field is drawn. The rows that test the fields mount the worker for real.
+    [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no document was asked for in this scenario", team } satisfies TeamDocumentAnswer,
     [SET_MEMBER_REQUEST]: { status: "unchanged", team } satisfies SetMemberResult,
     [RECHECK_REQUEST]: said,
     [SCRUB_REQUEST]: CLEAN_SCAN,
@@ -1297,8 +1304,11 @@ test("the panel and the worker agree on one host, through the real handlers", as
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
       assert.deepEqual(
         view.findAll({ type: "Switch" }).map((element) => element.label),
-        ["Engineer", "Reviewer"],
-        "the roster is the file's, not a fixture's",
+        // The roster's two switches, then the file's two switches per member in the
+        // file's order: the editor's `writes` and `enabled` for each of the two
+        // members the file holds, which is what the fields the panel now draws add.
+        ["Engineer", "Reviewer", "Member 1 writes", "Member 1 enabled", "Member 2 writes", "Member 2 enabled"],
+        "the roster and the fields are the file's, not a fixture's",
       );
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 
@@ -1618,6 +1628,7 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
         [STATUS_REQUEST]: silent ? refuses : status,
         [TEAM_LIST_REQUEST]: silent ? refuses : listing,
         [TEAM_STATUS_REQUEST]: silent ? refuses : detail,
+        [TEAM_DOCUMENT_REQUEST]: silent ? refuses : worker.teamDocument(rowDeps, detail ?? { state: "unchecked" }),
         [SET_MEMBER_REQUEST]: () => {
           togglesAsked += 1;
           return written ?? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } };
