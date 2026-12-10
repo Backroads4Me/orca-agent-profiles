@@ -37,11 +37,11 @@
 // (amendments 63, 70, 74). Whether an export may go ahead is the worker's answer, never this
 // panel's arithmetic.
 //
-// Display-only state - the member sort and which sections were last open - is the panel's own
-// and lives in plugin storage under its own keys (brief 304-306). The panel's bundle stays a
-// panel's bundle: it asks the worker to validate and to scrub, which is what keeps
-// `dist/panel.mjs` well inside the 1 MiB one file may take in the browser sandbox
-// (amendment 53).
+// The panel keeps no record of how it drew itself. The roster shows the members in the order
+// the file puts them, and a collapsible card opens and closes with the panel that opened it.
+// The panel's bundle stays a panel's bundle: it asks the worker to validate and to scrub,
+// which is what keeps `dist/panel.mjs` well inside the 1 MiB one file may take in the browser
+// sandbox (amendment 53).
 import {
   atom,
   Badge,
@@ -101,13 +101,6 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
-import {
-  MEMBER_SORT_KEY,
-  type MemberSort,
-  type MemberSortColumn,
-  type PanelSections,
-  SECTIONS_KEY,
-} from "./display-state.ts";
 import { applyEdit, fieldsFor, type FieldKind, type TeamField } from "./team-form.ts";
 import {
   acceptFinding,
@@ -123,8 +116,8 @@ import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaul
 import type { ValidationLayer } from "../shared/schema.ts";
 
 // ---------------------------------------------------------------------------
-// State. Persisted keys are the panel's own display state; `accepted` is deliberately
-// not persisted at all (amendment 70).
+// State. Nothing here reaches plugin storage: the screen is rebuilt from the worker's
+// answers, and `accepted` lives in memory alone (amendment 70).
 // ---------------------------------------------------------------------------
 /**
  * A line the panel has to say about a request, and which of the two things happened. A worker
@@ -172,8 +165,6 @@ const droppedEdits = atom<Notice[]>([]);
  * nothing about a team file" from quietly becoming "there is no team file". */
 const asked = atom(false);
 const busy = atom(false);
-const memberSort = atom<MemberSort>(MEMBER_SORT_KEY, { column: "member", direction: "asc" }, { persist: "storage" });
-const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true }, { persist: "storage" });
 // The path the person typed and the path actually in force are kept apart on purpose.
 // `targetDraft` is what the box shows, which changes under every keystroke; `target` is what the
 // last press of Open settled on, and it is the only one requests carry. A screen that asked
@@ -183,8 +174,7 @@ const sections = atom<PanelSections>(SECTIONS_KEY, { held: true, export: true },
 // Neither is persisted, and that is a rule rather than an omission. `load()` runs at startup on
 // whatever was last typed, so a remembered aim means a panel opening weeks later is reading a
 // file nobody chose today, and one that has since moved or gone is reported as a problem in
-// somebody's team. An old sort order is a preference; an old target is an act being repeated
-// without anyone doing it.
+// somebody's team. A remembered aim is an act repeated without anyone doing it.
 const targetDraft = atom("");
 const target = atom<TeamRequestTarget | undefined>(undefined);
 
@@ -536,53 +526,23 @@ function memberBadge(path: string, enabled: boolean): PanelBadge {
 // columns: a missing or refused one is a status, and the badge on the member's control row
 // says which slot it is, in the validator's own terms (amendment 55).
 const MEMBER_COLUMNS: readonly TableColumn[] = [
-  { key: "member", label: "Member", minWidth: "sm", sortable: true },
-  { key: "whenToUse", label: "Chooses it when", hideBelow: "sm", sortable: true },
-  { key: "writes", label: "Writes", width: "sm", align: "center", sortable: true },
-  { key: "selection", label: "Selection", width: "md", align: "center", hideBelow: "sm", sortable: true },
+  { key: "member", label: "Member", minWidth: "sm" },
+  { key: "whenToUse", label: "Chooses it when", hideBelow: "sm" },
+  { key: "writes", label: "Writes", width: "sm", align: "center" },
+  { key: "selection", label: "Selection", width: "md", align: "center", hideBelow: "sm" },
 ];
 
-const SORT_COLUMNS: readonly MemberSortColumn[] = ["member", "whenToUse", "writes", "selection"];
-
-/** Orca reports a header click as a column key; one the panel does not sort by reads as the file's order. */
-function sortColumn(reported: string): MemberSortColumn {
-  return SORT_COLUMNS.includes(reported as MemberSortColumn) ? (reported as MemberSortColumn) : "member";
-}
-
-/** Sorting is the panel's, so the order the owner chose survives the next request. */
-function sortedRows(): { key: string; cells: Record<string, string | boolean | null> }[] {
+/** The roster's rows, in the order the file puts its members. */
+function memberRows(): { key: string; cells: Record<string, string | boolean | null> }[] {
   const members = teamOf(read(detail))?.members ?? [];
-  const { column, direction } = read(memberSort);
-  const rows = members.map((member, index) => ({
+  return members.map((member, index) => ({
     key: positionKey("members", index),
-    order: index,
-    name: member.name,
-    whenToUse: member.whenToUse,
-    writes: member.writes ? "yes" : "no",
-    selection: member.selection,
-  }));
-  const by: Record<MemberSortColumn, (row: (typeof rows)[number]) => string | number> = {
-    member: (row) => row.name,
-    whenToUse: (row) => row.whenToUse,
-    writes: (row) => row.writes,
-    // Sorted on the value the lead actually gets, so a file that never mentioned `selection` sorts
-    // with the members the schema puts in the same place, while the cell still says who decided it.
-    selection: (row) => row.selection ?? SELECTION_DEFAULT,
-  };
-  const read0 = by[column];
-  const ranked = [...rows].sort((a, b) => {
-    const left = read0(a);
-    const right = read0(b);
-    const each = typeof left === "number" && typeof right === "number" ? left - right : String(left).localeCompare(String(right));
-    return direction === "asc" ? each || a.order - b.order : each || b.order - a.order;
-  });
-  return ranked.map((row) => ({
-    key: row.key,
     cells: {
-      member: clipProp(row.name),
-      whenToUse: clipProp(row.whenToUse),
-      writes: row.writes,
-      selection: clipProp(row.selection ?? defaultedText(SELECTION_DEFAULT)),
+      member: clipProp(member.name),
+      whenToUse: clipProp(member.whenToUse),
+      writes: member.writes ? "yes" : "no",
+      // A file that never mentioned `selection` shows the word the schema gives the lead.
+      selection: clipProp(member.selection ?? defaultedText(SELECTION_DEFAULT)),
     },
   }));
 }
@@ -1078,9 +1038,7 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
       <Table
         label="Team members"
         columns={MEMBER_COLUMNS}
-        rows={sortedRows()}
-        sort={read(memberSort)}
-        onSortChange={(next) => set(memberSort, { column: sortColumn(next.column), direction: next.direction })}
+        rows={memberRows()}
       />
       <Stack gap="xs">
         {team.members.map((member, index) => {
@@ -1305,8 +1263,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
     <Collapsible
       title="Held back from Import and Install"
       description={`${String(held.length)} this host could not answer, counted as no problem`}
-      open={read(sections).held}
-      onChange={(open) => set(sections, { ...read(sections), held: open })}
+      defaultOpen
     >
       {held.length === 0 ? (
         <Text muted>Nothing is waiting on a fact this host cannot supply.</Text>
@@ -1337,8 +1294,7 @@ function PrivacyCard(): OrcaNode {
           ? "not scanned yet"
           : `${String(answer.findings.length)} finding${answer.findings.length === 1 ? "" : "s"} in ${String(answer.fields)} field${answer.fields === 1 ? "" : "s"}`
       }
-      open={read(sections).export}
-      onChange={(open) => set(sections, { ...read(sections), export: open })}
+      defaultOpen
     >
       {answer === null ? (
         <Text muted>Asking the worker to scan the text an export would carry.</Text>
