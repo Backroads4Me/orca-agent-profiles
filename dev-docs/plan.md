@@ -49,7 +49,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | done; the owner's live check of open, edit, save and reopen passed on 2026-12-10 |
 | S4 | "New team" from a shipped preset: pick a preset and name the team, show it, save. A name is enough: it stands for `~/.agents/teams/<slug>.team.json`, and a full path still works | The new file passes `npm run teams` validation | done; the owner created a team from a preset in the panel on 2026-12-10, and creating a team by name alone worked the same day |
-| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | done; the owner bound the lead with the bot tool command the plugin handed over and the server answered from that file on 2026-12-10 |
+| S5 | Install: copy the MCP server and both shipped skills to their stable paths - each skill to the shared skills root, and the dispatch skill again under `<home>/.claude/skills`, where a lead running on claude reads it, both copies real files rather than links - and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | done; the owner bound the lead with the bot tool command the plugin handed over and the server answered from that file on 2026-12-10 |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | done; the lead dispatched the Engineer from the panel-made team and it reported back on 2026-12-10, so the MVP path works; the Consultant approved the MVP at c52359d on 2026-12-10 |
 
 ## Later
@@ -123,11 +123,12 @@ installed-copy drift reporting, the rest of the CLI.
 - A team file the lead's `--team` names that is not there is reported as unreadable: the
   answer says it could not be read and quotes `ENOENT`, though `isAbsenceError` in
   `src/shared/team-target.ts` already knows that code says the name is absent.
-- An upgrade leaves the links an older install made under `~/.claude/skills` and
-  `~/.gemini/config/skills` in place: the current install writes only the shared root and
-  says nothing about those two folders. Each link points into the shared skills folder the
-  current install refreshes, so it serves the current files; what is left behind is two
-  names that nothing removes and nothing reports.
+- An upgrade removes nothing: the links an older install made under `~/.claude/skills` and
+  `~/.gemini/config/skills` stay where they are. The current install writes the shared root and
+  the dispatch skill's copy under `~/.claude/skills`, and it never enters
+  `~/.gemini/config/skills`. A link standing at the dispatch skill's second path is left as the
+  owner made it rather than replaced, so an older install's link there keeps its own target and is
+  reported instead of refreshed.
 - A foreign file at the stable server's path stops the whole install: `runCheck` returns
   before the skills loop and the team CLI step, so the dispatch skill, the team skill and
   the team CLI go uninstalled as well, each without a problem line of its own.
@@ -167,7 +168,6 @@ installed-copy drift reporting, the rest of the CLI.
 - The team editor's claim wording and its team block have no test: no case asks what `src/editor/team-editor.ts`
   says a save claims, or draws the two `TEAM_FIELDS` entries (`Name` and `Description`) it renders.
 
-- The dispatch skill is installed under `~/.agents/skills`, which a lead running on claude does not read: claude loads only `~/.claude/skills`, so that lead has the team file and no skill telling it how to dispatch a member.
 - A typed team name with only non-Latin letters is refused: `slugSegment` in `src/shared/paths.ts` turns every character outside `a-z0-9` into a hyphen, so a name in Chinese characters builds no file name and the schema refuses the file.
 - `team.name` keeps the text as typed while only the file name is slugged, so the name inside the file can read differently from the name of the file that holds it.
 - A `~/.agents/teams` folder the owner symlinked is written through: the writer asks the entry question about the team file's own name alone, and that look follows a linked folder above it, so the bytes land inside whatever the folder points at.

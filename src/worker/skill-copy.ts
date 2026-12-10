@@ -1,18 +1,22 @@
-// The shipped skills the plugin installs into the shared skills root.
+// The shipped skills the plugin installs, and where each one's readers find it.
 //
 // A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
 // told to "edit the team" in a panel they have not opened has nothing to do. The shipped
 // shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and the
 // shipped `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member
 // and launch it. This module installs either into the shared skills root, at
-// `~/.agents/skills/<folder>/SKILL.md`, and the worker asks for one call per shipped name.
+// `~/.agents/skills/<folder>/SKILL.md`, plus the dispatch skill again under claude's own skills
+// root, and the worker asks for one call per shipped name.
 //
-// One location holds the skill. pi reads the shared root directly, after its own
+// The shared root holds both skills. pi reads it directly, after its own
 // `~/.pi/agent/skills`, and Orca's own skill installer writes to that same root, so a pi session
-// or an Orca agent session is the reader this guidance is written for. claude and antigravity do
-// not read it: they read `~/.claude/skills` and `~/.gemini/config/skills`, and neither looks
-// under `~/.agents`, so this module creates no entry in either folder. One folder for one skill
-// is what keeps two copies from disagreeing.
+// or an Orca agent session is the reader this guidance is written for. The dispatch skill has a
+// second home because a lead running on claude reads neither: claude loads a skill only from
+// `~/.claude/skills`, so `installSkillSet` writes that one skill there as well, as a second real
+// file carrying the shared copy's bytes. The editing skill keeps the one folder, and no install of
+// this plugin's creates anything under antigravity's `~/.gemini/config/skills`. Both copies of the
+// dispatch skill are written from the same bytes, so neither harness can read guidance the other
+// does not.
 //
 // It is not installed into a bot's folder. The reader is the owner's agent session, not the
 // lead bot, and a bot-local skill would be invisible to the very session that opens the team
@@ -37,12 +41,14 @@
 // The worker calls this module from its install step, beside the stable server copy:
 // `installSkillSet` once for each name in `SHIPPED_SKILL_NAMES`, and `installTeamCli` for the
 // command that guidance names, written executable at the path the skill's own text gives.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname } from "node:path";
 
 import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, type PathRoots } from "../shared/paths.ts";
 import {
   defaultRoots,
   resolvePiSkillDir,
+  resolveSecondSkillPath,
   resolveSkillPath,
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
@@ -136,7 +142,7 @@ export function skillBytesWithHeader(skill: Uint8Array | string, ownership: Owne
 }
 
 /**
- * Install the shipped skill at the shared skills root, or explain why it will not.
+ * Install the shipped skill at one path, or explain why that path will not take it.
  *
  * The bytes written are the shipped file plus the ownership header, so the same input always
  * produces the same output and a re-install that changes nothing really writes nothing.
@@ -190,16 +196,94 @@ export function installTeamCli(options: {
   return installOwnedFile({ path, wanted, ownership: options.ownership, fs, readHeader: readOwnership, desiredMode: EXECUTABLE_MODE });
 }
 
-/** Everything one skill install did at the shared skills root. */
+/** Everything one skill install did, at each home that skill has. */
 export type SkillInstall = {
-  /** The copy at the shared skills root, the only place the skill is installed. */
+  /** The copy at the shared skills root, which every harness that reads `~/.agents` loads. */
   skill: InstallOutcome;
+  /**
+   * The dispatch skill's copy under claude's own skills root, which is where a lead whose agent is
+   * claude reads it. `undefined` for the skill whose readers all read the shared root. A copy the
+   * owner's own link already leads at the shared file answers `unchanged`, and has nothing to
+   * report.
+   */
+  secondHome?: InstallOutcome;
   /** Every refusal, worded for the worker's status line. Empty when nothing was refused. */
   problems: string[];
 };
 
+/** Where a path stands once every link above it and inside it is followed, or nothing when it is not there. */
+function realPathOrNull(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Install one shipped skill at the one location its readers read, or say what stands in the way.
+ * Write the dispatch skill's second copy where a lead running on claude reads it, or say what
+ * stands in the way.
+ *
+ * claude loads a skill from `<home>/.claude/skills` and from nowhere under `~/.agents`, so the
+ * guidance a lead follows to choose and launch a member is unreadable to that lead until it stands
+ * there too. The bytes are the shared copy's bytes, so neither harness can read guidance the other
+ * does not, and the editing skill - whose reader is the owner's agent session, which does read the
+ * shared root - is not written here at all.
+ *
+ * The refusals are the shared root's three, asked of their own file, because this folder is the
+ * owner's and holds every other skill they install for claude.
+ *
+ * A link is never written through. `<home>/.claude/skills/<skill>` and its `SKILL.md` are entries
+ * the owner makes - the owner's own machine carries a folder link of that shape for the other
+ * shipped skill - so where either is a link, it and whatever it reaches are left exactly as they
+ * stand. A link that leads at the shared copy is the outcome this install came for, so it is left
+ * and said nothing about; a link anywhere else is named in the report. The folders above the
+ * skill's own are the owner's home folders and their links are followed, and when following one
+ * makes the second path the shared copy there is one file, no second write, and nothing to report.
+ */
+function installClaudeSkillCopy(options: {
+  /** The shipped skill's text, the same bytes the shared copy was written from. */
+  skill: Uint8Array | string;
+  /** Who is writing. */
+  ownership: Ownership;
+  /** The shared copy this run has just answered for. */
+  sharedPath: string;
+  /** The second home's file path, resolved under the caller's roots and past the live-path tripwire. */
+  path: string;
+  /** The filesystem to write through. */
+  fs: WriteFs;
+}): InstallOutcome {
+  const { fs, ownership, sharedPath, skill } = options;
+  const folder = dirname(options.path);
+  const sharedFile = realPathOrNull(sharedPath);
+  const sharedFolder = realPathOrNull(dirname(sharedPath));
+  if (
+    (sharedFile !== undefined && realPathOrNull(options.path) === sharedFile) ||
+    (sharedFolder !== undefined && realPathOrNull(folder) === sharedFolder)
+  ) {
+    return {
+      path: options.path,
+      status: "unchanged",
+      wrote: false,
+      reason: `the owner's own links make this path the shared copy at ${sharedPath}, which this run wrote once`,
+    };
+  }
+  const standing = [
+    { at: folder, entry: fs.entry(folder) },
+    { at: options.path, entry: fs.entry(options.path) },
+  ].find((candidate) => candidate.entry.kind === "symlink");
+  if (standing !== undefined) {
+    return {
+      path: options.path,
+      status: "refused",
+      reason: `${standing.at} is a link this plugin did not make, and it leads nowhere near the shared copy at ${sharedPath}, so nothing was written through it`,
+    };
+  }
+  return installSkill({ skill, ownership, path: options.path, fs });
+}
+
+/**
+ * Install one shipped skill at every home its readers read, or say what stands in the way.
  *
  * Two surfaces have to be clear before the guidance is readable by the agent the owner actually
  * instructs: pi's own skills root, which pi reads before the shared one and where a same-named
@@ -212,6 +296,11 @@ export type SkillInstall = {
  * leaves the other shipped skill loading from the shared root. The worker calls this once per
  * entry of `SHIPPED_SKILL_NAMES`, which is what puts both skills in `~/.agents/skills` under one
  * set of rules.
+ *
+ * The dispatch skill is answered for twice, because a lead running on claude reads the shared root
+ * and nothing in it. The two files are separate questions: a copy that is refused, blocked, or
+ * comes back unattested is named at its own path and stops neither the copy beside it nor the rest
+ * of the install.
  */
 export function installSkillSet(options: {
   /** The skill's own folder under the shared root. Defaults to the editing skill's. */
@@ -240,11 +329,25 @@ export function installSkillSet(options: {
   // alike, so a copy that was refused, a copy whose bytes would not come back, and a byte-equal
   // copy whose bits this run never learned each answer with one problem naming the file the owner
   // has to look at.
-  const problems =
+  const problems: string[] =
     skill.status === "installed" || skill.status === "unchanged"
       ? []
       : [`${path}: ${skill.reason ?? "the shared skill could not be installed"}`];
-  return { skill, problems };
+
+  const secondPath = resolveSecondSkillPath(roots, name);
+  if (secondPath === undefined) return { skill, problems };
+
+  const secondHome = installClaudeSkillCopy({
+    skill: options.skill,
+    ownership: options.ownership,
+    sharedPath: path,
+    path: secondPath,
+    fs,
+  });
+  if (secondHome.status !== "installed" && secondHome.status !== "unchanged") {
+    problems.push(`${secondHome.path}: ${secondHome.reason ?? "the dispatch skill's second copy could not be installed"}`);
+  }
+  return { skill, secondHome, problems };
 }
 
 /**

@@ -397,6 +397,72 @@ test("a link at the claude dispatch path that points at the shared copy is left 
   }
 });
 
+test("a folder link at the claude dispatch path is never written through, and is reported", async () => {
+  // The owner's own machine carries `<home>/.claude/skills/agent-profiles-team` as a link at a
+  // folder, so the folder above the guidance file is as much the owner's entry as the file inside it.
+  // Bytes written there are written through the owner's link.
+  const home = tempTree("agent-profiles-install-skills-");
+  const fs = recordingWriteFs();
+  try {
+    cleanTeam(home);
+    const foreign = "# Someone else's dispatch guidance\n\nWritten for a different skill.\n";
+    const held = home.write(join("owner-notes", DISPATCH_SKILL_NAME, SKILL_FILE), foreign);
+    const path = claudeSkillFile(home, DISPATCH_SKILL_NAME);
+    mkdirSync(claudeSkillsRoot(home), { recursive: true });
+    symlinkSync(dirname(held), dirname(path));
+
+    const check = await runCheck(depsFor(home, fs));
+
+    assert.equal(readFileSync(held, "utf8"), foreign, "the file inside the owner's linked folder keeps its bytes");
+    assert.equal(lstatSync(dirname(path)).isSymbolicLink(), true, "and the folder stays the link the owner made");
+    assert.ok(existsSync(skillFile(home, DISPATCH_SKILL_NAME)), "the shared copy still installs, because the two files are separate questions");
+    assert.deepEqual(
+      fs.writes().filter((record) => record.path.startsWith(claudeSkillsRoot(home))),
+      [],
+      "no byte and no entry was created under claude's skills root, which is where the owner's link leads",
+    );
+    assert.ok(
+      check.status.problems.some((problem) => problem.includes(dirname(path))),
+      `a second home this plugin cannot write to is reported, naming the path: ${JSON.stringify(check.status.problems)}`,
+    );
+  } finally {
+    home.remove();
+  }
+});
+
+test("a claude skills root the owner linked elsewhere is followed, and the dispatch skill's second copy lands inside it", async () => {
+  // `<home>/.claude` and `<home>/.claude/skills` are the owner's folders, and a link the owner made
+  // is followed rather than refused: the guidance belongs where that link leads.
+  const home = tempTree("agent-profiles-install-skills-");
+  const fs = recordingWriteFs();
+  try {
+    cleanTeam(home);
+    const outside = join(home.dir, "vault", "claude-skills");
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(join(home.dir, ".claude"), { recursive: true });
+    symlinkSync(outside, claudeSkillsRoot(home));
+
+    const check = await runCheck(depsFor(home, fs));
+
+    assert.deepEqual(check.status.problems, [], "following the owner's own link is not a refusal");
+    const landed = join(outside, DISPATCH_SKILL_NAME, SKILL_FILE);
+    assert.ok(existsSync(landed), `the copy a lead on claude reads stands inside the folder the owner linked to: ${landed}`);
+    assert.equal(lstatSync(landed).isFile(), true, "and it is a real file there, not a link the install made");
+    assert.deepEqual(
+      new Uint8Array(readFileSync(landed)),
+      new Uint8Array(readFileSync(skillFile(home, DISPATCH_SKILL_NAME))),
+      "the two copies hold the same bytes, so neither harness reads guidance the other does not",
+    );
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "symlink"),
+      [],
+      "and no link was made anywhere on the way",
+    );
+  } finally {
+    home.remove();
+  }
+});
+
 test("a plugin check installs no skill at either location and writes nothing", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();

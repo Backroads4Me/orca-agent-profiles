@@ -577,9 +577,11 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
     // building: the editing guidance is what an owner's agent session reads to learn the command
     // exists, and the dispatch guidance is what a lead follows to choose a member and launch it.
     // Each goes to the shared skills root in its own folder, where a `SKILL.md` this plugin did not
-    // write is refused rather than replaced. Each is installed on its own, so one skill's refusal
-    // never holds back the other, and each failure is named as that skill's, so a missing artifact
-    // is never read as a failure of the stable copy above it.
+    // write is refused rather than replaced, and the dispatch skill goes again to claude's own
+    // skills root, the only folder a lead running on claude loads a skill from. Each file is
+    // installed on its own, so one copy's refusal never holds back another, and each failure is
+    // named as that skill's, so a missing artifact is never read as a failure of the stable copy
+    // above it.
     for (const name of SHIPPED_SKILL_NAMES) {
       try {
         const skill = installSkillSet({ name, skill: deps.skillBytes(name), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
