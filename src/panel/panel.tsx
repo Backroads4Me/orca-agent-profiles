@@ -8,6 +8,13 @@
 // second copy of a file that is shared through git, and the two would disagree (brief 251-255,
 // design part 4).
 //
+// The editable fields beside the cards keep the same rule. The document the worker
+// handed over is the source of every value, and what the person types is held
+// beside it as a field path and a value, tied to the hash those bytes were read
+// under; the panel never rebuilds a document from its own form. A value longer
+// than the 1,024 characters a control may carry is drawn cut short and disabled,
+// so a half of it can never be what a save writes back.
+//
 // One answer, two surfaces. The worker answers `agent-profiles.teamStatus` with a `TeamAnswer`
 // and this panel switches on `answer.state`, one renderer per variant, so the words on screen
 // follow from a tag the worker chose instead of from a shape the panel had to interpret. The
@@ -53,6 +60,7 @@ import {
   Switch,
   Table,
   Text,
+  Textarea,
   Toolbar,
   plugin,
   read,
@@ -72,6 +80,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  TEAM_DOCUMENT_REQUEST,
   entryGroup,
   heldCount,
   reportedCount,
@@ -87,6 +96,7 @@ import {
   type TargetedRequest,
   type TeamRequestTarget,
   type TeamStatusIssue,
+  type TeamDocumentAnswer,
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
@@ -98,6 +108,7 @@ import {
   type PanelSections,
   SECTIONS_KEY,
 } from "./display-state.ts";
+import { fieldsFor, type FieldKind, type TeamField } from "./team-form.ts";
 import {
   acceptFinding,
   acceptPossible,
@@ -120,15 +131,37 @@ import type { ValidationLayer } from "../shared/schema.ts";
  * that did not answer and a worker that answered and refused are different facts about the
  * plugin, and a person deciding what to do next needs them kept apart.
  */
-type Notice = { kind: "unanswered" | "refused"; line: string };
+type Notice = { kind: "unanswered" | "refused" | "dropped"; line: string };
 
 const status = atom<WorkerStatus | null>(null);
 const listing = atom<TeamList | null>(null);
 const detail = atom<TeamAnswer | null>(null);
+/**
+ * The document the worker handed over for the file on screen, kept as it came:
+ * `state: "document"` carries the file's own text and the hash of the bytes it was
+ * read from, and the fields below are filled from that text. `unavailable` is what
+ * the panel draws nothing from, and an unanswered request keeps the atom null.
+ */
+const document = atom<TeamDocumentAnswer | null>(null);
+/**
+ * What the person typed that the file does not hold yet, kept as a field path and
+ * a value, and tied to the document it was made against. The file stays the
+ * source of every field an edit does not name, so the screen can be redrawn from
+ * the bytes and the edits without the panel ever holding a second copy of the
+ * team. It is not persisted: an edit nobody saved is not a preference, and a
+ * remembered one would be an act repeated without anyone doing it.
+ */
+let stash: { against: string; edits: Record<string, string | boolean> } | null = null;
 const scan = atom<ScrubAnswer | null>(null);
 const readiness = atom<Readiness | null>(null);
 const accepted = atom<readonly ScrubAcceptance[]>([]);
 const notice = atom<Notice[]>([]);
+/**
+ * The lines the panel has to say about edits it dropped. A field the person changed
+ * is their own work, and a screen that quietly refills it from new bytes would lose
+ * that work without a word, so the count is said once, above the body.
+ */
+const droppedEdits = atom<Notice[]>([]);
 /** Whether the team-file request has come back, answered or not. It is what keeps "I have heard
  * nothing about a team file" from quietly becoming "there is no team file". */
 const asked = atom(false);
@@ -231,6 +264,63 @@ function requested(): TargetedRequest | undefined {
   return typed === undefined ? undefined : { target: typed };
 }
 
+/**
+ * The document answer the panel keeps, and the one place the edits are dropped.
+ *
+ * Fields the person changed belong to the bytes they were read from. Another file,
+ * or the same file as it now stands under a different hash, is another document,
+ * and its own text is what the fields must hold: the edits go, and their count is
+ * said, because work lost quietly is work nobody can recover. The same document
+ * again - a refresh of bytes nobody rewrote - keeps them exactly where they were.
+ */
+function keepDocument(next: TeamDocumentAnswer): void {
+  const had = read(document);
+  const changed =
+    had !== null
+    && (had.state !== "document" || next.state !== "document" || had.path !== next.path || had.hash !== next.hash);
+  const lost = changed && stash !== null ? Object.keys(stash.edits).length : 0;
+  set(document, next);
+  if (lost === 0) {
+    if (changed) stash = null;
+    return;
+  }
+  stash = null;
+  set(droppedEdits, [
+    ...read(droppedEdits),
+    {
+      kind: "dropped",
+      line: `${String(lost)} ${lost === 1 ? "edit was" : "edits were"} dropped: the screen now holds what the file says, not what you typed.`,
+    },
+  ]);
+}
+
+/**
+ * One field the person changed, held as a path and a value against the document it
+ * was read from. The edit joins nothing else: the file stays the source of every
+ * field it does not name, and a value the panel had to cut short is never offered,
+ * so no half of a value can ever be what a save writes back.
+ */
+function recordEdit(document: TeamDocumentAnswer & { state: "document" }, path: string, value: string | boolean): void {
+  const against = `${document.path}|${document.hash}`;
+  const own = stash !== null && stash.against === against ? stash.edits : {};
+  stash = { against, edits: { ...own, [path]: value } };
+}
+
+/**
+ * What one control shows: the person's own value if they gave one against these
+ * very bytes, and the file's own value otherwise. A value too long for a control
+ * is handed over cut short, and its control is disabled, so the cut is never an
+ * edit and a save can never be offered half a value.
+ */
+function fieldValue(document: TeamDocumentAnswer & { state: "document" }, path: string, fileValue: unknown): string | boolean {
+  const against = `${document.path}|${document.hash}`;
+  if (stash !== null && stash.against === against) {
+    const held = stash.edits[path];
+    if (held !== undefined) return held;
+  }
+  return typeof fileValue === "boolean" ? fileValue : typeof fileValue === "string" ? fileValue : "";
+}
+
 async function load(): Promise<void> {
   const grants = [...read(accepted)];
   // The one target every request on this screen is made against, read once. Read per request
@@ -242,12 +332,14 @@ async function load(): Promise<void> {
   // the lines naming a request that failed are about a request now retried, and whatever still
   // fails re-adds its own line as it fails.
   set(notice, []);
+  set(droppedEdits, []);
   set(busy, true);
   try {
     await Promise.all([
       ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => set(status, next)),
       ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
       ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
+      ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), keepDocument),
       ask(SCRUB_REQUEST, () => plugin.request(SCRUB_REQUEST, aimed, options()), (next) => set(scan, next)),
       ask(
         READINESS_REQUEST,
@@ -540,12 +632,15 @@ function statusFacts(line: WorkerStatus): string {
 
 function notices(): OrcaNode {
   const lines = read(notice);
-  if (lines.length === 0) return null;
-  // Two titles, because two different things happened. Lines in the first callout are requests
-  // nobody answered; lines in the second are the worker answering and declining, which is an
-  // answer and must not read as a breakdown (`tests/panel.test.ts` drives both).
+  if (lines.length === 0 && read(droppedEdits).length === 0) return null;
+  // Three titles, because three different things happened. Lines in the first callout are
+  // requests nobody answered; lines in the second are the worker answering and declining,
+  // which is an answer and must not read as a breakdown (`tests/panel.test.ts` drives
+  // both); lines in the third are the panel's own account of edits it dropped, which is
+  // neither a breakdown nor a refusal, and says nothing about the file.
   const stalled = lines.filter((each) => each.kind === "unanswered");
   const declined = lines.filter((each) => each.kind === "refused");
+  const dropped = read(droppedEdits);
   return (
     <Stack gap="sm">
       {stalled.length === 0 ? null : (
@@ -553,6 +648,15 @@ function notices(): OrcaNode {
           <Stack gap="xs">
             {stalled.map((each, index) => (
               <Text key={positionKey("stalled", index)}>{each.line}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      )}
+      {dropped.length === 0 ? null : (
+        <Callout tone="warning" title="Your edits were dropped" icon="warning">
+          <Stack gap="xs">
+            {dropped.map((each, index) => (
+              <Text key={positionKey("dropped", index)}>{each.line}</Text>
             ))}
           </Stack>
         </Callout>
@@ -829,6 +933,7 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
       </Stack>
       <LeadCard team={team} />
       <MembersCard team={team} enabled={enabled} />
+      <EditorCard />
       <ProblemCard entries={team.issues} />
       <HeldCard held={held} />
       <PrivacyCard />
@@ -899,6 +1004,68 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
             </Row>
           );
         })}
+      </Stack>
+    </Card>
+  );
+}
+
+/**
+ * The file's own text, drawn as one control per editable field.
+ *
+ * The document the worker handed over is the only source: the controls are filled
+ * from the file's text, the members are numbered in the file's order (which is not
+ * the order the roster above sorts them into), and what the person types is held
+ * beside it as a path and a value rather than written back into a copy of the
+ * document. Nothing here saves: putting those bytes on disk is the worker's work,
+ * asked for by the save request this step does not make. A field whose value is
+ * longer than a control may carry is shown cut short and disabled, because a save
+ * of half a value would write a file nobody wrote.
+ */
+function EditorCard(): OrcaNode {
+  const answer = read(detail);
+  const opened = read(document);
+  if (answer === null || answer.state !== "team" || opened === null || opened.state !== "document") {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(opened.text);
+  } catch {
+    // The worker read bytes this screen cannot read as a team: nothing here can say
+    // what they hold, so no field is offered and the cards above stay the account.
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const doc = parsed as Record<string, unknown>;
+  const fields = fieldsFor(doc);
+  const drawn: Record<FieldKind, TeamField[]> = { text: [], multiline: [], switch: [] };
+  for (const field of fields) drawn[field.kind].push(field);
+  const control = (field: TeamField): OrcaNode => {
+    const fileValue = field.read(doc);
+    const tooLong = typeof fileValue === "string" && fileValue.length > MAX_PROP;
+    const value = fieldValue(opened, field.path, fileValue);
+    const props = {
+      label: clipProp(field.label),
+      disabled: tooLong || read(busy),
+      onChange: (next: string | boolean) => recordEdit(opened, field.path, next),
+    };
+    // A value the panel cut short is shown as the file's own, never as an edit: it
+    // stays out of the stash because its control is disabled and never answers back.
+    const shown = tooLong ? clipProp(fileValue) : value;
+    return field.kind === "switch" ? (
+      <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
+    ) : field.kind === "multiline" ? (
+      <Textarea key={positionKey(`editor.${field.path}`, 0)} {...props} rows={3} value={String(shown)} />
+    ) : (
+      <Input key={positionKey(`editor.${field.path}`, 0)} {...props} value={String(shown)} />
+    );
+  };
+  return (
+    <Card title="Team file fields" description={clipProp("one control per field the file holds; nothing is written until the file is saved")}>
+      <Stack gap="sm">
+        {drawn.text.map(control)}
+        {drawn.multiline.map(control)}
+        {drawn.switch.map(control)}
       </Stack>
     </Card>
   );
