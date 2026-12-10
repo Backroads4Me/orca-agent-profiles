@@ -1948,7 +1948,7 @@ const DEFAULT_SCANNED_DIRS: readonly string[] = [
  * so deleting the settle is not an escape either.
  */
 const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: readonly string[] }[] = [
-  // The worker settles `enabled` because the roster's toggle needs a boolean. It does not settle
+  // The worker settles `enabled` because the roster shows a boolean for every member. It does not settle
   // `selection`: the answer carries the file's silence and the surface prints the labelled default,
   // so there is no settle here for this inventory to hold. The MCP server does settle it, because a
   // tool answer is what an agent dispatches on and has to name one value.

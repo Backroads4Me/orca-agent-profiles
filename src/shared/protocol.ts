@@ -61,10 +61,7 @@ export const TEAM_LIST_REQUEST = "agent-profiles.teamList" as const;
 export const TEAM_STATUS_REQUEST = "agent-profiles.teamStatus" as const;
 export const TEAM_DOCUMENT_REQUEST = "agent-profiles.teamDocument" as const;
 export const SAVE_DOCUMENT_REQUEST = "agent-profiles.saveDocument" as const;
-export const SET_MEMBER_REQUEST = "agent-profiles.setMember" as const;
 export const RECHECK_REQUEST = "agent-profiles.recheck" as const;
-export const SCRUB_REQUEST = "agent-profiles.scrub" as const;
-export const READINESS_REQUEST = "agent-profiles.readiness" as const;
 /** Ask what a "New team" screen should show: the presets on offer, and a copy of one of them. */
 export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const;
 /** Put a copy of a shipped preset at the path the request names, where none stands. */
@@ -81,10 +78,7 @@ export type PanelRequestName =
   | typeof TEAM_STATUS_REQUEST
   | typeof TEAM_DOCUMENT_REQUEST
   | typeof SAVE_DOCUMENT_REQUEST
-  | typeof SET_MEMBER_REQUEST
   | typeof RECHECK_REQUEST
-  | typeof SCRUB_REQUEST
-  | typeof READINESS_REQUEST
   | typeof NEW_TEAM_PREVIEW_REQUEST
   | typeof CREATE_TEAM_REQUEST
   | typeof BIND_COMMAND_REQUEST;
@@ -96,10 +90,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SET_MEMBER_REQUEST,
   RECHECK_REQUEST,
-  SCRUB_REQUEST,
-  READINESS_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   CREATE_TEAM_REQUEST,
   BIND_COMMAND_REQUEST,
@@ -183,7 +174,7 @@ export function heldCount(answer: TeamAnswer): number {
  * answer, and - when nothing was counted - how many the rules reported without refusing and how many
  * this host could not answer for. It lives here, beside `statusTone` and the two counts, because the
  * line is the ruling, not the worker's opinion of it: the worker prints what these functions return
- * and the state table holds the printed line to the same reading, so a second copy of the rule could
+ * and nothing else prints it, so a second copy of the rule could
  * only ever be a copy that stopped reading.
  */
 export const BAR_TEXT_LIMIT = 64;
@@ -261,7 +252,7 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
  */
 export const UNVERIFIED_WORD = "unverified";
 
-/** A member row, as the roster shows it. The toggle's checked state is `enabled`. */
+/** A member row, as the roster shows it. `enabled` is settled here: a file that omits it means enabled. */
 export type TeamStatusMember = {
   name: string;
   enabled: boolean;
@@ -430,7 +421,7 @@ export type WorkerStatus = {
   team: TeamAnswer;
   /** The lines the count counts, in the worker's own words. The panel lists exactly these. */
   problems: string[];
-  /** Classes the scrubber could not check here. Named on both surfaces, never counted. */
+  /** Identity classes this machine could not supply. Named on both surfaces, never counted. */
   hostFactsUnavailable: string[];
   /** The status bar item's private rendering: text, tone and tooltip are the bar's sentences. */
   bar: StatusBarButton;
@@ -448,9 +439,6 @@ export type TeamRequestTarget = { path: string };
 
 /** The one field every read-side panel request carries: what to read, when the person named it. */
 export type TargetedRequest = { target?: TeamRequestTarget };
-
-/** What the panel may ask to change about one member: the only in-UI write the plugin has. */
-export type SetMemberInput = { name: string; enabled: boolean } & TargetedRequest;
 
 /**
  * What the editor's Save button hands the worker: the document on screen, and the hash of the
@@ -499,9 +487,9 @@ export type NewTeamPreview = {
 export type CreateTeamInput = { presetId: string } & TargetedRequest;
 
 /**
- * The answer to each of the panel's writes: the member's `enabled` switch, the editor's Save
- * button, which hands over a whole team document, and the create that puts a preset's copy at a new
- * path. It is the only thing that establishes the `write` claim class.
+ * The answer to each of the panel's writes: the editor's Save button, which hands over a whole
+ * team document, and the create that puts a preset's copy at a new path. It is the only thing that
+ * establishes the `write` claim class.
  *
  * `saved` and `unchanged` mean the worker put the document through `saveTeam` and re-read the file
  * from disk, so the `team` answer is what the file holds now - not what the click or the editor
@@ -518,37 +506,6 @@ export type SetMemberResult = {
   /** The team file re-read from disk, so the panel draws what the worker found after the write. */
   team: TeamAnswer;
 };
-
-/** One privacy finding: a class, a count, the path it was found at, and the field's digest. */
-export type ScrubFinding = {
-  path: string;
-  rule: string;
-  tier: "definite" | "possible";
-  count: number;
-  digest: string;
-};
-
-/** The worker's scan of the current team file: what an export would carry, in classes. */
-export type ScrubAnswer = {
-  path?: string;
-  fields: number;
-  clean: boolean;
-  counts: Record<string, number>;
-  findings: ScrubFinding[];
-  /** The scrubber's own summary lines, in the scrubber's words; the panel shows them verbatim. */
-  lines: string[];
-  /** Classes the worker could not check here, in the words the status line and panel show. */
-  unavailable: string[];
-};
-
-/** Whether an export may go ahead once the owner's acceptances are counted in. */
-export type Readiness = { allowed: boolean; unresolved: ScrubFinding[]; fields: number };
-
-/** A finding the owner has decided is not private, as the panel sends it and the worker checks it. */
-export type ScrubAcceptance = { path: string; rule: string; digest: string };
-
-/** The panel's answer to the readiness request: the acceptances it holds, as plain data. */
-export type ReadinessInput = { accepted: readonly ScrubAcceptance[] } & TargetedRequest;
 
 /**
  * The team files the plugin knows of. A listing, not a switcher: the worker resolves which one.
@@ -641,10 +598,7 @@ declare module "orca" {
     [TEAM_STATUS_REQUEST]: { input: TargetedRequest | undefined; output: TeamAnswer };
     [TEAM_DOCUMENT_REQUEST]: { input: TargetedRequest | undefined; output: TeamDocumentAnswer };
     [SAVE_DOCUMENT_REQUEST]: { input: SaveDocumentInput; output: SetMemberResult };
-    [SET_MEMBER_REQUEST]: { input: SetMemberInput; output: SetMemberResult };
     [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
-    [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };
-    [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
     [NEW_TEAM_PREVIEW_REQUEST]: { input: NewTeamPreviewInput | undefined; output: NewTeamPreview };
     [CREATE_TEAM_REQUEST]: { input: CreateTeamInput; output: SetMemberResult };
     // The bind command is a read of the file on screen and of the stable copy's path: the panel

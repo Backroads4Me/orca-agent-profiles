@@ -1,7 +1,7 @@
 // The worker's team-file save: the gate, the stale check and the confirmed write in `saveTeam`.
 
-// Two callers reach it, the panel's member toggle and the editor's Save button: a person presses
-// the switch or the button, the worker hands the file's own document to `saveTeam`, and the
+// Two callers reach it, the editor's Save button and the "New team" Create button: a person presses
+// one of them, the worker hands a team document to `saveTeam`, and the
 // promises a person can feel about saving are answered in this one function. A document the
 // validator refuses never reaches the
 // disk, a file that changed since the caller read it is refused rather than won, a

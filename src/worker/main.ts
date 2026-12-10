@@ -39,8 +39,8 @@
 // ran a probe at that moment would be changing the host during a check - and a check has to
 // be runnable anywhere, including a CI box with no Orca data and no `~/.orca` at all. The
 // guard reads the environment variables Orca and the dev harness set, and it is the only
-// guard a team-file write meets: each of the worker's two write paths, the install in
-// `runCheck` and the switch in `setMemberEnabled`, consults it before it touches the disk.
+// guard a team-file write meets: the install in `runCheck`, the editor's save in `saveDocument`
+// and the create in `createTeamFromPreset` each consult it before they touch the disk.
 
 import { hostname, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -67,11 +67,8 @@ import {
   BIND_COMMAND_REQUEST,
   FILE_LEFT_AS_IT_IS,
   NEW_TEAM_PREVIEW_REQUEST,
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_DOCUMENT_REQUEST,
@@ -87,11 +84,7 @@ import {
   type CreateTeamInput,
   type NewTeamPreview,
   type NewTeamPreviewInput,
-  type Readiness,
-  type ReadinessInput,
   type SaveDocumentInput,
-  type ScrubAnswer,
-  type SetMemberInput,
   type SetMemberResult,
   type TeamAnswer,
   type TeamDocumentAnswer,
@@ -99,8 +92,6 @@ import {
   type TargetedRequest,
   type WorkerStatus,
 } from "../shared/protocol.ts";
-import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
-import { REQUIRED_MEMBER_FIELDS, asRecord, setField } from "../shared/proposal.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, probeStableServer, readOwnership, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
@@ -135,11 +126,8 @@ export {
   BIND_COMMAND_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_DOCUMENT_REQUEST,
@@ -228,7 +216,7 @@ function firstText(...values: (string | undefined)[]): string | undefined {
 
 // The status line's shape, and every shape a panel request answers with, is the shared
 // contract in `src/shared/protocol.ts`; the worker is the side that builds them.
-export type { Readiness, ScrubAnswer, SetMemberResult, TeamAnswer, TeamList, TeamStatusIssue, TeamStatusLead, TeamStatusMember, WorkerStatus } from "../shared/protocol.ts";
+export type { SetMemberResult, TeamAnswer, TeamList, TeamStatusIssue, TeamStatusLead, TeamStatusMember, WorkerStatus } from "../shared/protocol.ts";
 
 /** The status before any check has run. */
 export function checkingStatus(): WorkerStatus {
@@ -283,7 +271,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
  * it through an empty problem list, which put `Profiles: no team file` and "nothing is wrong" in the
  * same tooltip, and `Profiles: choose a team file` above a tooltip that said so while the next
  * clause named the two files sitting unchosen. Each state says what its own answer established; the
- * sentences are the state table's, row by row, and `tests/worker.test.ts` holds the worker to them.
+ * sentences are chosen by the answer's state and nothing else, and `tests/worker.test.ts` holds it.
  */
 function barSays(answer: TeamAnswer, count: number, named: string): string {
   switch (answer.state) {
@@ -784,7 +772,7 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
     },
     members: team.members.map((member) => ({
       name: member.name,
-      // `enabled` is settled here because the roster's toggle needs a boolean to draw. `selection`
+      // `enabled` is settled here because the roster shows a boolean for every member. `selection`
       // is not: the file's silence is the fact the panel has to print, and a token filled in here
       // would be a choice the author never made arriving as one they did (D64).
       enabled: member.enabled ?? MEMBER_ENABLED_DEFAULT,
@@ -1033,11 +1021,10 @@ function invalidSave(path: string, issues: readonly ValidationIssue[]): string {
 /**
  * The file a write is aimed at, with its bytes, or the reason it is refused before a byte is asked.
  *
- * Both of the worker's writes are asked the same four questions about the same file, so both ask
- * them here: which file the request is about, whether a person may have that name written to,
- * whether the aim of the request and the file the plugin resolved are one file, and whether the
- * file can be read and parsed at all. Two copies of these checks is how one write path came to
- * honour the naming rule and the other to skip it.
+ * The editor's save is asked four questions about one file here, before a byte is written: which
+ * file the request is about, whether a person may have that name written to, whether the aim of the
+ * request and the file the plugin resolved are one file, and whether the file can be read and
+ * parsed at all.
  */
 function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: ReadableTeamFile } | { ok: false; namesFile: boolean; reason: string } {
   const located = resolveTeamFile(deps, target);
@@ -1066,73 +1053,6 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
     return { ok: false, namesFile: loaded.cause !== "no file at this path", reason: loaded.failure };
   }
   return { ok: true, loaded };
-}
-
-/**
- * Show one member to the lead, or hide it: the only change a panel may make.
- *
- * Four things, and together they are the whole of what a save confirms. The value written is the
- * one that was asked for, edited into the file as its own text rather than as the validator's
- * normalised team, so the keys the person wrote and the order they wrote them in come back out and
- * no default the validator invented is written in. The write landed: the change is saved by
- * `saveTeam`, the save path this toggle uses, which validates the whole document at the save
- * gate before any byte is written and hands the bytes to `src/worker/fs-writer.ts`. A press that
- * asks for what the file already holds is answered `unchanged` by the toggle itself, before any
- * save is asked: the switch compares its own value with the file's, and `saveTeam` has no such
- * status, because it answers `ok` for a write and for bytes already on disk alike.
- * The file still parses: the team this returns is the file re-read and re-validated from disk,
- * so a write whose bytes did not come back as a team is never reported as a saved roster.
- * The sentence a surface says about it names the change and the switch its value, and
- * nothing about what the lead will now see or whether a bot folder exists.
- *
- * The schema being strict is what makes a refusal cost nothing: every object is `.strict()`, the
- * way Orca refuses an unknown manifest key, so a file carrying a key this version does not know is
- * refused here - `loadTeamFile` returns not-ok, the panel shows the line naming the key, and this
- * function never rewrites such a file (D53). Under the plugin-check guard nothing is written at
- * all, which is what keeps `plugin check` free of side effects.
- */
-export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
-  const aim = typedTeamFile(deps.roots, typedText(input));
-  const target = aim.kind === "file" ? aim.path : undefined;
-  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
-  if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
-  const aimed = writeTarget(deps, target);
-  if (!aimed.ok) return aimed.namesFile ? refused(aimed.reason) : noFile(aimed.reason);
-  const loaded = aimed.loaded;
-  const index = loaded.team.members.findIndex((member) => member.name === input.name);
-  if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
-  // The switch and the command line read the one `enabled` rule through
-  // `shared/proposal.ts`, where absent means enabled. Anything else, and the two surfaces
-  // could drift into disagreeing about what the key means.
-  if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
-
-  // Under `orca-ide plugin check` the worker writes nothing at all (D29), so the switch is
-  // refused here. This check is the only guard a team-file write gets: a check has to be
-  // runnable on a box with no Orca data at all, and a press that reached the disk would be a
-  // side effect of checking the plugin.
-  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
-
-  // The change is edited into the file's own parsed text, which is what keeps the keys the
-  // person wrote and the order they wrote them in, and leaves out every default the validator
-  // fills in.
-  const doc = JSON.parse(loaded.text) as Record<string, unknown>;
-  const rawMembers = doc["members"];
-  if (!Array.isArray(rawMembers) || rawMembers.length !== loaded.team.members.length) {
-    return refused(`${loaded.path} does not hold the members this screen is showing, so nothing was changed`);
-  }
-  setField(asRecord(rawMembers[index]), "enabled", input.enabled, REQUIRED_MEMBER_FIELDS);
-
-  // The hash of the bytes that were just read is what makes the save safe against a file that
-  // moved in the meantime: `saveTeam` compares it with the disk before it writes, so a save
-  // built from text somebody else has since replaced is refused rather than won.
-  const saved = saveTeam(loaded.path, fileHash(loaded.text), doc, deps.writeFs);
-  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
-  if (saved.reason === "stale") return refused(staleSave(loaded.path));
-  if (saved.reason === "invalid") return refused(invalidSave(loaded.path, saved.issues));
-  // A save that could not be confirmed says nothing about what the disk holds now: the bytes
-  // may never have arrived, or arrived and come back different. So this refusal carries the
-  // save's own words and no promise that the file still stands as the person left it.
-  return unconfirmed(`the change to ${loaded.path} could not be confirmed as saved: ${saved.message}`);
 }
 
 /**
@@ -1339,56 +1259,6 @@ export function assertAnswerable(name: string): void {
   }
 }
 
-/**
- * What an export of the current team would carry that looks private.
- *
- * The scan runs where the host facts are, and answers in classes: a panel that held the
- * matched text would put on screen the very thing the export is not allowed to carry.
- */
-export function scrubTeam(deps: WorkerDeps, target?: ReadTarget): ScrubAnswer {
-  const none: ScrubAnswer = { fields: 0, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
-  const located = resolveTeamFile(deps, target);
-  if (located === undefined) return none;
-  const loaded = loadTeamFile(located.path, deps.readFs);
-  if (!loaded.ok) return { ...none, path: loaded.path };
-  const host = deps.hostFacts(deps.env);
-  const fields = scrubFieldsOf(loaded.team);
-  const report = scrubFields(fields, host);
-  return {
-    path: loaded.path,
-    fields: fields.length,
-    clean: report.clean,
-    counts: report.counts,
-    findings: report.findings,
-    lines: report.summary(),
-    unavailable: [...host.unavailable],
-  };
-}
-
-/**
- * The acceptances as they arrived from a panel. Nothing here decides whether they are true:
- * the shape is checked by `unresolved` and each digest is matched against the file on disk,
- * so a list from anywhere resolves only the findings it was made against (amendment 74).
- */
-function acceptances(input: { accepted?: unknown } | undefined): ScrubAcceptance[] {
-  return Array.isArray(input?.accepted) ? (input.accepted as ScrubAcceptance[]) : [];
-}
-
-/**
- * What still blocks an export once the owner's acceptances are counted in.
- *
- * The acceptances arrive from a panel, which cannot prove who sent them, so they are data and
- * nothing more: the report is recomputed from the file on disk, and the scrubber resolves an
- * acceptance only against the finding whose path, class and digest it names exactly. Whether
- * an export may go ahead is answered here and nowhere else.
- */
-export function teamReadiness(deps: WorkerDeps, accepted: readonly ScrubAcceptance[], target?: ReadTarget): Readiness {
-  const answer = scrubTeam(deps, target);
-  const report = { findings: answer.findings, counts: answer.counts, clean: answer.clean, summary: () => answer.lines };
-  const left = unresolved(report, accepted);
-  return { allowed: left.length === 0, unresolved: left, fields: answer.fields };
-}
-
 /** What `activateWorker` produced, so a test can look at it without Orca. */
 export type WorkerHandle = {
   status(): WorkerStatus;
@@ -1546,33 +1416,12 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // The request reads and writes nothing: handing the two lines over is the whole of what it does,
   // and nothing here runs what it hands over.
   registerRequest(BIND_COMMAND_REQUEST, (input: TargetedRequest | undefined) => bindCommand(deps, teamAnswerForRequest(input)));
-  registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(deps, input)));
   registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(deps, input)));
-  registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(deps, input)));
-  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
-    const name = typeof input?.name === "string" ? input.name : "";
-    if (name === "" || typeof input?.enabled !== "boolean") {
-      // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
-      // is about the file that screen is showing and not about whatever the search reaches.
-      return {
-        status: "refused",
-        reason: "the request names no member to change",
-        team: teamAnswer(deps, requestedTarget(deps, input)),
-      } satisfies SetMemberResult;
-    }
-    // The aim has to be handed over, not rediscovered. `setMemberEnabled` answers a request that
-    // names a path against that path, and every other surface on this screen does the same; a
-    // handler that rebuilt the input without the target would send the one write the panel can
-    // make to whatever the worker's own search reached, and then draw that other file's roster.
-    const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
-    postTeamChanged(result);
-    return result;
-  });
 
   // The editor's Save button, which hands over the whole document the screen is showing. The
   // input arrives as one JSON value and `saveDocument` asks for both halves of it rather than
   // trusting them, because the hash is the whole safety of the write. The aim travels with the
-  // request exactly as the toggle's does: a save that dropped it would write to whatever the
+  // request as every aimed request does: a save that dropped it would write to whatever the
   // worker's own search reached and then draw that other file's roster.
   registerRequest(SAVE_DOCUMENT_REQUEST, (input: SaveDocumentInput | undefined) => {
     const result = saveDocument(deps, input);

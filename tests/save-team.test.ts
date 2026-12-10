@@ -1,6 +1,6 @@
 // Saving a team file through the worker's save path.
 //
-// The worker's member toggle is `saveTeam`'s only caller; the owner-side team CLI still writes
+// The editor's save and the create are `saveTeam`'s only callers; the owner-side team CLI writes
 // through `saveTeamFile` and `createTeamFile` in `src/worker/teams.ts`. These tests measure the
 // properties a person feels: a save that races another writer is refused rather than won, a
 // document the validator refuses never reaches the disk, and a file is replaced in one step so a

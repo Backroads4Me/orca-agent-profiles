@@ -1,9 +1,8 @@
 // Saving a whole team document: the request the panel's Save button makes.
 //
 // The editor hands the worker the document it is showing together with the hash of the bytes
-// it read, and the worker answers whether those bytes are on disk now. The member toggle in
-// `setMemberEnabled` already runs these checks for one field; this request runs them for the
-// whole document, so every case below is measured three ways: the status the answer carries,
+// it read, and the worker answers whether those bytes are on disk now. This request judges the whole
+// document at once, so every case below is measured three ways: the status the answer carries,
 // the bytes standing at the path afterwards, and whether open panels were told to re-read.
 // "Nothing was written" is read off the injected `WriteFs` and off the disk, never inferred
 // from a status (amendment 50), and a refusal that speaks about the file is held to the one

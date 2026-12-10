@@ -32,17 +32,13 @@ import "../dev/fixtures.ts";
 import { fakeCli } from "../dev/fake-cli.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   type SaveDocumentInput,
-  type ScrubAnswer,
   type SetMemberResult,
   type TargetedRequest,
   type TeamAnswer,
@@ -105,8 +101,6 @@ function fileText(lead: Record<string, unknown> = LEAD_A): string {
 }
 
 const TEXT_A = fileText();
-
-const SCAN: ScrubAnswer = { fields: 8, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
 
 type FileOnDisk = { text: string; hash: string };
 type Doc = Record<string, unknown>;
@@ -204,13 +198,7 @@ function panelRequests(
       files.set(path, { text: `${JSON.stringify(input.doc, null, 2)}\n`, hash: HASH_B });
       return { status: "saved", team: teamAnswerFor(input.doc, path) };
     },
-    [SET_MEMBER_REQUEST]: (input: TargetedRequest | undefined): SetMemberResult => ({
-      status: "unchanged",
-      team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)),
-    }),
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
-    [SCRUB_REQUEST]: SCAN,
-    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: SCAN.fields },
     [BIND_COMMAND_REQUEST]: (input: TargetedRequest | undefined): BindCommandAnswer => {
       bindInputs.push(structuredClone(input));
       const path = pathOf(input);

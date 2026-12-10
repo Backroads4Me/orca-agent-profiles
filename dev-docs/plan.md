@@ -46,7 +46,7 @@ installed-copy drift reporting, the rest of the CLI.
 | --- | --- | --- | --- |
 | S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
-| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
+| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. The panel's writes use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | done; the owner's live check of open, edit, save and reopen passed on 2026-12-10 |
 | S4 | "New team" from a shipped preset: pick a preset and name the team, show it, save. A name is enough: it stands for `~/.agents/teams/<slug>.team.json`, and a full path still works | The new file passes `npm run teams` validation | done; the owner created a team from a preset in the panel on 2026-12-10, and creating a team by name alone worked the same day |
 | S5 | Install: copy the MCP server and both shipped skills to their stable paths - each skill to the shared skills root, and the dispatch skill again under `<home>/.claude/skills`, where a lead running on claude reads it, both copies real files rather than links - and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | done; the owner bound the lead with the bot tool command the plugin handed over and the server answered from that file on 2026-12-10 |
@@ -75,9 +75,6 @@ installed-copy drift reporting, the rest of the CLI.
 - The save runs no secret scan: `saveTeam` judges the document at the save gate alone,
   which filters structure issues. The scan returns with the privacy scrubber, whose rules
   it would apply.
-- The member-count guard in `setMemberEnabled` is unreachable and untested: `loadTeamFile`
-  validates the same parsed text the guard compares, so the file's member array and the
-  validated team's cannot differ, and no test drives that refusal.
 - A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
   the save still answers `ok`, because the check and the rename are two steps. The save
   `saveTeam` replaced had the same limit.
@@ -103,9 +100,6 @@ installed-copy drift reporting, the rest of the CLI.
   function; the CLI command itself refuses a dangling link before it saves. The command's own
   fault is a link to a readable file, where `WriteModeUnknown` is thrown and nothing catches it,
   so the command dies by stack trace instead of answering.
-- The panel no longer sends the `scrub`, `readiness` or `setMember` requests: the privacy card
-  and the read-only roster left with S3, so those three worker paths have a handler, a test and
-  no caller. Delete them together with the handlers when privacy and the roster are decided.
 
 - A team of about 100 members makes the panel refuse to draw.
 - The form offers no control for a member's `selection`, the lead's `projectMode` or
@@ -165,9 +159,6 @@ installed-copy drift reporting, the rest of the CLI.
 - A create is not cancelled when the panel closes. The press carries the panel's abort signal, which
   abandons the screen's side of the request, and the worker's `createTeam` handler never reads that
   signal, so the file is written whatever the screen does next.
-- `src/editor/frame-sentences.ts` is imported by nothing.
-- Comments still name the deleted state table in `src/worker/main.ts`, `src/shared/protocol.ts` and
-  `src/editor/frame-sentences.ts`; S3 removed the table the sentences were read off.
 - The team editor's claim wording and its team block have no test: no case asks what `src/editor/team-editor.ts`
   says a save claims, or draws the two `TEAM_FIELDS` entries (`Name` and `Description`) it renders.
 

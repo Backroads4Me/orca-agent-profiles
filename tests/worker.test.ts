@@ -31,13 +31,9 @@ import {
   OPEN_TEAM_SENTENCE,
   OPEN_TEAM_COMMAND,
   PLUGIN_OWNERSHIP,
-  READINESS_REQUEST,
   RECHECK_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_BAR_ID,
   STATUS_REQUEST,
-  TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   activateWorker,
@@ -54,11 +50,12 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { FILE_LEFT_AS_IT_IS } from "../src/shared/protocol.ts";
+import { SAVE_DOCUMENT_REQUEST } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
-import { realReadFs, recordingWriteFs, refusedTeamText, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { DISPATCH_SKILL_NAME, MCP_SERVER_FILE, SKILL_FILE, TEAM_CLI_FILE, secondSkillPath, sharedSkillDir } from "../src/shared/paths.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
+import { fileHash } from "../src/worker/save-team.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(repoRoot, "orca-plugin.json"), "utf8")) as {
@@ -1008,142 +1005,6 @@ test("productionDeps reaches only the paths the plugin owns", () => {
   assert.equal(deps.hostFacts({ HOME: "/srv/someone" }).home, "/srv/someone");
 });
 
-// ---------------------------------------------------------------------------
-// The panel's one mutation, taken all the way to disk.
-//
-// `plugin check` runs the worker under the guard, so the write branch below is the only
-// place in the suite where a save actually happens, and it is the branch a person using the
-// panel is on. Three things are worth pinning there and none of them is visible from the
-// refused branch: which member of the array the edit lands on, what an enabled member looks
-// like in the file, and what the file still holds afterwards that the validator knows
-// nothing about.
-// ---------------------------------------------------------------------------
-
-test("the member toggle edits the member it names, and writes the file back whole", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    // The save edits the file's own text rather than the validator's normalised team, so the
-    // keys and their order stay the file's: the parsed team fills in a default for every field
-    // the file left out, and writing that back would grow the file on a click. An unknown key
-    // never reaches a save at all: the schema is strict on purpose, so a key this version cannot
-    // name is refused at load (D53), and a refusal that never reached the write leaves the
-    // person's own bytes standing: nothing was written, so nothing of theirs was rewritten.
-    const path = teamFile(tree, VALID_TEAM);
-    const original = JSON.parse(VALID_TEAM) as { members: Record<string, unknown>[] };
-    const orca = mockOrca();
-    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
-    await handle.refresh();
-    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
-    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
-
-    const hidden = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
-    assert.equal(hidden.status, "saved", `hiding the second member is a write: ${hidden.reason ?? "no reason given"}`);
-    const written = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> & { members: Record<string, unknown>[] };
-    assert.equal(written.members[1]?.["enabled"], false, "the member that was named is the one that changed");
-    assert.equal(written.members[0]?.["enabled"], undefined, "and the one that was not named is untouched");
-    assert.deepEqual(Object.keys(written.members[0] ?? {}), Object.keys(original.members[0] ?? {}), "an untouched member keeps exactly the keys the file gave it, with none of the validator's defaults filled in beside it");
-    assert.deepEqual(Object.keys(written.members[1] ?? {}), [...Object.keys(original.members[1] ?? {}), "enabled"], "the edited member gains the one key, and nothing else");
-    assert.equal(rosterOf(hidden.team).members[1]?.enabled, false, "the answer is the file re-read, not the click replayed");
-    assert.deepEqual(orca.posts, [{ event: TEAM_CHANGED_EVENT, payload: { path, reason: "saved" } }], "open panels are told to re-read the file that changed");
-
-    const shown = toggle({ name: "Verifier", enabled: true }) as SetMemberResult;
-    assert.equal(shown.status, "saved", "showing it again is a write too");
-    const again = JSON.parse(readFileSync(path, "utf8")) as { members: Record<string, unknown>[] };
-    assert.equal("enabled" in (again.members[1] ?? {}), false, "an enabled member holds no `enabled` key: the file reads as it did before the toggle");
-
-    const refused = toggle({ name: "Nobody", enabled: false }) as SetMemberResult;
-    assert.equal(refused.status, "refused", "a name the roster does not hold is refused, not written");
-    assert.equal(orca.posts.length, 2, "and a change that never reached the disk tells no panel to re-read");
-
-    // The route, not only the result. A handler reimplemented to reach for the writer itself
-    // would still produce the file asserted above, so the file proves the outcome and nothing
-    // about the path it took. The toggle's value is that one call reaches `saveTeam`, where the
-    // whole document is judged at the save gate and a file that changed since it was read is
-    // refused rather than won; that is what these lines hold the handler to.
-    const workerSource = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "src/worker/main.ts"), "utf8");
-    const handlerStart = workerSource.indexOf("export function setMemberEnabled(");
-    assert.ok(handlerStart >= 0, "the member toggle's handler is no longer in the worker to be held to the contract");
-    // This is a source-text pin, not a behaviour proof: it reads how the handler is written, so a
-    // toggle that reached the disk by some other spelling would slip past. What the toggle actually
-    // does to a file is held by the tests that drive the request and read the bytes back; this one
-    // holds the route, which is where an unvalidated save once came from.
-    const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
-    assert.match(handler, /saveTeam\(/, "the toggle's write goes through `saveTeam`, where the save gate and the stale check live");
-    assert.doesNotMatch(
-      handler,
-      /saveTeamFile\(|createTeamFile\(|writeFileIfChanged\(|writeObservedFile\(|createFileIfAbsent\(/,
-      "the toggle writes the file itself instead of going through `saveTeam`, which is how a save came to mean an unvalidated file",
-    );
-  } finally {
-    tree.remove();
-  }
-});
-
-// A save whose bytes never arrived is the one refusal that cannot speak about the file: the
-// write may have reached the disk and come back different, or never reached it at all, so the
-// worker says the save could not be confirmed and promises nothing about the bytes standing
-// there. The fault goes into the writer's one atomic step, because a rename that reports
-// success and puts nothing at the name is what a full disk or a failing filesystem does.
-test("a member toggle whose bytes never land is refused without promising the file is untouched", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    const path = teamFile(tree, VALID_TEAM);
-    const original = readFileSync(path, "utf8");
-    const writer = recordingWriteFs();
-    const lostRename: RecordingWriteFs = {
-      ...writer,
-      rename(from, to) {
-        // Only the team file loses its rename, so every other write of the run stays real.
-        if (to !== path) return writer.rename(from, to);
-        writer.records.push({ op: "rename", path: to });
-      },
-    };
-    const orca = mockOrca();
-    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: lostRename }));
-    await handle.refresh();
-    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
-    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
-
-    const result = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
-    assert.equal(result.status, "refused", `a save nobody could confirm was reported as a write: ${JSON.stringify(result)}`);
-    const reason = result.reason ?? "";
-    assert.match(reason, /could not be confirmed/, `the refusal did not say the save went unconfirmed: ${reason}`);
-    assert.ok(
-      !reason.includes(FILE_LEFT_AS_IT_IS),
-      `a save that may have reached the disk promised the file was untouched: ${reason}`,
-    );
-    assert.equal(readFileSync(path, "utf8"), original, "the bytes that stood there before the press still stand there");
-    assert.deepEqual(orca.posts, [], "a change that never landed tells no panel to re-read a file that did not change");
-  } finally {
-    tree.remove();
-  }
-});
-
-// `orca-ide plugin check` loads the worker to look at the plugin, and a check that saved a team
-// file would be changing the machine it was only asked to inspect (D29). The switch is the
-// panel's one write, so it is the press a check has to survive with the file's bytes intact.
-test("a member toggle under a plugin check is refused and writes nothing", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    // The real writer on purpose: a save that happened would reach the disk and show up in the
-    // bytes read back below, where a recording one would hide it behind its own refusals.
-    const path = teamFile(tree, VALID_TEAM);
-    const original = readFileSync(path, "utf8");
-    const orca = mockOrca();
-    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" }, writeFs: nodeWriteFs }));
-    await handle.refresh();
-    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
-    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
-
-    const result = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
-    assert.equal(result.status, "refused", `a plugin check was allowed to write: ${JSON.stringify(result)}`);
-    assert.match(result.reason ?? "", /plugin check/, "the refusal says which guard refused the press");
-    assert.equal(readFileSync(path, "utf8"), original, "the file holds the bytes that went in, switch and all");
-    assert.deepEqual(orca.posts, [], "a refused toggle tells no panel to re-read a file that did not change");
-  } finally {
-    tree.remove();
-  }
-});
 
 // The schema is strict on purpose (D53), so a file carrying a key this version cannot name is
 // refused rather than tidied. Two halves matter: the refusal has to name the key, because that
@@ -1166,11 +1027,6 @@ test("a team file carrying an unknown key is refused by name and left as it was 
     assert.match(answer.failure, /unrecognized key/, "and says what is wrong with it, not merely that the file failed");
     assert.equal(Object.hasOwn(answer, "members"), false, "no roster is guessed from a file the shape rule refused");
 
-    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
-    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
-    const result = toggle({ name: "Engineer", enabled: false }) as SetMemberResult;
-    assert.equal(result.status, "refused", "the toggle refuses a file that never validated");
-    assert.match(result.reason ?? "", /futureField/, "and the reason it gives the panel names the key");
     assert.equal(readFileSync(path, "utf8"), text, "and the file on disk is byte for byte the file that went in");
     assert.deepEqual(orca.posts, [], "a refusal tells no panel to re-read a file that did not change");
   } finally {
@@ -1225,11 +1081,9 @@ test("every host method the worker reaches is one amendment 17 allows", async ()
     await handle.refresh();
     await handle.openTeam();
     await handle.check();
-    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, SCRUB_REQUEST, RECHECK_REQUEST]) {
+    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST, RECHECK_REQUEST]) {
       await orca.requests.get(name)?.(undefined);
     }
-    await orca.requests.get(READINESS_REQUEST)?.({ accepted: [] });
-    await orca.requests.get(SET_MEMBER_REQUEST)?.({ name: "Engineer", enabled: false });
 
     const reached = [...new Set(orca.calls.map((call) => call.method))].sort();
     assert.deepEqual(reached, HOST_METHODS, "the worker reached each allowed method and nothing else");
@@ -1419,50 +1273,13 @@ test("a path a person named is never answered as no team file", async () => {
   }
 });
 
-// The write is the one thing on this boundary that cannot be taken back, and an aim makes two
-// readable team files exist at once. A toggle that landed on whatever the plugin's own search
-// happened to reach would edit a file the person on screen is not looking at, and the panel would
-// then draw that other file's answer as if it were the one it was showing. So the aimed write is
-// pinned through the request the panel actually sends - `orca.panels.handle(SET_MEMBER_REQUEST,
-// ...)` reached by the panel's own press - and never by calling `setMemberEnabled` directly: the
-// handler is allowed to rebuild the input, and a test that skips it certifies a function nobody
-// on the screen calls.
-test("an aimed change goes through the request the panel sends and lands on the aimed file", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    const searched = tree.write("searched.team.json", validTeamText());
-    const aimed = tree.write("elsewhere/other.team.json", validTeamText({ team: { name: "Aimed team" } }));
-    const orca = mockOrca();
-    activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
 
-    // Built the way `src/panel/panel.tsx` builds it: the member, the value, and the path that is
-    // on screen, as one request.
-    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({
-      name: "Reviewer",
-      enabled: false,
-      target: { path: aimed },
-    }) as SetMemberResult;
-
-    assert.equal(result.status, "saved", "the file on screen is the file the switch edits");
-    assert.ok(readFileSync(aimed, "utf8").includes('"enabled": false'), "its bytes moved");
-    assert.ok(
-      !readFileSync(searched, "utf8").includes('"enabled": false'),
-      "and the file the plugin's own search would have reached is left exactly as it was",
-    );
-    // The panel draws what comes back, so the answer has to be about the aimed file too: a saved
-    // write returning the search's roster puts two files on one screen.
-    assert.equal("path" in result.team ? result.team.path : undefined, aimed, "the roster handed back is the aimed file's");
-    assert.equal("team" in result.team ? result.team.team : undefined, "Aimed team", "and it is that team, not the searched one");
-    assert.equal("origin" in result.team ? result.team.origin : undefined, "panel", "answered as a file the person named");
-  } finally {
-    tree.remove();
-  }
-});
-
-// And the same request with no aim is the search's own: the file the walk reaches is the one that
-// moves, so the two requests are genuinely different questions rather than one question that
-// ignores its argument.
-test("the same request with no aim writes the file the search reaches", async () => {
+// A save that names no file is the search's own: the file the walk reaches is the one whose bytes
+// move, and the file nobody aimed at is left alone, so the aim is what selects the file rather than
+// an argument the write ignores. Both are driven through the request the panel sends, because the
+// handler is allowed to rebuild the input and a test that skips it certifies a function nobody on
+// the screen calls.
+test("a save with no aim writes the file the search reaches", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
     const searched = tree.write("searched.team.json", validTeamText());
@@ -1470,12 +1287,13 @@ test("the same request with no aim writes the file the search reaches", async ()
     const orca = mockOrca();
     activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
 
-    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({ name: "Reviewer", enabled: false }) as SetMemberResult;
+    const doc = validTeam({ team: { name: "Edited by the search" } });
+    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc }) as SetMemberResult;
 
-    assert.equal(result.status, "saved", "unaided, the switch edits what the search found");
-    assert.ok(readFileSync(searched, "utf8").includes('"enabled": false'), "and that file's bytes moved");
+    assert.equal(result.status, "saved", `unaided, the save should write what the search found: ${result.reason ?? "no reason given"}`);
+    assert.ok(readFileSync(searched, "utf8").includes("Edited by the search"), "and that file's bytes moved");
     assert.ok(
-      !readFileSync(aimed, "utf8").includes('"enabled": false'),
+      !readFileSync(aimed, "utf8").includes("Edited by the search"),
       "while the file nobody aimed at is untouched, so the aim is what selects the file",
     );
   } finally {
@@ -1483,10 +1301,9 @@ test("the same request with no aim writes the file the search reaches", async ()
   }
 });
 
-// A request naming no member is refused before any file is opened, and the answer that travels with
-// the refusal is drawn on the same screen as it. Under an aim that answer has to be about the file
-// the screen is showing: a refusal about one file beside a roster of another is the two-answers
-// failure, arriving by the door that never writes.
+// A save the rules refuse is answered beside the file the screen is showing. Under an aim that
+// answer has to be about that file: a refusal about one file beside a roster of another is the
+// two-answers failure, arriving by the door that never writes.
 test("a refusal to change anything still answers for the file that was aimed at", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
@@ -1495,13 +1312,19 @@ test("a refusal to change anything still answers for the file that was aimed at"
     const orca = mockOrca();
     activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
 
-    const result = orca.requests.get(SET_MEMBER_REQUEST)?.({
-      name: "",
-      enabled: false,
+    const aimedBefore = readFileSync(aimed, "utf8");
+    // A document the save gate refuses, so the refusal is raised after the aim resolved and the
+    // team answer drawn beside it has to be about this file and not the one the search reached.
+    const doc = validTeam();
+    delete (doc["members"] as Record<string, unknown>[])[0]!["whenToUse"];
+    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
+      baseHash: fileHash(aimedBefore),
+      doc,
       target: { path: aimed },
     }) as SetMemberResult;
 
-    assert.equal(result.status, "refused", "a request that names no member writes nothing");
+    assert.equal(result.status, "refused", "a document the save gate refuses writes nothing");
+    assert.equal(readFileSync(aimed, "utf8"), aimedBefore, "and the file the refusal declined holds the bytes it held before the press");
     assert.equal(
       "path" in result.team ? result.team.path : undefined,
       aimed,
