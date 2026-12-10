@@ -68,3 +68,13 @@ installed-copy drift reporting, the rest of the CLI.
 - Every new save path in the worker needs the plugin-check guard itself. The
   guard lives in the caller, so a path that forgets it writes during
   `plugin check`.
+
+- A cancelled toggle request still writes: the panel's switch saves on the click, and the
+  worker's handler never reads the request's abort signal, so a press the person abandons
+  has its bytes on disk whatever the screen does next.
+- The save runs no secret scan: `saveTeam` judges the document at the save gate alone,
+  which filters structure issues. The scan returns with the privacy scrubber, whose rules
+  it would apply.
+- The member-count guard in `setMemberEnabled` is unreachable and untested: `loadTeamFile`
+  validates the same parsed text the guard compares, so the file's member array and the
+  validated team's cannot differ, and no test drives that refusal.

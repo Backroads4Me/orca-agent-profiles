@@ -1,11 +1,12 @@
 // The one door a team file is written through.
 
 // The panel's member toggle is the caller: a person presses the switch, the worker hands
-// the file's own document to `saveTeam`, and the three promises a person can feel about
-// saving are answered in this one function. A document the validator refuses never reaches
-// the disk, a file that changed since the caller read it is refused rather than won, and a
+// the file's own document to `saveTeam`, and the promises a person can feel about saving
+// are answered in this one function. A document the validator refuses never reaches the
+// disk, a file that changed since the caller read it is refused rather than won, a
 // replacement arrives in one step so a crash leaves the old team whole and a stray temp
-// file behind.
+// file behind, and `ok` is reported only once the file has given back the bytes this save
+// wrote.
 //
 // The bytes themselves are somebody else's business. `fs-writer.ts` is the only module
 // under `src/**` allowed the fs write APIs (amendment 50), so this module asks that module
@@ -88,6 +89,28 @@ function createFailure(outcome: Exclude<CreateOutcome, { status: "created" }>): 
 }
 
 /**
+ * Ask the path for its hash once the bytes are meant to be standing there.
+ *
+ * The write and this question are two steps, so the answer is the file's own and not the
+ * write's: bytes can be replaced in between, and a rename that never happened or a create
+ * that put nothing down comes back looking like a success. `undefined` is the confirmation
+ * the caller needs for `ok`; any other answer is a `write-failed` message. Every message
+ * says the save could not be confirmed rather than what became of the file, because a write
+ * that failed may still have left something at the path. Nothing here removes or rewrites
+ * anything.
+ */
+function confirmSave(path: string, wanted: string, fs: WriteFs): string | undefined {
+  const standing = currentFile(path, fs);
+  if ("failure" in standing) {
+    return `${path} would not give its bytes back after the write, so the save could not be confirmed`;
+  }
+  if (standing.hash === wanted) return undefined;
+  return standing.hash === null
+    ? `nothing stands at ${path} after the write, so the save could not be confirmed`
+    : `${path} holds bytes other than the ones this save wrote, so the save could not be confirmed`;
+}
+
+/**
  * Write `doc` to `path`, or refuse and leave the disk alone.
  *
  * `baseHash` is the hash of the file the caller read, or `null` when the caller expects no
@@ -101,6 +124,11 @@ function createFailure(outcome: Exclude<CreateOutcome, { status: "created" }>): 
  * team the validator refuses never causes a read of a file it could have gone to; then the
  * file is asked what it is now; then the bytes are compared, so a save of a document that is
  * already saved reports success and leaves no bytes and no temp file behind.
+ *
+ * `ok` is earned after the write and not at it: the file is read back and its hash compared
+ * with the hash this save meant to put down, so a rename that never carried the bytes and a
+ * create that left nothing behind answer `write-failed`. There is no retry and nothing is
+ * undone, because what stands at the path afterwards is the owner's to decide about.
  *
  * Nothing here throws. A save cannot be half done: a new file is created with `O_EXCL` so it
  * never replaces one that arrived late, and an edit goes to a temp file beside the target and
@@ -122,11 +150,15 @@ export function saveTeam(path: string, baseHash: string | null, doc: unknown, fs
     if (standing.hash === null) {
       const created = createFileIfAbsent(path, text, fs);
       if (created.status !== "created") return { ok: false, reason: "write-failed", message: createFailure(created) };
+      const unconfirmed = confirmSave(path, wanted, fs);
+      if (unconfirmed !== undefined) return { ok: false, reason: "write-failed", message: unconfirmed };
       return { ok: true, hash: wanted };
     }
     // `wrote: false` here means the writer found the bytes it was handed already standing
     // there, which is the success this call came for, so both answers are the same claim.
     writeFileIfChanged(path, text, fs);
+    const unconfirmed = confirmSave(path, wanted, fs);
+    if (unconfirmed !== undefined) return { ok: false, reason: "write-failed", message: unconfirmed };
     return { ok: true, hash: wanted };
   } catch (error) {
     return { ok: false, reason: "write-failed", message: error instanceof Error ? error.message : String(error) };
