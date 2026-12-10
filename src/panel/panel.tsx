@@ -3,10 +3,10 @@
 //
 // The panel holds no copy of the team. Every fact on screen came from a worker request, and
 // where nothing has answered the screen says so, rather than claiming a state nobody established.
-// The only change it can make - showing a member to the lead or hiding it - goes back to the
-// worker, which revalidates and writes. A panel that kept its own editable team would be a
-// second copy of a file that is shared through git, and the two would disagree (brief 251-255,
-// design part 4).
+// The only change it can make is the one its Save button sends: the edits the person
+// holds go back to the worker as one document, which revalidates and writes. A panel that
+// kept its own editable team would be a second copy of a file that is shared through git,
+// and the two would disagree (brief 251-255, design part 4).
 //
 // The editable fields beside the cards keep the same rule. The document the worker
 // handed over is the source of every value, and what the person types is held
@@ -74,8 +74,8 @@ import {
   UNVERIFIED_WORD,
   READINESS_REQUEST,
   RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
   SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
@@ -89,7 +89,7 @@ import {
   type AimedPathRefusal,
   type Readiness,
   type ScrubAnswer,
-  type SetMemberInput,
+  type SaveDocumentInput,
   type StatusTone,
   type TeamAnswer,
   type TeamList,
@@ -108,7 +108,7 @@ import {
   type PanelSections,
   SECTIONS_KEY,
 } from "./display-state.ts";
-import { fieldsFor, type FieldKind, type TeamField } from "./team-form.ts";
+import { applyEdit, fieldsFor, type FieldKind, type TeamField } from "./team-form.ts";
 import {
   acceptFinding,
   acceptPossible,
@@ -152,6 +152,12 @@ const document = atom<TeamDocumentAnswer | null>(null);
  * remembered one would be an act repeated without anyone doing it.
  */
 let stash: { against: string; edits: Record<string, string | boolean> } | null = null;
+/**
+ * Whether a save is out with the worker. The panel's own `busy` says a request is
+ * outstanding, and a second press has to send nothing while the first is being answered,
+ * which is a fact about one gesture rather than about the screen being busy.
+ */
+let saving = false;
 const scan = atom<ScrubAnswer | null>(null);
 const readiness = atom<Readiness | null>(null);
 const accepted = atom<readonly ScrubAcceptance[]>([]);
@@ -233,11 +239,14 @@ function teamOf(answer: TeamAnswer | null): TeamView | null {
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
  * is simply missing from the screen, which is the worse of the two outcomes: every request
- * puts its failure into `notice` instead.
+ * puts its failure into `notice` instead. The answer comes back to the caller as well, so a
+ * gesture that has to act on what the worker said can tell an answer apart from silence.
  */
-async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => void): Promise<void> {
+async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => void): Promise<T | undefined> {
   try {
-    put(await run());
+    const answer = await run();
+    put(answer);
+    return answer;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const line = clip(`${name}: ${reason}`);
@@ -248,6 +257,7 @@ async function ask<T>(name: string, run: () => Promise<T>, put: (value: T) => vo
           ? lines
           : [...lines, { kind: "unanswered" as const, line }],
     );
+    return undefined;
   }
 }
 
@@ -313,11 +323,8 @@ function recordEdit(document: TeamDocumentAnswer & { state: "document" }, path: 
  * edit and a save can never be offered half a value.
  */
 function fieldValue(document: TeamDocumentAnswer & { state: "document" }, path: string, fileValue: unknown): string | boolean {
-  const against = `${document.path}|${document.hash}`;
-  if (stash !== null && stash.against === against) {
-    const held = stash.edits[path];
-    if (held !== undefined) return held;
-  }
+  const held = heldEdit(document, path);
+  if (held !== undefined) return held;
   return typeof fileValue === "boolean" ? fileValue : typeof fileValue === "string" ? fileValue : "";
 }
 
@@ -356,32 +363,104 @@ async function load(): Promise<void> {
 }
 
 /**
+ * The value the person holds for one field of these very bytes, or nothing when they left
+ * the field alone. The bytes are part of the key: an edit belongs to the text it was made
+ * against, and the same path in another document is a different question.
+ */
+function heldEdit(opened: TeamDocumentAnswer & { state: "document" }, path: string): string | boolean | undefined {
+  return stash !== null && stash.against === `${opened.path}|${opened.hash}` ? stash.edits[path] : undefined;
+}
+
+/** Every field of this document the person changed, in the order the panel draws them. */
+function heldEdits(
+  opened: TeamDocumentAnswer & { state: "document" },
+  fields: readonly TeamField[],
+): { field: TeamField; value: string | boolean }[] {
+  const changes: { field: TeamField; value: string | boolean }[] = [];
+  for (const field of fields) {
+    const value = heldEdit(opened, field.path);
+    if (value !== undefined) changes.push({ field, value });
+  }
+  return changes;
+}
+
+/**
+ * The document one press would send: the file's own text, parsed, with every held edit put
+ * where its field says it belongs. The bytes are taken from the text the edits were made
+ * against rather than rebuilt from the controls, so a key the form draws no control for and
+ * a value too long for one go back exactly as the file holds them. Text that does not read
+ * as an object gives no document, and with no document there is nothing to send.
+ */
+function documentWithEdits(
+  opened: TeamDocumentAnswer & { state: "document" },
+  changes: readonly { field: TeamField; value: string | boolean }[],
+): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(opened.text);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const doc = parsed as Record<string, unknown>;
+  for (const each of changes) applyEdit(doc, each.field, each.value);
+  return doc;
+}
+
+/** One held value as a person reads it in the list of changes: a switch by its word, and an
+ * emptied field by the fact that its key will be gone. */
+function describeValue(value: string | boolean): string {
+  if (typeof value === "boolean") return value ? "on" : "off";
+  return value === "" ? "(cleared)" : value;
+}
+
+/**
  * The one mutation the panel offers, and the only thing that establishes the `write` claim class.
  *
- * `saved` and `unchanged` confirm that the worker put the member's `enabled` bit into the file
- * through the one write path and read the file back from disk; the answer this stores is that
- * re-read, so the Switch's checked state and the roster below it are what the worker found, not
- * what the click implied. Nothing more is confirmed: whether the lead will now see the member is
- * bot wiring this branch does not have, and the read validates without host facts, so no badge
- * here may claim an agent exists. `refused` is the worker answering and declining, which is an
- * answer and not a breakdown, and the file it reports is the one as it now stands.
+ * One press sends one `saveDocument`: the file on screen as its aim, the hash the edits were
+ * read under, and that text parsed with only the edited fields changed. The hash is the one
+ * the person was looking at and never one taken at the press, because the save is an answer
+ * about the bytes they read. `saved` and `unchanged` confirm the worker put those bytes
+ * through the one write path and read the file back from disk, so the held edits have done
+ * their work: they leave the screen and the fields refill from what the worker found.
+ * `refused` is the worker answering and declining, which is an answer and not a breakdown:
+ * every edit stays where it was made and the worker's own reason is what a person reads.
+ * Nothing more is confirmed: whether the lead will now see a member is bot wiring this
+ * branch does not have, and the read validates without host facts, so no badge here may
+ * claim an agent exists.
  */
-async function setMember(name: string, enabled: boolean): Promise<void> {
-  // The change is addressed to the file on screen. Written instead wherever the worker's own
-  // search lands, it would edit a file this person is not looking at and bring back that other
+async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fields: readonly TeamField[]): Promise<void> {
+  // A press while a save is out with the worker sends nothing. The file is already being
+  // replaced by the bytes the person meant, and writing them again would be one act done
+  // twice, with two answers to show for it.
+  if (saving) return;
+  const changes = heldEdits(opened, fields);
+  if (changes.length === 0) return;
+  const doc = documentWithEdits(opened, changes);
+  if (doc === null) return;
+  // The write is addressed to the file on screen. Sent wherever the worker's own search
+  // lands, it would edit a file this person is not looking at and bring back that other
   // file's roster to prove it.
   const aimed = read(target);
-  const input: SetMemberInput = { name, enabled, ...(aimed === undefined ? {} : { target: aimed }) };
+  const input: SaveDocumentInput = { baseHash: opened.hash, doc, ...(aimed === undefined ? {} : { target: aimed }) };
   set(busy, true);
+  saving = true;
   try {
-    await ask(SET_MEMBER_REQUEST, () => plugin.request(SET_MEMBER_REQUEST, input, options()), (result) => {
-      set(detail, result.team);
+    const result = await ask(SAVE_DOCUMENT_REQUEST, () => plugin.request(SAVE_DOCUMENT_REQUEST, input, options()), (answer) => {
+      set(detail, answer.team);
       // A refusal is an answer, so it does not join the lines that say nobody answered; lines
       // from an earlier attempt at the same change are replaced, and nothing else is.
       const kept = read(notice).filter((each) => each.kind !== "refused");
-      set(notice, result.status === "refused" ? [...kept, { kind: "refused" as const, line: clip(result.reason ?? `${name}: the worker refused the change`) }] : kept);
+      set(notice, answer.status === "refused" ? [...kept, { kind: "refused" as const, line: clip(answer.reason ?? "the worker refused the save") }] : kept);
     });
+    // The file holds those bytes now, so the screen stops calling them a change and asks the
+    // worker what the file says. A refusal keeps every edit: the file is as it was.
+    if (result !== undefined && result.status !== "refused") {
+      stash = null;
+      await ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, requested(), options()), keepDocument);
+    }
   } finally {
+    saving = false;
     set(busy, false);
   }
 }
@@ -975,8 +1054,10 @@ function LeadCard({ team }: { team: TeamView }): OrcaNode {
 function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): OrcaNode {
   return (
     <Card title="Members" description={`${String(enabled)} of ${String(team.members.length)} shown to the lead`}>
-      {/* `Table` cells hold text only (`TableCell`), so the enabled toggle and the status badge
-          for each member ride in the control rows under the table rather than in a cell. */}
+      {/* `Table` cells hold text only (`TableCell`), so the status badge for each member
+          rides in the row under the table rather than in a cell. The roster writes nothing:
+          turning a member on or off is the "Member n enabled" switch in the form below,
+          which is held until that form's Save is pressed. */}
       <Table
         label="Team members"
         columns={MEMBER_COLUMNS}
@@ -989,12 +1070,6 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
           const badge = memberBadge(`members.${String(index)}`, member.enabled);
           return (
             <Row key={positionKey("control.members", index)} gap="sm" align="center" wrap>
-              <Switch
-                label={clipProp(member.name)}
-                checked={member.enabled}
-                disabled={read(busy)}
-                onChange={(checked) => void setMember(member.name, checked)}
-              />
               <Badge tone={badge.tone}>{badge.label}</Badge>
               {/* The member's own line, wrapped and whole. The column above ellipsises it because a
                   column is one line wide; this is where a person reads what the member is for. */}
@@ -1016,10 +1091,12 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
  * from the file's text, the members are numbered in the file's order (which is not
  * the order the roster above sorts them into), and what the person types is held
  * beside it as a path and a value rather than written back into a copy of the
- * document. Nothing here saves: putting those bytes on disk is the worker's work,
- * asked for by the save request this step does not make. A field whose value is
- * longer than a control may carry is shown cut short and disabled, because a save
- * of half a value would write a file nobody wrote.
+ * document. What the person changed is listed by label with the value each holds, and one
+ * press of "Save" hands the whole set to the worker as one document: putting bytes on disk
+ * is the worker's work, and nothing goes there before that press. With nothing held there
+ * is no list, and the button cannot be pressed. A field whose value is longer than a
+ * control may carry is shown cut short and disabled, because a save of half a value would
+ * write a file nobody wrote.
  */
 function EditorCard(): OrcaNode {
   const answer = read(detail);
@@ -1040,6 +1117,7 @@ function EditorCard(): OrcaNode {
   const fields = fieldsFor(doc);
   const drawn: Record<FieldKind, TeamField[]> = { text: [], multiline: [], switch: [] };
   for (const field of fields) drawn[field.kind].push(field);
+  const changes = heldEdits(opened, fields);
   const control = (field: TeamField): OrcaNode => {
     const fileValue = field.read(doc);
     const tooLong = typeof fileValue === "string" && fileValue.length > MAX_PROP;
@@ -1061,12 +1139,36 @@ function EditorCard(): OrcaNode {
     );
   };
   return (
-    <Card title="Team file fields" description={clipProp("one control per field the file holds; nothing is written until the file is saved")}>
+    <Card title="Team file fields" description={clipProp("one control per field the file holds; nothing is written until Save is pressed")}>
       <Stack gap="sm">
         {drawn.text.map(control)}
         {drawn.multiline.map(control)}
         {drawn.switch.map(control)}
       </Stack>
+      {changes.length === 0 ? null : (
+        <Stack gap="xs">
+          <Text muted>What Save would write:</Text>
+          {changes.map((each, index) => (
+            <Row key={positionKey("editor.change", index)} gap="sm" align="start">
+              <Text>{clip(`${each.field.label}: ${describeValue(each.value)}`)}</Text>
+            </Row>
+          ))}
+        </Stack>
+      )}
+      <Row gap="sm" align="center" wrap>
+        <Button
+          variant="outline"
+          disabled={changes.length === 0 || read(busy) || saving}
+          onPress={() => void saveEdits(opened, fields)}
+        >
+          Save
+        </Button>
+        <Text muted>
+          {changes.length === 0
+            ? "Nothing is held: the fields show what the file says."
+            : `${String(changes.length)} ${changes.length === 1 ? "field is" : "fields are"} held, and the file is written only when Save is pressed.`}
+        </Text>
+      </Row>
     </Card>
   );
 }

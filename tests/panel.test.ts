@@ -33,6 +33,7 @@ import {
   PANEL_REQUESTS,
   READINESS_REQUEST,
   RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
   SCRUB_REQUEST,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
@@ -40,6 +41,7 @@ import {
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
+  type TargetedRequest,
   type TeamDocumentAnswer,
   type ReadinessInput,
   type ScrubAnswer,
@@ -334,8 +336,8 @@ test("the panel draws the team the worker answers with", async () => {
     assert.ok(drawn(view).includes("Delivery"), "the team's name is drawn from the worker's answer");
     assert.deepEqual(
       view.findAll({ type: "Switch" }).map((element) => element.label),
-      ["Engineer", "Verifier"],
-      "one toggle per member, named as the file names them",
+      [],
+      "the roster writes nothing, so it offers no switch; the enabled controls are the form's, and this scenario hands over no document to fill them from",
     );
     assert.deepEqual(view.rowsOf({ type: "Table" }), ["members.0", "members.1"], "the roster keeps the file's own order");
     assert.ok(drawn(view).some((text) => text.includes("1 of 2 shown to the lead")), "how many members the lead may pick is said");
@@ -425,37 +427,29 @@ test("what this host could not answer is listed, and counted as no problem", asy
   }
 });
 
-test("the enabled toggle is one request, and the panel draws the answer it gets back", async () => {
-  const asked: unknown[] = [];
-  const shown: TeamAnswer = { ...CLEAN_TEAM, members: CLEAN_TEAM.members.map((member) => (member.name === "Verifier" ? { ...member, enabled: true } : member)) };
-  const view = await openPanel(
-    answers({
-      [SET_MEMBER_REQUEST]: (input) => {
-        asked.push(structuredClone(input));
-        return { status: "saved", team: shown } satisfies SetMemberResult;
-      },
-    }),
-  );
-  try {
-    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), false, "the member starts hidden");
-    await view.toggle({ type: "Switch", label: "Verifier" });
-    assert.deepEqual(asked, [{ name: "Verifier", enabled: true }], "one request, naming the member and what it should become");
-    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), true, "and the screen shows what the worker answered, not what was clicked");
-  } finally {
-    await view.unmount();
-  }
-});
 
-test("a change the worker refuses is named on the screen", async () => {
+test("a change the worker refuses is named on the screen, and stays where it was made", async () => {
+  // The form is filled from the document the worker handed over, so this scenario hands one
+  // over: it is the file the person is looking at, and the only thing they can change.
+  const opened: TeamDocumentAnswer = { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) };
   const view = await openPanel(
     answers({
-      [SET_MEMBER_REQUEST]: { status: "refused", reason: "a plugin check writes no files", team: CLEAN_TEAM } satisfies SetMemberResult,
+      [TEAM_DOCUMENT_REQUEST]: opened,
+      [SAVE_DOCUMENT_REQUEST]: { status: "refused", reason: "a plugin check writes no files", team: CLEAN_TEAM } satisfies SetMemberResult,
     }),
   );
   try {
-    await view.toggle({ type: "Switch", label: "Verifier" });
+    await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
+    await view.press({ type: "Button", text: "Save" });
+    await view.settled();
     assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
-    assert.equal(view.valueOf({ type: "Switch", label: "Verifier" }), false, "and the toggle stays where the file has it");
+    assert.equal(view.valueOf({ type: "Input", label: "Team name" }), "Delivery, renamed", "and the change stays where it was typed");
+    // A refusal is the worker answering, not the worker failing, so it wears its own title and
+    // its own tone rather than the silence of an unanswered request.
+    const refusal = view.findAll({ type: "Callout", label: WORDING.refusedChange.title });
+    assert.equal(refusal.length, 1, "the refusal is one callout of its own, under the one title the table gives it");
+    assert.equal(refusal[0]?.props["tone"], WORDING.refusedChange.tone, "and it carries the table's tone, because a refusal is not a note");
+    assert.ok(!drawn(view).includes(WORDING.unanswered.title), "and it is not reported as silence");
   } finally {
     await view.unmount();
   }
@@ -665,14 +659,14 @@ test("a long team file still draws the whole roster, with nothing dropped", asyn
         ["members.0", "members.1"],
         `a ${String(length)}-character whenToUse and member name cost the roster nothing`,
       );
-      const switches = view.findAll({ type: "Switch" });
-      assert.equal(switches.length, CLEAN_TEAM.members.length, "both toggles are on the screen");
-      for (const element of switches) {
-        assert.ok((element.label ?? "").length <= 1_024, `the Switch label is a prop: ${(element.label ?? "").length} characters`);
+      const rows = view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith("control.members"));
+      assert.equal(rows.length, CLEAN_TEAM.members.length, "one control row per member is on the screen");
+      for (const element of rows) {
+        assert.ok((element.key ?? "").length <= 1_024, `the row key is a prop: ${(element.key ?? "").length} characters`);
       }
       // The held row is the one whose key came from this entry, so it is asserted as something
-      // drawn, not as text somewhere: a render the host rejected has no roster and no toggles
-      // either, which is how this probe originally came to pass over a refused panel.
+      // drawn, not as text somewhere: a render the host rejected has no roster and no rows
+      // under it either, which is how this probe originally came to pass over a refused panel.
       assert.ok(
         drawn(view).includes("Held back from Import and Install"),
         "and the held list is still a card on the screen",
@@ -1082,7 +1076,14 @@ test("the panel bundle that ships is a panel's bundle", () => {
 // travels with every request the screen makes including the write, clearing the box is how the
 // plugin's own search comes back, and nothing about the aim survives the closing of the panel.
 test("the path in the Team file box travels with every request the screen makes", async () => {
-  const base: Record<string, unknown> = { ...answers() };
+  // A save is made against a document, so this scenario hands the form one: without it the
+  // panel would draw no field and there would be no write to follow.
+  const opened: TeamDocumentAnswer = { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) };
+  const base: Record<string, unknown> = {
+    ...answers(),
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [SAVE_DOCUMENT_REQUEST]: { status: "saved", team: CLEAN_TEAM } satisfies SetMemberResult,
+  };
   const seen = new Map<string, unknown[]>();
   const recording: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(base)) {
@@ -1105,12 +1106,13 @@ test("the path in the Team file box travels with every request the screen makes"
       assert.equal(lastAsked(name)?.target?.path, path, `${name} has to be asked about the file on screen; it was asked with ${JSON.stringify(lastAsked(name))}`);
     }
 
-    // The toggle is the one write, and a write addressed to wherever the worker's own search
+    // Save is the one write, and a write addressed to wherever the worker's own search
     // lands would edit a file this person is not looking at.
-    await view.toggle({ type: "Switch", label: "Verifier" });
+    await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
+    await view.press({ type: "Button", text: "Save" });
     await view.settled();
-    const toggle = lastAsked(SET_MEMBER_REQUEST);
-    assert.equal(toggle?.target?.path, path, "the change is addressed to the file on screen");
+    const save = lastAsked(SAVE_DOCUMENT_REQUEST);
+    assert.equal(save?.target?.path, path, "the save is addressed to the file on screen");
 
     // Before the press nothing was aimed. A request that always carried the field would make
     // every question an aimed one, and the search the worker runs unaided would never happen.
@@ -1307,12 +1309,17 @@ test("the panel and the worker agree on one host, through the real handlers", as
         // The roster's two switches, then the file's two switches per member in the
         // file's order: the editor's `writes` and `enabled` for each of the two
         // members the file holds, which is what the fields the panel now draws add.
-        ["Engineer", "Reviewer", "Member 1 writes", "Member 1 enabled", "Member 2 writes", "Member 2 enabled"],
-        "the roster and the fields are the file's, not a fixture's",
+        // The file's own switches, in the file's order: the form's `writes` and `enabled` for
+        // each of the two members it holds. The roster offers none, which is the point: the
+        // roster writes nothing, so this is the only place an enabled switch exists.
+        ["Member 1 writes", "Member 1 enabled", "Member 2 writes", "Member 2 enabled"],
+        "the fields are the file's, not a fixture's",
       );
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 
-      await view.toggle({ type: "Switch", label: "Reviewer" });
+      await view.toggle({ type: "Switch", label: "Member 1 enabled" });
+      await view.press({ type: "Button", text: "Save" });
+      await view.settled();
       assert.ok(
         drawn(view).some((text) => text.includes("writes no files")),
         "under the plugin-check guard the worker writes nothing, and says so to the panel",
@@ -1624,12 +1631,23 @@ async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: Tem
       const refuses = (): never => {
         throw new Error("the worker is not answering in this row");
       };
+      // The document the fields are filled from is the file the box aims at, which is the file
+      // the person opened; with nothing typed it is the file this row's own read resolved. An
+      // answer that is not a team has no text to fill a field from, and the panel draws none.
+      const documentAt = (input: TargetedRequest | undefined): TeamDocumentAnswer => {
+        const opened: TeamAnswer = detail ?? { state: "unchecked" };
+        if (opened.state !== "team") return worker.teamDocument(rowDeps, opened);
+        const resolved = pre !== undefined && pre.state === "team" ? pre.path : undefined;
+        return worker.teamDocument(rowDeps, { ...opened, path: input?.target?.path ?? resolved ?? opened.path });
+      };
       requests = {
         [STATUS_REQUEST]: silent ? refuses : status,
         [TEAM_LIST_REQUEST]: silent ? refuses : listing,
         [TEAM_STATUS_REQUEST]: silent ? refuses : detail,
-        [TEAM_DOCUMENT_REQUEST]: silent ? refuses : worker.teamDocument(rowDeps, detail ?? { state: "unchecked" }),
-        [SET_MEMBER_REQUEST]: () => {
+        [TEAM_DOCUMENT_REQUEST]: (input: TargetedRequest | undefined) => (silent ? refuses() : documentAt(input)),
+        // The panel's one write answers with what the worker said to the same change made
+        // through its only write path above, so `saved` here is the worker's own word.
+        [SAVE_DOCUMENT_REQUEST]: () => {
           togglesAsked += 1;
           return written ?? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } };
         },
@@ -1825,6 +1843,27 @@ test("the panel's count is the worker's count, not the panel's own", async () =>
   }
 });
 
+/**
+ * The label of the enabled switch the form draws for one member: `Member n enabled`, with n
+ * the member's place in the file's own order. The roster above the form sorts members however
+ * the person last asked, so the file is the only thing a test can take a member's number from.
+ */
+function enabledSwitchLabel(texts: readonly string[], name: string): string {
+  for (const text of texts) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    const members = parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>)["members"] : undefined;
+    if (!Array.isArray(members)) continue;
+    const at = members.findIndex((member) => member !== null && typeof member === "object" && (member as Record<string, unknown>)["name"] === name);
+    if (at >= 0) return `Member ${String(at + 1)} enabled`;
+  }
+  throw new Error(`no file the panel was handed holds a member named ${JSON.stringify(name)}`);
+}
+
 for (const row of STATE_ROWS) {
   test(`state ${row.id}: ${row.note}`, async () => {
     const run = await openRowPanel(row);
@@ -1845,24 +1884,30 @@ for (const row of STATE_ROWS) {
       }
       const toggle = row.write;
       if (toggle !== undefined) {
-        const onScreen = run.view.findAll({ type: "Switch" }).find((element) => element.label === toggle.name);
-        if (onScreen === undefined) {
-          // A file nobody could read draws no roster, so there is no switch to press: the refusal
-          // arrives as the worker's answer to a toggle made while the roster was on screen. The
-          // screen still has to report it as a refusal, and must not invent a roster to do so.
-          assert.equal(toggle.expect, "refused", `${row.id}: only a refused row may have no roster to toggle`);
-        } else {
-          const wasOn = run.view.valueOf({ type: "Switch", label: toggle.name });
-          await run.view.toggle({ type: "Switch", label: toggle.name });
-          await run.view.settled();
-          assert.ok(run.asked() >= 1, `${row.id}: the press has to reach the worker, or every claim below this one is about a toggle nobody made`);
-          if (toggle.expect === "saved") {
-            // The switch shows what came back off the disk, not what the click asked for. A build
-            // that painted the click would keep the roster looking right and be lying about the file.
-            assert.notEqual(run.view.valueOf({ type: "Switch", label: toggle.name }), wasOn, `${row.id}: the switch carries the value the re-read reported`);
-          }
+        const texts = [
+          ...(row.aim === undefined ? [] : [readFileSync(join(run.tree.dir, row.aim), "utf8")]),
+          ...readdirSync(run.tree.dir).filter((name) => name.endsWith(".team.json")).map((name) => readFileSync(join(run.tree.dir, name), "utf8")),
+        ];
+        const enabled = enabledSwitchLabel(texts, toggle.name);
+        const onScreen = run.view.findAll({ type: "Switch" }).find((element) => element.label === enabled);
+        assert.ok(onScreen !== undefined, `${row.id}: a save row needs the form's ${enabled} switch, and only a document the worker handed over draws one`);
+        const wasOn = run.view.valueOf({ type: "Switch", label: enabled });
+        // A row whose answer is `unchanged` holds the value the file already has, which the screen
+        // reaches by flipping the switch and flipping it back: the person still made a change the
+        // form is holding, and the document still matches the file byte for byte.
+        const flips = toggle.expect === "unchanged" ? 2 : 1;
+        for (let flip = 0; flip < flips; flip += 1) {
+          await run.view.toggle({ type: "Switch", label: enabled });
         }
-        const after = drawn(run.view).join(" | ");
+        await run.view.settled();
+        assert.equal(run.view.valueOf({ type: "Switch", label: enabled }), flips === 1 ? !wasOn : wasOn, `${row.id}: the field shows the held value, not the file's`);
+        assert.ok(drawn(run.view).some((line) => line.includes(enabled)), `${row.id}: the held change is listed under the field's own label; it drew ${drawn(run.view).join(" | ")}`);
+        await run.view.press({ type: "Button", text: "Save" });
+        await run.view.settled();
+        assert.ok(run.asked() >= 1, `${row.id}: the press has to reach the worker, or every claim below this one is about a save nobody made`);
+        // The field shows what came back off the disk, not what was clicked. A build that painted
+        // the click would keep the form looking right and be lying about the file.
+        assert.equal(run.view.valueOf({ type: "Switch", label: enabled }), wasOn, `${row.id}: a write the worker answered clears the change and shows the file it read back`);
         const disk = readdirSync(run.tree.dir)
           .filter((name) => name.endsWith(".team.json"))
           .map((name) => readFileSync(join(run.tree.dir, name), "utf8"));
@@ -1874,7 +1919,7 @@ for (const row of STATE_ROWS) {
         if (toggle.fileMustContain !== undefined) {
           assert.ok(
             (aimedText ?? disk.join("\n")).includes(toggle.fileMustContain),
-            `${row.id}: a saved toggle has to move bytes on disk, and under an aim they have to be the aimed file's`,
+            `${row.id}: a save the worker accepted has to move bytes on disk, and under an aim they have to be the aimed file's`,
           );
         }
         if (toggle.fileUnchanged !== undefined) {
@@ -1892,13 +1937,6 @@ for (const row of STATE_ROWS) {
             laid,
             `${row.id}: the file the plugin's own search would have reached is byte for byte what the row wrote, so the aim is what chose the file`,
           );
-        }
-        if (toggle.expect === "refused") {
-          assert.ok(after.includes(WORDING.refusedChange.title), `${row.id}: a refusal is the worker answering, under the one title the table gives it`);
-          assert.ok(!after.includes(WORDING.unanswered.title), `${row.id}: and it is not reported as silence`);
-          const refusal = run.view.findAll({ type: "Callout", label: WORDING.refusedChange.title });
-          assert.equal(refusal.length, 1, `${row.id}: the refusal is one callout of its own`);
-          assert.equal(refusal[0]?.props["tone"], WORDING.refusedChange.tone, `${row.id}: and it carries the table's tone, because a refusal is not a note`);
         }
       }
       const onScreen = drawn(run.view);

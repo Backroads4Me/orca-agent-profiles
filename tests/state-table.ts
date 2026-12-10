@@ -621,12 +621,15 @@ export function chosenTeamText(overrides: Record<string, unknown> = {}): string 
   return validTeamText({ ...overrides, lead: { name: "Lead", bot: "lead-bot", agent: "pi" } });
 }
 
-/** What a row asks the panel to do to, and what the worker must then confirm. */
+/** The change one save row has the person hold, and what the worker must then answer. */
 export type WriteRow = {
+  /** The member whose form switch the row flips, named as the file names it. */
   name: string;
+  /** The value the worker is asked to put in the file. A row whose outcome is `unchanged`
+   * holds the value the file already has, which the screen does by flipping and unflipping. */
   enabled: boolean;
   /** The outcome the worker reports, and the only thing that establishes the `write` class. */
-  expect: "saved" | "unchanged" | "refused";
+  expect: "saved" | "unchanged";
   /** A line the file on disk must hold afterwards, so `saved` means the bytes really moved. */
   fileMustContain?: string;
   /** A line the file must still hold, so `unchanged` and `refused` mean nothing moved. */
@@ -712,7 +715,7 @@ export type StateRow = {
   allowed: string[];
   /** Claim classes this row may not make anywhere. */
   forbidden: readonly ClaimClass[];
-  /** A write to perform, for the toggle rows. */
+  /** The change one save row has the person hold, and what the worker must answer for it. */
   write?: WriteRow;
   /** The answer a mock row hands the panel directly. */
   /**
@@ -877,17 +880,6 @@ const AIMED_TEAM: TeamAnswer = { ...CLEAN_ANSWER, origin: "argument" };
  */
 export const DEAD_CHECK: TeamAnswer = { state: "checkFailed", failure: "the check could not finish: the host facts threw" };
 
-/**
- * A file that parsed and was refused by the shape rules, as the worker answers it. The toggle row
- * needs the refusal as an answer rather than as a file, because the roster a person pressed a
- * switch on belongs to the moment before the file went bad.
- */
-export const REFUSED_ANSWER: TeamAnswer = {
-  state: "refused",
-  path: "/tmp/agent-profiles-refused.team.json",
-  origin: "working directory",
-  failure: 'members.0.futureField: unrecognized key "futureField"',
-};
 
 /**
  * The same three read failures, for the two routes no screen can be handed: `beside`, which is
@@ -1090,15 +1082,15 @@ export const STATE_ROWS: readonly StateRow[] = [
     mock: mockFor(DEAD_CHECK, { listing: false }),
   },
   {
-    id: "T1-toggle-saved",
+    id: "T1-save-landed",
     state: "team",
     // The panel is handed the worker's recorded read and write; the write itself runs on the real
     // file, in the row's own tree, through the worker's only write path. A worker in plugin check
-    // refuses to write, so the live mount could not answer a toggle and the row would be testing a
+    // refuses to write, so the live mount could not answer a save and the row would be testing a
     // refusal it means to test as a save.
     drive: "mock",
     workerRow: true,
-    note: "The toggle's write landed and the file was re-read, which is the whole of what a save confirms.",
+    note: "The held change went out under Save, the write landed, and the file was re-read, which is the whole of what a save confirms.",
     files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
@@ -1109,13 +1101,13 @@ export const STATE_ROWS: readonly StateRow[] = [
     write: { name: "Reviewer", enabled: false, expect: "saved", fileMustContain: '"enabled": false' },
   },
   {
-    id: "T2-toggle-unchanged",
+    id: "T2-save-unchanged",
     state: "team",
-    // Driven by the worker's recorded read, as the saved row is; the no-op is proved by the file's
+    // Driven by the worker's recorded read, as the landed row is; the no-op is proved by the file's
     // own bytes, which the row checks after the press.
     drive: "mock",
     workerRow: true,
-    note: "The toggle was already where it was pressed, so the write was a byte-equal no-op.",
+    note: "The change the person held put back what the file already held, so the write was a byte-equal no-op.",
     files: { "team.team.json": chosenTeamText() },
     cwd: "root",
     origin: "working directory",
@@ -1124,28 +1116,6 @@ export const STATE_ROWS: readonly StateRow[] = [
     allowed: ["The check ran and refused nothing; 10 entries are unverified, for a host that could not be asked.", "Reviewer"],
     forbidden: ["absence", "cleanliness", "installation", "write"],
     write: { name: "Reviewer", enabled: true, expect: "unchanged", fileUnchanged: '"writes": false' },
-  },
-  {
-    id: "T3-toggle-refused",
-    state: "team",
-    drive: "mock",
-    workerRow: true,
-    note: "The worker answered and declined: a refusal is an answer, and the file is left as it was.",
-    files: { "future.team.json": refusedTeamText() },
-    cwd: "root",
-    origin: "working directory",
-    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
-    answer: "refused",
-    allowed: ["futureField", WORDING.refusedChange.title],
-    forbidden: ["absence", "cleanliness", "installation", "write"],
-    // A refused file draws no roster, so the switch a person pressed was drawn while the file still
-    // read as a team: the panel is holding the roster it was given, and the worker, asked now,
-    // refuses. The roster is the stale one; the refusal is this minute's, and it is the worker's own
-    // line rather than one this table typed.
-    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
-    // The value the switch is not already at, so the press is a real request. What the worker
-    // answers does not depend on it: the file it resolved is the refused one, and it declines.
-    write: { name: "Reviewer", enabled: false, expect: "refused", fileUnchanged: '"futureField": true' },
   },
   {
     id: "P1-asking",
@@ -1458,16 +1428,16 @@ export const STATE_ROWS: readonly StateRow[] = [
     forbidden: ["absence", "cleanliness", "installation", "write"],
   },
   {
-    id: "A6-aimed-toggle-saved",
+    id: "A6-aimed-save-landed",
     state: "team",
-    // The panel is handed the worker's recorded read and write, as the unaimed toggle rows are;
+    // The panel is handed the worker's recorded read and write, as the unaimed save rows are;
     // the write itself runs unguarded on the real files in this row's tree, through the request
     // the panel's press sends. A worker in plugin check refuses to write, so the live mount could
-    // not answer a toggle and the row would be testing a refusal it means to test as a save.
+    // not answer a save and the row would be testing a refusal it means to test as a save.
     drive: "mock",
     workerRow: true,
     checkScenario: false,
-    note: "The switch under an aim writes to the file that was aimed at: its bytes move and the file the search reaches keeps its own, which is all a save under an aim establishes, and the roster drawn afterwards is that file's.",
+    note: "Save under an aim writes to the file that was aimed at: its bytes move and the file the search reaches keeps its own, which is all a save under an aim establishes, and the roster drawn afterwards is that file's.",
     cwd: "root",
     files: {
       "searched.team.json": validTeamText(),
@@ -1484,30 +1454,6 @@ export const STATE_ROWS: readonly StateRow[] = [
       enabled: false,
       expect: "saved",
       fileMustContain: '"enabled": false',
-      untouchedFile: "searched.team.json",
-    },
-  },
-  {
-    id: "A7-aimed-toggle-refused",
-    state: "refused",
-    drive: "mock",
-    workerRow: true,
-    checkScenario: false,
-    note: "The switch under an aim meets a file the shape rules refuse: the refusal names the path the person gave and the key behind it, nothing is written, and the good team the search would have reached is not written instead.",
-    cwd: "root",
-    files: { "searched.team.json": validTeamText(), "future.team.json": refusedTeamText() },
-    aim: "future.team.json",
-    origin: "panel",
-    bar: { text: "Profiles: 1", tone: "warning", says: "1 problem" },
-    answer: "refused",
-    allowed: ["future.team.json", "futureField", "unrecognized key", WORDING.refusedChange.title],
-    forbidden: ["absence", "cleanliness", "installation", "write"],
-    mock: mockFor(CLEAN_ANSWER, { statusFrom: REFUSED_ANSWER, problems: [`${REFUSED_ANSWER.path}: ${REFUSED_ANSWER.failure}`] }),
-    write: {
-      name: "Reviewer",
-      enabled: false,
-      expect: "refused",
-      fileUnchanged: '"futureField": true',
       untouchedFile: "searched.team.json",
     },
   },
@@ -1568,12 +1514,12 @@ export const ROUTELESS_STATES: readonly { state: TeamAnswerState; why: string }[
  * Two rows share a pair only where they say different things about it. The `working directory`
  * team rows answer for the readings a read team can have - a counted problem, nothing to report,
  * an entry the rules report without refusing, no entry at all, and a rule this host could not
- * answer; the toggle rows answer for a press on a switch rather than for a read; `A5` and `A2`
+ * answer; the save rows answer for a press of Save rather than for a read; `A5` and `A2`
  * is at the path and one because a directory is.
  */
 export const PAIR_REQUIREMENTS: readonly { state: FileNamingState; origin: TeamTargetOrigin; rows: readonly string[] }[] = [
   { state: "team", origin: "argument", rows: ["S10-argument-team"] },
-  { state: "team", origin: "panel", rows: ["A1-aimed-team", "A6-aimed-toggle-saved"] },
+  { state: "team", origin: "panel", rows: ["A1-aimed-team", "A6-aimed-save-landed"] },
   { state: "team", origin: "environment", rows: ["E1-team-environment"] },
   { state: "team", origin: "beside", rows: ["S9-beside-team"] },
   {
@@ -1585,8 +1531,8 @@ export const PAIR_REQUIREMENTS: readonly { state: FileNamingState; origin: TeamT
       "S7-team-reported",
       "S7-team-spotless",
       "S7-team-held",
-      "T1-toggle-saved",
-      "T2-toggle-unchanged",
+      "T1-save-landed",
+      "T2-save-unchanged",
     ],
   },
   { state: "unreadable", origin: "argument", rows: ["F1-unreadable-argument"] },
@@ -1600,10 +1546,10 @@ export const PAIR_REQUIREMENTS: readonly { state: FileNamingState; origin: TeamT
   { state: "invalid", origin: "beside", rows: ["B2-invalid-beside"] },
   { state: "invalid", origin: "working directory", rows: ["S4-invalid"] },
   { state: "refused", origin: "argument", rows: ["F3-refused-argument"] },
-  { state: "refused", origin: "panel", rows: ["A3-aimed-refused", "A7-aimed-toggle-refused"] },
+  { state: "refused", origin: "panel", rows: ["A3-aimed-refused"] },
   { state: "refused", origin: "environment", rows: ["E3-refused-environment"] },
   { state: "refused", origin: "beside", rows: ["B3-refused-beside"] },
-  { state: "refused", origin: "working directory", rows: ["S5-refused", "T3-toggle-refused"] },
+  { state: "refused", origin: "working directory", rows: ["S5-refused"] },
 ];
 
 // ---------------------------------------------------------------------------
