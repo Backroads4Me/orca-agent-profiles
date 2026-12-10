@@ -28,6 +28,7 @@ import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } 
 // The harness arms test mode, which this file needs because it loads the worker for its status.
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
+import { fullPathRefusal } from "../src/shared/paths.ts";
 import {
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -506,10 +507,12 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
 //
 // The muted line under the box tells a person where `Create team` puts the file, so it has to name
 // the file the write really reaches. A name is slugged on the way to the disk, so the line carries
-// the slug rather than the typed text, and a name with nothing to slug from promises nothing at
-// all. The folder, the slug and the suffix are the save's own: the hint asks `typedTeamFile`, the
-// rule `createTeam` writes by, so a screen cannot promise one file while the worker puts down
-// another. `~` is how a person spells their own home directory, and it is what the line spells.
+// the slug rather than the typed text, a name with nothing to slug from promises nothing at all,
+// and a full path is promised only while the create would really write at it. The folder, the slug
+// and the suffix are the save's own: the hint asks `typedTeamFile` and `fullPathRefusal`, the
+// rules `createTeam` writes and refuses by, so a screen cannot promise one file while the worker
+// puts down another, nor promise any file the press would refuse to put down.
+// `~` is how a person spells their own home directory, and it is what the line spells.
 
 /** The screen's plain lines, which is where the hint under the box is drawn. */
 function drawnLines(view: TestPanel): string[] {
@@ -596,6 +599,34 @@ test("a full path typed instead of a name is shown as the file that will be used
     );
   } finally {
     await view.unmount();
+  }
+});
+
+// A path the create would refuse is no promise the line may make either: relative text names a
+// different file per working directory, and `~` is a home no shell has expanded for the plugin.
+// The line says the create's own reason instead of claiming the text would be used as it stands,
+// asked of `fullPathRefusal` - the very rule the create refuses by, so screen and press alike.
+test("a typed path the create would refuse is answered with its reason instead of a promise", async () => {
+  for (const typed of ["crews/alpha.team.json", "./x", "~/teams/alpha.team.json"]) {
+    const { requests } = panelRequests();
+    const view = await openPanel(requests);
+    try {
+      await openNewTeam(view);
+      await typeNewPath(view, typed);
+      const lines = drawnLines(view);
+      const refusal = fullPathRefusal(typed);
+      assert.ok(refusal !== undefined, `the shared rule turns "${typed}" down, so the hint must not promise it`);
+      assert.ok(
+        lines.some((line) => line.includes(refusal)),
+        `the hint under the box says the create's own reason for "${typed}"; the screen says ${lines.join(" | ")}`,
+      );
+      assert.ok(
+        !lines.some((line) => line.includes("used as it stands")),
+        `"${typed}" earns no promise of a file the press would refuse; the screen says ${lines.join(" | ")}`,
+      );
+    } finally {
+      await view.unmount();
+    }
   }
 });
 

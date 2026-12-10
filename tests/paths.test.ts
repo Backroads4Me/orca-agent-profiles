@@ -19,6 +19,7 @@ import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, editorBrowserOption
 import { tempTree } from "../dev/fixtures.ts";
 import {
   isRelativeFolderPath,
+  fullPathRefusal,
   MCP_SERVER_FILE,
   MCP_SERVER_MAIN_EXPORT,
   MCP_SERVER_SEGMENTS,
@@ -406,5 +407,36 @@ test("ORCA_USER_DATA_PATH is protected too, and is never where the stable copy g
     if (had) process.env["ORCA_USER_DATA_PATH"] = previous;
     else delete process.env["ORCA_USER_DATA_PATH"];
     tree.remove();
+  }
+});
+
+// A create writes at the very file its path spells, so it accepts only text that names one file
+// wherever the worker happens to be standing. The line under the screen's "New team" box asks
+// this one rule too, which is what keeps a promise on the screen from outliving the press that
+// would refuse it.
+test("fullPathRefusal turns down a path that names no file, and only those", () => {
+  for (const typed of ["/data/crews/alpha.team.json", "/x"]) {
+    assert.equal(fullPathRefusal(typed), undefined, `"${typed}" is absolute and names the one file a create aims at`);
+  }
+  // The Windows spellings of an absolute path answer too, because a person may name a file on
+  // any host the plugin runs on.
+  assert.equal(fullPathRefusal("C:\\teams\\alpha.team.json"), undefined, "a drive-absolute path names one file");
+  assert.equal(fullPathRefusal("\\\\server\\share\\alpha.team.json"), undefined, "a network share path names one file");
+  for (const typed of ["crews/alpha.team.json", "alpha.team.json", "./x", "~/teams/alpha.team.json"]) {
+    const refusal = fullPathRefusal(typed);
+    assert.ok(refusal !== undefined, `"${typed}" means a different file per working directory, so it is refused`);
+    assert.ok(
+      refusal.startsWith(`"${typed}" is not an absolute path`),
+      `the refusal names the text it turns down and says why: ${refusal}`,
+    );
+  }
+});
+
+test("the hint and the create ask the shared rule rather than quoting its sentence themselves", () => {
+  // One rule, asked by both sides of the screen: a second copy of the sentence would let the
+  // hint keep promising a path the worker no longer accepts.
+  for (const source of ["src/panel/new-team.tsx", "src/worker/main.ts"]) {
+    const text = readFileSync(join(repoRoot, source), "utf8");
+    assert.doesNotMatch(text, /is not an absolute path/, `${source} quotes the absolute-path refusal instead of asking fullPathRefusal`);
   }
 });

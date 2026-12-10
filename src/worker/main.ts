@@ -43,14 +43,14 @@
 // and the create in `createTeamFromPreset` each consult it before they touch the disk.
 
 import { hostname, userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -1217,9 +1217,8 @@ export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamIn
   if (presetId === "") return noFile("the request names no preset to create a team from");
   if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   if (target === undefined) return noFile("the request names no file to create the team at");
-  if (!isAbsolute(target)) {
-    return noFile(`"${target}" is not an absolute path, so this request does not name one file to create`);
-  }
+  const pathRefusal = fullPathRefusal(target);
+  if (pathRefusal !== undefined) return noFile(pathRefusal);
   if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
   if (!isTeamFileName(target)) {
     return refused(`${target} is not a team file name: a team is created only at a name ending in ${TEAM_FILE_SUFFIX}`);

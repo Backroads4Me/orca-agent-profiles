@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { TEAM_FILE_SUFFIX } from "../src/shared/paths.ts";
+import { TEAM_FILE_SUFFIX, fullPathRefusal } from "../src/shared/paths.ts";
 import { codePresetProvider } from "../src/shared/preset-provider.ts";
 import {
   CREATE_TEAM_REQUEST,
@@ -302,6 +302,27 @@ test("the file a create leaves behind passes the plugin's own team checker", asy
     assert.equal(answer.status, "saved", `there is no created file to check: ${answer.reason ?? "no reason given"}`);
     assert.equal(existsSync(path), true, "the created file is where the request aimed it");
     assert.equal(await checkAll({ localDir: tree.dir, presets: codePresetProvider() }), 0, "the created file did not pass `npm run teams`");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The reason a refused path earns is the shared rule's own sentence, because the hint under the
+// screen's box asks that same rule before it promises a file: what a person reads under the box
+// is what the press answers back, word for word.
+test("a create refuses a path the shared rule turns down, in the rule's own sentence", async () => {
+  const tree = tempTree("agent-profiles-new-team-create-");
+  try {
+    const preset = PRESETS[0]!;
+    for (const path of ["crews/relative-crew.team.json", "./x", "~/teams/alpha.team.json"]) {
+      const writer = recordingWriteFs();
+      const { answer, posts } = await pressCreate(depsFor(tree, { writeFs: writer }), { presetId: preset.id, target: { path } });
+      assert.equal(answer.status, "refused", `"${path}" was answered as a create: ${JSON.stringify(answer)}`);
+      assert.equal(answer.reason, fullPathRefusal(path), `the create did not answer "${path}" with the sentence the hint quotes`);
+      assert.deepEqual(teamFileWrites(writer), [], `"${path}": the refused create asked for a team file anywhere`);
+      assert.deepEqual(posts, [], `"${path}": a refusal tells no panel to re-read a file that did not appear`);
+    }
+    assert.deepEqual(teamFilesIn(tree), [], "no case wrote a team file, in the tree or into the working directory");
   } finally {
     tree.remove();
   }
