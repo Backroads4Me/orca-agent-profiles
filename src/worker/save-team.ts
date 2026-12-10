@@ -1,0 +1,131 @@
+// The one door a team file is written through.
+
+// The panel's save button, the panel's toggles and the team CLI all hand a document to
+// `saveTeam`, so the three promises a person can feel about saving live in this one
+// function: a document the validator refuses never reaches the disk, a file that changed
+// since the caller read it is refused rather than won, and a replacement arrives in one
+// step so a crash leaves the old team whole and a stray temp file behind.
+//
+// The bytes themselves are somebody else's business. `fs-writer.ts` is the only module
+// under `src/**` allowed the fs write APIs (amendment 50), so this module asks that module
+// for a create or a replacement and imports nothing from `node:fs` of its own. Keeping
+// this file small is the point of it: the machinery it replaces carried tokens, previews
+// and retries, and none of those changed what lands on the disk.
+
+import { createHash } from "node:crypto";
+
+import { gateIssues, validateTeam, type ValidationIssue } from "../shared/schema.ts";
+import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type LeftContents, type WriteFs } from "./fs-writer.ts";
+import { teamFileText } from "./teams.ts";
+
+/**
+ * `"sha256:"` followed by the lowercase hex SHA-256 of the bytes.
+ *
+ * The prefix is part of the value, not decoration: a hash travels through the panel's
+ * state and the worker's requests as a string, and a bare hex digest cannot be told apart
+ * from any other 64 characters. A string is hashed as the UTF-8 bytes it encodes to, so a
+ * caller holding text and a caller holding bytes get the same answer for the same file.
+ */
+export function fileHash(bytes: Uint8Array | string): string {
+  const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  return `sha256:${createHash("sha256").update(data).digest("hex")}`;
+}
+
+/** What asking a path for its hash came back with. */
+type CurrentFile = { hash: string | null } | { failure: string };
+
+/**
+ * What saving a team file did.
+ *
+ * Every refusal writes nothing, and each says what stands at the path instead: the
+ * validator's own lines, the hash of the bytes that won the race, or the filesystem's own
+ * words for the failure.
+ */
+export type SaveTeamResult =
+  /** The file holds `doc` and `hash` is the hash of the file as it now stands. */
+  | { ok: true; hash: string }
+  /** Not the file the caller read. `hash` names the bytes standing there, `null` when nothing is. */
+  | { ok: false; reason: "stale"; hash: string | null }
+  /** The document failed the "save" gate, so the disk was never touched. */
+  | { ok: false; reason: "invalid"; issues: ValidationIssue[] }
+  /** The filesystem refused or failed the write, or the file could not be read to be compared. */
+  | { ok: false; reason: "write-failed"; message: string };
+
+/**
+ * The hash of the bytes at `path`, or `null` when no file is there.
+ *
+ * Absence and unreadability are asked as two questions because `read` cannot tell them
+ * apart: it answers `undefined` both for a name that is not there and for one the disk
+ * would not open. Only the first is a file the caller may create, so treating a refusal to
+ * open as absence is how a team file gets renamed over by a save that believed it was
+ * writing the first one.
+ */
+function currentFile(path: string, fs: WriteFs): CurrentFile {
+  if (fs.entry(path).kind === "absent") return { hash: null };
+  const bytes = fs.read(path);
+  if (bytes === undefined) return { failure: `${path} is there and could not be read, so nothing standing there can be judged or replaced` };
+  return { hash: fileHash(bytes) };
+}
+
+/** How the bytes a failed create left behind are named, in the one claim a path supports. */
+const LEFT_BEHIND: Record<LeftContents, string> = {
+  "holds-intended-bytes": "these bytes",
+  "holds-other-bytes": "bytes that are not these",
+  "cannot-read": "bytes this save could not read",
+};
+
+/** The filesystem's own words for a create that did not create. */
+function createFailure(outcome: Exclude<CreateOutcome, { status: "created" }>): string {
+  switch (outcome.status) {
+    case "exists":
+      return `${outcome.path} appeared while this save was running, and a new team file never replaces a file that is there`;
+    case "not-created":
+      return `${outcome.path} was not created: ${outcome.reason}`;
+    case "written-and-left":
+      return `${outcome.path} keeps ${LEFT_BEHIND[outcome.contents]} after the write failed: ${outcome.reason}`;
+  }
+}
+
+/**
+ * Write `doc` to `path`, or refuse and leave the disk alone.
+ *
+ * `baseHash` is the hash of the file the caller read, or `null` when the caller expects no
+ * file there. It is checked against the bytes standing at the path now, which is what makes
+ * two people editing one team safe from each other: whoever read first is the only one whose
+ * save lands, and the other is told the file moved under them and keeps their work on screen.
+ *
+ * The order is the order of what a person needs to hear. The document is judged first, so a
+ * team the validator refuses never causes a read of a file it could have gone to; then the
+ * file is asked what it is now; then the bytes are compared, so a save of a document that is
+ * already saved reports success and leaves no bytes and no temp file behind.
+ *
+ * Nothing here throws. A save cannot be half done: a new file is created with `O_EXCL` so it
+ * never replaces one that arrived late, and an edit goes to a temp file beside the target and
+ * is renamed over it, the one step the filesystem makes atomic.
+ */
+export function saveTeam(path: string, baseHash: string | null, doc: unknown, fs: WriteFs = nodeWriteFs): SaveTeamResult {
+  const issues = gateIssues(validateTeam(doc), "save");
+  if (issues.length > 0) return { ok: false, reason: "invalid", issues };
+
+  const text = teamFileText(doc);
+  const wanted = fileHash(text);
+
+  const standing = currentFile(path, fs);
+  if ("failure" in standing) return { ok: false, reason: "write-failed", message: standing.failure };
+  if (standing.hash !== baseHash) return { ok: false, reason: "stale", hash: standing.hash };
+  if (standing.hash === wanted) return { ok: true, hash: wanted };
+
+  try {
+    if (standing.hash === null) {
+      const created = createFileIfAbsent(path, text, fs);
+      if (created.status !== "created") return { ok: false, reason: "write-failed", message: createFailure(created) };
+      return { ok: true, hash: wanted };
+    }
+    // `wrote: false` here means the writer found the bytes it was handed already standing
+    // there, which is the success this call came for, so both answers are the same claim.
+    writeFileIfChanged(path, text, fs);
+    return { ok: true, hash: wanted };
+  } catch (error) {
+    return { ok: false, reason: "write-failed", message: error instanceof Error ? error.message : String(error) };
+  }
+}

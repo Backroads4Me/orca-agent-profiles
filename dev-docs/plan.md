@@ -57,6 +57,3 @@ installed-copy drift reporting, the rest of the CLI.
 - Remove now-unused modules once S3 lands: scrubber, secret rules, model
   sources, host facts, preset provider indirection, if nothing on the MVP
   path imports them.
-- Eight tests fail in a sandbox whose home and host name differ from the
-  owner's machine (privacy and child-environment checks). Confirm they pass on
-  the owner's machine; they failed identically before the overhaul.
