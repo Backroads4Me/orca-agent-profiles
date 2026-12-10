@@ -105,3 +105,5 @@ installed-copy drift reporting, the rest of the CLI.
   so the command dies by stack trace instead of answering.
 - The worker answers the `setMember` request and no screen sends it: the panel's roster writes
   nothing, so the request is a write path with a handler, a test and no caller.
+
+- A team of about 100 members makes the panel refuse to draw.
