@@ -16,7 +16,7 @@ import { tempTree } from "../dev/fixtures.ts";
 import type { ValidationIssue } from "../src/shared/schema.ts";
 import { fileHash, saveTeam } from "../src/worker/save-team.ts";
 import { teamFileText } from "../src/worker/teams.ts";
-import { recordingWriteFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 
 /** The digest the contract promises, worked out here so no test borrows the code under test. */
 function sha256(text: string): string {
@@ -27,6 +27,80 @@ function sha256(text: string): string {
 function bytesAt(fs: RecordingWriteFs, path: string): string | undefined {
   const bytes = fs.read(path);
   return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+}
+
+/** The text standing at `path`, asked of the real reader, so a writer that refuses to read cannot hide it. */
+function textOnDisk(path: string): string | undefined {
+  return realReadFs.read(path);
+}
+
+/**
+ * Where a save's write goes wrong, in the terms a disk fails in.
+ *
+ * Each fault breaks one step of the injected `WriteFs` at one path, so a failed write is
+ * a state the adapter answers rather than a permission a test has to win against the
+ * host. `rename` is the step that carries the bytes onto the target, `createExclusive`
+ * is the one that puts a new file down, `mkdir` runs in the window between the save's
+ * check and its create, and `read` is how a file that is there can still refuse its
+ * bytes back.
+ */
+type WriteFault =
+  | { at: "rename"; then: "silently-drop" | "throw" }
+  | { at: "createExclusive"; then: "silently-drop" }
+  | { at: "mkdir"; then: "rival-writes-file"; rival: string }
+  | { at: "read"; then: "refuse" };
+
+/**
+ * The real writer with one step made to fail on `target`, still recording every call it
+ * was asked to make. Everything the fault does not name stays the real filesystem.
+ */
+function faultyWriteFs(target: string, fault: WriteFault): RecordingWriteFs {
+  const inner = recordingWriteFs();
+  if (fault.at === "rename") {
+    return {
+      ...inner,
+      rename(from, to) {
+        if (to !== target) return inner.rename(from, to);
+        if (fault.then === "throw") {
+          throw Object.assign(new Error(`${to}: rename is not permitted`), { code: "EACCES" });
+        }
+        // The bytes stay in the temp file: the one step the filesystem makes atomic
+        // does not happen, and nothing reports it.
+        inner.records.push({ op: "rename", path: to });
+      },
+    };
+  }
+  if (fault.at === "createExclusive") {
+    return {
+      ...inner,
+      createExclusive(path, bytes, mode) {
+        if (path !== target) return inner.createExclusive(path, bytes, mode);
+        // The create comes back having put nothing down.
+        inner.records.push({ op: "createExclusive", path, bytes: bytes.length });
+      },
+    };
+  }
+  if (fault.at === "mkdir") {
+    return {
+      ...inner,
+      mkdir(dir) {
+        inner.mkdir(dir);
+        // The save has already asked what stood at the path and found nothing, which is
+        // the moment a second writer takes.
+        if (dir === dirname(target)) {
+          inner.createExclusive(target, new TextEncoder().encode(fault.rival), 0o644);
+        }
+      },
+    };
+  }
+  return {
+    ...inner,
+    // `entry` still answers that a file stands at the name: the name opens and its bytes
+    // do not come back. `observeFile` asks this adapter's own `readNoFollow`, so both
+    // byte doors are shut together.
+    read: () => undefined,
+    readNoFollow: () => undefined,
+  };
 }
 
 test("a new team file is created with the document's own text", () => {
@@ -185,6 +259,99 @@ test("a save that would not change the file returns ok and writes nothing", () =
     assert.equal(again.hash, created.hash);
     assert.equal(fs.writes().length, writesSoFar, "a save that changes nothing leaves no bytes and no temp file behind");
     assert.equal(bytesAt(fs, path), teamFileText(doc));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("an edit whose bytes never reach the file answers write-failed", () => {
+  const tree = tempTree("agent-profiles-save-lost-rename-");
+  try {
+    const before = validTeamText();
+    const path = tree.write("crew.team.json", before);
+    const fs = faultyWriteFs(path, { at: "rename", then: "silently-drop" });
+    const edited = validTeam({ team: { name: "Renamed team" } });
+    const result = saveTeam(path, sha256(before), edited, fs);
+    if (result.ok || result.reason !== "write-failed") {
+      assert.fail(`a save whose bytes never landed answers write-failed, got ${JSON.stringify(result)}`);
+    }
+    assert.ok(result.message.length > 0, "the caller gets the filesystem's own words for the failure");
+    assert.equal(textOnDisk(path), before, "the bytes that stood there before the save still stand there");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a new file whose bytes never land answers write-failed", () => {
+  const tree = tempTree("agent-profiles-save-lost-create-");
+  try {
+    const path = join(tree.dir, "crew.team.json");
+    const fs = faultyWriteFs(path, { at: "createExclusive", then: "silently-drop" });
+    const result = saveTeam(path, null, validTeam(), fs);
+    if (result.ok || result.reason !== "write-failed") {
+      assert.fail(`a create that left no file behind answers write-failed, got ${JSON.stringify(result)}`);
+    }
+    assert.ok(result.message.length > 0, "the caller gets the filesystem's own words for the failure");
+    assert.equal(textOnDisk(path), undefined, "nothing stands at the path the save reported on");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a write that throws on an edit answers write-failed and keeps the old bytes", () => {
+  const tree = tempTree("agent-profiles-save-thrown-write-");
+  try {
+    const before = validTeamText();
+    const path = tree.write("crew.team.json", before);
+    const fs = faultyWriteFs(path, { at: "rename", then: "throw" });
+    const edited = validTeam({ team: { name: "Renamed team" } });
+    const result = saveTeam(path, sha256(before), edited, fs);
+    if (result.ok || result.reason !== "write-failed") {
+      assert.fail(`a write the disk refused answers write-failed, got ${JSON.stringify(result)}`);
+    }
+    assert.equal(textOnDisk(path), before, "a refused write leaves the team the person had before it");
+    assert.ok(
+      fs.writes().every((record) => record.path !== path),
+      "no bytes were put at the target name, only at the temp file beside it",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file that appears between the check and the create answers write-failed", () => {
+  const tree = tempTree("agent-profiles-save-late-file-");
+  try {
+    const path = join(tree.dir, "crew.team.json");
+    const rival = validTeamText({ team: { name: "Another writer's team" } });
+    const fs = faultyWriteFs(path, { at: "mkdir", then: "rival-writes-file", rival });
+    const result = saveTeam(path, null, validTeam({ team: { name: "My team" } }), fs);
+    if (result.ok || result.reason !== "write-failed") {
+      assert.fail(`a create that arrived at a taken name answers write-failed, got ${JSON.stringify(result)}`);
+    }
+    assert.equal(textOnDisk(path), rival, "the file that arrived late keeps its own bytes");
+    assert.ok(
+      fs.writes().every((record) => record.op !== "rename" || record.path !== path),
+      "a create never renames over the file that arrived late, which is what kept its bytes",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file that is there and cannot be read is not treated as absent", () => {
+  const tree = tempTree("agent-profiles-save-unreadable-");
+  try {
+    const before = validTeamText();
+    const path = tree.write("crew.team.json", before);
+    const fs = faultyWriteFs(path, { at: "read", then: "refuse" });
+    const edited = validTeam({ team: { name: "Renamed team" } });
+    const result = saveTeam(path, sha256(before), edited, fs);
+    if (result.ok || result.reason !== "write-failed") {
+      assert.fail(`a file nobody could read is judged, not called absent, got ${JSON.stringify(result)}`);
+    }
+    assert.equal(textOnDisk(path), before, "the unreadable file keeps its own bytes");
+    assert.deepEqual(fs.writes(), [], "nothing is written over a file this save could not read");
   } finally {
     tree.remove();
   }
