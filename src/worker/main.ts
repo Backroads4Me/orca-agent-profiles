@@ -926,8 +926,10 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
  * normalised team, so the keys the person wrote and the order they wrote them in come back out and
  * no default the validator invented is written in. The write landed: the change is saved by
  * `saveTeam`, the save path this toggle uses, which validates the whole document at the save
- * gate before any byte is written and hands the bytes to `src/worker/fs-writer.ts`, and a press
- * that asks for what the file already holds is answered `unchanged` with the disk left alone.
+ * gate before any byte is written and hands the bytes to `src/worker/fs-writer.ts`. A press that
+ * asks for what the file already holds is answered `unchanged` by the toggle itself, before any
+ * save is asked: the switch compares its own value with the file's, and `saveTeam` has no such
+ * status, because it answers `ok` for a write and for bytes already on disk alike.
  * The file still parses: the team this returns is the file re-read and re-validated from disk,
  * so a write whose bytes did not come back as a team is never reported as a saved roster.
  * The sentence a surface says about it names the change and the switch its value, and
