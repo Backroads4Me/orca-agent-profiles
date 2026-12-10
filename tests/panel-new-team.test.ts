@@ -1,0 +1,502 @@
+// Starting a team from a shipped preset, in the panel's "New team" section.
+//
+// The presets are the worker's to hold. A screen's bundle is kept inside the plugin's own byte
+// budget, so the picker is filled from what `newTeamPreview` answers and nothing here imports the
+// preset data: these two requests are the only place a shipped preset reaches a surface.
+//
+// The section starts closed, and Orca's finders see only what is drawn, so its controls are
+// missing from the tree until a person opens it. Open, it offers a "Preset" picker, a "New team
+// file" box, and the "Create team" button. Choosing a preset is a request rather than a lookup,
+// and the answer decides what the screen may show: the team's name and its member names when the
+// worker has a copy to hand over, and the worker's own reason when it has none.
+//
+// "Create team" waits for both halves of the order, and one press sends one request. A second
+// press while one is out sends nothing, which is one act done twice with two answers to show for
+// it. `saved` means the worker put the preset's copy at that name and read it back, so the panel
+// opens it exactly as an Open would: the fields show the new file and the next panel of this
+// plugin opens on it. `refused` is the worker answering and declining: the chosen preset and the
+// typed path stay where they are, and the worker's own reason is what a person reads.
+//
+// `mount` runs the real panel runtime, so a control the panel does not draw is missing here the
+// way it would be missing in the sidebar, and a thrown render lands in `view.errors`. The kit
+// refuses to act on a disabled control, so whether Create team may be pressed is read off the
+// element's own props.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
+// The harness arms test mode, which this file needs because it loads the worker for its status.
+import "../dev/fixtures.ts";
+import * as panel from "../src/panel/panel.tsx";
+import {
+  CREATE_TEAM_REQUEST,
+  NEW_TEAM_PREVIEW_REQUEST,
+  RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
+  STATUS_REQUEST,
+  TEAM_DOCUMENT_REQUEST,
+  TEAM_LIST_REQUEST,
+  TEAM_STATUS_REQUEST,
+  type CreateTeamInput,
+  type NewTeamPreview,
+  type NewTeamPreviewInput,
+  type SetMemberResult,
+  type TargetedRequest,
+  type TeamAnswer,
+  type TeamDocumentAnswer,
+  type TeamList,
+  type WorkerStatus,
+} from "../src/shared/protocol.ts";
+import * as worker from "../src/worker/main.ts";
+import { validTeam } from "./team-fixtures.ts";
+
+/** Where the worker's own search runs, which is the directory a `none` answer names. */
+const SEARCHED_FROM = "/project/work";
+/** The file this screen is asked to put down, which stands nowhere until a create is answered. */
+const NEW_PATH = "/project/work/new-team.team.json";
+const NEW_HASH = "c".repeat(64);
+
+/**
+ * The two presets the worker offers. These are the worker's answers, not the shipped ones: a
+ * picker that carried the plugin's own preset data would fill itself with names that are not here.
+ */
+const PRESET_A = { id: "alpha-crew", name: "Alpha crew", description: "A crew that ships one repository." };
+const PRESET_B = { id: "beta-crew", name: "Beta crew", description: "A crew that reviews one repository." };
+const OFFERED: readonly { id: string; name: string; description: string }[] = [PRESET_A, PRESET_B];
+/** What the worker says about the preset it lists but has no copy of. */
+const PRESET_B_REFUSAL = `the plugin has no preset copy for ${PRESET_B.id}`;
+
+/** The team name and members of `PRESET_A`'s copy. None of these is on screen before it is chosen. */
+const PREVIEW_TEAM = "Alpha delivery";
+const PREVIEW_MEMBERS = ["Planner", "Builder", "Checker"];
+
+/**
+ * The document a create would put down for `PRESET_A`: `copyPreset`'s shape, a team file with the
+ * preset it came from recorded on it, handed over as data rather than as the shipped preset.
+ */
+function previewDocument(): Record<string, unknown> {
+  return validTeam({
+    preset: { id: PRESET_A.id, name: PRESET_A.name },
+    team: { name: PREVIEW_TEAM, description: PRESET_A.description },
+    members: PREVIEW_MEMBERS.map((name, index) => ({
+      name,
+      whenToUse: "Chosen by the lead for the one kind of work this member is meant for.",
+      agent: "pi",
+      writes: index === 1,
+    })),
+  });
+}
+
+const NEW_TEXT = `${JSON.stringify(previewDocument(), null, 2)}\n`;
+
+type FileOnDisk = { text: string; hash: string };
+type Doc = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is Doc => typeof value === "object" && value !== null && !Array.isArray(value);
+const asRecord = (value: unknown): Doc => (isRecord(value) ? value : {});
+const textOf = (holder: Doc, key: string): string => {
+  const value = holder[key];
+  return typeof value === "string" ? value : "";
+};
+
+/** The answer for a file the worker read: its own bytes, read as a team. */
+function teamAnswerFor(doc: unknown, path: string): TeamAnswer {
+  const parsed = asRecord(doc);
+  const team = asRecord(parsed["team"]);
+  const lead = asRecord(parsed["lead"]);
+  const members = Array.isArray(parsed["members"]) ? (parsed["members"] as unknown[]).map(asRecord) : [];
+  return {
+    state: "team",
+    path,
+    origin: "working directory",
+    team: textOf(team, "name"),
+    description: textOf(team, "description"),
+    lead: textOf(lead, "name"),
+    leadProfile: { name: textOf(lead, "name"), bot: textOf(lead, "bot"), agent: textOf(lead, "agent"), dispatchSkill: true, projectMode: "pr-only" },
+    members: members.map((member, index) => ({
+      name: textOf(member, "name"),
+      enabled: member["enabled"] !== false,
+      selection: index === 0 ? "auto" : "named-only",
+      whenToUse: textOf(member, "whenToUse"),
+      notFor: textOf(member, "notFor"),
+      writes: member["writes"] === true,
+    })),
+    issues: [],
+  };
+}
+
+/** A panel nobody has aimed: the worker's own search found no team file anywhere above the cwd. */
+const NO_TEAM: TeamAnswer = { state: "none", searchedFrom: SEARCHED_FROM };
+
+const statusOf = (answer: TeamAnswer): WorkerStatus => worker.statusFrom(answer, [], []);
+
+/** What the worker answers a preview with, decided from the input the screen sent. */
+type PreviewAnswer = (input: NewTeamPreviewInput | undefined) => NewTeamPreview;
+/** What the worker answers a create with. A test that says nothing is refused. */
+type CreateAnswer = (input: CreateTeamInput) => SetMemberResult | Promise<SetMemberResult>;
+
+/**
+ * The listing, and the copy of whichever preset the request names.
+ *
+ * `PRESET_B` is on offer and has no copy, which is the answer the screen must not fill in itself:
+ * a picker beside a preview of a roster nobody chose would offer to create a team the worker never
+ * handed over.
+ */
+const listedFor: PreviewAnswer = (input) => {
+  const presetId = typeof input?.presetId === "string" ? input.presetId.trim() : "";
+  if (presetId === "") return { presets: [...OFFERED] };
+  if (presetId === PRESET_A.id) return { presets: [...OFFERED], team: previewDocument() };
+  return { presets: [...OFFERED], refusal: PRESET_B_REFUSAL };
+};
+
+/**
+ * Every request this screen makes, answered, with the team files behind it.
+ *
+ * `files` is what the worker reads from, so the create that puts a file down is the only thing
+ * that fills it, and a create nobody meant to allow is refused rather than quietly answered. The
+ * status, the listing and the document all come out of the same bytes, so no two parts of the
+ * screen can describe two different files.
+ */
+function panelRequests(
+  options: { preview?: PreviewAnswer; create?: CreateAnswer } = {},
+): {
+  requests: MockRequests;
+  files: Map<string, FileOnDisk>;
+  created: CreateTeamInput[];
+  previewed: (NewTeamPreviewInput | undefined)[];
+  documentReads: string[];
+} {
+  const files = new Map<string, FileOnDisk>();
+  const created: CreateTeamInput[] = [];
+  const previewed: (NewTeamPreviewInput | undefined)[] = [];
+  const documentReads: string[] = [];
+  const pathOf = (input: TargetedRequest | undefined): string | undefined => input?.target?.path;
+  const answerFor = (input: TargetedRequest | undefined): TeamAnswer => {
+    const path = pathOf(input);
+    if (path === undefined) return NO_TEAM;
+    const file = files.get(path);
+    return file === undefined ? NO_TEAM : teamAnswerFor(JSON.parse(file.text) as Doc, path);
+  };
+  const create: CreateAnswer =
+    options.create ?? (() => ({ status: "refused", reason: "this step creates no file", team: NO_TEAM }));
+  const requests: MockRequests = {
+    [STATUS_REQUEST]: (input: TargetedRequest | undefined) => statusOf(answerFor(input)),
+    [TEAM_LIST_REQUEST]: (input: TargetedRequest | undefined): TeamList => {
+      const path = pathOf(input);
+      return path === undefined
+        ? { dir: SEARCHED_FROM, files: [...files.keys()], searchedFrom: SEARCHED_FROM }
+        : { current: path, dir: SEARCHED_FROM, files: [...files.keys()] };
+    },
+    [TEAM_STATUS_REQUEST]: (input: TargetedRequest | undefined) => answerFor(input),
+    [TEAM_DOCUMENT_REQUEST]: (input: TargetedRequest | undefined): TeamDocumentAnswer => {
+      const path = pathOf(input);
+      if (path === undefined) {
+        return { state: "unavailable", reason: "no file is aimed at, so no bytes were asked for", team: NO_TEAM };
+      }
+      documentReads.push(path);
+      const file = files.get(path);
+      if (file === undefined) return { state: "unavailable", reason: `nothing is filed at ${path}`, team: NO_TEAM };
+      return { state: "document", path, text: file.text, hash: file.hash };
+    },
+    [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(answerFor(input)),
+    // This screen creates a new file and edits none, so a save that reached the worker here is a
+    // bug on the screen and is refused rather than left to answer a file nobody is editing.
+    [SAVE_DOCUMENT_REQUEST]: { status: "refused", reason: "this screen edits no existing file", team: NO_TEAM },
+    [NEW_TEAM_PREVIEW_REQUEST]: (input: NewTeamPreviewInput | undefined): NewTeamPreview => {
+      previewed.push(structuredClone(input));
+      return (options.preview ?? listedFor)(input);
+    },
+    [CREATE_TEAM_REQUEST]: (input: CreateTeamInput): SetMemberResult | Promise<SetMemberResult> => {
+      created.push(structuredClone(input));
+      return create(input);
+    },
+  };
+  return { requests, files, created, previewed, documentReads };
+}
+
+/** The panel with nobody's file open, which is where a person is before a team exists. */
+async function openPanel(requests: MockRequests): Promise<TestPanel> {
+  const view = await mount(panel, { host: mockHost({ requests }) });
+  await view.settled();
+  return view;
+}
+
+function controlFor(view: TestPanel, label: string): TestElement {
+  const found = view.find({ label });
+  if (found === null) {
+    assert.fail(`the panel draws no control labelled "${label}"; the controls are ${view.findAll({}).map((element) => element.label ?? element.type).join(", ")}`);
+  }
+  return found;
+}
+
+function valueOf(view: TestPanel, label: string): unknown {
+  return view.valueOf(controlFor(view, label));
+}
+
+/** Every string the panel drew, so a claim about the screen is a claim about the tree. */
+function drawn(view: TestPanel): string[] {
+  const strings: string[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === "string") strings.push(node);
+    else if (Array.isArray(node)) node.forEach(walk);
+    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+  };
+  walk(view.tree());
+  return strings;
+}
+
+/** The section's own title, so a claim about it is a claim about a control Orca draws. */
+function newTeamSection(view: TestPanel): TestElement {
+  // A Collapsible's title is what the kit reports as its label, and a closed one keeps its
+  // contents out of the tree entirely, so the section is found by its title and its controls are
+  // only findable once a person has opened it.
+  const found = view.find({ type: "Collapsible", label: "New team" });
+  assert.ok(
+    found !== null,
+    `the panel draws no collapsible section titled "New team"; the sections are ${view.findAll({ type: "Collapsible" }).map((element) => element.label ?? element.text).join(" | ") || "none"}`,
+  );
+  return found;
+}
+
+async function openNewTeam(view: TestPanel): Promise<void> {
+  const section = newTeamSection(view);
+  await view.toggle(section);
+  await view.settled();
+}
+
+/** What the picker offers, as the worker's answer filled it. */
+function presetOptions(view: TestPanel): { value: string; label: string }[] {
+  const select = view.find({ type: "Select", label: "Preset" });
+  if (select === null) return [];
+  const options = select.props["options"];
+  return Array.isArray(options) ? (options as { value: string; label: string }[]) : [];
+}
+
+function createButton(view: TestPanel): TestElement | null {
+  return view.find({ type: "Button", text: "Create team" });
+}
+
+async function typeNewPath(view: TestPanel, path: string = NEW_PATH): Promise<void> {
+  await view.type(controlFor(view, "New team file"), path, { replace: true });
+}
+
+/** Choose a preset and wait for the worker to be asked about it, as a slow preview would. */
+async function choosePreset(view: TestPanel, previewed: (NewTeamPreviewInput | undefined)[], presetId: string): Promise<void> {
+  const before = previewed.length;
+  await view.select({ type: "Select", label: "Preset" }, presetId);
+  await until(() => previewed.slice(before).some((input) => input?.presetId === presetId), `the worker to be asked to preview "${presetId}"`);
+  await view.settled();
+}
+
+/** Wait until `ready()` says so, and say what never arrived when it does not. */
+async function until(ready: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+test('the "New team" section is drawn closed, so nothing in it is on screen until it is opened', async () => {
+  const { requests } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    assert.deepEqual(view.errors, [], "the panel drew itself without throwing");
+    assert.ok(drawn(view).includes("New team"), `the section is titled "New team"; the screen says ${drawn(view).join(" | ")}`);
+    assert.equal(view.find({ type: "Select", label: "Preset" }), null, "a closed section draws no preset picker");
+    assert.equal(view.find({ type: "Input", label: "New team file" }), null, "and no box for the new file's path");
+    assert.equal(createButton(view), null, "and no Create team button");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("open, it offers a Preset picker filled from newTeamPreview, a New team file box, and Create team", async () => {
+  const { requests } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await until(() => presetOptions(view).length === OFFERED.length, "the picker to hold the presets the worker offered");
+    assert.deepEqual(
+      presetOptions(view).map((option) => [option.value, option.label]),
+      OFFERED.map((preset) => [preset.id, preset.name]),
+      "the picker offers each preset the worker listed, asked by id and read by name; it holds " + JSON.stringify(presetOptions(view)),
+    );
+    assert.ok(view.find({ type: "Input", label: "New team file" }) !== null, "the new file's path is something a person types");
+    const button = createButton(view);
+    assert.ok(button !== null, "and the section carries the button that asks for the create");
+    assert.equal(button.disabled, true, "and it is drawn before either half of the order exists, so it is the button itself, not a missing one");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("choosing a preset asks the worker for that preset and shows its team and member names", async () => {
+  const { requests, previewed } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    for (const name of [PREVIEW_TEAM, ...PREVIEW_MEMBERS]) {
+      assert.ok(!drawn(view).includes(name), `nothing names "${name}" before anyone chooses the preset that holds it`);
+    }
+    await choosePreset(view, previewed, PRESET_A.id);
+    const choice = previewed.filter((input) => input?.presetId === PRESET_A.id).at(-1);
+    assert.deepEqual(choice, { presetId: PRESET_A.id }, "the choice is a request for that one preset and for nothing else");
+    const onScreen = drawn(view);
+    assert.ok(onScreen.includes(PREVIEW_TEAM), `the previewed team's name is on screen; the screen says ${onScreen.join(" | ")}`);
+    for (const name of PREVIEW_MEMBERS) {
+      assert.ok(onScreen.includes(name), `and so is the member "${name}" the preview carries`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a preset the worker has no copy for shows the worker's reason and previews no team", async () => {
+  const { requests, previewed } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_B.id);
+    const onScreen = drawn(view);
+    assert.ok(
+      onScreen.includes(PRESET_B_REFUSAL),
+      `the worker's own reason is what stands where the preview would; the screen says ${onScreen.join(" | ")}`,
+    );
+    for (const name of [PREVIEW_TEAM, ...PREVIEW_MEMBERS]) {
+      assert.ok(!onScreen.includes(name), `a refusal carries no team, so nothing on screen names "${name}"`);
+    }
+    assert.equal(createButton(view)?.disabled, true, "and with no preset shown the button still cannot be pressed");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Create team cannot be pressed until a preset is shown and a path is typed", async () => {
+  const empty = panelRequests();
+  const untouched = await openPanel(empty.requests);
+  try {
+    await openNewTeam(untouched);
+    const resting = createButton(untouched);
+    assert.ok(resting !== null, "the button is drawn as soon as the section is");
+    assert.equal(resting.disabled, true, "with nothing chosen and nothing typed it cannot be pressed");
+    await typeNewPath(untouched);
+    assert.equal(createButton(untouched)?.disabled, true, "a typed path alone is still half an order");
+  } finally {
+    await untouched.unmount();
+  }
+
+  const half = panelRequests();
+  const presetOnly = await openPanel(half.requests);
+  try {
+    await openNewTeam(presetOnly);
+    await choosePreset(presetOnly, half.previewed, PRESET_A.id);
+    assert.equal(createButton(presetOnly)?.disabled, true, "a shown preset alone is the other half");
+    await typeNewPath(presetOnly);
+    assert.equal(createButton(presetOnly)?.disabled, false, "and with both halves the button can be pressed");
+  } finally {
+    await presetOnly.unmount();
+  }
+});
+
+test("one press sends createTeam with the chosen preset and the typed path", async () => {
+  const { requests, created, previewed } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_A.id);
+    await typeNewPath(view);
+    await view.press({ type: "Button", text: "Create team" });
+    await until(() => created.length === 1, "the create to reach the worker");
+    // One request for one press: the preset the person chose, and the file they named for it.
+    // Sent unaimed it would write wherever the worker's own search lands, which is a file this
+    // person never named, and sent without the preset it would invent a roster nobody picked.
+    assert.deepEqual(
+      created,
+      [{ presetId: PRESET_A.id, target: { path: NEW_PATH } }],
+      "one create went out, naming the chosen preset and the typed path",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a second press while a create is out sends nothing more", async () => {
+  let release: ((value: SetMemberResult) => void) | undefined;
+  const inFlight = new Promise<SetMemberResult>((resolve) => {
+    release = resolve;
+  });
+  const { requests, created, previewed } = panelRequests({ create: () => inFlight });
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_A.id);
+    await typeNewPath(view);
+    const first = view.press({ type: "Button", text: "Create team" }).then(() => undefined, () => undefined);
+    await until(() => created.length === 1, "the first create to reach the worker");
+    const second = await Promise.race([
+      view.press({ type: "Button", text: "Create team" }).then(() => "sent" as const, () => "refused by the screen" as const),
+      new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 250)),
+    ]);
+    assert.equal(created.length, 1, `pressing Create team again while a create is out sends nothing more; the second press ${second}`);
+    release?.({ status: "saved", team: teamAnswerFor(previewDocument(), NEW_PATH) });
+    await first;
+  } finally {
+    release?.({ status: "saved", team: teamAnswerFor(previewDocument(), NEW_PATH) });
+    await view.unmount();
+  }
+});
+
+test("a create the worker answers saved opens the new file as an Open would, and remembers it", async () => {
+  const { requests, files, created, previewed, documentReads } = panelRequests({
+    // The worker put these bytes at that name and read the file back from disk, so the answer is
+    // what the file holds now, and the file stands there for the panel to ask about.
+    create: () => {
+      files.set(NEW_PATH, { text: NEW_TEXT, hash: NEW_HASH });
+      return { status: "saved", team: teamAnswerFor(JSON.parse(NEW_TEXT) as Doc, NEW_PATH) };
+    },
+  });
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_A.id);
+    await typeNewPath(view);
+    await view.press({ type: "Button", text: "Create team" });
+    await until(() => documentReads.includes(NEW_PATH), "the panel to ask the worker for the new file's document");
+    await view.settled();
+    assert.equal(created.length, 1, "one create went out");
+    assert.equal(valueOf(view, "Team file"), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
+    assert.equal(valueOf(view, "Team name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
+    assert.deepEqual(
+      view.persisted.plugin,
+      { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH },
+      "the next panel of this plugin opens on the file this one created",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a refusal keeps the chosen preset and the typed path and says the worker's own reason", async () => {
+  const reason = "a team file stands at that name already, and a create never replaces what is there";
+  const { requests, created, previewed } = panelRequests({ create: () => ({ status: "refused", reason, team: NO_TEAM }) });
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_A.id);
+    await typeNewPath(view);
+    await view.press({ type: "Button", text: "Create team" });
+    await until(() => created.length === 1, "the create to reach the worker");
+    await view.settled();
+    assert.equal(created.length, 1, "the press reached the worker once");
+    const onScreen = drawn(view);
+    assert.ok(onScreen.includes(reason), `the worker's reason is what a person reads; the screen says ${onScreen.join(" | ")}`);
+    assert.equal(valueOf(view, "New team file"), NEW_PATH, "the path stays where it was typed");
+    assert.ok(onScreen.includes(PREVIEW_TEAM), `the chosen preset is still shown; the screen says ${onScreen.join(" | ")}`);
+    for (const name of PREVIEW_MEMBERS) {
+      assert.ok(onScreen.includes(name), `with the member "${name}" the person was about to create`);
+    }
+    assert.equal(createButton(view)?.disabled, false, "and the button is there to press again once the path is fixed");
+  } finally {
+    await view.unmount();
+  }
+});
