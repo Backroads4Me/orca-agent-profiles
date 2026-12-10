@@ -8,7 +8,6 @@
 // own installer, asks the product for the command, splits what it was given the way a shell
 // splits one, and launches exactly the result.
 //
-// Four claims carry the file.
 // Five claims carry the file.
 //   - The copy the installer leaves in a fake home really runs. The ownership header sits
 //     after the shebang rather than in front of it, so a header placed at byte 0 would make
