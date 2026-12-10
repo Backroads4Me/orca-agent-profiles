@@ -86,7 +86,6 @@ function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDep
     teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
     probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
     hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
-    teamHostFacts: () => undefined,
     ...overrides,
   };
 }

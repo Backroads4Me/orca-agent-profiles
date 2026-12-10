@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
 import { nodeWriteFs, observedBytes, preWriteState, writeObservedFile, WriteBlocked, WriteFailure, writeFileIfChanged, WriteModeUnknown, WriteStalePairing, type PreWriteState, type WriteFs } from "../src/worker/fs-writer.ts";
-import { createFileIfAbsent, readBack, WriteForbidden, type PathProbe } from "../src/worker/fs-writer.ts";
+import { createFileIfAbsent, readBack, type PathProbe } from "../src/worker/fs-writer.ts";
 import { installOwnedFile, ownedBytesWithHeader, readOwnership, type Ownership } from "../src/worker/mcp-copy.ts";
 
 /**
@@ -1020,70 +1020,11 @@ test("the real filesystem takes both halves of the answer off one descriptor, so
   }
 });
 
-test("a caller that forbids writing is heard after the writer decides, and before the folder, the temp file or the rename", () => {
-  const tree = tempTree("agent-profiles-veto-");
+test("a create reports the bits it settled on, which are the bits the file on disk carries", () => {
+  const tree = tempTree("agent-profiles-create-mode-");
   try {
-    const { fs, ops } = recordingRealFs();
-    const other = tree.write("other.mjs", SEALED, 0o600);
-    let heard = 0;
-    const veto = (): boolean => {
-      heard += 1;
-      return true;
-    };
-
-    // The file holds other bytes, so the writer decides it must write, and the caller's rule is what stops it.
-    assert.throws(
-      () => writeFileIfChanged(other, WANTED, fs, undefined, undefined, veto),
-      (error: unknown) => error instanceof WriteForbidden && error.target === other && error.found === "other-bytes",
-      "the writer looked, decided it had to write, and was stopped by the caller's rule",
-    );
-    assert.equal(heard, 1, "the rule was asked once, after the look that decided the write");
-    assert.deepEqual(ops, [], `no folder made, no temp file, no rename: ${JSON.stringify(ops)}`);
-    assert.equal(readFileSync(other, "utf8"), SEALED, "and the file standing there is the one that was there");
-
-    // A name with nothing at it would have been created: the folder, then the temp file, then the rename.
-    const absent = join(tree.dir, "made", "made.mjs");
-    assert.throws(
-      () => writeFileIfChanged(absent, WANTED, fs, undefined, undefined, veto),
-      (error: unknown) => error instanceof WriteForbidden && error.found === "absent",
-      "proven absence means a write, and the rule stops that one too",
-    );
-    assert.deepEqual(ops, [], `a refused write makes no folder on the way to a temp file: ${JSON.stringify(ops)}`);
-    assert.equal(existsSync(absent), false, "and no file was made");
-    assert.equal(existsSync(join(tree.dir, "made")), false, "and no directory was made beside it");
-
-    // The no-op never reaches the rule, because it never needs a write.
-    const same = tree.write("same.mjs", WANTED, 0o644);
-    heard = 0;
-    const outcome = writeFileIfChanged(same, WANTED, fs, undefined, undefined, veto);
-    assert.equal(outcome.wrote, false, "the writer's own look found the bytes already there");
-    assert.equal(heard, 0, "a run that needs no write has nothing for the rule to refuse");
-    assert.deepEqual(ops, [], "and it made no folder either");
-
-    // The stop is the rule's doing: the same call through the same adapter writes when nothing forbids it.
-    const wrote = writeFileIfChanged(same, SEALED, fs);
-    assert.equal(wrote.wrote, true, "nothing else about the call changed");
-    assert.equal(readFileSync(same, "utf8"), SEALED, "and the bytes landed");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a create the caller forbids makes no folder and claims no file, and one it allows reports the bits it settled on", () => {
-  const tree = tempTree("agent-profiles-create-veto-");
-  try {
-    const { fs, ops } = recordingRealFs();
     const path = join(tree.dir, "new-team.team.json");
-
-    assert.throws(
-      () => createFileIfAbsent(path, WANTED, fs, () => true),
-      (error: unknown) => error instanceof WriteForbidden && error.target === path && error.found === "absent",
-      "the rule is heard before the folder, not after the file",
-    );
-    assert.deepEqual(ops, [], `a create a check forbids leaves no folder and no file behind: ${JSON.stringify(ops)}`);
-    assert.equal(existsSync(path), false, "nothing stands at the name");
-
-    const created = createFileIfAbsent(path, WANTED, fs);
+    const created = createFileIfAbsent(path, WANTED, nodeWriteFs);
     assert.equal(created.status, "created", JSON.stringify(created));
     if (created.status !== "created") throw new Error("the create answered something else");
     assert.equal(created.mode, 0o644, "the create reports the bits it set with `fchmod` on the descriptor its exclusive open made");

@@ -69,6 +69,6 @@ Your own team file belongs in `local/`, which is ignored.
 
 ## Status
 
-The schema, panel, read-only MCP tools, CLI and worker save contract are in
+The schema, panel, read-only MCP tools, CLI and the worker's one save path are
 place. The first-team UI and lead install/dispatch flow are not complete.
 Start with `dev-docs/plan.md` for the remaining work and its checks.
