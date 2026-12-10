@@ -317,6 +317,18 @@ function recordEdit(document: TeamDocumentAnswer & { state: "document" }, path: 
 }
 
 /**
+ * Drop every held edit. The edits belong to the panel run that made them, so they exist only
+ * while that run is open: a panel that opens has been shown nothing and typed into nothing, and
+ * a panel that closes takes nothing with it. This is not the drop a person is told about, which
+ * `keepDocument` says when the bytes under an open panel changed; a run that held no edit has no
+ * work of its own to lose. `load()` never calls it, which is what keeps an edit on screen across
+ * a refresh of bytes nobody rewrote.
+ */
+function forgetHeldEdits(): void {
+  stash = null;
+}
+
+/**
  * What one control shows: the person's own value if they gave one against these
  * very bytes, and the file's own value otherwise. A value too long for a control
  * is handed over cut short, and its control is disabled, so the cut is never an
@@ -579,12 +591,16 @@ function sortedRows(): { key: string; cells: Record<string, string | boolean | n
 // The drawing.
 // ---------------------------------------------------------------------------
 
-export function setup(ctx: PanelContext): void {
+export function setup(ctx: PanelContext): () => void {
   signal = ctx.signal;
+  // A run starts with no edits and ends with no edits, so the panel that opens next is never
+  // the panel that was closed still holding what somebody typed into it.
+  forgetHeldEdits();
   // The worker writes a team file and posts this; the panel re-reads rather than keeping the
   // answer it already had, so two panels and the MCP server all see one file.
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => void load()));
   void load();
+  return forgetHeldEdits;
 }
 
 export default function Panel(): OrcaNode {
@@ -601,6 +617,7 @@ export default function Panel(): OrcaNode {
           placeholder="an absolute path to a .team.json file"
           value={read(targetDraft)}
           disabled={read(busy)}
+          maxLength={MAX_PROP}
           onChange={(value) => set(targetDraft, value)}
         />
         <Button
@@ -1130,12 +1147,16 @@ function EditorCard(): OrcaNode {
     // A value the panel cut short is shown as the file's own, never as an edit: it
     // stays out of the stash because its control is disabled and never answers back.
     const shown = tooLong ? clipProp(fileValue) : value;
+    // A box a person types into stops them at `MAX_PROP`, the very length the panel stops
+    // drawing at, so nobody is left holding an edit the screen cannot show them whole. The
+    // value an edit holds therefore never exceeds what a control may carry as a prop.
+    const typedProps = { ...props, maxLength: MAX_PROP };
     return field.kind === "switch" ? (
       <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
     ) : field.kind === "multiline" ? (
-      <Textarea key={positionKey(`editor.${field.path}`, 0)} {...props} rows={3} value={String(shown)} />
+      <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={3} value={String(shown)} />
     ) : (
-      <Input key={positionKey(`editor.${field.path}`, 0)} {...props} value={String(shown)} />
+      <Input key={positionKey(`editor.${field.path}`, 0)} {...typedProps} value={String(shown)} />
     );
   };
   return (
