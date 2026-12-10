@@ -15,6 +15,7 @@
 // files are held by the suites in `tests/`.
 import { defineCheck } from "orca/testing";
 import type {
+  NewTeamPreview,
   Readiness,
   ScrubAnswer,
   SetMemberResult,
@@ -98,6 +99,16 @@ const READY: Readiness = { allowed: true, unresolved: [], fields: 0 };
 
 const READABLE_LIST: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM], origin: "working directory" };
 const REFUSED_LIST: TeamList = { current: REFUSED_TEAM, dir: "/project/work", files: [REFUSED_TEAM], origin: "working directory" };
+/**
+ * What the "New team" screen is offered. The screen itself is not built yet, so this is the
+ * listing alone - the answer to a request that names no preset - and no document beside it.
+ */
+const PREVIEW: NewTeamPreview = {
+  presets: [
+    { id: "starter-five", name: "Starter team", description: "A first team, every agent left blank." },
+    { id: "reference-nine", name: "Reference team", description: "The whole roster, with each member filled in." },
+  ],
+};
 
 const SCENARIOS = {
   /** The walk found nothing: the empty state, and no claim of a team anywhere on the screen. */
@@ -112,6 +123,8 @@ const SCENARIOS = {
       "agent-profiles.recheck": statusFor(NONE, [], "/project/work"),
       "agent-profiles.scrub": scanned(CHECKED_TEAM, 0),
       "agent-profiles.readiness": READY,
+      "agent-profiles.newTeamPreview": PREVIEW,
+      "agent-profiles.createTeam": refusesToWrite(NONE),
     },
   },
   /** A file that reads: the fields the form draws from the document, and the two lists beside them. */
@@ -126,6 +139,8 @@ const SCENARIOS = {
       "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),
       "agent-profiles.scrub": scanned(CHECKED_TEAM, 7),
       "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
+      "agent-profiles.newTeamPreview": PREVIEW,
+      "agent-profiles.createTeam": refusesToWrite(READABLE),
     },
   },
   /** The same team with no document beside it: no field is drawn, and the worker's reason is. */
@@ -140,6 +155,8 @@ const SCENARIOS = {
       "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),
       "agent-profiles.scrub": scanned(CHECKED_TEAM, 7),
       "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
+      "agent-profiles.newTeamPreview": PREVIEW,
+      "agent-profiles.createTeam": refusesToWrite(READABLE),
     },
   },
   /** A file the shape rules refused: the refusal in the worker's words, and no healthy line. */
@@ -154,6 +171,8 @@ const SCENARIOS = {
       "agent-profiles.recheck": statusFor(REFUSED, REFUSED_PROBLEMS, REFUSED_TEAM),
       "agent-profiles.scrub": scanned(REFUSED_TEAM, 0),
       "agent-profiles.readiness": READY,
+      "agent-profiles.newTeamPreview": PREVIEW,
+      "agent-profiles.createTeam": refusesToWrite(REFUSED),
     },
   },
 };

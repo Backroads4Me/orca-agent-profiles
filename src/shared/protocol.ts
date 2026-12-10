@@ -65,6 +65,10 @@ export const SET_MEMBER_REQUEST = "agent-profiles.setMember" as const;
 export const RECHECK_REQUEST = "agent-profiles.recheck" as const;
 export const SCRUB_REQUEST = "agent-profiles.scrub" as const;
 export const READINESS_REQUEST = "agent-profiles.readiness" as const;
+/** Ask what a "New team" screen should show: the presets on offer, and a copy of one of them. */
+export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const;
+/** Put a copy of a shipped preset at the path the request names, where none stands. */
+export const CREATE_TEAM_REQUEST = "agent-profiles.createTeam" as const;
 
 /** The worker posts this after it has written a team file, so open panels re-read (D18). */
 export const TEAM_CHANGED_EVENT = "agent-profiles.teamChanged" as const;
@@ -78,7 +82,9 @@ export type PanelRequestName =
   | typeof SET_MEMBER_REQUEST
   | typeof RECHECK_REQUEST
   | typeof SCRUB_REQUEST
-  | typeof READINESS_REQUEST;
+  | typeof READINESS_REQUEST
+  | typeof NEW_TEAM_PREVIEW_REQUEST
+  | typeof CREATE_TEAM_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
 export const PANEL_REQUESTS: readonly PanelRequestName[] = [
@@ -91,6 +97,8 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   RECHECK_REQUEST,
   SCRUB_REQUEST,
   READINESS_REQUEST,
+  NEW_TEAM_PREVIEW_REQUEST,
+  CREATE_TEAM_REQUEST,
 ];
 
 /** The tones Orca's status bar item and badges accept; the worker may not invent others. */
@@ -453,16 +461,52 @@ export type SetMemberInput = { name: string; enabled: boolean } & TargetedReques
 export type SaveDocumentInput = { baseHash: string; doc: unknown } & TargetedRequest;
 
 /**
- * The answer to either of the panel's two writes: the member's `enabled` switch, and the editor's
- * Save button, which hands over a whole team document. It is the only thing that establishes the
- * `write` claim class.
+ * What the "New team" screen asks to see: nothing, which is the listing, or one preset's id,
+ * which is the listing plus the document a create would put down for that preset.
+ *
+ * The presets come over the wire because the preset data is worker code: a screen's bundle is held
+ * to the plugin's own byte budget, so this request and `CREATE_TEAM_REQUEST` are the only places
+ * the shipped presets reach a surface.
+ */
+export type NewTeamPreviewInput = { presetId?: string };
+/**
+ * What the "New team" screen draws: every preset on offer, the document for the one it names, and
+ * the reason there is no document when there is none.
+ *
+ * `presets` carries the three fields a picker has to draw: the id a create is asked with, the name
+ * it offers, and the one description that preset carries. `team` is the document a create would
+ * write - a copy the screen may edit, never the shipped preset itself. `refusal` is what the screen
+ * says when the preset it named has no answer, and a refusal carries no `team`.
+ */
+export type NewTeamPreview = {
+  presets: { id: string; name: string; description: string }[];
+  team?: unknown;
+  refusal?: string;
+};
+/**
+ * What the screen's Create button hands the worker: the preset to copy, and the file to put the
+ * copy at.
+ *
+ * Both halves are required. A create with no preset would invent a roster nobody chose, and one
+ * with no path, or with a name the plugin could resolve somewhere other than where the person
+ * meant, would write into whatever directory the worker happens to be standing in; both are
+ * refused outright rather than answered with a weaker write.
+ */
+export type CreateTeamInput = { presetId: string } & TargetedRequest;
+
+/**
+ * The answer to each of the panel's writes: the member's `enabled` switch, the editor's Save
+ * button, which hands over a whole team document, and the create that puts a preset's copy at a new
+ * path. It is the only thing that establishes the `write` claim class.
  *
  * `saved` and `unchanged` mean the worker put the document through `saveTeam` and re-read the file
  * from disk, so the `team` answer is what the file holds now - not what the click or the editor
  * implied, and not a promise about what the lead will see, which is bot wiring this branch does
  * not have. `unchanged` is the case where the file already held exactly those bytes, so no write
  * was asked for at all. `refused` is the worker answering and declining, with its own reason, and
- * the team answer is the file as it stands.
+ * the team answer is the file as it stands. A create answers `saved` or `refused` and never
+ * `unchanged`: it writes where nothing stands, and where something does it is refused before a
+ * byte is asked for.
  */
 export type SetMemberResult = {
   status: "saved" | "unchanged" | "refused";
@@ -563,6 +607,8 @@ declare module "orca" {
     [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
     [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };
     [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
+    [NEW_TEAM_PREVIEW_REQUEST]: { input: NewTeamPreviewInput | undefined; output: NewTeamPreview };
+    [CREATE_TEAM_REQUEST]: { input: CreateTeamInput; output: SetMemberResult };
   }
 
   interface PluginPanelEvents {
