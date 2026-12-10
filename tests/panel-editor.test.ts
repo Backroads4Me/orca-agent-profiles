@@ -24,17 +24,13 @@ import {
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   type SaveDocumentInput,
-  type ScrubAnswer,
   type SetMemberResult,
   type TargetedRequest,
   type TeamAnswer,
@@ -188,8 +184,6 @@ function statusFor(answer: TeamAnswer): WorkerStatus {
   return worker.statusFrom(answer, [], []);
 }
 
-const SCAN: ScrubAnswer = { fields: 12, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
-
 type FileOnDisk = { text: string; hash: string };
 
 /**
@@ -233,13 +227,7 @@ function editorRequests(
       saved.push(structuredClone(input));
       return { status: "refused", reason: "this step saves nothing", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
     },
-    [SET_MEMBER_REQUEST]: (input: TargetedRequest | undefined): SetMemberResult => ({
-      status: "unchanged",
-      team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)),
-    }),
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusFor(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
-    [SCRUB_REQUEST]: SCAN,
-    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: SCAN.fields },
   };
   return { requests, saved, asked };
 }

@@ -17,8 +17,6 @@ import { defineCheck } from "orca/testing";
 import type {
   BindCommandAnswer,
   NewTeamPreview,
-  Readiness,
-  ScrubAnswer,
   SetMemberResult,
   TeamAnswer,
   TeamDocumentAnswer,
@@ -92,11 +90,6 @@ function refusesToWrite(team: TeamAnswer): SetMemberResult {
   return { status: "refused", reason: "a plugin check writes no files", team };
 }
 
-function scanned(path: string, fields: number): ScrubAnswer {
-  return { path, fields, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
-}
-
-const READY: Readiness = { allowed: true, unresolved: [], fields: 0 };
 
 /** Where the stable copy of the MCP server stands, which is what a bind command starts. */
 const STABLE_SERVER = "/srv/owner/.orca/scripts/agent-profiles/mcp-server.mjs";
@@ -135,10 +128,7 @@ const SCENARIOS = {
       "agent-profiles.teamStatus": NONE,
       "agent-profiles.teamDocument": { state: "unavailable", reason: "there is no team file to open", team: NONE } satisfies TeamDocumentAnswer,
       "agent-profiles.saveDocument": refusesToWrite(NONE),
-      "agent-profiles.setMember": { status: "refused", reason: "there is no team file to change", team: NONE } satisfies SetMemberResult,
       "agent-profiles.recheck": statusFor(NONE, [], "/project/work"),
-      "agent-profiles.scrub": scanned(CHECKED_TEAM, 0),
-      "agent-profiles.readiness": READY,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(NONE),
       "agent-profiles.bindCommand": { state: "noTeamFile", reason: "there is no saved team file to bind: no team file was found" } satisfies BindCommandAnswer,
@@ -152,10 +142,7 @@ const SCENARIOS = {
       "agent-profiles.teamStatus": READABLE,
       "agent-profiles.teamDocument": { state: "document", path: CHECKED_TEAM, text: READABLE_TEXT, hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
       "agent-profiles.saveDocument": refusesToWrite(READABLE),
-      "agent-profiles.setMember": refusesToWrite(READABLE),
       "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),
-      "agent-profiles.scrub": scanned(CHECKED_TEAM, 7),
-      "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(READABLE),
       "agent-profiles.bindCommand": bindLines(CHECKED_TEAM, "lead-bot"),
@@ -169,10 +156,7 @@ const SCENARIOS = {
       "agent-profiles.teamStatus": READABLE,
       "agent-profiles.teamDocument": { state: "unavailable", reason: "the file could not be read as text", team: READABLE } satisfies TeamDocumentAnswer,
       "agent-profiles.saveDocument": refusesToWrite(READABLE),
-      "agent-profiles.setMember": refusesToWrite(READABLE),
       "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),
-      "agent-profiles.scrub": scanned(CHECKED_TEAM, 7),
-      "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(READABLE),
       "agent-profiles.bindCommand": bindLines(CHECKED_TEAM, "lead-bot"),
@@ -186,10 +170,7 @@ const SCENARIOS = {
       "agent-profiles.teamStatus": REFUSED,
       "agent-profiles.teamDocument": { state: "unavailable", reason: REFUSED.failure, team: REFUSED } satisfies TeamDocumentAnswer,
       "agent-profiles.saveDocument": refusesToWrite(REFUSED),
-      "agent-profiles.setMember": { status: "refused", reason: "the panel asked to change a member this file does not hold", team: REFUSED } satisfies SetMemberResult,
       "agent-profiles.recheck": statusFor(REFUSED, REFUSED_PROBLEMS, REFUSED_TEAM),
-      "agent-profiles.scrub": scanned(REFUSED_TEAM, 0),
-      "agent-profiles.readiness": READY,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(REFUSED),
       "agent-profiles.bindCommand": { state: "noTeamFile", reason: `there is no saved team file to bind: ${REFUSED.failure}` } satisfies BindCommandAnswer,

@@ -28,17 +28,13 @@ import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } 
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   type SaveDocumentInput,
-  type ScrubAnswer,
   type SetMemberResult,
   type TargetedRequest,
   type TeamAnswer,
@@ -108,8 +104,6 @@ const TEXT_LONG = fileText(TEAM_A, LEAD_A, [MEMBER_1, { ...MEMBER_2, instruction
 /** `TEXT_A` as it stands after someone else wrote the file. */
 const TEXT_REWRITTEN = fileText({ ...TEAM_A, name: "Delivery, rewritten by hand" }, LEAD_A, [MEMBER_1, MEMBER_2, MEMBER_3]);
 
-const SCAN: ScrubAnswer = { fields: 12, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
-
 type FileOnDisk = { text: string; hash: string };
 
 type Doc = Record<string, unknown>;
@@ -170,9 +164,8 @@ type SaveAnswer = SetMemberResult | ((input: SaveDocumentInput) => SetMemberResu
 function panelRequests(
   files: Map<string, FileOnDisk>,
   options: { save?: SaveAnswer } = {},
-): { requests: MockRequests; saved: SaveDocumentInput[]; memberWrites: unknown[]; documentReads: string[] } {
+): { requests: MockRequests; saved: SaveDocumentInput[]; documentReads: string[] } {
   const saved: SaveDocumentInput[] = [];
-  const memberWrites: unknown[] = [];
   const documentReads: string[] = [];
   const pathOf = (input: TargetedRequest | undefined): string => input?.target?.path ?? FILE_A;
   const docAt = (path: string): Doc => JSON.parse(files.get(path)?.text ?? "{}") as Doc;
@@ -197,15 +190,9 @@ function panelRequests(
         options.save ?? { status: "refused", reason: "this step saves nothing", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
       return typeof answer === "function" ? answer(input) : answer;
     },
-    [SET_MEMBER_REQUEST]: (input: TargetedRequest | undefined): SetMemberResult => {
-      memberWrites.push(structuredClone(input));
-      return { status: "unchanged", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
-    },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
-    [SCRUB_REQUEST]: SCAN,
-    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: SCAN.fields },
   };
-  return { requests, saved, memberWrites, documentReads };
+  return { requests, saved, documentReads };
 }
 
 function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
@@ -431,7 +418,7 @@ test("the enabled switch follows the file's own rule: off writes false, on remov
 });
 
 test("the form's Member n enabled switch is the only one, and it waits for Save", async () => {
-  const { requests, saved, memberWrites } = panelRequests(filesAsMounted(), {
+  const { requests, saved } = panelRequests(filesAsMounted(), {
     save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
   });
   const view = await openPanel(requests);
@@ -439,7 +426,6 @@ test("the form's Member n enabled switch is the only one, and it waits for Save"
     const enabled = view.findAll({ type: "Switch" }).map((element) => element.label).filter((label) => label !== undefined && /\benabled$/.test(label));
     assert.deepEqual(enabled, ["Member 1 enabled", "Member 2 enabled", "Member 3 enabled"], "one enabled switch per member, in the form");
     await view.toggle(controlFor(view, "Member 1 enabled"));
-    assert.deepEqual(memberWrites, [], "flipping it asks the worker to change no member");
     assert.deepEqual(saved, [], "and no save goes out before the button is pressed");
     assert.equal(valueOf(view, "Member 1 enabled"), false, "the flip is held on the screen as an edit");
     await pressSave(view);

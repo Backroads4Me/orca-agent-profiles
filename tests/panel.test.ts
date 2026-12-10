@@ -5,7 +5,7 @@
 //
 //   - every problem the worker reported reaches the screen, in the worker's own words, and a
 //     member whose agent is missing is named once rather than once per slot (amendment 55);
-//   - the enabled toggle travels as one request and the panel draws the worker's answer, so
+//   - the editor's Save travels as one request and the panel draws the worker's answer, so
 //     what is on screen is the file, not the click (design part 4);
 //   - a team the worker hands over with no document beside it still says why: the form draws
 //     no field, and the worker's own reason is what the screen says in the fields' place;
@@ -30,7 +30,6 @@ import {
   PANEL_REQUESTS,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
@@ -149,7 +148,6 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     // honest one for a file whose text was never asked for: none came, and no field is
     // drawn. The rows that test the fields mount the worker for real.
     [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no document was asked for in this scenario", team } satisfies TeamDocumentAnswer,
-    [SET_MEMBER_REQUEST]: { status: "unchanged", team } satisfies SetMemberResult,
     [RECHECK_REQUEST]: said,
     [BIND_COMMAND_REQUEST]: bindAnswerFor(team),
     ...overrides,
@@ -429,11 +427,8 @@ test("the panel and the worker are wired by the names they are meant to use", ()
       "agent-profiles.bindCommand",
       "agent-profiles.createTeam",
       "agent-profiles.newTeamPreview",
-      "agent-profiles.readiness",
       "agent-profiles.recheck",
       "agent-profiles.saveDocument",
-      "agent-profiles.scrub",
-      "agent-profiles.setMember",
       "agent-profiles.status",
       "agent-profiles.teamDocument",
       "agent-profiles.teamList",
@@ -788,8 +783,8 @@ test("the panel and the worker agree on one host, through the real handlers", as
 // The status line, the MCP server and an open panel all describe one file, so the answer a
 // panel gets has to be what the disk holds when it asks. A team built once per activation
 // would pass every test that mounts a worker and never touches the file again, which is what
-// this file did until this test; the toggle below is what forces a second answer out of the
-// same activation.
+// this file did until this test; the `teamChanged` post and the Refresh press below are what force
+// a second answer out of the same activation.
 test("a panel that stayed open across a save shows the file as it is now", async () => {
   const tree = tempTree("agent-profiles-panel-");
   const before = process.env["AGENT_PROFILES_TEAM"];

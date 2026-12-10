@@ -1,10 +1,10 @@
 // Asking a worker a question the way a screen does.
 //
-// `setMemberEnabled` and `teamAnswer` are exported for the surfaces that call them directly, but
-// no screen calls them: the panel presses a control and Orca delivers a named request to the
-// handler `activateWorker` registered. A test that certifies the exported function while the
-// handler rebuilds the input on the way through it has certified a function nobody calls, which
-// is how an aimed write whose handler dropped the aim stayed green. So every driver of a row's
+// `saveDocument`, `createTeamFromPreset` and `teamAnswer` are exported for the tests that call them
+// directly, but no screen calls them: the panel presses a control and Orca delivers a named request
+// to the handler `activateWorker` registered. A test that certifies the exported function while the
+// handler rebuilds the input on the way through it has certified a function nobody calls, which is
+// how an aimed write whose handler dropped the aim stayed green. So every driver of a screen's
 // write goes through here, and the handler is in the path.
 
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";

@@ -18,14 +18,10 @@ import * as panel from "../src/panel/panel.tsx";
 import { AIMED_PATH_REFUSALS, READ_CAUSES, type AimedPathRefusal } from "../src/shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
-  READINESS_REQUEST,
   RECHECK_REQUEST,
-  SCRUB_REQUEST,
-  SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
-  type ScrubAnswer,
   type TeamAnswer,
   type TeamList,
 } from "../src/shared/protocol.ts";
@@ -39,8 +35,6 @@ enterTestMode();
 const AIMED = "/project/aimed/aimed.team.json";
 const SIBLING = "/project/aimed/keepme.team.json";
 const DIRECTORY = "/project/aimed";
-
-const SCAN: ScrubAnswer = { path: AIMED, fields: 12, clean: true, counts: {}, findings: [], lines: [], unavailable: [] };
 
 const WHEN_TO_USE = "Writes the change, runs the tests, pushes the branch and opens the pull request against the base.";
 
@@ -63,10 +57,7 @@ async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<Mo
     [STATUS_REQUEST]: status,
     [TEAM_LIST_REQUEST]: known,
     [TEAM_STATUS_REQUEST]: answer,
-    [SET_MEMBER_REQUEST]: { status: "unchanged", team: answer },
     [RECHECK_REQUEST]: status,
-    [SCRUB_REQUEST]: SCAN,
-    [READINESS_REQUEST]: { allowed: true, unresolved: [], fields: SCAN.fields },
     ...overrides,
   };
   const view = await mount(panel, { host: mockHost({ requests }) });

@@ -36,8 +36,9 @@ import {
   type ReadFs,
 } from "../src/shared/team-target.ts";
 import { FILE_LEFT_AS_IT_IS, STATUS_REQUEST, type SetMemberResult, type WorkerStatus } from "../src/shared/protocol.ts";
-import { readFailureLines, setMemberEnabled, teamAnswer, teamList, type WorkerDeps } from "../src/worker/main.ts";
-import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { readFailureLines, saveDocument, teamAnswer, teamList, type WorkerDeps } from "../src/worker/main.ts";
+import { realReadFs, recordingWriteFs, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { fileHash } from "../src/worker/save-team.ts";
 import { EXIT_OK, EXIT_REFUSED, main, type CliDeps } from "../src/cli/team-cli.ts";
 import { codePresetProvider } from "../src/shared/preset-provider.ts";
 
@@ -263,7 +264,7 @@ test("a mis-named file is read, and never written", async () => {
   const { deps, paths, tree } = await aimTree();
   const before = readFileSync(paths.wrongName, "utf8");
   const writes = recordingWriteFs();
-  const result = setMemberEnabled(deps({ writeFs: writes }), { name: "Engineer", enabled: false, target: { path: paths.wrongName } });
+  const result = saveDocument(deps({ writeFs: writes }), { baseHash: fileHash(before), doc: validTeam(), target: { path: paths.wrongName } });
 
   // The read stayed open: the person who typed the path is entitled to see what is in it.
   assert.equal(result.team.state, "team", "a mis-named file was hidden from the screen that refuses to write it");
@@ -281,12 +282,16 @@ test("a mis-named file is read, and never written", async () => {
   // lead can still send work to, and a save the gate lets through.
   const named = tree.write("renamed.team.json", before);
   const namedWrites = recordingWriteFs();
-  const saved = setMemberEnabled(deps({ writeFs: namedWrites }), { name: "Reviewer", enabled: false, target: { path: named } });
+  const doc = JSON.parse(before) as Record<string, unknown>;
+  const hidden = (doc["members"] as Record<string, unknown>[]).find((member) => member["name"] === "Reviewer");
+  assert.ok(hidden !== undefined, "the fixture lost the member this save switches off");
+  hidden["enabled"] = false;
+  const saved = saveDocument(deps({ writeFs: namedWrites }), { baseHash: fileHash(before), doc, target: { path: named } });
   assert.equal(saved.status, "saved", `the naming rule refused a file whose name it should have accepted: ${saved.reason ?? saved.status}`);
   const after = readFileSync(named, "utf8");
   assert.notEqual(after, before, "the save did not land");
   const roster = JSON.parse(after) as { members: { name: string; enabled?: boolean; writes?: boolean }[] };
-  assert.equal(roster.members.find((member) => member.name === "Reviewer")?.enabled, false, `the toggle that landed is not Reviewer's: ${after}`);
+  assert.equal(roster.members.find((member) => member.name === "Reviewer")?.enabled, false, `the change that landed is not Reviewer's: ${after}`);
   assert.ok(
     roster.members.some((member) => member.writes === true && member.enabled !== false),
     `the bytes that landed left the team with no member the lead can send work to: ${after}`,
@@ -305,7 +310,11 @@ test("the save gate refuses to switch off the last member the lead can send work
   const path = tree.write("writable.team.json", validTeamText());
   const before = readFileSync(path);
   const writes = recordingWriteFs();
-  const result = setMemberEnabled(deps({ writeFs: writes }), { name: "Engineer", enabled: false, target: { path } });
+  const doc = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  const writer = (doc["members"] as Record<string, unknown>[]).find((member) => member["name"] === "Engineer");
+  assert.ok(writer !== undefined, "the fixture lost the member this save switches off");
+  writer["enabled"] = false;
+  const result = saveDocument(deps({ writeFs: writes }), { baseHash: fileHash(readFileSync(path, "utf8")), doc, target: { path } });
 
   assert.equal(result.status, "refused", "the switch left the team with no member the lead can send work to");
   const reason = result.reason ?? "";
@@ -331,7 +340,9 @@ test("every refusal that names a file says the file is left as it is, and the on
 
   for (const each of cases) {
     const writes = recordingWriteFs();
-    const result: SetMemberResult = setMemberEnabled(deps({ writeFs: writes }), { name: "Engineer", enabled: false, target: { path: each.path } });
+    // Every refusal here is raised before the document is judged, so the hash and the document
+    // carried with the request stand for any save: the rows are about the file, not its bytes.
+    const result: SetMemberResult = saveDocument(deps({ writeFs: writes }), { baseHash: "a".repeat(64), doc: validTeam(), target: { path: each.path } });
     assert.equal(result.status, "refused", `${each.what} was not refused`);
     assert.ok((result.reason ?? "").endsWith(FILE_LEFT_AS_IT_IS), `${each.what}: the refusal did not say what it did to the file: ${result.reason}`);
     assert.deepEqual(writes.records, [], `${each.what}: a refusal wrote`);
@@ -343,7 +354,7 @@ test("every refusal that names a file says the file is left as it is, and the on
     [nowhere, "a path in a directory that does not exist"],
     [paths.absent, "a path the person named that is simply not there"],
   ] as const) {
-    const missing = setMemberEnabled(deps(), { name: "Engineer", enabled: false, target: { path } });
+    const missing = saveDocument(deps(), { baseHash: "a".repeat(64), doc: validTeam(), target: { path } });
     assert.equal(missing.status, "refused", `${what} was not refused`);
     assert.ok(!(missing.reason ?? "").includes(FILE_LEFT_AS_IT_IS), `${what}: a refusal about nothing promised something about a file: ${missing.reason}`);
   }
