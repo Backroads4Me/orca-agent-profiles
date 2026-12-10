@@ -218,6 +218,16 @@ export function validTeamText(overrides: Record<string, unknown> = {}): string {
   return `${JSON.stringify(validTeam(overrides), null, 2)}\n`;
 }
 
+/** A team file carrying a key the shape rules do not know, which is what a refusal is read from. */
+export function refusedTeamText(): string {
+  const document = validTeam();
+  const members = document["members"] as Record<string, unknown>[];
+  const first = members[0];
+  if (first === undefined) throw new Error("the fixture team holds no member to carry the unknown key");
+  first["futureField"] = true;
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
+
 /** A JSON-RPC request line the MCP server answers. */
 export function rpc(id: number, method: string, params: unknown = {}): string {
   return `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
