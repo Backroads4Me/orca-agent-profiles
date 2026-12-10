@@ -20,10 +20,12 @@
 //     cut at a space: the server could quietly answer with the `team.json` beside itself or
 //     with a `*.team.json` in the folder it was launched from, and the lead would dispatch
 //     from a team nobody chose.
-//   - A path holding a double quote is refused before it becomes part of the command. The
-//     quote closes the quoting around its own path and the rest of the path arrives as
-//     further arguments, so the lead would run on a file the owner never named. Because the
-//     split is undocumented, there is no escaping to trust in place of the refusal.
+//   - A path holding a character a shell acts on is refused before it becomes part of the
+//     command. A double quote closes the quoting around its own path and the rest of the
+//     path arrives as further arguments, and a dollar sign or a backtick opens an expansion
+//     the shell carries out inside the pair, so any of them can put the lead on a file the
+//     owner never named. Because the split is undocumented, there is no escaping to trust
+//     in place of the refusal.
 //
 // The home, the working folder and the team file each sit in their own temp tree, so a
 // folder that could be mistaken for the bound one is a folder this test can see. Nothing
@@ -355,4 +357,51 @@ test("a path holding a double quote is refused instead of registered as another 
     (error: unknown) => error instanceof Error && error.message.includes(quotedServer) && /double quote/i.test(error.message),
     `a server path holding a double quote is refused the same way: ${quotedServer}`,
   );
+});
+
+test("a path holding a character a shell expands is refused, with the path named", () => {
+  // The quoting `botToolCommand` puts around each path carries a space and nothing else a
+  // shell acts on. Inside the pair a dollar sign still opens an expansion and a backtick
+  // still runs what it wraps, so either can hand the server a file other than the one the
+  // owner named. Orca's split of the registered string is not documented (amendment 45), so
+  // there is no escaping to trust in place of the refusal.
+  const plainServer = "/srv/some one/.orca/scripts/agent-profiles/mcp-server.mjs";
+  const plainTeam = "/srv/some one/the lead.team.json";
+  const cases = [
+    {
+      dirty: "team",
+      label: "team file path",
+      path: "/srv/some one/the $(echo /tmp/other.team.json).team.json",
+      name: /dollar sign/i,
+    },
+    {
+      dirty: "server",
+      label: "server path",
+      path: "/srv/some one/$(echo mcp-server).mjs",
+      name: /dollar sign/i,
+    },
+    {
+      dirty: "team",
+      label: "team file path",
+      path: "/srv/some one/the `echo /tmp/other`.team.json",
+      name: /backtick/i,
+    },
+    {
+      dirty: "server",
+      label: "server path",
+      path: "/srv/some one/`echo mcp-server`.mjs",
+      name: /backtick/i,
+    },
+  ] as const;
+  for (const each of cases) {
+    assert.throws(
+      () => botToolCommand(each.dirty === "server" ? each.path : plainServer, each.dirty === "team" ? each.path : plainTeam),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(each.path) &&
+        error.message.includes(each.label) &&
+        each.name.test(error.message),
+      `a ${each.label} holding ${each.path} must be refused, and the refusal must name that path and the character in it`,
+    );
+  }
 });
