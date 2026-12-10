@@ -122,8 +122,8 @@ function bindAnswerFor(answer: TeamAnswer): BindCommandAnswer {
     path: answer.path,
     bot,
     serverPath: server,
-    addCommand: `orca-ide bot tools add 'node "${server}" --team "${answer.path}"' --name agent-profiles --bot ${bot}`,
-    removeCommand: `orca-ide bot tools rm agent-profiles --bot ${bot}`,
+    addCommand: `orca-ide bot tools add 'node "${server}" --team "${answer.path}"' --name agent-profiles --bot '${bot}'`,
+    removeCommand: `orca-ide bot tools rm agent-profiles --bot '${bot}'`,
   };
 }
 function statusForTeam(answer: TeamAnswer): WorkerStatus {

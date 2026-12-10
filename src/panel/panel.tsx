@@ -1041,6 +1041,17 @@ function missingDocument(): OrcaNode {
 }
 
 /**
+ * The panel's own words for a pair of lines no one text child can hold.
+ *
+ * The worker composes the pair from two paths the owner chose, so only the owner can shorten
+ * them, and the length is the fact they cannot see for themselves. The lines are not repeated
+ * here: a fragment of one is precisely what this screen refuses to draw.
+ */
+function tooLongToDraw(longest: number): string {
+  return `The longer of the two lines runs to ${String(longest)} characters, which is too long to show here. Pasted, a line this screen cut to fit would register a tool that starts something other than this plugin's server, so no part of it is drawn. Open the team file from a folder with a shorter name, and the lines come back.`;
+}
+
+/**
  * The one instruction that binds the lead's bot to the file on screen.
  *
  * Both lines are the worker's, drawn whole. The paths, the bot and the server the command starts
@@ -1051,8 +1062,10 @@ function missingDocument(): OrcaNode {
  * where the host's limit is the far larger one a text node may carry. Nothing here is a control:
  * the panel hands the lines over and runs none of them.
  *
- * A state that carries no command says so in the worker's own words and draws no line, which is
- * what keeps a refusal from surviving on the screen as half a command.
+ * A state that carries no command says so, and draws no line, which is what keeps a refusal from
+ * surviving on the screen as half a command. A pair too long for one text child is withheld the
+ * same way: a line this screen cut to fit is not the command either, and the remove line alone
+ * would clear a bot and leave it with nothing to put back.
  */
 function BindCommandCard(): OrcaNode {
   const answer = read(bind);
@@ -1064,6 +1077,17 @@ function BindCommandCard(): OrcaNode {
       </Callout>
     );
   }
+  // What one text child may carry is the bound, and this check is what lets the two commands
+  // below be drawn unclipped: `clip` would end a longer line at `MAX_TEXT` with an ellipsis, and
+  // the ellipsis would be the only sign the owner could see.
+  const tooLong = Math.max(answer.addCommand.length, answer.removeCommand.length);
+  if (tooLong > MAX_TEXT) {
+    return (
+      <Callout tone="warning" title="The bind command is too long to show" icon="warning">
+        <Text muted>{tooLongToDraw(tooLong)}</Text>
+      </Callout>
+    );
+  }
   return (
     <Card
       title="Bind the lead to this file"
@@ -1072,11 +1096,11 @@ function BindCommandCard(): OrcaNode {
       <Stack gap="sm">
         <Stack gap="xs">
           <Text muted>A bot that already carries this plugin's tool needs it taken off first:</Text>
-          <Text>{clip(answer.removeCommand)}</Text>
+          <Text>{answer.removeCommand}</Text>
         </Stack>
         <Stack gap="xs">
           <Text muted>Then this registers the tool on the lead bot the saved file names:</Text>
-          <Text>{clip(answer.addCommand)}</Text>
+          <Text>{answer.addCommand}</Text>
         </Stack>
       </Stack>
     </Card>
