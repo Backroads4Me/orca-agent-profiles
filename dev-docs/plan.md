@@ -27,7 +27,9 @@ installed-copy drift reporting, the rest of the CLI.
 - When a slice replaces code, delete the old code and its tests in the same
   slice.
 - A worker that fails twice escalates to the Builder, then the Senior Dev.
-  Independent review only at S2 and S5.
+  Independent review only at S2 and S5, by the Senior Reviewer role as the
+  team's roles file assigns it (Sonnet). That roles file is the source of
+  truth for which model fills each role.
 - Hard rules that do not change: never write a team file that fails schema
   validation; no personal paths, host names or model ids in committed files;
   never load, install, enable or approve the plugin (the owner does live
