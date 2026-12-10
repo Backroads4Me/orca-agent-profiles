@@ -28,7 +28,7 @@ import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } 
 // The harness arms test mode, which this file needs because it loads the worker for its status.
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
-import { fullPathRefusal } from "../src/shared/paths.ts";
+import { fullPathRefusal, teamFileSuffixRefusal } from "../src/shared/paths.ts";
 import {
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -616,6 +616,35 @@ test("a typed path the create would refuse is answered with its reason instead o
       const lines = drawnLines(view);
       const refusal = fullPathRefusal(typed);
       assert.ok(refusal !== undefined, `the shared rule turns "${typed}" down, so the hint must not promise it`);
+      assert.ok(
+        lines.some((line) => line.includes(refusal)),
+        `the hint under the box says the create's own reason for "${typed}"; the screen says ${lines.join(" | ")}`,
+      );
+      assert.ok(
+        !lines.some((line) => line.includes("used as it stands")),
+        `"${typed}" earns no promise of a file the press would refuse; the screen says ${lines.join(" | ")}`,
+      );
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+// The suffix is the create's rule as much as the absolute-path rule is: it puts a team down only at
+// a name ending in `.team.json`, and an absolute path that carries no suffix earns that refusal.
+// The line asks the create's own sentence for it too, so nothing on the screen promises a file the
+// press would turn down for its name.
+test("a typed path the create would refuse for its suffix is answered with its reason", async () => {
+  // Both are absolute, so the absolute-path rule takes them, and neither is a team file's name.
+  for (const typed of ["/data/crews/no-suffix", "/data/crews/"]) {
+    const { requests } = panelRequests();
+    const view = await openPanel(requests);
+    try {
+      await openNewTeam(view);
+      await typeNewPath(view, typed);
+      const lines = drawnLines(view);
+      const refusal = teamFileSuffixRefusal(typed);
+      assert.ok(refusal !== undefined, `the create writes nothing at "${typed}", so the hint must not promise it`);
       assert.ok(
         lines.some((line) => line.includes(refusal)),
         `the hint under the box says the create's own reason for "${typed}"; the screen says ${lines.join(" | ")}`,

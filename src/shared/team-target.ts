@@ -28,7 +28,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { TEAM_FILE_SUFFIX } from "./paths.ts";
+import { isTeamFileName, TEAM_FILE_SUFFIX } from "./paths.ts";
 import type { TeamFile, ValidationIssue, ValidationResult } from "./schema.ts";
 import { isReadCause } from "./protocol.ts";
 import type { AimedPathRefusal, ReadCause } from "./protocol.ts";
@@ -181,12 +181,12 @@ export function readCause(path: string, fs: ReadFs = nodeReadFs): ReadCause | un
 /**
  * Whether a path names a team file the way the plugin names them: `<name>.team.json` (brief 122).
  *
- * The rule lives here because the surfaces that filter a listing of team files and the surface that
- * refuses to *write* one are answering the same question, and two spellings of it drift.
+ * The rule is `./paths.ts`'s, because that is the module a screen can load as well: a panel that
+ * asks whether a name is a team file's must not pull `node:fs` into its bundle to learn it. It is
+ * re-exported here because this is where the surfaces that read team files come to ask their
+ * questions about team files.
  */
-export function isTeamFileName(path: string): boolean {
-  return path.endsWith(TEAM_FILE_SUFFIX);
-}
+export { isTeamFileName };
 
 /**
  * The refusal a surface gives when a write was asked for on a path that is not a team file's name.
