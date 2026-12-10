@@ -193,6 +193,25 @@ function asPreset(entry: z.output<typeof presetEntrySchema>): Preset {
   return entry as unknown as Preset;
 }
 
+/**
+ * The entries a source handed over, read back out of an answer a schema has just accepted.
+ *
+ * The parse is the check, and `presetEntrySchema` passes every key through at each level it
+ * reaches, fills no default and runs no transform, so what it rebuilds holds exactly the source's
+ * keys in the schema's own field order. Handing the source's own entries on is what keeps
+ * `copyPreset`'s copy - the bytes a create puts down - the document the source wrote rather than a
+ * re-rendering of it, and it lets through nothing the parse did not already keep or refuse.
+ */
+function entryAsWritten(value: unknown): Preset {
+  return asPreset(value as z.output<typeof presetEntrySchema>);
+}
+
+/** The `presets` of an answer `readPresetDocument` has just parsed, as that source wrote them. */
+function entriesAsWritten(answer: PresetAnswer): readonly Preset[] {
+  const entries = (answer as { presets?: unknown }).presets;
+  return Array.isArray(entries) ? entries.map(entryAsWritten) : [];
+}
+
 /** The first thing a schema found wrong, said as the field it was read at and what that field owed. */
 function issueText(error: z.ZodError): string {
   const issue = error.issues[0];
@@ -255,7 +274,7 @@ export function readPresetDocument(answer: PresetAnswer): PresetListResult {
   // shape, then the version, then one id two entries share, then a document with nothing in it.
   const read = presetDocumentSchema.safeParse(answer);
   if (!read.success) return { state: "malformed", detail: issueText(read.error) };
-  const presets = read.data.presets.map(asPreset);
+  const presets = entriesAsWritten(answer);
   if (read.data.schemaVersion !== PRESET_SCHEMA_VERSION) {
     return { state: "incompatible", found: read.data.schemaVersion, supported: PRESET_SCHEMA_VERSION };
   }
@@ -371,7 +390,8 @@ async function askGet(source: PresetProvider, id: string): Promise<PresetGetResu
   // entry schema the document and the listing use, or one of the five reasons there is none.
   const read = presetGetResultSchema.safeParse(answer);
   if (!read.success) return { state: "malformed", detail: `the preset source answered wrongly: ${issueText(read.error)}` };
-  return read.data.state === "ok" ? { state: "ok", preset: asPreset(read.data.preset) } : read.data;
+  if (read.data.state !== "ok") return read.data;
+  return { state: "ok", preset: entryAsWritten((answer as { preset?: unknown }).preset) };
 }
 
 /** A failed read as a consumer is left holding it: the state, and the sentence that state earns. */
