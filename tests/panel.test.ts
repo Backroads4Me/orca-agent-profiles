@@ -52,7 +52,7 @@ import {
   type WorkerStatus,
   UNVERIFIED_WORD,
 } from "../src/shared/protocol.ts";
-import { BADGE_LABEL, BADGE_TONE, type BadgeTone, type BadgeLayer } from "../src/shared/badges.ts";
+import { BADGE_LABEL } from "../src/shared/badges.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import { validateTeam } from "../src/shared/schema.ts";
@@ -108,7 +108,7 @@ const CLEAN_STATUS: WorkerStatus = {
   bar: { text: "Profiles: OK", tone: "success", tooltip: `Agent Profiles: no problems. Team file: ${CHECKED_TEAM}` },
 };
 
-/** One entry per layer, on three different members, so each badge and each list has one job. */
+/** One entry per layer, on three different members, so each member's line and each list has one job. */
 const BROKEN_TEAM: TeamAnswer = {
   state: "team",
   path: CHECKED_TEAM,
@@ -179,40 +179,6 @@ function reportedOf(answer: TeamAnswer): number {
 function heldOf(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
 }
-
-/**
- * The words a problem row can carry, derived from the table that decides what each one means, so this
- * list cannot fall behind the validator's vocabulary.
- */
-/**
- * What a badge's words mean, taken from the table that chose them: a layer name means its own layer, and
- * a member label means the layer the entry behind it carried. Read this way the colour a badge wears is
- * checked against the meaning behind its words whichever kind of badge it is, which matters because the
- * `neutral` arm of the panel's map is reached almost entirely by member badges - the Problems card never
- * lists an entry nobody could check, so no layer badge ever says `unverified`.
- */
-const BADGE_MEANING = new Map<string, BadgeTone>();
-for (const [layer, tone] of Object.entries(BADGE_TONE) as [BadgeLayer, BadgeTone][]) {
-  BADGE_MEANING.set(layer, tone);
-}
-for (const labels of Object.values(BADGE_LABEL)) {
-  for (const [layer, label] of Object.entries(labels) as [BadgeLayer, BadgeTone][]) {
-    BADGE_MEANING.set(label, BADGE_TONE[layer]);
-  }
-}
-
-/** Which of the three meanings the assertions below have actually seen a badge wear. */
-const meaningsWorn = new Set<BadgeTone>();
-
-/**
- * The colour each meaning wears, written out here rather than read from the panel, because the map at
- * the panel's edge is the thing being held to. An entry the rules refused is `danger`; one they
- * reported without refusing is a `warning`; an entry nobody could check, and a slot whose rule this
- * host does not carry, are `neutral`. None of them is green: nothing the validator returns
- * establishes that a file is right, and the map used to be a table no test read.
- */
-const EXPECTED_ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
-
 
 /**
  * The callouts mounted inside the card with this title, read out of the tree rather than matched by
@@ -287,11 +253,10 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-// Every label the shared badge table can put on a member badge, plus the three the roster adds. The
-// test below compares this list with the table, because a word the sweep does not name is a word no
-// forbidden claim is ever checked against.
-const MEMBER_BADGES = [
-  "OK",
+// Every word the roster can put on a member's line: the shared table's labels, plus the two the
+// roster adds. The test below compares this list with the table, because a word the sweep does not
+// name is a word no forbidden claim is ever checked against.
+const MEMBER_STATUS_WORDS = [
   "hidden from the lead",
   "read the list",
   "agent unusable",
@@ -308,21 +273,22 @@ const MEMBER_BADGES = [
 ];
 
 /**
- * `MEMBER_BADGES` is the list the vocabulary sweep filters by: a badge whose words are not in it is
- * never read against a row's forbidden words, so a label missing from the list is a label no forbidden
- * claim can ever be caught on. It used to be a hand copy of the panel's badge table and had drifted -
- * five labels it named that the shared table never produced, and `agent left blank`, which the table
- * does produce, missing from it. The list stays written out, because a claim somebody can read is the
- * point; the equality below is what stops it drifting again.
+ * `MEMBER_STATUS_WORDS` is the list the vocabulary sweep filters by: a word the roster draws that
+ * is not in it is never read against a row's forbidden words, so a word missing from the list is a
+ * word no forbidden claim can ever be caught on. It used to be a hand copy of the panel's badge
+ * table and had drifted - five labels it named that the shared table never produced, and
+ * `agent left blank`, which the table does produce, missing from it. The list stays written out,
+ * because a claim somebody can read is the point; the equality below is what stops it drifting
+ * again.
  */
-test("the badge words the sweep filters by are the words the table can produce", () => {
+test("the words the sweep filters by are the words the roster can draw", () => {
   // The table's values are complete labels ("agent left blank"), chosen by slot and layer.
   const produced = Object.values(BADGE_LABEL).flatMap((slot) => Object.values(slot));
-  const panelOwns = ["OK", "read the list", "hidden from the lead"];
+  const panelOwns = ["read the list", "hidden from the lead"];
   assert.deepEqual(
-    [...MEMBER_BADGES].sort(),
+    [...MEMBER_STATUS_WORDS].sort(),
     [...produced, ...panelOwns].sort(),
-    `the sweep's list and the labels the shared table can put on a member badge (${produced.length} from the table, plus ${panelOwns.length} the roster adds) have come apart; the sweep cannot see a word it does not name`,
+    `the sweep's list and the labels the shared table can put on a member's line (${produced.length} from the table, plus ${panelOwns.length} the roster adds) have come apart; the sweep cannot see a word it does not name`,
   );
 });
 
@@ -374,19 +340,21 @@ test("the roster's Selection column says whose value a member's selection is", a
   }
 });
 
-test("every problem the worker reported is on the screen, and one badge per member", async () => {
+test("every problem the worker reported is on the screen, and one status line per member", async () => {
   const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
   try {
     for (const issue of BROKEN_TEAM.issues.filter((entry) => entry.layer !== "unverified")) {
       const line = `${issue.path}: ${issue.message}`;
       assert.ok(drawn(view).includes(line), `the problem list carries the worker's own line: ${line}`);
     }
-    const badges = view.findAll({ type: "Badge" }).filter((element) => element.text !== undefined && MEMBER_BADGES.includes(element.text));
-    assert.equal(badges.length, BROKEN_TEAM.members.length, "a member gets exactly one badge, whatever the validator said about it");
+    // The roster gives each member one line under the table, opening with the validator's own word
+    // for the slot that matters most. The words are the shared table's, so the screen adds no claim
+    // of its own: no whenToUse, an agent this host does not offer, and an entry about no single slot.
+    const statusWords = drawn(view).filter((text) => MEMBER_STATUS_WORDS.includes(text));
     assert.deepEqual(
-      badges.map((element) => element.text),
+      statusWords,
       ["whenToUse empty", "agent not offered", "read the list"],
-      "the badge is the slot that matters most: no whenToUse, an agent this host does not offer, and an entry about no single slot",
+      "a member gets exactly one status line, whatever the validator said about it, and it names the slot that matters most",
     );
     assert.ok(
       drawn(view).some((text) => text === `${String(statusForTeam(BROKEN_TEAM).problems.length)} counted, the same lines the status line numbers`),
@@ -1490,13 +1458,13 @@ test("a panel whose worker answered again stops saying it could not answer", asy
 
 
 /**
- * What the panel says about slots it was not able to check: the member badges. The held rows carry
- * the validator's own line, so their words are the worker's claim rather than this panel's, and
- * the Lead card's dispatch-skill line is the preset fact the worker reported - the words forbidden
- * to a slot nobody looked at are forbidden here, where the panel chooses them.
+ * What the panel says about slots it was not able to check: the roster's own word for a member.
+ * The held rows carry the validator's own line, so their words are the worker's claim rather than
+ * this panel's, and the Lead card's dispatch-skill line is the preset fact the worker reported -
+ * the words forbidden to a slot nobody looked at are forbidden here, where the panel chooses them.
  */
 function uncheckedClaims(view: TestPanel): string[] {
-  return view.findAll({ type: "Badge" }).map((element) => element.text ?? "").filter((text) => MEMBER_BADGES.includes(text));
+  return drawn(view).filter((text) => MEMBER_STATUS_WORDS.includes(text));
 }
 
 function forbidWords(lines: readonly string[], words: readonly string[], because: string): void {
@@ -1795,9 +1763,9 @@ test("the panel's count is the worker's count, not the panel's own", async () =>
   assert.ok(row !== undefined, "the table has an unlistable row to ask this of");
   const run = await openRowPanel(row);
   try {
-    const badges = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
-    const numbered = badges.filter((each) => /^\d+ problems?$/.test(each));
-    assert.equal(numbered.length, 1, `the panel numbers its problems exactly once; it drew ${JSON.stringify(badges)}`);
+    const words = drawn(run.view);
+    const numbered = words.filter((each) => /^\d+ problems?$/.test(each));
+    assert.equal(numbered.length, 1, `the panel numbers its problems exactly once; it drew ${JSON.stringify(words)}`);
     const digit = Number((numbered[0] ?? "0").split(" ")[0]);
     const listed = run.view
       .findAll({ type: "Row" })
@@ -1837,20 +1805,6 @@ for (const row of STATE_ROWS) {
   test(`state ${row.id}: ${row.note}`, async () => {
     const run = await openRowPanel(row);
     try {
-      if (row.bar !== undefined) {
-        // One answer, one tone. The badge beside the panel's own words and the item in the host's
-        // bar are the same reading of the same answer, so a screen free to colour itself as it
-        // likes - green because green looks finished - is the first thing this row refuses.
-        const tone = run.view
-          .findAll({ type: "Badge" })
-          .map((element) => element.props["tone"])
-          .filter((each: unknown) => each !== undefined)[0];
-        assert.equal(
-          tone,
-          row.bar.tone,
-          `${row.id}: the panel's tone is the tone the ruling's table gives this state; badges=${JSON.stringify(run.view.findAll({ type: "Badge" }).map((e) => [e.text ?? "", String(e.props["tone"] ?? "")]))} errors=${JSON.stringify(run.view.errors.map((e) => String(e)))}`,
-        );
-      }
       const toggle = row.write;
       if (toggle !== undefined) {
         const texts = [
@@ -1919,8 +1873,9 @@ for (const row of STATE_ROWS) {
         [],
         `${row.id}: the screen may not say ${claimed.map((sentence) => JSON.stringify(sentence)).join(", ")}, which this answer does not establish; it drew ${joined}`,
       );
-      // Bare words are checked where the panel chooses them itself: the badges. A held row's text is
-      // the validator's own sentence, and quoting it is not this panel making a claim.
+      // Bare words are checked where the panel chooses them itself: the roster's line for a member.
+      // A held row's text is the validator's own sentence, and quoting it is not this panel making
+      // a claim.
       forbidWords(uncheckedClaims(run.view), forbiddenWords(row), row.id);
       // One quantity, read twice (ruling §7.2). The digit beside the panel's words and the problem
       // lines it lists are the same `WorkerStatus.problems` the worker returned, so every row - not
@@ -1943,11 +1898,11 @@ for (const row of STATE_ROWS) {
             `${row.id}: its problem line ${String(index)} is not the line the worker wrote (${line}); the screen drew ${shown?.text ?? "nothing"}`,
           );
         }
-        // Every digit the panel prints about problems, wherever it prints it: the badge's "N
+        // Every digit the panel prints about problems, wherever it prints it: the status line's "N
         // problems" and the card's "N counted" are two sentences about the one list, and a digit
         // that agrees with neither is a number the answer never established.
         // Every digit the panel prints about the rules' entries, wherever it prints it: the
-        // badge's "N problems" and "N reported", the card's "N counted" and its "N reported by the
+        // status line's "N problems" and "N reported", the card's "N counted" and its "N reported by the
         // rules". Each word describes its own list, and a digit that agrees with neither is a
         // number the answer never established.
         const digits = onScreen.flatMap((each) => {
@@ -1966,28 +1921,26 @@ for (const row of STATE_ROWS) {
             `${row.id}: the panel prints "${digit.word}" where the worker's own list holds ${String(digit.expected)}; the digit and the list are one quantity`,
           );
         }
-        // The badge's words about a reported entry, on the same footing as the counted digit. A
-        // badge reading "no problems" over entries the rules reported is the defect itself, and it
+        // The panel's own words about a reported entry, on the same footing as the counted digit. A
+        // line reading "no problems" over entries the rules reported is the defect itself, and it
         // prints no disagreeing number for the loop above to catch.
         if (counted.problems.length === 0 && reportedOf(counted.team) > 0) {
-          const worn = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
           const said = `${String(reportedOf(counted.team))} reported`;
           assert.ok(
-            worn.includes(said),
-            `${row.id}: the worker reported ${said} and the badge's own words have to carry that number; the badges it wore were ${JSON.stringify(worn)}`,
+            onScreen.some((each) => each.startsWith(said)),
+            `${row.id}: the worker reported ${said} and the panel's own words have to carry that number; it drew ${joined}`,
           );
         }
         // The panel's own words about the count, not merely a number somewhere on the screen. The
-        // badge it wears has to carry the worker's digit: a team that says "several problems" over
+        // status line has to carry the worker's digit: a team that says "several problems" over
         // one counted problem is false about the count while printing no disagreeing number, and the
         // card's correct "1 counted" would otherwise cover for it.
-        const worn = run.view.findAll({ type: "Badge" }).map((element) => element.text ?? "");
         const expected = `${String(counted.problems.length)} ${counted.problems.length === 1 ? "problem" : "problems"}`;
         if (counted.problems.length > 0) {
           const said = counted.problems.length === 1 ? "one problem" : `${String(counted.problems.length)} problems`;
           assert.ok(
-            worn.includes(expected),
-            `${row.id}: the worker counted ${said} and the panel's own words about them have to say that number; the badges it wore were ${JSON.stringify(worn)}`,
+            onScreen.includes(expected),
+            `${row.id}: the worker counted ${said} and the panel's own words about them have to say that number; it drew ${joined}`,
           );
         }
       }
@@ -2086,45 +2039,28 @@ for (const row of STATE_ROWS) {
           );
         }
       }
-      // The word each held entry is introduced with, and the colour every badge wears, read off the
-      // screen from whichever answer it is drawn from: a mock row's declared answer, or a worker row's
-      // own. The live answer is the only place a real validator layer ever appears, and the colour a
-      // badge wears comes from the panel's own map - a claim no test read until this block existed.
+      // The word that introduces each held entry, read off the screen from whichever answer it is
+      // drawn from: a mock row's declared answer, or a worker row's own. The live answer is the only
+      // place a real validator layer ever appears, and the word an entry is introduced with is the
+      // panel's own claim about what was checked and what was not.
       const wornAnswer = carried ?? run.said()?.team;
       if (wornAnswer !== undefined && wornAnswer.state === "team") {
-        const worn = run.view
-          .findAll({ type: "Badge" })
-          .map((element) => ({ tone: String(element.props["tone"] ?? ""), words: element.text ?? "" }));
-        const listRows = run.view
+        const heldRows = run.view
           .findAll({ type: "Row" })
-          .filter((element) => (element.key ?? "").startsWith("held.")).length;
-        const named = worn.filter((each) => each.words === UNVERIFIED_WORD);
-        // One word per entry of the list, and no badge anywhere on the screen borrowing it for an entry
-        // the rules did read. How many entries belong on that list is the row's own claim, made above
+          .filter((element) => (element.key ?? "").startsWith("held."));
+        // One word per entry of the list, and nothing on the screen borrowing it for an entry the
+        // rules did read. How many entries belong on that list is the row's own claim, made above
         // against the answer it carries; what this holds is the list's own rows.
-        assert.equal(
-          named.length,
-          listRows,
-          `${row.id}: the unverified list draws ${String(listRows)} row(s) while ${String(named.length)} badge(s) name an entry as ${JSON.stringify(UNVERIFIED_WORD)}; an entry on that list is introduced by that word and nothing else`,
-        );
-        assert.ok(
-          named.every((each) => each.tone === "neutral"),
-          `${row.id}: an entry nobody could check is neither a problem nor an all-clear, and the badges naming it wore ${JSON.stringify(named)}`,
-        );
-        for (const synonym of ["held", "not verified", "unchecked"]) {
+        for (const each of heldRows) {
           assert.ok(
-            !worn.some((each) => each.words === synonym),
-            `${row.id}: a badge says ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; the badges it wore were ${JSON.stringify(worn.map((each) => each.words))}`,
+            (each.text ?? "").startsWith(UNVERIFIED_WORD),
+            `${row.id}: an entry this host could not answer is introduced by the one word for it (${UNVERIFIED_WORD}); the row read ${each.text ?? "nothing"}`,
           );
         }
-        for (const badge of worn) {
-          const meaning = BADGE_MEANING.get(badge.words);
-          if (meaning === undefined) continue;
-          meaningsWorn.add(meaning);
-          assert.equal(
-            badge.tone,
-            EXPECTED_ORCA_TONE[meaning],
-            `${row.id}: a badge naming ${JSON.stringify(badge.words)} wore ${JSON.stringify(badge.tone)}, where that meaning wears ${JSON.stringify(EXPECTED_ORCA_TONE[meaning])}`,
+        for (const synonym of ["held", "not verified", "unchecked"]) {
+          assert.ok(
+            !heldRows.some((each) => (each.text ?? "").startsWith(synonym)),
+            `${row.id}: a held row is introduced by ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; it read ${JSON.stringify(heldRows.map((each) => each.text ?? ""))}`,
           );
         }
       }
@@ -2137,16 +2073,3 @@ for (const row of STATE_ROWS) {
   });
 }
 
-/**
- * Every colour the panel's map can produce has to have been worn by something the assertions above
- * actually read. A meaning no badge on any row wears is a meaning the map at the panel's edge can set to
- * anything and no test can tell, which is how `neutral` sat unexamined while it decided what an entry
- * nobody could check looked like.
- */
-test("every colour the badge map can produce is worn by something the suite reads", () => {
-  assert.deepEqual(
-    [...meaningsWorn].sort(),
-    ["neutral", "problem", "warning"],
-    `the badge colour assertions only ever saw ${JSON.stringify([...meaningsWorn].sort())} worn; a meaning no row ever wears is a meaning the panel's map can set to anything`,
-  );
-});

@@ -67,7 +67,7 @@ import {
   set,
   update,
 } from "orca";
-import type { OrcaNode, PanelContext, TableColumn, Tone } from "orca";
+import type { OrcaNode, PanelContext, TableColumn } from "orca";
 import {
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
@@ -85,12 +85,10 @@ import {
   heldCount,
   reportedCount,
   reportedIssues,
-  statusTone,
   type AimedPathRefusal,
   type Readiness,
   type ScrubAnswer,
   type SaveDocumentInput,
-  type StatusTone,
   type TeamAnswer,
   type TeamList,
   type TargetedRequest,
@@ -113,7 +111,6 @@ import {
 // would put zod in the bundle the renderer loads. The type is a type-only import, which leaves no
 // code behind.
 import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaultedText } from "../shared/defaults.ts";
-import type { ValidationLayer } from "../shared/schema.ts";
 
 // ---------------------------------------------------------------------------
 // State. Nothing here reaches plugin storage: the screen is rebuilt from the worker's
@@ -428,7 +425,7 @@ function describeValue(value: string | boolean): string {
  * `refused` is the worker answering and declining, which is an answer and not a breakdown:
  * every edit stays where it was made and the worker's own reason is what a person reads.
  * Nothing more is confirmed: whether the lead will now see a member is bot wiring this
- * branch does not have, and the read validates without host facts, so no badge here may
+ * branch does not have, and the read validates without host facts, so no line on this screen may
  * claim an agent exists.
  */
 async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fields: readonly TeamField[]): Promise<void> {
@@ -489,41 +486,32 @@ function reportOf(answer: ScrubAnswer): ScrubReport {
 }
 
 // ---------------------------------------------------------------------------
-// Member badges. Each is the validator's own entry for the member's slot, so this panel
+// Member status. Each line is the validator's own entry for the member's slot, so this panel
 // adds no rules of its own and shows one line per slot (amendment 55).
 // ---------------------------------------------------------------------------
-import { BADGE_TONE, badgeFor, type BadgeTone, type SlotEntry } from "../shared/badges.ts";
+import { badgeFor, type SlotEntry } from "../shared/badges.ts";
 
 /**
- * The badge vocabulary is the shared table in `src/shared/badges.ts`, which the viewer's frame reads
- * as well, so one validator entry cannot be called one thing on this screen and another thing on
- * that one. The panel adds no rules and no facts of its own. The two things it does supply are the
- * reading the shared table has no room for - a member the lead is never shown - and the colour
- * Orca's `Badge` wears for a tone the table names, which is a mapping at the panel's edge rather
- * than a second table of what each layer means.
+ * The roster's line for one member, in plain words. The vocabulary is the shared table in
+ * `src/shared/badges.ts`, which the read-only team editor reads as well, so one validator entry
+ * cannot be called one thing on this screen and another thing on that one. The panel adds no
+ * rules and no facts of its own. The one thing it does add is a member the lead is never shown,
+ * which the shared table has no room for: nothing is wrong with that profile, and it is not a
+ * profile that does anything either.
+ *
+ * A member the validator said nothing about gets no line at all. Nothing reported is the absence
+ * of an entry, not a verdict of its own, and a word here would claim a profile that runs on an
+ * agent and a model no host was ever asked about.
  */
-const ORCA_TONE: Record<BadgeTone, Tone> = { problem: "danger", warning: "warning", neutral: "neutral" };
-
-/** The colour a layer's own name wears in a problem row, read from the same table. */
-function layerTone(layer: ValidationLayer | "unverified"): Tone {
-  return ORCA_TONE[BADGE_TONE[layer]];
-}
-
-type PanelBadge = { tone: Tone; label: string };
-
-function memberBadge(path: string, enabled: boolean): PanelBadge {
+function memberStatus(path: string, enabled: boolean): string | undefined {
   const entries: SlotEntry[] = (teamOf(read(detail))?.issues ?? []).map((issue) => ({ path: issue.path, layer: issue.layer }));
-  const badge = badgeFor(path, entries);
-  if (badge !== undefined) return { tone: ORCA_TONE[badge.tone], label: badge.label };
-  // A member the lead is not shown is the one case the shared table cannot speak for: nothing is
-  // wrong with the profile, and it is not a profile that does anything either, so it is neither the
-  // green of a profile that was checked and passed nor the amber of one that did not.
-  if (!enabled) return { tone: "neutral", label: "hidden from the lead" };
-  return { tone: "success", label: "OK" };
+  const entry = badgeFor(path, entries);
+  if (entry !== undefined) return entry.label;
+  return enabled ? undefined : "hidden from the lead";
 }
 
 // The roster's own columns. The agent and the model a member is meant to run on are not
-// columns: a missing or refused one is a status, and the badge on the member's control row
+// columns: a missing or refused one is a status, and the line under the member's control row
 // says which slot it is, in the validator's own terms (amendment 55).
 const MEMBER_COLUMNS: readonly TableColumn[] = [
   { key: "member", label: "Member", minWidth: "sm" },
@@ -623,8 +611,8 @@ export default function Panel(): OrcaNode {
  * The panel's own line about the check, built from the facts the worker shares: the answer, the
  * counted lines and the classes it could not check here. The bar's tooltip is deliberately not
  * read - it addresses someone looking at the status bar, and the sentence that tells them where
- * to click would tell a person already inside this panel to open this panel. The tone comes from
- * the one rule in the protocol, so the two surfaces cannot colour the same answer differently.
+ * to click would tell a person already inside this panel to open this panel. The line is plain
+ * text: the panel owns no colour, so it cannot make a claim a colour alone would carry.
  */
 function statusLine(): OrcaNode {
   const line = read(status);
@@ -632,14 +620,10 @@ function statusLine(): OrcaNode {
   const facts = statusFacts(line);
   return (
     <Row gap="sm" align="center" wrap>
-      <Badge tone={panelTone(line)}>{panelWords(line)}</Badge>
+      <Text>{panelWords(line)}</Text>
       {facts === "" ? null : <Text muted>{clip(facts)}</Text>}
     </Row>
   );
-}
-
-function panelTone(line: WorkerStatus): StatusTone {
-  return statusTone(line.team, line.problems);
 }
 
 /** The state's own name, in this panel's words. A digit appears only where a line was counted. */
@@ -665,8 +649,8 @@ function panelWords(line: WorkerStatus): string {
       if (count !== 0) return counted;
       // Nothing is counted, so no digit may be printed as if something were; and "no problems"
       // is a clean bill of health the answer has not earned while the rules' own entries are
-      // listed under it. The badge names those entries and numbers them, so the word above the
-      // list and the list are one quantity.
+      // listed under it. The card below names those entries and numbers them, so the words above
+      // the list and the list are one quantity.
       const reported = reportedCount(line.team);
       if (reported !== 0) return `${String(reported)} reported`;
       // The bar's sentence at the card's length, with the validator's own word for the entries: the
@@ -1031,10 +1015,10 @@ function LeadCard({ team }: { team: TeamView }): OrcaNode {
 function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): OrcaNode {
   return (
     <Card title="Members" description={`${String(enabled)} of ${String(team.members.length)} shown to the lead`}>
-      {/* `Table` cells hold text only (`TableCell`), so the status badge for each member
-          rides in the row under the table rather than in a cell. The roster writes nothing:
-          turning a member on or off is the "Member n enabled" switch in the form below,
-          which is held until that form's Save is pressed. */}
+      {/* Each member gets one line under the table, opening with the validator's own word for its
+          slot when it has one. The roster writes nothing: turning a member on or off is the
+          "Member n enabled" switch in the form below, which is held until that form's Save is
+          pressed. */}
       <Table
         label="Team members"
         columns={MEMBER_COLUMNS}
@@ -1042,10 +1026,10 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
       />
       <Stack gap="xs">
         {team.members.map((member, index) => {
-          const badge = memberBadge(`members.${String(index)}`, member.enabled);
+          const status = memberStatus(`members.${String(index)}`, member.enabled);
           return (
             <Row key={positionKey("control.members", index)} gap="sm" align="center" wrap>
-              <Badge tone={badge.tone}>{badge.label}</Badge>
+              {status === undefined ? null : <Text>{status}</Text>}
               {/* The member's own line, wrapped and whole. The column above ellipsises it because a
                   column is one line wide; this is where a person reads what the member is for. */}
               <Text muted>
@@ -1155,7 +1139,7 @@ function EditorCard(): OrcaNode {
 /**
  * The lines the worker counted, listed in the order it counted them.
  *
- * The status badge's digit is this list's length, so wherever the panel numbers problems it also
+ * The status line's digit is this list's length, so wherever the panel numbers problems it also
  * shows them: a digit with no lines under it is a number the answer never surfaced, which is what
  * ruling §7.2 refuses ("the bar's count equals the panel's listed problem lines"). The rows are
  * keyed by position for the same reason every other list here is, and `tests/panel.test.ts` holds
@@ -1167,11 +1151,11 @@ function CountedLines({ lines, layers }: { lines: readonly string[]; layers?: Ma
     <Stack gap="xs">
       {lines.map((line, index) => {
         const layer = layers?.get(line);
-        // No `wrap` on the row: a wrapping row puts the layer badge on a line of its own, away
-        // from the message it grades. The badge keeps its place and the line wraps beside it.
+        // No `wrap` on the row: a wrapping row would put the layer word on a line of its own,
+        // away from the message it grades. The word keeps its place and the line wraps beside it.
         return (
           <Row key={positionKey("blocking", index)} gap="sm" align="start">
-            {layer === undefined ? null : <Badge tone={layerTone(layer)}>{layer}</Badge>}
+            {layer === undefined ? null : <Text muted>{layer}</Text>}
             <Text>{clip(line)}</Text>
           </Row>
         );
@@ -1202,7 +1186,7 @@ function countedLines(): string[] {
  *
  * `WorkerStatus.problems` is the single list: the status line's digit is its length and this card
  * draws every line of it, so one screen cannot show four problems while the bar shows three. The
- * layer badges come from the validator's entries for the same paths, which is what keeps the card
+ * layer words come from the validator's entries for the same paths, which is what keeps the card
  * from grading a problem the validator did not grade.
  */
 function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): OrcaNode {
@@ -1248,7 +1232,7 @@ function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): Orca
           <Text muted>Reported by the rules, and refused by none of them.</Text>
           {reported.map((issue, index) => (
             <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
-              <Badge tone={layerTone(issue.layer)}>{issue.layer}</Badge>
+              <Text muted>{issue.layer}</Text>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
@@ -1271,7 +1255,7 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
         <Stack gap="xs">
           {held.map((issue, index) => (
             <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
-              <Badge tone="neutral">{UNVERIFIED_WORD}</Badge>
+              <Text muted>{UNVERIFIED_WORD}</Text>
               <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
             </Row>
           ))}
