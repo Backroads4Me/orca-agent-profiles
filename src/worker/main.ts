@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -377,8 +377,8 @@ export type WorkerDeps = {
   writeFs: WriteFs;
   /** The bundled server bytes, read once and cached. */
   serverBytes(): Uint8Array;
-  /** The bundled editing skill's text, read once and cached. */
-  skillBytes(): Uint8Array;
+  /** The shipped text of one skill folder, read once and cached per name. */
+  skillBytes(name: string): Uint8Array;
   /** The built team CLI's bytes, read once and cached. */
   teamCliBytes(): Uint8Array;
   /** The `initialize` probe. */
@@ -488,6 +488,17 @@ export function resolveTeamFile(
 }
 
 /**
+ * What the check calls one shipped skill in a problem line.
+ *
+ * The folder name is the artifact's own, and the line is read by a person, so it names the skill
+ * by the work it carries: an owner's agent edits a team with the editing guidance, a lead chooses
+ * and launches a member with the dispatch guidance.
+ */
+function skillPhrase(name: string): string {
+  return name === DISPATCH_SKILL_NAME ? "the dispatch skill" : "the editing skill";
+}
+
+/**
  * Run the check: the team file's structure issues plus the stable copy's health.
  *
  * The guard is consulted once, here, and it stops both the write and the child process. A
@@ -548,20 +559,28 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
 
-    // The editing skill is the other half of this install and the reason the CLI is worth
-    // building: it is what an owner's agent session reads to learn the command exists. It goes to
-    // the shared skills root, where a `SKILL.md` this plugin did not write is refused rather than
-    // replaced. Its own failures are named as the skill's, so a missing artifact is never read as
-    // a failure of the stable copy above it.
+    // The shipped skills are the other half of this install and the reason the CLI is worth
+    // building: the editing guidance is what an owner's agent session reads to learn the command
+    // exists, and the dispatch guidance is what a lead follows to choose a member and launch it.
+    // Each goes to the shared skills root in its own folder, where a `SKILL.md` this plugin did not
+    // write is refused rather than replaced. Each is installed on its own, so one skill's refusal
+    // never holds back the other, and each failure is named as that skill's, so a missing artifact
+    // is never read as a failure of the stable copy above it.
+    for (const name of SHIPPED_SKILL_NAMES) {
+      try {
+        const skill = installSkillSet({ name, skill: deps.skillBytes(name), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
+        for (const problem of skill.problems) problems.push(problem);
+      } catch (error) {
+        problems.push(`${skillPhrase(name)} could not be installed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     try {
-      const skill = installSkillSet({ skill: deps.skillBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
-      for (const problem of skill.problems) problems.push(problem);
       // The command the guidance names is the other half of the same install: a skill that tells
       // an agent to run a path nothing wrote is an instruction nobody can follow.
       const cli = installTeamCli({ teamCli: deps.teamCliBytes(), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
       if (cli.status === "refused" || cli.status === "unverified" || cli.status === "blocked") problems.push(`${cli.path}: ${cli.reason ?? "the team CLI could not be installed"}`);
     } catch (error) {
-      problems.push(`the editing skill could not be installed: ${error instanceof Error ? error.message : String(error)}`);
+      problems.push(`the team CLI could not be installed: ${error instanceof Error ? error.message : String(error)}`);
     }
     // The path is opened a second time here, after any read-back above. What this proves is that a
     // file answered at this moment, not that the bytes about to be executed are the bytes that were
@@ -1496,7 +1515,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
 /** The production deps: the real filesystem, the real environment, the real roots. */
 export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps {
   let cached: Uint8Array | undefined;
-  let skillCached: Uint8Array | undefined;
+  const skillsCached = new Map<string, Uint8Array>();
   let cliCached: Uint8Array | undefined;
   return {
     env: process.env,
@@ -1512,9 +1531,14 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
       if (cached === undefined) cached = bundledServerBytes(moduleUrl);
       return cached;
     },
-    skillBytes() {
-      if (skillCached === undefined) skillCached = bundledSkillBytes(moduleUrl);
-      return skillCached;
+    skillBytes(name) {
+      // One read per skill folder, so a check that installs two guidance files opens each of
+      // them once however many checks the host runs.
+      const stored = skillsCached.get(name);
+      if (stored !== undefined) return stored;
+      const bytes = bundledSkillBytes(moduleUrl, name);
+      skillsCached.set(name, bytes);
+      return bytes;
     },
     teamCliBytes() {
       if (cliCached === undefined) cliCached = bundledTeamCliBytes(moduleUrl);

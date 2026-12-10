@@ -81,7 +81,9 @@ function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDep
     readFs: realReadFs,
     writeFs: recordingWriteFs(),
     serverBytes: () => new TextEncoder().encode("the server bytes\n"),
-    skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\n\nthe skill text\n"),
+    // Each shipped skill is answered for by its own folder name, so an install writes the guidance
+    // of the folder it is installing rather than one skill's bytes under two names.
+    skillBytes: (name) => new TextEncoder().encode(`---\nname: ${name}\ndescription: The guidance a session reads.\n---\n\nthe skill text\n`),
     teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
     probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
     hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),

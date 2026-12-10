@@ -16,17 +16,14 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
-  HARNESS_SKILL_ROOT_SEGMENTS,
   MCP_SERVER_FILE,
   ORCA_ROOT_DIR_NAME,
+  SKILL_NAME,
   SKILL_SEGMENTS,
   STABLE_COPY_SEGMENTS,
   TEAM_CLI_FILE,
-  harnessSkillDir,
-  harnessSkillsDir,
   piSkillDir,
   piSkillsDir,
-  sharedSkillDir,
   sharedSkillsDir,
   skillPath,
   stableCopyDir,
@@ -103,7 +100,6 @@ export function resolveTeamCliPath(roots?: Partial<PathRoots>): string {
 function liveSkillsRoots(roots: PathRoots): string[] {
   return [
     sharedSkillsDir(roots),
-    ...HARNESS_SKILL_ROOT_SEGMENTS.map((harness) => harnessSkillsDir(roots, harness)),
     piSkillsDir(roots),
   ];
 }
@@ -111,9 +107,9 @@ function liveSkillsRoots(roots: PathRoots): string[] {
 /**
  * Refuse to name a live skills folder while the test switch is on.
  *
- * The skills folders are read by every agent session on this machine, and a symlink is not a
- * disposable artifact, so a test that resolved these paths from the real home would install the
- * plugin's guidance into the owner's harnesses. A test injects its own roots.
+ * The skills folders are read by every agent session on this machine, so a test that resolved
+ * these paths from the real home would install the plugin's guidance into the owner's own skills
+ * and every later session would load it. A test injects its own roots.
  */
 function assertNotLiveSkillsPath(target: string): void {
   if (process.env[TESTING_ENVIRONMENT_VARIABLE] === undefined) return;
@@ -125,37 +121,26 @@ function assertNotLiveSkillsPath(target: string): void {
   }
 }
 
-/** The skill's folder in the shared root, where the text lives and the harness links point. */
-export function resolveSharedSkillDir(roots: Partial<PathRoots> = {}): string {
-  const target = sharedSkillDir({ ...defaultRoots(), ...roots });
+/**
+ * One shipped skill's installed file, under the shared root.
+ *
+ * The name is the skill's own folder, so every shipped skill is resolved by the same rule and
+ * asked the same question about the live skills folders below.
+ */
+export function resolveSkillPath(roots: Partial<PathRoots> = {}, name: string = SKILL_NAME): string {
+  const target = skillPath({ ...defaultRoots(), ...roots }, name);
   assertNotLiveSkillsPath(target);
   return target;
 }
 
-/** The skill's installed file, under the shared root. */
-export function resolveSkillPath(roots: Partial<PathRoots> = {}): string {
-  const target = skillPath({ ...defaultRoots(), ...roots });
-  assertNotLiveSkillsPath(target);
-  return target;
-}
-
-/** One harness's skills root, so a caller can ask whether the harness is installed at all. */
-export function resolveHarnessSkillsDir(harness: readonly string[], roots: Partial<PathRoots> = {}): string {
-  const target = harnessSkillsDir({ ...defaultRoots(), ...roots }, harness);
-  assertNotLiveSkillsPath(target);
-  return target;
-}
-
-/** Where a harness looks for this skill, and where the plugin links it from. */
-export function resolveHarnessSkillDir(harness: readonly string[], roots: Partial<PathRoots> = {}): string {
-  const target = harnessSkillDir({ ...defaultRoots(), ...roots }, harness);
-  assertNotLiveSkillsPath(target);
-  return target;
-}
-
-/** The path whose occupant would shadow the installed skill in pi. */
-export function resolvePiSkillDir(roots: Partial<PathRoots> = {}): string {
-  const target = piSkillDir({ ...defaultRoots(), ...roots });
+/**
+ * The path whose occupant would shadow one installed skill in pi.
+ *
+ * It is asked per name because pi keeps the first registration of a name: a folder of ours in
+ * pi's own root shadows only the skill it is named for, and the other still loads.
+ */
+export function resolvePiSkillDir(roots: Partial<PathRoots> = {}, name: string = SKILL_NAME): string {
+  const target = piSkillDir({ ...defaultRoots(), ...roots }, name);
   assertNotLiveSkillsPath(target);
   return target;
 }

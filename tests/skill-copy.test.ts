@@ -6,14 +6,14 @@
 // and `resolveSkillPath` refuses to name it while the test switch is on.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, harnessSkillDir, harnessSkillsDir, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import {
   bundledSkillBytes,
@@ -21,10 +21,10 @@ import {
   installSkill,
   installSkillSet,
   installTeamCli,
-  linkHarnessSkill,
   readMarkdownOwnership,
   skillBytesWithHeader,
   skillOwnershipHeader,
+  type SkillInstall,
 } from "../src/worker/skill-copy.ts";
 import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
@@ -50,9 +50,9 @@ function distBytes(path: string): Uint8Array {
   return new Uint8Array(readFileSync(path));
 }
 
-/** The shipped skill's text, as the repository holds it. */
-function shipped(): string {
-  return readFileSync(join(repoRoot, "skills", SKILL_NAME, SKILL_FILE), "utf8");
+/** One shipped skill's text, as the repository holds it. */
+function shipped(name: string = SKILL_NAME): string {
+  return readFileSync(join(repoRoot, "skills", name, SKILL_FILE), "utf8");
 }
 
 function skillTarget(tree: ReturnType<typeof tempTree>): string {
@@ -173,7 +173,7 @@ function readBackFs(target: string, answer: "nothing stands" | "a link stands" |
 }
 
 for (const answer of ["nothing stands", "a link stands", "no bytes", "other bytes"] as const) {
-  test(`a skill the path answers with ${answer} is unverified, and nothing is linked to it`, () => {
+  test(`a skill the path answers with ${answer} is unverified`, () => {
     const tree = tempTree("agent-profiles-skill-");
     const fs = readBackFs(skillTarget(tree), answer);
     try {
@@ -194,7 +194,7 @@ for (const answer of ["nothing stands", "a link stands", "no bytes", "other byte
   });
 }
 
-test("a skill set the path will not confirm stays unverified on the next install, and still links no harness", () => {
+test("a skill set the path will not confirm stays unverified on the next install", () => {
   const tree = tempTree("agent-profiles-skill-");
   const roots = rootsFor(tree);
   const shared = join(sharedSkillDir(roots), SKILL_FILE);
@@ -211,33 +211,19 @@ test("a skill set the path will not confirm stays unverified on the next install
     },
   };
   try {
-    // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
     const first = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(first.skill.status, "unverified", JSON.stringify(first.skill));
     assert.equal(first.skill.wrote, true, "the first install renamed the skill into place");
-    assert.deepEqual(first.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away, not merely unlinked: ${JSON.stringify(first.links)}`);
-    assert.ok(
-      first.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
-      `each root says the shared copy is why: ${JSON.stringify(first.links)}`,
-    );
-    const symlinksAfterFirst = fs.records.filter((record) => record.op === "symlink").length;
     const again = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(again.skill.status, "unverified", `a skill nobody ever confirmed is not a success the next time it is checked: ${JSON.stringify(again.skill)}`);
     assert.equal(again.skill.wrote, false, "the second install wrote nothing, which is a different fact from the skill being usable");
-    assert.equal(
-      fs.records.filter((record) => record.op === "symlink").length,
-      symlinksAfterFirst,
-      "and the second install linked nothing either, so a run that confirmed nothing published nothing",
-    );
     assert.ok(asked >= 2, `each install asks the path again rather than trusting the earlier answer: ${asked} no-follow reads`);
   } finally {
     tree.remove();
   }
 });
 
-test("a shared skill that is a link to identical bytes is unverified, and no harness is linked to a link", () => {
+test("a shared skill that is a link to identical bytes is unverified", () => {
   const tree = tempTree("agent-profiles-skill-");
   const roots = rootsFor(tree);
   const shared = join(sharedSkillDir(roots), SKILL_FILE);
@@ -248,24 +234,11 @@ test("a shared skill that is a link to identical bytes is unverified, and no har
   writeFileSync(held, skillBytesWithHeader(shipped(), OWNERSHIP));
   mkdirSync(dirname(shared), { recursive: true });
   symlinkSync(held, shared);
-  // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
-  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
   const fs = recordingWriteFs();
   try {
     const outcome = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(outcome.skill.status, "unverified", `a shared name that is a link is not a file this run can attest to: ${JSON.stringify(outcome.skill)}`);
     assert.equal(outcome.skill.wrote, false, "this run wrote nothing: the plain read saw matching bytes through the link");
-    assert.deepEqual(outcome.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away, not merely unlinked: ${JSON.stringify(outcome.links)}`);
-    assert.ok(
-      outcome.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
-      `each root says the shared copy is why: ${JSON.stringify(outcome.links)}`,
-    );
-    assert.deepEqual(
-      fs.records.filter((record) => record.op === "symlink"),
-      [],
-      "no harness root was pointed at a name this run could not attest to",
-    );
     assert.equal(realpathSync(shared), realpathSync(held), "the owner's own link is left exactly as it was");
   } finally {
     tree.remove();
@@ -330,47 +303,32 @@ test("a team CLI whose name is gone after the rename is unverified too", () => {
   }
 });
 
-test("an unverified shared skill gets no harness link, because a link would publish bytes nobody owns", () => {
+test("an unverified shared skill reports one problem naming the file the owner has to look at", () => {
   const tree = tempTree("agent-profiles-set-");
   const roots = rootsFor(tree);
   const shared = join(sharedSkillDir(roots), SKILL_FILE);
   const fs = readBackFs(shared, "no bytes");
   try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
     const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(install.skill.status, "unverified", JSON.stringify(install.skill));
-    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
-    assert.ok(
-      install.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
-      `every skipped link says the shared copy is why: ${JSON.stringify(install.links)}`,
-    );
     assert.equal(install.problems.length, 1, JSON.stringify(install.problems));
     assert.match(install.problems[0] ?? "", /could not be read back/, "the problem line is the installer's own words about the path");
     assert.ok((install.problems[0] ?? "").includes(shared), `and it names the file the owner has to look at: ${install.problems[0]}`);
-    assert.deepEqual(
-      fs.records.filter((record) => record.op === "symlink"),
-      [],
-      "no harness root was pointed at guidance the plugin cannot attest to",
-    );
   } finally {
     tree.remove();
   }
 });
 
-test("a byte-equal shared skill at 0o666 whose bits this run never learned gets no harness link", () => {
+test("a byte-equal shared skill at 0o666 whose bits this run never learned is unverified", () => {
   const tree = tempTree("agent-profiles-set-");
   const roots = rootsFor(tree);
   const shared = join(sharedSkillDir(roots), SKILL_FILE);
   // The plugin's own skill, byte for byte, standing world-readable, and an adapter that answers the
   // entry and the bytes and declines the bits question. The run confirms the bytes and knows nothing
-  // about the bits, which is not the attestation the harness links are gated on.
+  // about the bits, which is not an attestation this run can give.
   mkdirSync(dirname(shared), { recursive: true });
   writeFileSync(shared, skillBytesWithHeader(shipped(), OWNERSHIP));
   chmodSync(shared, 0o666);
-  // Both harness roots are there to receive a link, so a link withheld is the installer's doing.
-  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
   const inner = recordingWriteFs();
   const fs: RecordingWriteFs = { ...inner, mode: () => undefined };
   try {
@@ -382,41 +340,23 @@ test("a byte-equal shared skill at 0o666 whose bits this run never learned gets 
       "this run wrote nothing, and the file holds the bytes this run expected under permission bits this run never learned, so they are unverified",
       "the reason names the half this run confirmed and the half it never had",
     );
-    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
-    assert.ok(
-      install.links.every((link) => (link.reason ?? "").includes("the shared skill was not installed")),
-      `every skipped link says the shared copy is why: ${JSON.stringify(install.links)}`,
-    );
-    assert.deepEqual(
-      inner.records.filter((record) => record.op === "symlink"),
-      [],
-      "no harness root was pointed at a copy whose bits this run did not attest",
-    );
     assert.equal(statSync(shared).mode & 0o777, 0o666, "and the shared copy stands at the bits it was left with");
   } finally {
     tree.remove();
   }
 });
 
-test("a shared skill that is gone after the rename gets no harness link either", () => {
+test("a shared skill that is gone after the rename is unverified too", () => {
   const tree = tempTree("agent-profiles-set-");
   const roots = rootsFor(tree);
   const shared = join(sharedSkillDir(roots), SKILL_FILE);
   // The name is simply not there when the install asks what stands where its bytes were renamed:
-  // a read that returns nothing is the weakest possible answer, and it must not become a link.
+  // a read that returns nothing is the weakest possible answer, and it must not be called a success.
   const fs = readBackFs(shared, "nothing stands");
   try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
     const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(install.skill.status, "unverified", JSON.stringify(install.skill));
     assert.equal(install.skill.wrote, true, "the install did rename the skill into place before the name went away on it");
-    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
-    assert.deepEqual(
-      fs.records.filter((record) => record.op === "symlink"),
-      [],
-      "no harness root was pointed at a file nobody has seen since it was written",
-    );
     assert.equal(install.problems.length, 1, JSON.stringify(install.problems));
   } finally {
     tree.remove();
@@ -559,11 +499,9 @@ test("the shipped frontmatter satisfies what pi needs to load a skill at all", (
 });
 
 // ---------------------------------------------------------------------------
-// The command the skill names, and the harness roots that have to see the skill.
+// The command the skill names, and the one location the skill is installed at.
 // ---------------------------------------------------------------------------
 
-const CLAUDE_ROOT = [".claude", "skills"];
-const GEMINI_ROOT = [".gemini", "config", "skills"];
 const BUILT_CLI = "#!/usr/bin/env node\n// the built bundle, as esbuild left it\n";
 
 
@@ -721,135 +659,48 @@ test("a replacement symlink after the CLI rename does not change the target's mo
   }
 });
 
-test("a harness root that is not there is skipped rather than created", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const roots = rootsFor(tree);
-  try {
-    for (const harness of [CLAUDE_ROOT, GEMINI_ROOT]) {
-      const link = linkHarnessSkill({ harness, roots, fs: recordingWriteFs() });
-      assert.equal(link.status, "skipped", JSON.stringify(link));
-      assert.ok(!existsSync(harnessSkillsDir(roots, harness)), `${harness.join("/")} was not created by a link that had nothing to link into`);
-    }
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a harness root that is there gets a link into the shared folder, once", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const fs = recordingWriteFs();
-  const roots = rootsFor(tree);
-  try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    const target = sharedSkillDir(roots);
-    mkdirSync(target, { recursive: true });
-    writeFileSync(join(target, SKILL_FILE), shipped());
-
-    const first = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs });
-    assert.equal(first.status, "linked", JSON.stringify(first));
-    const link = harnessSkillDir(roots, CLAUDE_ROOT);
-    assert.ok(lstatSync(link).isSymbolicLink(), "it is a link, not a copy: two copies is how a skill drifts");
-    assert.equal(realpathSync(link), realpathSync(target), "and it leads to the one folder that holds the guidance");
-    assert.deepEqual(readdirSync(harnessSkillsDir(roots, CLAUDE_ROOT)), [SKILL_NAME], "exactly one entry was created");
-
-    const again = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs });
-    assert.equal(again.status, "unchanged", JSON.stringify(again));
-    assert.deepEqual(readdirSync(harnessSkillsDir(roots, CLAUDE_ROOT)), [SKILL_NAME], "a repeat install added nothing");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a link the owner made themselves, spelled relatively, counts as ours", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const roots = rootsFor(tree);
-  try {
-    const target = sharedSkillDir(roots);
-    mkdirSync(target, { recursive: true });
-    const link = harnessSkillDir(roots, CLAUDE_ROOT);
-    mkdirSync(join(link, ".."), { recursive: true });
-    // This is how the existing entries under `~/.claude/skills` are written: a relative path
-    // into `~/.agents/skills`, which resolves identically to the absolute spelling.
-    symlinkSync(relative(join(link, ".."), target), link);
-
-    const outcome = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs: recordingWriteFs() });
-    assert.equal(outcome.status, "unchanged", JSON.stringify(outcome));
-    assert.equal(realpathSync(link), realpathSync(target), "and the link the owner made is still the link in place");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a link pointing somewhere else belongs to someone else, and stays", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const roots = rootsFor(tree);
-  try {
-    const elsewhere = tree.write("other-skill/SKILL.md", "---\nname: other\ndescription: Someone else's skill.\n---\n");
-    const link = harnessSkillDir(roots, CLAUDE_ROOT);
-    mkdirSync(join(link, ".."), { recursive: true });
-    symlinkSync(dirname(elsewhere), link);
-
-    const outcome = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs: recordingWriteFs() });
-    assert.equal(outcome.status, "refused", JSON.stringify(outcome));
-    assert.match(outcome.reason ?? "", /not to /, "the refusal names what the link points at and what it would have pointed at");
-    assert.equal(realpathSync(link), realpathSync(dirname(elsewhere)), "the foreign link is exactly where it was");
-    assert.equal(readFileSync(elsewhere, "utf8"), "---\nname: other\ndescription: Someone else's skill.\n---\n", "and the bytes it leads to are untouched");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a real directory of the skill's name is reported and left exactly as it was", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const roots = rootsFor(tree);
-  try {
-    // The situation on this machine today: three harness roots holding separate copies of one
-    // skill name. The copies drifted; replacing them is not this plugin's call to make.
-    const copy = tree.write(".claude/skills/agent-profiles-team/SKILL.md", "---\nname: agent-profiles-team\ndescription: A drifted copy.\n---\n\nOlder guidance.\n");
-    const outcome = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs: recordingWriteFs() });
-
-    assert.equal(outcome.status, "refused", JSON.stringify(outcome));
-    assert.match(outcome.reason ?? "", /is a real directory/, "the refusal says why: a directory is a copy, not a link");
-    assert.equal(readFileSync(copy, "utf8"), "---\nname: agent-profiles-team\ndescription: A drifted copy.\n---\n\nOlder guidance.\n", "the drifted copy is left for its owner to decide about");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a plain file where the link belongs is refused too", () => {
-  const tree = tempTree("agent-profiles-harness-");
-  const roots = rootsFor(tree);
-  try {
-    const stranger = tree.write(".claude/skills/agent-profiles-team", "not a folder at all\n");
-    const outcome = linkHarnessSkill({ harness: CLAUDE_ROOT, roots, fs: recordingWriteFs() });
-    assert.equal(outcome.status, "refused", JSON.stringify(outcome));
-    assert.equal(readFileSync(stranger, "utf8"), "not a folder at all\n", "and the file is left alone");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("the whole install leaves the shared file, a link in each harness root, and nothing in pi's", () => {
+test("the whole install leaves one shared file and nothing in pi's own skills root", () => {
   const tree = tempTree("agent-profiles-set-");
   const fs = recordingWriteFs();
   const roots = rootsFor(tree);
   try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
-
     const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(install.skill.status, "installed", JSON.stringify(install.skill));
     assert.deepEqual(install.problems, [], "nothing was refused");
-    assert.deepEqual(install.links.map((link) => link.status), ["linked", "linked"], JSON.stringify(install.links));
     assert.ok(existsSync(join(resolveSkillPath(roots))), "the shared file is the source of truth");
-    for (const harness of [CLAUDE_ROOT, GEMINI_ROOT]) {
-      assert.equal(realpathSync(harnessSkillDir(roots, harness)), realpathSync(sharedSkillDir(roots)), `${harness.join("/")} reaches the shared folder`);
-    }
     assert.equal(existsSync(piSkillDir(roots)), false, "pi reads the shared root itself, so nothing of ours belongs in its folder");
 
     const again = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(again.skill.status, "unchanged", "a repeat install writes the guidance once");
-    assert.deepEqual(again.links.map((link) => link.status), ["unchanged", "unchanged"], "and links nothing twice");
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a fresh install creates nothing under .claude or .gemini", () => {
+  // claude reads `~/.claude/skills` and antigravity reads `~/.gemini/config/skills`, and this
+  // plugin reaches neither: one folder under `~/.agents/skills` is the whole install, so the
+  // machine keeps one copy of the guidance instead of a link per harness that can drift.
+  const tree = tempTree("agent-profiles-set-");
+  const fs = recordingWriteFs();
+  const roots = rootsFor(tree);
+  const harnessRoots = [join(roots.home, ".claude", "skills"), join(roots.home, ".gemini", "config", "skills")];
+  try {
+    // Both are present and hold nothing of ours, which is the state a per-harness link would
+    // have improved on. The install has no business in either of them.
+    for (const root of harnessRoots) mkdirSync(root, { recursive: true });
+    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
+    assert.equal(install.skill.status, "installed", JSON.stringify(install.skill));
+    assert.deepEqual(install.problems, [], "nothing was refused");
+    assert.ok(existsSync(resolveSkillPath(roots)), "the shared root holds the one copy");
+    for (const root of harnessRoots) {
+      assert.deepEqual(readdirSync(root), [], `${root} holds nothing the install made`);
+    }
+    assert.deepEqual(
+      fs.records.filter((record) => record.op === "symlink"),
+      [],
+      "and no link was made anywhere on the way",
+    );
   } finally {
     tree.remove();
   }
@@ -860,8 +711,6 @@ test("a same-named skill in pi's own root stops the install before anything is w
   const fs = recordingWriteFs();
   const roots = rootsFor(tree);
   try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
     // pi discovers its own skills folder first and keeps the first registration of a name, so
     // this copy would win with nothing but a startup warning. Installing anyway would leave a
     // file that looks shipped and is never read.
@@ -872,51 +721,59 @@ test("a same-named skill in pi's own root stops the install before anything is w
     const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(install.skill.status, "refused", JSON.stringify(install.skill));
     assert.match(install.problems[0] ?? "", /pi reads its own skills folder before the shared one/, "the refusal explains the precedence it refused on");
-    assert.equal(install.links.length, 0, "no harness was linked at a skill that will never load");
     assert.equal(existsSync(resolveSkillPath(roots)), false, "and nothing was written to the shared root either");
-    assert.deepEqual(fs.writes(), [], "not one write or link was performed");
+    assert.deepEqual(fs.writes(), [], "not one write was performed");
     assert.equal(readFileSync(shadow, "utf8"), "---\nname: agent-profiles-team\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n", "the copy that shadowed us is untouched");
   } finally {
     tree.remove();
   }
 });
 
-test("when the shared file is refused, no harness is linked at it", () => {
+/** One shipped name's install, from the loop that ran the worker's own calls. */
+function installOf(byName: ReadonlyMap<string, SkillInstall>, name: string): SkillInstall {
+  const install = byName.get(name);
+  assert.ok(install !== undefined, `${name} is a shipped name, so the loop installed it`);
+  return install;
+}
+
+test("a same-named dispatch skill in pi's own root refuses that skill alone, and the team skill still installs", () => {
   const tree = tempTree("agent-profiles-set-");
+  const fs = recordingWriteFs();
   const roots = rootsFor(tree);
   try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    const path = resolveSkillPath(roots);
-    mkdirSync(join(path, ".."), { recursive: true });
-    writeFileSync(path, "# Someone else's skill\n\nNothing to do with teams.\n");
+    // The guard is asked per name, so one shadowed name cannot speak for the other: pi keeps the
+    // first registration of a name, and this folder is named for the dispatch skill alone, so the
+    // team skill has nothing above it in pi's own root and stays installable.
+    const shadowDir = piSkillDir(roots, DISPATCH_SKILL_NAME);
+    const shadow = join(shadowDir, SKILL_FILE);
+    mkdirSync(shadowDir, { recursive: true });
+    writeFileSync(shadow, "---\nname: agent-profiles-dispatch\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n");
 
-    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs: recordingWriteFs() });
-    assert.equal(install.skill.status, "refused", JSON.stringify(install.skill));
-    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], JSON.stringify(install.links));
-    assert.ok(install.problems.some((problem) => problem.includes(path)), "the refusal is reported against the file that caused it");
-    for (const harness of [CLAUDE_ROOT, GEMINI_ROOT]) {
-      assert.equal(existsSync(harnessSkillDir(roots, harness)), false, `${harness.join("/")} was not pointed at a file the plugin refused to own`);
+    // The worker's own shape: one call per shipped name, each call keeping its own problems.
+    const byName = new Map<string, SkillInstall>();
+    const problems: string[] = [];
+    for (const name of SHIPPED_SKILL_NAMES) {
+      const install = installSkillSet({ name, skill: shipped(name), ownership: OWNERSHIP, roots, fs });
+      byName.set(name, install);
+      problems.push(...install.problems);
     }
-  } finally {
-    tree.remove();
-  }
-});
+    const team = installOf(byName, SKILL_NAME);
+    const dispatch = installOf(byName, DISPATCH_SKILL_NAME);
 
-test("one harness holding a copy does not stop the other reaching the skill", () => {
-  const tree = tempTree("agent-profiles-set-");
-  const roots = rootsFor(tree);
-  try {
-    mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-    mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
-    const drifted = tree.write(".claude/skills/agent-profiles-team/SKILL.md", "---\nname: agent-profiles-team\ndescription: Drifted.\n---\n\nOld.\n");
+    assert.equal(dispatch.skill.status, "refused", JSON.stringify(dispatch.skill));
+    assert.equal(team.skill.status, "installed", `the refusal above the other skill is no business of its own: ${JSON.stringify(team.skill)}`);
+    assert.equal(problems.length, 1, `only the shadowed name has anything to report: ${problems.join(" | ")}`);
+    assert.match(problems[0] ?? "", /pi reads its own skills folder before the shared one/, "the refusal explains the precedence it refused on");
+    assert.ok((problems[0] ?? "").includes(shadowDir), `and it names the folder the owner has to move or rename: ${problems[0]}`);
 
-    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs: recordingWriteFs() });
-    assert.equal(install.skill.status, "installed", "the shared guidance still installs");
-    assert.deepEqual(install.links.map((link) => link.status), ["refused", "linked"], JSON.stringify(install.links));
-    assert.equal(install.problems.length, 1, "and the one refusal is reported, without failing the other");
-    assert.match(install.problems[0] ?? "", /\.claude/, "the problem names the harness that holds the copy");
-    assert.equal(realpathSync(harnessSkillDir(roots, GEMINI_ROOT)), realpathSync(sharedSkillDir(roots)), "the reachable harness still reaches it");
-    assert.equal(readFileSync(drifted, "utf8"), "---\nname: agent-profiles-team\ndescription: Drifted.\n---\n\nOld.\n", "and the copy is left where its owner can find it");
+    assert.equal(existsSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME)), false, "the refused name leaves nothing at the shared root");
+    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [SKILL_NAME], "the shared root holds the one skill that could be installed");
+    assert.deepEqual(
+      fs.writes().filter((record) => record.path.includes(DISPATCH_SKILL_NAME)),
+      [],
+      "and not one write named the refused skill",
+    );
+    assert.equal(readFileSync(shadow, "utf8"), "---\nname: agent-profiles-dispatch\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n", "the copy that shadowed the dispatch skill is untouched");
   } finally {
     tree.remove();
   }
@@ -1108,8 +965,8 @@ test("every must-not-load row declares a tripwire that could actually fire", () 
  *
  * All three installed files answer one pre-write question, so no installer can be the one that
  * renames over a file it never read. The skill's answer carries the most weight: a shared
- * `SKILL.md` that nobody could read would otherwise be replaced and then linked into every harness
- * root, spreading the overwritten guidance across the whole machine.
+ * `SKILL.md` that nobody could read would otherwise be replaced with guidance no session can
+ * attribute to anyone, at the one path every reader of the skill goes to.
  */
 
 test("a skill nobody may read is blocked before anything is written", () => {
@@ -1160,7 +1017,7 @@ test("a team CLI nobody may read is blocked before anything is written", () => {
   tree.remove();
 });
 
-test("a skill whose bytes never come back is blocked, and no harness root is linked to it", () => {
+test("a skill whose bytes never come back is blocked", () => {
   const tree = tempTree("agent-profiles-skill-silent-");
   const roots: PathRoots = { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
   const path = join(sharedSkillDir(roots), SKILL_FILE);
@@ -1168,14 +1025,11 @@ test("a skill whose bytes never come back is blocked, and no harness root is lin
   writeFileSync(path, "# Somebody else's guidance\n");
   const inner = recordingWriteFs();
   // `lstat` answers a file, the read answers nothing. The installer that treats those two answers
-  // as one replaces a stranger's guidance and then points both harnesses at the result.
+  // as one replaces a stranger's guidance and reports it as the plugin's own.
   const fs: RecordingWriteFs = { ...inner, read: (at) => (at === path ? undefined : inner.read(at)) };
-  mkdirSync(harnessSkillsDir(roots, CLAUDE_ROOT), { recursive: true });
-  mkdirSync(harnessSkillsDir(roots, GEMINI_ROOT), { recursive: true });
   try {
     const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
     assert.equal(install.skill.status, "blocked", JSON.stringify(install.skill));
-    assert.deepEqual(install.links.map((link) => link.status), ["skipped", "skipped"], `each root was turned away: ${JSON.stringify(install.links)}`);
     assert.equal(install.problems.length, 1, `the owner hears one sentence about it: ${install.problems.join("; ")}`);
     assert.match(install.problems[0] ?? "", /could not be read to learn whose file it is/);
     assert.deepEqual(inner.records, [], `no temp file, no rename and no symlink: ${JSON.stringify(inner.records)}`);
