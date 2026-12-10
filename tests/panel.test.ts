@@ -629,6 +629,17 @@ test("clearing the Team file box and pressing Open asks the plugin's own search 
 // standing in front of it can actually do, and name the directory it really looked in.
 test("the panel never tells a person to pull a lever this surface does not have", async () => {
   const unreachable = ["AGENT_PROFILES_TEAM", "--file", "--team"];
+  // The bind command is the one thing on this screen a shell reads rather than the person standing
+  // in front of it. The worker composes both lines, and the line that adds the tool names the flag
+  // that starts the MCP server, which is no lever here. Both are set aside as whole strings only, so
+  // the flag inside any other drawn sentence still fails this row, and the two checks below show
+  // that the lines really are drawn and that this match is what spares them.
+  const bind = bindAnswerFor(CLEAN_TEAM);
+  const handed = bind.state === "ready" ? [bind.addCommand, bind.removeCommand] : [];
+  /** Every lever the screen offers, counting none of the lines the worker handed over. */
+  function levers(view: TestPanel): string[] {
+    return unreachable.filter((lever) => drawn(view).some((text) => !handed.includes(text) && text.includes(lever)));
+  }
   // The three screens that used to reach for a variable or a flag: the card with nothing in it,
   // the body with no team to draw, and the card that found two candidates and will not guess.
   const noListing: TeamList = { files: [], searchedFrom: "/project/work" };
@@ -640,13 +651,32 @@ test("the panel never tells a person to pull a lever this surface does not have"
   for (const requests of screens) {
     const view = await openPanel(requests);
     try {
-      const onScreen = drawn(view).join(" | ");
-      for (const lever of unreachable) {
-        assert.ok(!onScreen.includes(lever), `the screen offers "${lever}", which no panel can pass; it drew ${onScreen}`);
-      }
+      assert.deepEqual(levers(view), [], `the screen offers a lever no panel can pass; it drew ${drawn(view).join(" | ")}`);
     } finally {
       await view.unmount();
     }
+  }
+
+  // The set-aside is narrow rather than a curtain. Both lines are drawn on the screen that holds a
+  // team, so something had to spare them, and the flag survives in a sentence the worker did not
+  // compose: this one comes from the card that found no text to fill the form from.
+  const shown = await openPanel(answers());
+  try {
+    const onScreen = drawn(shown);
+    for (const line of handed) {
+      assert.ok(onScreen.includes(line), `the worker's own line is drawn whole, so the whole-string match is what spares it; it drew ${onScreen.join(" | ")}`);
+    }
+    assert.ok(handed.some((line) => line.includes("--team")), "what is spared is the text that carries the banned flag, or the match proves nothing");
+  } finally {
+    await shown.unmount();
+  }
+  const namedElsewhere = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no text was read from the file, so pass --team to name another one", team: CLEAN_TEAM } satisfies TeamDocumentAnswer,
+  }));
+  try {
+    assert.deepEqual(levers(namedElsewhere), ["--team"], "the same flag in a sentence the worker did not hand over still fails this row");
+  } finally {
+    await namedElsewhere.unmount();
   }
 
   // And the advice that replaces them is about this surface and this directory.
