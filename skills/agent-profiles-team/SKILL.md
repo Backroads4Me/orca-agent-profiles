@@ -188,13 +188,17 @@ The lead's own steps (list the enabled profiles first, read the launch fields fo
 then call the host's worker-start itself) are written up in the plugin's dispatch skill, at
 `skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. The plugin's installer carries
 that file into the shared skills root beside the one you are reading, along with the team command
-and the server it runs from, so the owner's session and a lead's session each load the guidance
-written for them: `~/.agents/skills/agent-profiles-team/` and
-`~/.agents/skills/agent-profiles-dispatch/`, one `SKILL.md` in each.
+and the server it runs from: `~/.agents/skills/agent-profiles-team/` and
+`~/.agents/skills/agent-profiles-dispatch/`, one `SKILL.md` in each. An agent loads that guidance
+only where it reads the shared root. pi reads `~/.agents/skills` after its own
+`~/.pi/agent/skills`, and an Orca agent session reads the same root, so a lead running on pi or on
+an Orca agent loads the dispatch skill. claude reads only `~/.claude/skills` and antigravity only
+`~/.gemini/config/skills`, so a lead on either one never sees the copy this install writes, and
+the plugin creates nothing in those two folders.
 
 Say that in the report, next to what is configured: name the order the lead has to follow (list the
 enabled profiles, then read the launch fields for the one it chose, then launch), and name the
-skill the lead loads to follow it. An install leaves a file it cannot prove it wrote exactly as it
+skill that carries that guidance. An install leaves a file it cannot prove it wrote exactly as it
 found it, so when a lead cannot find its guidance, say what stands at that path rather than sending
 the person to look for a file this install never wrote.
 
