@@ -55,11 +55,24 @@ function memberList(document: Record<string, unknown>): readonly Record<string, 
 }
 
 /** The team's and the lead's fields: the document path, the label, the control, and
- * whether the schema lets the key be absent. `description`, the lead's `model` and its
- * `instructions` are the ones it does, so clearing one takes the key out. */
+/** One block of the form: the heading a person reads and the fields under it. */
+export type FieldSection = {
+  /** The words over the block: "Team", "Lead", or one member's own name as the file spells it. */
+  heading: string;
+  /** The block's fields, in the order the panel draws them. */
+  fields: readonly TeamField[];
+};
+
+/** The team's own fields: the document path, the label, the control, and whether the schema lets
+ * the key be absent. `description` is the one it does, so clearing it takes the key out. */
 const TEAM_FIELDS: readonly (readonly [string, string, FieldKind, boolean])[] = [
   ["team.name", "Team name", "text", false],
   ["team.description", "Team description", "multiline", true],
+];
+
+/** The lead's fields, named the same way. Its `model` and `instructions` are the ones the schema
+ * leaves out when the file has nothing to say about them. */
+const LEAD_FIELDS: readonly (readonly [string, string, FieldKind, boolean])[] = [
   ["lead.name", "Lead name", "text", false],
   ["lead.bot", "Lead bot", "text", false],
   ["lead.agent", "Lead agent", "text", false],
@@ -67,13 +80,14 @@ const TEAM_FIELDS: readonly (readonly [string, string, FieldKind, boolean])[] = 
   ["lead.instructions", "Lead instructions", "multiline", true],
 ];
 
-/** The member fields, named the same way. A member cannot be written without its name,
- * its whenToUse, its agent and its writes; the rest the schema leaves out when the file
- * has nothing to say. */
+/** The member fields, named the same way, in the order a person reads one member. A member
+ * cannot be written without its name, its whenToUse, its agent and its writes; the rest the
+ * schema leaves out when the file has nothing to say. What a member is for and what it is not
+ * for are sentences, so both are boxes a person writes several lines into. */
 const MEMBER_FIELDS: readonly (readonly [string, string, FieldKind, boolean])[] = [
   ["name", "name", "text", false],
-  ["whenToUse", "when to use", "text", false],
-  ["notFor", "not for", "text", true],
+  ["whenToUse", "when to use", "multiline", false],
+  ["notFor", "not for", "multiline", true],
   ["agent", "agent", "text", false],
   ["model", "model", "text", true],
   ["effort", "effort", "text", true],
@@ -82,32 +96,53 @@ const MEMBER_FIELDS: readonly (readonly [string, string, FieldKind, boolean])[] 
   ["enabled", "enabled", "switch", false],
 ];
 
-/**
- * Every field of one document, in the order the panel draws them: the team's, then
- * the lead's, then each member's, members in the file's own order and numbered from 1.
- */
-export function fieldsFor(document: Record<string, unknown>): readonly TeamField[] {
-  const team = isRecord(document["team"]) ? document["team"] : {};
-  const lead = isRecord(document["lead"]) ? document["lead"] : {};
-  const fields: TeamField[] = TEAM_FIELDS.map(([path, label, kind, optional]) => {
-    const holder = path.startsWith("lead.") ? lead : team;
+/** The fields of one object the document holds, each read out of that object. */
+function fieldsOf(
+  holder: Record<string, unknown>,
+  entries: readonly (readonly [string, string, FieldKind, boolean])[],
+): TeamField[] {
+  return entries.map(([path, label, kind, optional]) => {
     const key = path.slice(path.indexOf(".") + 1);
     return { path, label, kind, optional, read: () => textAt(holder, key) };
   });
+}
+
+/**
+ * Every field of one document, gathered into the blocks the panel draws: the team's, the lead's,
+ * then one per member, the members in the file's own order and numbered from 1. A member's block
+ * is headed by that member's own name, which is what keeps one member's fields read as one
+ * block; a member the file leaves unnamed is headed by its place in the file.
+ */
+export function sectionsFor(document: Record<string, unknown>): readonly FieldSection[] {
+  const team = isRecord(document["team"]) ? document["team"] : {};
+  const lead = isRecord(document["lead"]) ? document["lead"] : {};
+  const sections: FieldSection[] = [
+    { heading: "Team", fields: fieldsOf(team, TEAM_FIELDS) },
+    { heading: "Lead", fields: fieldsOf(lead, LEAD_FIELDS) },
+  ];
   memberList(document).forEach((member, index) => {
-    for (const [key, suffix, kind, optional] of MEMBER_FIELDS) {
-      fields.push({
-        path: `members.${String(index)}.${key}`,
-        label: `Member ${String(index + 1)} ${suffix}`,
-        kind,
-        optional,
-        // A switch the file says nothing about is on: that is the schema's answer to an
-        // absent `enabled` or `writes`, and the roster above counts members by it too.
-        read: () => (kind === "switch" ? member[key] !== false : textAt(member, key)),
-      });
-    }
+    const name = textAt(member, "name");
+    const fields: TeamField[] = MEMBER_FIELDS.map(([key, suffix, kind, optional]) => ({
+      path: `members.${String(index)}.${key}`,
+      label: `Member ${String(index + 1)} ${suffix}`,
+      kind,
+      optional,
+      // A switch the file says nothing about is on: that is the schema's answer to an
+      // absent `enabled` or `writes`, and the roster's count of members follows it too.
+      read: () => (kind === "switch" ? member[key] !== false : textAt(member, key)),
+    }));
+    sections.push({ heading: name === "" ? `Member ${String(index + 1)}` : name, fields });
   });
-  return fields;
+  return sections;
+}
+
+/**
+ * Every field of one document, in the order the panel draws them: the team's, then the lead's,
+ * then each member's, members in the file's own order and numbered from 1. This is `sectionsFor`
+ * laid out flat, which is what a save walks to put each held value where it belongs.
+ */
+export function fieldsFor(document: Record<string, unknown>): readonly TeamField[] {
+  return sectionsFor(document).flatMap((section) => [...section.fields]);
 }
 
 /**
