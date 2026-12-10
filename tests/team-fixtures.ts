@@ -290,8 +290,3 @@ export function viewerFixture(rendering: ViewerRendering): Record<string, unknow
 export function viewerText(rendering: ViewerRendering): string {
   return `${JSON.stringify(viewerFixture(rendering), null, 2)}\n`;
 }
-
-/** A JSON-RPC request line the MCP server answers. */
-export function rpc(id: number, method: string, params: unknown = {}): string {
-  return `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
-}
