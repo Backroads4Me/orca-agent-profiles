@@ -797,11 +797,11 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * one that was asked for, edited into the file as its own text rather than as the validator's
  * normalised team, so the keys the person wrote and the order they wrote them in come back out and
  * no default the validator invented is written in. The write landed: the change is saved by
- * `saveTeam`, the worker's one save path, which validates the whole document at the save gate
- * before any byte is written and hands the bytes to `src/worker/fs-writer.ts`, and a press that
- * asks for what the file already holds is answered `unchanged` with the disk left alone. The
- * file still parses: the team this returns is the file re-read and re-validated from disk, so a
- * write whose bytes did not come back as a team is never reported as a saved roster.
+ * `saveTeam`, the save path this toggle uses, which validates the whole document at the save
+ * gate before any byte is written and hands the bytes to `src/worker/fs-writer.ts`, and a press
+ * that asks for what the file already holds is answered `unchanged` with the disk left alone.
+ * The file still parses: the team this returns is the file re-read and re-validated from disk,
+ * so a write whose bytes did not come back as a team is never reported as a saved roster.
  * The sentence a surface says about it names the change and the switch its value, and
  * nothing about what the lead will now see or whether a bot folder exists, which is
  * `WORDING.writeSays` and `CLAIMS.write` in `tests/state-table.ts`.

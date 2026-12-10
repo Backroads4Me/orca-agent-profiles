@@ -46,7 +46,7 @@ installed-copy drift reporting, the rest of the CLI.
 | --- | --- | --- | --- |
 | S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
-| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | in review |
+| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | |
 | S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
 | S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
@@ -78,3 +78,18 @@ installed-copy drift reporting, the rest of the CLI.
 - The member-count guard in `setMemberEnabled` is unreachable and untested: `loadTeamFile`
   validates the same parsed text the guard compares, so the file's member array and the
   validated team's cannot differ, and no test drives that refusal.
+- A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
+  the save still answers `ok`, because the check and the rename are two steps. The save
+  `saveTeam` replaced had the same limit.
+- A team file whose bytes are not valid UTF-8 cannot be toggled: the text read from it is not
+  the bytes on disk, so the save is refused as `stale` and says the file changed when it did
+  not.
+- The read-back after a create asks only the byte question. `createFileIfAbsent` reports the
+  mode it set and `confirmSave` never asks it, so `ok` after a create says nothing about the
+  file's permission bits.
+- The toggle's `stale` and `invalid` answers have no test: no case moves the file under a press
+  or hands `saveTeam` a document the save gate refuses.
+- `saveTeam`'s read-back uses `WriteFs.read`, which follows a final-component symlink, while
+  `readBackBytes` in `src/worker/fs-writer.ts` reads with `readNoFollow`.
+- After a write that failed and left the file unreadable, the panel's card still says the file
+  is left exactly as it is, which is the one thing a failed write may not have done.
