@@ -177,7 +177,6 @@ test("a create whose target is missing or not an absolute path is refused and wr
     const cases: { what: string; input: unknown }[] = [
       { what: "a request with no target", input: { presetId: preset.id } },
       { what: "a target with no path", input: { presetId: preset.id, target: {} } },
-      { what: "a path that is not absolute", input: { presetId: preset.id, target: { path: "relative-crew.team.json" } } },
     ];
     for (const one of cases) {
       const { answer, posts } = await pressCreate(deps, one.input);

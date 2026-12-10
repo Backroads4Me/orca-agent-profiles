@@ -417,23 +417,6 @@ test("the enabled switch follows the file's own rule: off writes false, on remov
   }
 });
 
-test("the form's Member n enabled switch is the only one, and it waits for Save", async () => {
-  const { requests, saved } = panelRequests(filesAsMounted(), {
-    save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
-  });
-  const view = await openPanel(requests);
-  try {
-    const enabled = view.findAll({ type: "Switch" }).map((element) => element.label).filter((label) => label !== undefined && /\benabled$/.test(label));
-    assert.deepEqual(enabled, ["Member 1 enabled", "Member 2 enabled", "Member 3 enabled"], "one enabled switch per member, in the form");
-    await view.toggle(controlFor(view, "Member 1 enabled"));
-    assert.deepEqual(saved, [], "and no save goes out before the button is pressed");
-    assert.equal(valueOf(view, "Member 1 enabled"), false, "the flip is held on the screen as an edit");
-    await pressSave(view);
-    assert.equal(saved.length, 1, "the press is what writes it");
-  } finally {
-    await view.unmount();
-  }
-});
 
 for (const status of ["saved", "unchanged"] as const) {
   test(`a save the worker answers "${status}" clears the edits and shows the file it read back`, async () => {

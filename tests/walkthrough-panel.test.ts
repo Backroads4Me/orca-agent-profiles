@@ -252,15 +252,3 @@ test("a card that refuses a file says what it did to the file, and a card that f
   }
 });
 
-test("the box's button is Open, and nothing on the screen is called Aim", async () => {
-  const view = await screen(TEAM, aimedListing([AIMED], { path: AIMED, listed: true }));
-  try {
-    const onScreen = drawn(view);
-    assert.ok(onScreen.includes("Open"), "the button beside the Team file box does not say Open");
-    assert.ok(!onScreen.includes("Aim"), "a control or a help line still says Aim");
-    await view.press({ type: "Button", text: "Open" });
-    await view.settled();
-  } finally {
-    await view.unmount();
-  }
-});

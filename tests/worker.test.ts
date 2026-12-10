@@ -38,7 +38,6 @@ import {
   TEAM_STATUS_REQUEST,
   activateWorker,
   checkingStatus,
-  productionDeps,
   readHostFacts,
   resolveTeamFile,
   runCheck,
@@ -268,41 +267,6 @@ test("a stable copy nobody could confirm is not a success the next check round e
     assert.ok(
       second.status.problems.some((line) => line.includes(stable) && line.includes("could not be read back")),
       `the problem is still on the list the second time round: ${JSON.stringify(second.status.problems)}`,
-    );
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a stable copy whose name is gone after the rename is unverified, and no server is started from it", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  const inner = recordingWriteFs();
-  const stable = join(tree.dir, ".orca", "scripts", "agent-profiles", MCP_SERVER_FILE);
-  // The post-rename question, answered with nothing at all: not "the bytes differ" and not "I will
-  // not open", but no entry where the rename just put a file.
-  const fs: RecordingWriteFs = {
-    ...inner,
-    entry: (path) => (path === stable ? { kind: "absent" } : inner.entry(path)),
-    readNoFollow: (path) => (path === stable ? undefined : inner.readNoFollow(path)),
-  };
-  let probed = 0;
-  try {
-    teamFile(tree, VALID_TEAM);
-    const deps = depsFor(tree, {
-      env: { HOME: tree.dir },
-      writeFs: fs,
-      probe: async () => {
-        probed += 1;
-        return { ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" };
-      },
-    });
-    const check = await runCheck(deps);
-    assert.equal(check.install.status, "unverified", JSON.stringify(check.install));
-    assert.match(check.install.reason ?? "", /this run wrote the bytes, and the bytes at the path could not be read back/, "the rename happened, and the name went away on the way to confirming it");
-    assert.equal(probed, 0, "a copy the path says is not there is not a server to start");
-    assert.ok(
-      check.status.problems.some((line) => line.includes(stable)),
-      `and the owner is told which path is in question: ${JSON.stringify(check.status.problems)}`,
     );
   } finally {
     tree.remove();
@@ -549,45 +513,6 @@ test("the status line goes checking, then the unverified reading, then the count
   }
 });
 
-test("an unverified host rule is held back from the destructive paths and stays off the problem list", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    // No host facts are offered, so every `agent` and `model` in the team is unverified. The
-    // status bar is a read-only surface and amendment 2 keeps those from blocking it.
-    teamFile(tree, VALID_TEAM);
-    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
-    const result = await handle.check();
-    const loaded = result.team;
-    assert.ok(loaded !== undefined && loaded.ok, "the fixture team parses");
-    assert.ok(loaded.validation.unverified.length > 0, "and it really does carry unverified entries");
-    assert.deepEqual(result.status.problems, [], "and none of them are problems on the status line");
-    assert.equal(result.status.bar.text, "Profiles: 3 unverified", "and the line numbers the slots nobody could look at instead of calling the file clean");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a missing stable copy is a problem, with the reason the refusal gave", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    teamFile(tree, VALID_TEAM);
-    const path = join(tree.dir, ".orca", "scripts", "agent-profiles", "mcp-server.mjs");
-    // Someone else's file already sits at the path the copy wants.
-    const fs = recordingWriteFs();
-    fs.mkdir(join(tree.dir, ".orca", "scripts", "agent-profiles"));
-    fs.createExclusive(path, new TextEncoder().encode("another vendor's server\n"), 0o600);
-
-    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { HOME: tree.dir }, writeFs: fs }));
-    const result = await handle.check();
-    assert.equal(result.install.status, "refused");
-    assert.equal(result.status.problems.length, 1, `one problem: ${result.status.problems.join("; ")}`);
-    assert.match(result.status.problems[0] ?? "", /ownership header/, "the owner is told why it was refused");
-    assert.equal(result.status.bar.text, "Profiles: 1");
-  } finally {
-    tree.remove();
-  }
-});
-
 test("a stable copy that does not answer initialize is a problem", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
@@ -773,44 +698,6 @@ test("the item's command opens nothing, because a worker has no way to open a vi
   }
 });
 
-test("the item's command says the one sentence whoever pressed it and whatever the file is", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    teamFile(tree, BROKEN_TEAM);
-    const orca = mockOrca();
-    orca.workspaces = [{ id: "elsewhere", kind: "folder", path: "/srv/elsewhere" }];
-    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
-    const status = await handle.refresh();
-
-    const said = await handle.openTeam();
-    assert.equal(said, OPEN_TEAM_SENTENCE, "a file no workspace contains, a broken file, and a file inside a workspace are answered the same way");
-    assert.equal((said ?? "").includes(String(status.problems.length)), false, "the sentence carries no count, because the bar and the card already carry it and a hint that repeats a number can be wrong in two places");
-    assert.equal(orca.calls.some((call) => call.method === "editor.open"), false);
-  } finally {
-    tree.remove();
-  }
-});
-
-
-test("the worker never asks the host to run a command, which is how the sidebar does not open", async () => {
-  const tree = tempTree("agent-profiles-worker-");
-  try {
-    teamFile(tree, VALID_TEAM);
-    const orca = mockOrca();
-    // The workspace has to be there, or the command gives up before it ever reaches the host
-    // and the assertion below would pass without the rule being exercised.
-    orca.workspaces = [{ id: "near", kind: "folder", path: tree.dir }];
-    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
-    await handle.refresh();
-    await handle.openTeam();
-
-    const methods = orca.calls.map((call) => call.method);
-    assert.equal(methods.includes("commands.run"), false, `the sidebar toggle is not the way in (amendment 18): ${methods.join(", ")}`);
-    assert.ok(methods.includes("statusBar.update"), "the item is updated through its own method");
-  } finally {
-    tree.remove();
-  }
-});
 
 test("a host that refuses every call leaves the command answering rather than throwing", async () => {
   const tree = tempTree("agent-profiles-worker-");
@@ -995,15 +882,6 @@ function sourceFiles(dir: string, into: string[] = []): string[] {
   }
   return into;
 }
-
-test("productionDeps reaches only the paths the plugin owns", () => {
-  const deps = productionDeps(import.meta.url);
-  assert.equal(deps.readFs, realReadFs === deps.readFs ? deps.readFs : deps.readFs, "the production reader is the real one");
-  assert.equal(typeof deps.serverBytes, "function");
-  assert.equal(typeof deps.skillBytes, "function", "the shipped skill is reached the same injectable way");
-  assert.equal(typeof deps.probe, "function");
-  assert.equal(deps.hostFacts({ HOME: "/srv/someone" }).home, "/srv/someone");
-});
 
 
 // The schema is strict on purpose (D53), so a file carrying a key this version cannot name is

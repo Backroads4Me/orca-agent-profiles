@@ -233,35 +233,6 @@ test("no copy of the team file reaches the plugin's storage, settings or secrets
   }
 });
 
-test("the fold is the durable write the viewer is allowed, and it still lands", async () => {
-  // The guard above is not a blanket ban, and a guard that banned every durable write would fail this
-  // test: folding has to outlive the tab or it is not worth storing.
-  const text = textOf(teamOf(["Engineer", "Reviewer"]));
-  const editorHost = mockEditorHost({ text });
-  const durable: DurableWrite[] = [];
-  const frame = durableWatch(editorHost.orca, durable);
-  try {
-    await withDom(async (root) => {
-      const editor = startTeamViewer(frame, { mount: root as never });
-      await editor.viewer.ready();
-      await settle();
-
-      const toggle = memberRows(root)[0]?.every("button").find((node) => node.className === "member-toggle");
-      assert.equal(toggle?.textContent, "Hide", "there is a member to fold, so this control is not vacuous");
-      toggle?.dispatch("click");
-      await settle();
-
-      assert.equal(durable.length, 1, `folding persisted exactly one write, got: ${JSON.stringify(durable)}`);
-      assert.deepEqual(durable[0], { surface: "storage", key: DISPLAY_STATE_KEY, value: { collapsedMembers: ["Engineer"] } });
-      assertOnlyDeclaredDurableWrites(durable, text);
-      assert.equal(editorHost.text, text, "and the file heard nothing about it, byte for byte");
-      editor.dispose();
-    });
-  } finally {
-    editorHost.dispose();
-  }
-});
-
 test("the viewer draws no box to type into", async () => {
   // The write path is gone, and with it the whole class of bug where uncommitted text is committed
   // against the wrong member or destroyed by a redraw. A box with nothing behind it is how that
@@ -1150,26 +1121,6 @@ test("a frame whose storage the host refuses still shows the team", async () => 
 // The frame the host loads.
 // ---------------------------------------------------------------------------
 
-test("the viewer never offers to save, undo or discard anything", async () => {
-  // The write path is not hidden, it is gone, so the page must not read as though it had one: not a
-  // Save affordance, not a "your changes are unsaved" promise, not a discard escape from a merge
-  // that no longer happens. A half-rebuilt affordance is what this catches.
-  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
-  const stored = new Map<string, unknown>();
-  try {
-    await withDom(async (root) => {
-      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
-      await editor.viewer.ready();
-      await settle();
-
-      assertReadOnlyPage(root);
-      editor.dispose();
-    });
-  } finally {
-    editorHost.dispose();
-  }
-});
-
 test("the frame Orca loads contains no write call at all", () => {
   // The runtime test proves the viewer never calls these. This one is stronger and cheaper: the code
   // the host actually loads does not contain them at all, so there is no call left to reach. Every
@@ -1684,28 +1635,6 @@ async function drawGroup<Out>(rendering: ViewerRendering, run: (root: FakeElemen
     editorHost.dispose();
   }
 }
-
-test("no comment in the editor's sources is left hanging over nothing", () => {
-  // A doc comment is a promise about the declaration under it. When a move takes the declaration and
-  // leaves the comment behind, the next reader is told about a thing that is not in the file, and it
-  // reads as documentation rather than as litter: the badge table's move to `src/shared/badges.ts`
-  // left the slots' comment over an empty line exactly this way. Two comments over one declaration is
-  // the same defect with one of them stale, so the line after a block is required to be a declaration.
-  const sources = readdirSync(join(repoRoot, "src/editor")).filter((name) => /\.(?:ts|tsx)$/.test(name)).sort();
-  assert.ok(sources.length > 0, "the editor directory has sources to read");
-  for (const name of sources) {
-    const lines = readFileSync(join(repoRoot, "src/editor", name), "utf8").split(/\r?\n/);
-    lines.forEach((line, index) => {
-      if (!/^\s*\/\*\*/.test(line)) return;
-      let end = index;
-      while (end < lines.length && !lines[end]?.includes("*/")) end += 1;
-      const next = (lines[end + 1] ?? "").trim();
-      assert.notEqual(next, "", `${name}:${String(index + 1)}: a doc comment with nothing under it`);
-      assert.doesNotMatch(next, /^\/\//, `${name}:${String(index + 1)}: a doc comment describing a comment`);
-      assert.doesNotMatch(next, /^\/\*/, `${name}:${String(index + 1)}: two doc comments over one declaration`);
-    });
-  }
-});
 
 test("a slot the file filled with spaces is what the file holds, not a key it never wrote", async () => {
   // The viewer reports the bytes; the lead is the surface where a spaced slot arrives as

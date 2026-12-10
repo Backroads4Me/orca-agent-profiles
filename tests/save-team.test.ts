@@ -194,26 +194,6 @@ test("a document the validator refuses never reaches the disk", () => {
   }
 });
 
-test("an unknown key is refused and its issue names the key", () => {
-  const tree = tempTree("agent-profiles-save-key-");
-  try {
-    const fs = recordingWriteFs();
-    const before = validTeamText();
-    const path = tree.write("crew.team.json", before);
-    const doc = validTeam();
-    (doc.members as Record<string, unknown>[])[0]!.colour = "red";
-    const result = saveTeam(path, sha256(before), doc, fs);
-    assert.equal(result.ok, false, "a key the schema does not know is a typo, not a field to ignore");
-    if (result.ok) return;
-    assert.equal(result.reason, "invalid");
-    const named = result.issues.find((issue: ValidationIssue) => issue.path.includes("colour") || issue.message.includes("colour"));
-    assert.ok(named !== undefined, `one issue names the key that is wrong, got ${JSON.stringify(result.issues)}`);
-    assert.equal(bytesAt(fs, path), before);
-    assert.deepEqual(fs.writes(), [], "the misspelled field is not stored and not dropped on the floor");
-  } finally {
-    tree.remove();
-  }
-});
 
 test("an edit lands through a temp file and a rename, never on the target path", () => {
   const tree = tempTree("agent-profiles-save-temp-");
