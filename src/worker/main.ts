@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, teamsDir } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -105,7 +105,6 @@ import { botToolLines, bundledServerBytes, installStableCopy, probeStableServer,
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
-import { emptyNameRefusal, typedTeamFile } from "./team-name.ts";
 import {
   loadTeamFile,
   listTeamFiles,
@@ -460,7 +459,7 @@ function typedText(input: TargetedRequest | undefined): string {
 /**
  * The file this request asks for, in the one way a box's text is read.
  *
- * A team name becomes the file it stands for in `src/worker/team-name.ts` before anything else is
+ * A team name becomes the file it stands for in `src/shared/paths.ts` before anything else is
  * asked of it, so the checks a write makes about an absolute team file path are asked of the file
  * the person meant. A name with nothing usable in it aims at no file here: the write paths refuse
  * it in their own answer shapes, and a read with no usable aim falls back to the worker's search.
