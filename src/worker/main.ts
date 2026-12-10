@@ -728,20 +728,40 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
 /**
  * The team file as a document for the editor: the owner's own bytes, or the reason there are none.
  *
- * The status answer decides, and nothing here re-reads the file to form a second opinion about
- * it. Where that answer names a file whose shape parsed, the same path is read for its text and
- * hashed with `fileHash`, the digest the save path compares a save against, so the editor's
- * buffer and the save's stale check speak of one set of bytes. Where it names anything else, the
- * answer travels with the refusal unchanged, which is what keeps the two requests from ever
- * giving two readings of one file.
+ * The status answer decides the shape question, and nothing here re-reads the file to form a
+ * second opinion about it. The byte question is asked here because only the bytes can answer
+ * it: text decoded from bytes that are not valid UTF-8 carries replacement characters the
+ * owner never wrote, and handing it out would let the next save write them back over the
+ * file. Where the bytes are text, the same path is read for its text and hashed with
+ * `fileHash`, the digest the save path compares a save against, so the editor's buffer and
+ * the save's stale check speak of one set of bytes. Where the status answer names anything
+ * other than a team, that refusal travels with the answer unchanged, which is what keeps the
+ * two requests from ever giving two readings of one file.
  *
  * Nothing here writes, so the panel can open a file under `plugin check` too (D29).
  */
-export function teamDocument(deps: Pick<WorkerDeps, "readFs">, team: TeamAnswer): TeamDocumentAnswer {
+export function teamDocument(deps: Pick<WorkerDeps, "readFs" | "writeFs">, team: TeamAnswer): TeamDocumentAnswer {
   if (team.state !== "team") return { state: "unavailable", reason: documentRefusal(team), team };
+  const bytes = deps.writeFs.read(team.path);
+  if (bytes !== undefined && !isUtf8Text(bytes)) {
+    return { state: "unavailable", reason: `${team.path} holds bytes that are not valid UTF-8, so no text of it is the file a save would write back`, team };
+  }
   const loaded = loadTeamFile(team.path, deps.readFs);
   if (!loaded.ok) return { state: "unavailable", reason: loaded.failure, team };
   return { state: "document", path: loaded.path, text: loaded.text, hash: fileHash(loaded.text) };
+}
+
+/**
+ * Whether `bytes` are the UTF-8 encoding of some text, asked strictly: a decoder that repairs
+ * what it cannot read returns replacement characters, which are text the owner never wrote.
+ */
+function isUtf8Text(bytes: Uint8Array): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

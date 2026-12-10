@@ -255,3 +255,24 @@ test("the request reads only, under each check variable and without one", () => 
     tree.remove();
   }
 });
+
+test("a team file whose bytes are not valid UTF-8 is refused, not handed out with repaired text", () => {
+  const tree = tempTree("agent-profiles-document-");
+  try {
+    // One byte inside a member's instructions becomes 0xff, which begins no UTF-8
+    // sequence. Decoded loosely the file still parses as a team, so the status side
+    // sees a team while the bytes say there is no text at all: handing out the decoded
+    // string would let a save write the replacement characters over the owner's file.
+    const text = validTeamText();
+    const bytes = new TextEncoder().encode(text);
+    bytes[text.indexOf("pushing") + 3] = 0xff;
+    const path = tree.write("broken.team.json", bytes);
+    const worker = openWorker(tree);
+
+    assertUnavailable(worker.ask, { target: { path } }, "team");
+    assert.deepEqual(worker.fs.records, [], "the refusal asked the writer for nothing at all");
+    assert.deepEqual([...worker.fs.read(path)!], [...bytes], "and the file still holds the bytes it arrived with");
+  } finally {
+    tree.remove();
+  }
+});
