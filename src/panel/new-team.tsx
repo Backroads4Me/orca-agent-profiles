@@ -17,13 +17,15 @@
 // copy to hand over, and the worker's own reason when it has none. Nothing here reads a roster out
 // of a preset's name, so a refusal previews nothing and offers nothing to create.
 //
-// `Create team` waits for both halves of the order, the preset that was shown and the path typed
-// for it, and one press sends one `createTeam` aimed at that path. A press that finds one already
-// out with the worker sends nothing: putting the same bytes down twice is one act done twice, with
-// two answers to show for it. `saved` means the worker wrote the copy at that name and read it back,
-// so the panel opens the new file exactly as a press of Open opens any other, and the next panel of
-// this plugin opens on it. `refused` is the worker answering and declining, which is an answer and
-// not a breakdown: the chosen preset and the typed path stay where they are, and the worker's own
+// `Create team` waits for both halves of the order, the preset that was shown and the name typed
+// for it, and one press sends one `createTeam` carrying that text as the file to make. A person who
+// spells a path instead of naming a team is answering the same box in full, and gets it as given.
+// A press that finds one already out with the worker sends nothing: putting the same bytes down
+// twice is one act done twice, with two answers to show for it. `saved` means the worker wrote the
+// copy at the file it settled on and read it back, so the panel opens that file by the path the
+// answer carries, exactly as a press of Open opens any other, and the next panel of this plugin
+// opens on it. `refused` is the worker answering and declining, which is an answer and
+// not a breakdown: the chosen preset and the typed text stay where they are, and the worker's own
 // reason is what a person reads.
 
 import {
@@ -111,6 +113,7 @@ const listingLine = atom<string | null>(null);
 const chosen = atom("");
 /** The answer for that one preset: the copy to preview, or the worker's reason there is none. */
 const preview = atom<NewTeamPreview | null>(null);
+/** The new team's box: the name the person gives the team, or the path of the file to make. */
 const pathDraft = atom("");
 /** The last create the worker answered, kept so a refusal can be read beside the button. */
 const createAnswer = atom<SetMemberResult | null>(null);
@@ -222,21 +225,26 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
     if (creating) return;
     const presetId = read(chosen);
     const answer = read(preview);
-    const path = read(pathDraft).trim();
-    if (presetId === "" || !shownPreview(answer) || path === "") return;
+    const named = read(pathDraft).trim();
+    if (presetId === "" || !shownPreview(answer) || named === "") return;
     creating = true;
     set(pending, true);
     // The file this person named, not wherever the worker's own search lands: a create sent unaimed
-    // would put a team in a directory nobody chose.
-    const input: CreateTeamInput = { presetId, target: { path } };
+    // would put a team in a directory nobody chose. The box holds a team name or a whole path, and
+    // the folder and the extension behind a name are the worker's to add.
+    const input: CreateTeamInput = { presetId, target: { path: named } };
     try {
       const result = await props.ask(CREATE_TEAM_REQUEST, () => plugin.request(CREATE_TEAM_REQUEST, input, props.options()), (next) => {
         set(createAnswer, next);
       });
-      // `saved` is the worker's confirmation that the bytes are at that name and were read back, so
-      // the screen goes to the new file the way it goes to any file a person names. A refusal keeps
-      // every half of the order where it was, because the file is as it was.
-      if (result !== undefined && result.status !== "refused") props.openFile(path);
+      // `saved` is the worker's confirmation that the bytes are at that file and were read back, so
+      // the screen goes to the new file the way it goes to any file a person names. The path comes
+      // off the answer rather than out of the box, because a typed name is only the person's half of
+      // a file's name and the answer carries the whole of it. A refusal keeps every half of the
+      // order where it was, because the file is as it was.
+      if (result !== undefined && result.status !== "refused" && result.team.state === "team") {
+        props.openFile(result.team.path);
+      }
     } finally {
       creating = false;
       set(pending, false);
@@ -265,12 +273,15 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
       />
       {presetSaid(chosenId, answer)}
       <Input
-        label="New team file"
-        placeholder={`an absolute path for a new ${TEAM_FILE_SUFFIX} file`}
+        label="New team name"
+        placeholder={`a team name, or an absolute path for a new ${TEAM_FILE_SUFFIX} file`}
         value={typed}
         maxLength={MAX_PROP}
         onChange={(value) => set(pathDraft, value)}
       />
+      <Text muted>
+        {clip(`A name is saved as ~/.agents/teams/<name>${TEAM_FILE_SUFFIX}. A full path is used as it stands.`)}
+      </Text>
       <Row gap="sm" align="center" wrap>
         <Button variant="solid" disabled={!canPress} onPress={() => void pressCreate()}>
           Create team
@@ -278,8 +289,8 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
         <Text muted>
           {clip(
             canPress
-              ? "One file is written, at the path you typed, and the panel opens it."
-              : "Choose a preset and type the new file's path to enable Create team.",
+              ? "One file is written under that name, and the panel opens it."
+              : "Choose a preset and name the new team to enable Create team.",
           )}
         </Text>
       </Row>

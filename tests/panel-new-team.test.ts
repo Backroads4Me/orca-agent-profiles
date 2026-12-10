@@ -276,7 +276,7 @@ function createButton(view: TestPanel): TestElement | null {
 }
 
 async function typeNewPath(view: TestPanel, path: string = NEW_PATH): Promise<void> {
-  await view.type(controlFor(view, "New team file"), path, { replace: true });
+  await view.type(controlFor(view, "New team name"), path, { replace: true });
 }
 
 /** Choose a preset and wait for the worker to be asked about it, as a slow preview would. */
@@ -303,7 +303,7 @@ test('the "New team" section is drawn closed, so nothing in it is on screen unti
     assert.deepEqual(view.errors, [], "the panel drew itself without throwing");
     assert.ok(drawn(view).includes("New team"), `the section is titled "New team"; the screen says ${drawn(view).join(" | ")}`);
     assert.equal(view.find({ type: "Select", label: "Preset" }), null, "a closed section draws no preset picker");
-    assert.equal(view.find({ type: "Input", label: "New team file" }), null, "and no box for the new file's path");
+    assert.equal(view.find({ type: "Input", label: "New team name" }), null, "and no box for the new file's path");
     assert.equal(createButton(view), null, "and no Create team button");
   } finally {
     await view.unmount();
@@ -321,7 +321,7 @@ test("open, it offers a Preset picker filled from newTeamPreview, a New team fil
       OFFERED.map((preset) => [preset.id, preset.name]),
       "the picker offers each preset the worker listed, asked by id and read by name; it holds " + JSON.stringify(presetOptions(view)),
     );
-    assert.ok(view.find({ type: "Input", label: "New team file" }) !== null, "the new file's path is something a person types");
+    assert.ok(view.find({ type: "Input", label: "New team name" }) !== null, "the new file's path is something a person types");
     const button = createButton(view);
     assert.ok(button !== null, "and the section carries the button that asks for the create");
     assert.equal(button.disabled, true, "and it is drawn before either half of the order exists, so it is the button itself, not a missing one");
@@ -490,7 +490,7 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
     assert.equal(created.length, 1, "the press reached the worker once");
     const onScreen = drawn(view);
     assert.ok(onScreen.includes(reason), `the worker's reason is what a person reads; the screen says ${onScreen.join(" | ")}`);
-    assert.equal(valueOf(view, "New team file"), NEW_PATH, "the path stays where it was typed");
+    assert.equal(valueOf(view, "New team name"), NEW_PATH, "the path stays where it was typed");
     assert.ok(onScreen.includes(PREVIEW_TEAM), `the chosen preset is still shown; the screen says ${onScreen.join(" | ")}`);
     for (const name of PREVIEW_MEMBERS) {
       assert.ok(onScreen.includes(name), `with the member "${name}" the person was about to create`);

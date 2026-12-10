@@ -126,9 +126,24 @@ export function slugSegment(value: string): string {
 }
 
 /** The file name a team of this name is stored and installed as. */
+/** The file name a team of this name is stored and installed as. */
 export function teamFileName(name: string): string {
   const slug = slugSegment(name);
   return slug === "" ? "" : `${slug}${TEAM_FILE_SUFFIX}`;
+}
+
+/** The folder a team name is saved in, under the home directory: `.agents/teams`. */
+export const TEAMS_DIR_SEGMENTS = [SHARED_SKILLS_DIR_NAME, "teams"] as const;
+
+/**
+ * The folder a team name stands in: `<home>/.agents/teams`.
+ *
+ * A person starting a team types the name and nothing else, so this is where the plugin puts the
+ * file the name stands for, named by `teamFileName`. It sits beside the shared skills root, under
+ * the same `.agents` folder every agent on the host reads.
+ */
+export function teamsDir(roots: PathRoots): string {
+  return append(roots.home, TEAMS_DIR_SEGMENTS);
 }
 
 /**

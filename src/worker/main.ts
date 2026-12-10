@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, teamsDir } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -103,6 +103,7 @@ import { bundledServerBytes, installStableCopy, probeStableServer, type Ownershi
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
+import { emptyNameRefusal, typedTeamFile } from "./team-name.ts";
 import {
   loadTeamFile,
   listTeamFiles,
@@ -448,9 +449,22 @@ function refusalFor(answer: TeamAnswer): string {
  */
 export type ReadTarget = string | undefined;
 
-function requestedTarget(input: TargetedRequest | undefined): ReadTarget {
-  const typed = typeof input?.target?.path === "string" ? input.target.path.trim() : "";
-  return typed === "" ? undefined : typed;
+/** The text a request carries in its box, trimmed. */
+function typedText(input: TargetedRequest | undefined): string {
+  return typeof input?.target?.path === "string" ? input.target.path.trim() : "";
+}
+
+/**
+ * The file this request asks for, in the one way a box's text is read.
+ *
+ * A team name becomes the file it stands for in `src/worker/team-name.ts` before anything else is
+ * asked of it, so the checks a write makes about an absolute team file path are asked of the file
+ * the person meant. A name with nothing usable in it aims at no file here: the write paths refuse
+ * it in their own answer shapes, and a read with no usable aim falls back to the worker's search.
+ */
+function requestedTarget(deps: WorkerDeps, input: TargetedRequest | undefined): ReadTarget {
+  const aim = typedTeamFile(deps.roots, typedText(input));
+  return aim.kind === "file" ? aim.path : undefined;
 }
 
 /**
@@ -473,7 +487,7 @@ function targetFor(deps: WorkerTargetDeps, target: ReadTarget): TeamTarget {
     // two surfaces can pull is the panel's Team file box, and the one directory they really
     // did search.
     advice:
-      `no team file: type the path of a .team.json file into the Team file box in the ` +
+      `no team file: type a team name or the path of a .team.json file into the Team file box in the ` +
       `Agent Profiles panel and press Open, or keep a ${TEAM_FILE_SUFFIX} file at or above ${deps.cwd}`,
   });
 }
@@ -727,6 +741,20 @@ export function readFailureLines(answer: TeamAnswer): string[] {
  */
 export function teamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): TeamAnswer {
   return readTeamAnswer(deps, target).answer;
+}
+
+/**
+ * The answer for a typed name that holds nothing a file can be named from: a refusal, because no
+ * file stands for it. The path it names is the folder a named team lives in, which is where such a
+ * file would have to stand, and nothing is read or written on the way to it.
+ */
+function namelessTeamAnswer(deps: WorkerDeps): TeamAnswer {
+  return {
+    state: "refused",
+    path: teamsDir(deps.roots),
+    origin: "panel",
+    failure: emptyNameRefusal(deps.roots),
+  };
 }
 
 function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamAnswer {
@@ -1005,8 +1033,10 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
  * all, which is what keeps `plugin check` free of side effects.
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
-  const target = requestedTarget(input);
+  const aim = typedTeamFile(deps.roots, typedText(input));
+  const target = aim.kind === "file" ? aim.path : undefined;
   const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   const aimed = writeTarget(deps, target);
   if (!aimed.ok) return aimed.namesFile ? refused(aimed.reason) : noFile(aimed.reason);
   const loaded = aimed.loaded;
@@ -1067,8 +1097,10 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
  * only the disk knows which.
  */
 export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefined): SetMemberResult {
-  const target = requestedTarget(input);
+  const aim = typedTeamFile(deps.roots, typedText(input));
+  const target = aim.kind === "file" ? aim.path : undefined;
   const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   // The hash is the whole safety of the write, so a request missing either half of what it asks
   // for is refused outright rather than answered with a weaker save: an absent hash is not "the
   // file holds nothing", and an absent document is not an empty team.
@@ -1166,18 +1198,23 @@ export async function newTeamPreview(deps: WorkerDeps, input: NewTeamPreviewInpu
   return { presets, team: copyPreset(picked.preset) };
 }
 /**
- * Put a copy of a shipped preset at the path the request names: the screen's Create button, and the
+ * Put a copy of a shipped preset at the file the request names: the screen's Create button, and the
  * one place a preset becomes a file of the owner's.
+ *
+ * The request names that file one of two ways. A team name becomes the file it stands for under the
+ * home directory's teams folder - the folder and the `.team.json` ending are the plugin's part of
+ * the job - and the trimmed name the person typed goes into `team.name`, because that name is what
+ * they will call the team by. A path is the file it spells and keeps the name the preset carries,
+ * because nothing in a path of that shape asks for a name of its own.
  *
  * It creates and never replaces. `saveTeam` is asked with a `null` base hash, which is the hash only
  * an absent path answers to, so whatever stands at the name - a team someone wrote, a file of any
  * other kind, a folder - is left standing. Every question is asked before a byte is. The plugin-check
  * guard comes first, because `saveTeam` carries none and a create that reached the disk during a
- * check would be changing the machine the check only asked to look at (D29). Then the name: an
- * absolute path ending in the team file suffix, because a team created under a name no team tool
- * will ever open is a team the owner is left holding, and a name the worker would have to guess a
- * directory for is a write into wherever the worker happens to be standing. Then what stands there.
- * Then the preset, whose absence is the one refusal that names the id it has no answer for.
+ * check would be changing the machine the check only asked to look at (D29). Then the aim: a path
+ * has to be absolute and end in the team file suffix, because a team created under a name no team
+ * tool will ever open is a team the owner is left holding, and a path the worker would have to guess
+ * a directory for is a write into wherever the worker happens to be standing. Then what stands there.
  *
  * The answer is the new file re-read from disk, the same reading every other surface takes, so a
  * create that put no team down is never reported as a roster. The one refusal that may not speak
@@ -1186,10 +1223,13 @@ export async function newTeamPreview(deps: WorkerDeps, input: NewTeamPreviewInpu
  * nothing about the path.
  */
 export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamInput | undefined): Promise<SetMemberResult> {
-  const target = requestedTarget(input);
+  const aim = typedTeamFile(deps.roots, typedText(input));
+  const target = aim.kind === "file" ? aim.path : undefined;
+  const typedName = aim.kind === "file" ? aim.name : undefined;
   const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
   const presetId = requestedPresetId(input);
   if (presetId === "") return noFile("the request names no preset to create a team from");
+  if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   if (target === undefined) return noFile("the request names no file to create the team at");
   if (!isAbsolute(target)) {
     return noFile(`"${target}" is not an absolute path, so this request does not name one file to create`);
@@ -1210,6 +1250,9 @@ export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamIn
   // The document is the preview's own copy, judged at the save gate before the disk is asked
   // anything, so a team the rules refuse never causes a write.
   const doc = copyPreset(picked.preset);
+  // The name the person typed is the team's own: it is what they will call it by and what every
+  // surface lists. A create aimed at a path was handed no name, so the preset keeps its own.
+  if (typedName !== undefined) doc.team = { ...doc.team, name: typedName };
   const issues = saveGateIssues(doc);
   if (issues.length > 0) return refused(invalidSave(path, issues));
   // `null` is the hash of no file at all, which is what makes this a create: `saveTeam` compares it
@@ -1424,23 +1467,24 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   };
 
   registerRequest(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
-    const target = requestedTarget(input);
+    const target = requestedTarget(deps, input);
     return target === undefined ? handle.refresh() : checked(target);
   });
-  registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
+  registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(deps, input)));
   // The reading both requests about the current file take. `teamStatus` answers with it, and the
   // document request carries that very value whenever a file is not a document, so a screen
   // turned away from a file is shown what the status request established about it rather than a
   // second reading the document side formed for itself.
   const teamAnswerForRequest = (input: TargetedRequest | undefined): TeamAnswer => {
-    const target = requestedTarget(input);
-    return target === undefined ? answerForPanels() : teamAnswer(deps, target);
+    const aim = typedTeamFile(deps.roots, typedText(input));
+    if (aim.kind === "empty") return namelessTeamAnswer(deps);
+    return aim.kind === "file" ? teamAnswer(deps, aim.path) : answerForPanels();
   };
   registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => teamAnswerForRequest(input));
   registerRequest(TEAM_DOCUMENT_REQUEST, (input: TargetedRequest | undefined) => teamDocument(deps, teamAnswerForRequest(input)));
-  registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
-  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
-  registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
+  registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(deps, input)));
+  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(deps, input)));
+  registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(deps, input)));
   registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
@@ -1449,7 +1493,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       return {
         status: "refused",
         reason: "the request names no member to change",
-        team: teamAnswer(deps, requestedTarget(input)),
+        team: teamAnswer(deps, requestedTarget(deps, input)),
       } satisfies SetMemberResult;
     }
     // The aim has to be handed over, not rediscovered. `setMemberEnabled` answers a request that
