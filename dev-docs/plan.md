@@ -5,6 +5,26 @@ line of a slice when it passes. The previous plan, decision record and review
 notes are archived outside git in `local/archive/`, and the full pre-overhaul
 tree is the `pre-overhaul` tag.
 
+## Needs you
+
+The state of `trim`, and the calls that are the owner's alone.
+
+- `trim` holds 816 tests, all passing, down from 898, and it carries `dev-docs/ui-plan.md`. The 82 tests that came out were 39 on schema, presets, privacy and paths, 19 on the team CLI and the CLI, 15 on the panel, editor, worker and save, and 9 on install and dispatch.
+- A mutation run broke the code in 65 ways, and both the old suite and the trimmed one caught every one of them. 33 of those breaks are now caught by fewer tests than before, and one, near `src/shared/presets.ts:220`, went from 2 tests to 1.
+- Only 198 of the 816 tests sit in files that hold no save, safety, install or dispatch behavior, so most of the suite guards behavior. Cutting further means giving up tests that are not about wording, not duplicates, and not about code that is already gone.
+- Three calls are the owner's: whether to merge `trim` into `main`; whether to cut further, and where; and which UI problems to fix first, including whether the lead gets an effort field, which is entry 8 of `dev-docs/ui-plan.md` and a decision before it is a control.
+
+The four deletion passes left these questions open, each checked against the code:
+
+- Are the deferred CLI features still wanted? In `src/`, `src/shared/scrubber.ts` and `src/shared/model-sources.ts` are reached only from `src/cli/team-cli.ts` and `src/shared/host-facts.ts`, and 51 tests sit in their two files, `tests/scrubber.test.ts` and `tests/model-sources.test.ts`. `src/shared/preset-provider.ts` and `src/shared/presets.ts` are not in that set: the worker reaches them for the panel's new-team flow.
+- If that CLI chain stays, can `src/shared/flags.ts` thin to `launchFlags` alone? Its `launchArgv`, `workerStartArgv`, `flagValue` and its model and effort prefix fields have no caller in `src/`.
+- Does the suite want its doc-comment rule back as a lint step? Nothing now fails when a doc comment stops sitting above the code it describes.
+- Does `productionDeps` want a wiring test of its own? Only `tests/install-skills.test.ts` and `tests/team-cli-artifact.test.ts` reach it today, each for its own reason.
+- Should the build-contract checks stay in `tests/panel.test.ts`? Three of them read `orca-plugin.json`, `build.mjs` and the built bundle as text, which is build behavior rather than panel behavior.
+- Should a test pin that a shipped preset leaves the lead's `dispatchSkill` unset, so the plugin's own default decides it? `src/shared/defaults.ts` makes that default enabled, and nothing now says the presets stay silent about the key.
+- Should the installer get a permission test of its own? `tests/mcp-copy.test.ts` pins the widened-bits and unverified answers and `tests/fs-writer.test.ts` pins the writer's rule, but no test writes over a file standing at unusual bits and reads those bits back at the installer level.
+- Should `tests/mcp-copy.test.ts` keep the test that reads the installer's own source with regular expressions? Its note says swapping the policy door for the writer's own would change no observable outcome, so it guards structure rather than behavior.
+
 ## Goal: the MVP
 
 The owner starts a team from a shipped preset in the panel, edits the lead and
@@ -167,3 +187,5 @@ installed-copy drift reporting, the rest of the CLI.
 - A `~/.agents/teams` folder the owner symlinked is written through: the writer asks the entry question about the team file's own name alone, and that look follows a linked folder above it, so the bytes land inside whatever the folder points at.
 - `src/shared/paths.ts` has the doc comment of `teamFileName` written twice, one line above the other.
 - The key order of a team written from a preset has no test of its own.
+
+- The suite keeps its writes out of the real home folder by one test-mode check alone: `APS_TESTING` arms the tripwire in `src/shared/paths-node.ts`. When that check is broken, as in a mutation run, a test installs its stand-in server over the real one under `~/.orca/scripts/agent-profiles/`, so the test runner should also point `HOME` at a temporary folder.
