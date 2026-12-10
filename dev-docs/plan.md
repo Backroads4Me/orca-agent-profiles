@@ -49,7 +49,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | |
 | S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
-| S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
+| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; review pending |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
 
 ## Later
@@ -93,3 +93,8 @@ installed-copy drift reporting, the rest of the CLI.
   `readBackBytes` in `src/worker/fs-writer.ts` reads with `readNoFollow`.
 - After a write that failed and left the file unreadable, the panel's card still says the file
   is left exactly as it is, which is the one thing a failed write may not have done.
+- `WriteFs.symlink` has no caller: the install makes no links anywhere, so the writer's
+  one link-making step is code nothing runs.
+- A team file the lead's `--team` names that is not there is reported as unreadable: the
+  answer says it could not be read and quotes `ENOENT`, though `isAbsenceError` in
+  `src/shared/team-target.ts` already knows that code says the name is absent.
