@@ -3,15 +3,14 @@
 // A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
 // told to "edit the team" in a panel they have not opened has nothing to do. The shipped
 // `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and this module
-// installs it into the shared skills root, `~/.agents/skills/agent-profiles-team/`, which is the
-// root Orca's own skill installer writes to and the one pi reads directly.
+// installs it into the shared skills root, `~/.agents/skills/agent-profiles-team/`.
 //
-// The shared root alone does not reach every harness. claude reads `~/.claude/skills` and
-// antigravity reads `~/.gemini/config/skills`, and neither looks under `~/.agents`: what those
-// folders hold for every skill the owner shares between harnesses is a symlink into
-// `~/.agents/skills/<name>`, so this module ensures that link wherever the harness is present.
-// A symlink rather than a second copy is deliberate, and so is refusing a real directory of the
-// same name: copies drift, and the drifted triples already on this machine are the evidence.
+// One location holds the skill. pi reads the shared root directly, after its own
+// `~/.pi/agent/skills`, and Orca's own skill installer writes to that same root, so a pi session
+// or an Orca agent session is the reader this guidance is written for. claude and antigravity do
+// not read it: they read `~/.claude/skills` and `~/.gemini/config/skills`, and neither looks
+// under `~/.agents`, so this module creates no entry in either folder. One folder for one skill
+// is what keeps two copies from disagreeing.
 //
 // It is not installed into a bot's folder. The reader is the owner's agent session, not the
 // lead bot, and a bot-local skill would be invisible to the very session that opens the team
@@ -27,23 +26,19 @@
 //
 // Every write goes through `fs-writer.ts`, the single writer under `src/**`, so a byte-equal
 // re-install really writes nothing.
-// pi is the one harness that reads the shared root directly, and it reads `~/.pi/agent/skills`
-// first: a same-named skill there wins with nothing but a startup warning, so `installSkillSet`
+// pi reads `~/.pi/agent/skills` before the shared root and keeps the first registration of a
+// name, so a same-named skill there wins with nothing but a startup warning. `installSkillSet`
 // refuses when anything stands at that path rather than installing guidance no session loads.
 //
 // The worker calls this module from its install step, beside the stable server copy:
-// `installSkillSet` for the guidance and its per-harness entries, `installTeamCli` for the
-// command that guidance names, written executable at the path the skill's own text gives.
+// `installSkillSet` for the guidance, and `installTeamCli` for the command that guidance names,
+// written executable at the path the skill's own text gives.
 import { readFileSync } from "node:fs";
-import { dirname, resolve as resolvePath } from "node:path";
 
-import { HARNESS_SKILL_ROOT_SEGMENTS, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, type PathRoots } from "../shared/paths.ts";
+import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, type PathRoots } from "../shared/paths.ts";
 import {
   defaultRoots,
-  resolveHarnessSkillDir,
-  resolveHarnessSkillsDir,
   resolvePiSkillDir,
-  resolveSharedSkillDir,
   resolveSkillPath,
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
@@ -191,87 +186,22 @@ export function installTeamCli(options: {
   return installOwnedFile({ path, wanted, ownership: options.ownership, fs, readHeader: readOwnership, desiredMode: EXECUTABLE_MODE });
 }
 
-/** What one harness root's entry for the skill did. */
-export type HarnessLink = {
-  path: string;
-  /** The harness's skills root as its owner sees it, such as `.claude/skills`. */
-  harness: string;
-  status: "linked" | "unchanged" | "refused" | "skipped";
-  reason?: string;
-};
-
-/** Everything one skill install did, across every root that has to agree. */
+/** Everything one skill install did at the shared skills root. */
 export type SkillInstall = {
-  /** The shared copy, which is the source of truth each link points at. */
+  /** The copy at the shared skills root, the only place the skill is installed. */
   skill: InstallOutcome;
-  /** One entry per harness root, in the order `HARNESS_SKILL_ROOT_SEGMENTS` holds them. */
-  links: HarnessLink[];
   /** Every refusal, worded for the worker's status line. Empty when nothing was refused. */
   problems: string[];
 };
 
 /**
- * Ensure one harness root reaches the shared skill, as a symlink into `~/.agents/skills/<name>`.
+ * Install the skill at the one location its readers read, or say what stands in the way.
  *
- * Absent is the only state this creates. A link pointing elsewhere, a real directory holding its
- * own copy, and a plain file all belong to someone else, and a surface that cannot prove it owns
- * bytes does not touch them - the rule the file writer follows, applied to a folder. The drifted
- * copies already on this machine are what that rule is for.
- */
-export function linkHarnessSkill(options: {
-  harness: readonly string[];
-  roots: PathRoots;
-  fs?: WriteFs;
-}): HarnessLink {
-  const fs = options.fs ?? nodeWriteFs;
-  const harness = options.harness.join("/");
-  const root = resolveHarnessSkillsDir(options.harness, options.roots);
-  const path = resolveHarnessSkillDir(options.harness, options.roots);
-  const target = resolveSharedSkillDir(options.roots);
-  if (!fs.exists(root)) {
-    return { path, harness, status: "skipped", reason: `${root} is not there, so no harness on this machine reads it` };
-  }
-
-  const entry = fs.entry(path);
-  if (entry.kind === "symlink") {
-    const where = entry.target === undefined ? undefined : resolvePath(dirname(path), entry.target);
-    if (where !== undefined && resolvePath(where) === resolvePath(target)) return { path, harness, status: "unchanged" };
-    return {
-      path,
-      harness,
-      status: "refused",
-      reason: `${path} is a link to ${entry.target ?? "somewhere unreadable"}, not to ${target}, so it is not this plugin's to replace`,
-    };
-  }
-  if (entry.kind !== "absent") {
-    return {
-      path,
-      harness,
-      status: "refused",
-      reason: `${path} is a real ${entry.kind}, not a link into ${target}; its own copy is left exactly as it is`,
-    };
-  }
-
-  try {
-    fs.mkdir(dirname(path));
-    fs.symlink(target, path);
-  } catch (error) {
-    // The writer refuses to replace an entry it did not create, and so does the filesystem when
-    // something appeared between the look and the link. Either way the answer is a refusal.
-    return { path, harness, status: "refused", reason: `${path} could not be linked to ${target}: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  return { path, harness, status: "linked" };
-}
-
-/**
- * Install the skill where every harness can read it, or say what stands in the way.
- *
- * Three surfaces have to agree before the guidance is readable by the agent the owner actually
- * instructs, so all three are answered: pi's own skills root, which pi reads before the shared
- * one and where a same-named skill wins with nothing but a startup warning; the shared root,
- * which holds the bytes; and each harness root, which either links there or holds something this
- * plugin does not own. Nothing is written when the first of those is occupied, because guidance
- * no session can load is not a partial success - it is a silent failure with a file in it.
+ * Two surfaces have to be clear before the guidance is readable by the agent the owner actually
+ * instructs: pi's own skills root, which pi reads before the shared one and where a same-named
+ * skill wins with nothing but a startup warning, and the shared root, which holds the bytes.
+ * Nothing is written when the first of those is occupied, because guidance no session can load is
+ * not a partial success - it is a silent failure with a file in it.
  */
 export function installSkillSet(options: {
   skill: Uint8Array | string;
@@ -288,35 +218,20 @@ export function installSkillSet(options: {
   const standing = fs.entry(shadow);
   if (standing.kind !== "absent") {
     const reason = `${shadow} already holds a ${standing.kind} named ${SKILL_NAME}, and pi reads its own skills folder before the shared one, so the installed skill would never be loaded. Nothing was written; move or rename that folder and run again.`;
-    return { skill: { path, status: "refused", reason }, links: [], problems: [reason] };
+    return { skill: { path, status: "refused", reason }, problems: [reason] };
   }
 
   const skill = installSkill({ skill: options.skill, ownership: options.ownership, path, fs });
-  // The links wait for the shared copy to be ours and attested, in bytes and in bits alike. `installed`
-  // and `unchanged` are the two statuses that carry a read-back's word on both, so a copy that was
-  // refused, a copy whose bytes could not be read back, and a byte-equal copy whose permission bits
-  // this run never learned all leave the harness roots unlinked. A harness pointed at guidance this
-  // plugin cannot attest to reads advice it cannot attribute to anyone, which is the same risk a
-  // refusal turns away.
-  if (skill.status !== "installed" && skill.status !== "unchanged") {
-    const reason = skill.reason ?? "the shared skill could not be installed";
-    return {
-      skill,
-      links: HARNESS_SKILL_ROOT_SEGMENTS.map((harness) => ({
-        path: resolveHarnessSkillDir(harness, roots),
-        harness: harness.join("/"),
-        status: "skipped" as const,
-        reason: `the shared skill was not installed, so nothing was linked to it: ${reason}`,
-      })),
-      problems: [`${path}: ${reason}`],
-    };
-  }
-
-  const links = HARNESS_SKILL_ROOT_SEGMENTS.map((harness) => linkHarnessSkill({ harness, roots, fs }));
-  const problems = links
-    .filter((link) => link.status === "refused")
-    .map((link) => `${link.path}: ${link.reason ?? "the skill could not be linked there"}`);
-  return { skill, links, problems };
+  // Guidance this plugin cannot attest to is not a partial success. `installed` and `unchanged`
+  // are the two statuses that carry a read-back's word on the bytes and on the permission bits
+  // alike, so a copy that was refused, a copy whose bytes would not come back, and a byte-equal
+  // copy whose bits this run never learned each answer with one problem naming the file the owner
+  // has to look at.
+  const problems =
+    skill.status === "installed" || skill.status === "unchanged"
+      ? []
+      : [`${path}: ${skill.reason ?? "the shared skill could not be installed"}`];
+  return { skill, problems };
 }
 
 /** Where the shipped skill is read from, beside the worker bundle this module is bundled into. */

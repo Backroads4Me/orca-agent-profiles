@@ -13,13 +13,13 @@
 // same way `tests/mcp-server.test.ts` fails one.
 
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { HARNESS_SKILL_ROOT_SEGMENTS, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, harnessSkillDir, sharedSkillDir, teamCliPath } from "../src/shared/paths.ts";
+import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, teamCliPath } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import { PLUGIN_OWNERSHIP, productionDeps, runCheck, type WorkerDeps } from "../src/worker/main.ts";
@@ -161,20 +161,16 @@ test("the skill names the CLI by the path the plugin installs it to", () => {
   assert.equal(TEAM_CLI_FILE, "team-cli.mjs", "the installed name is what the skill's copy of the command says");
 });
 
-test("the worker's check installs the skill, its harness links, and the CLI the skill names", async () => {
+test("the worker's check installs the skill and the CLI the skill names, and no harness folder", async () => {
   // The install is neither the build's job nor the manifest's: the worker does it, the way it
   // installs the MCP server copy. Each of the three calls has to be noticed if it disappears, so
   // this runs the real check against a temp home and reads back everything it should have left -
-  // the guidance, the links that make it reachable, and the command its text names.
+  // the guidance and the command its text names.
   const tree = tempTree("agent-profiles-artifact-");
   const fs = recordingWriteFs();
   const roots = { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
   const shipped = readFileSync(SHIPPED_SKILL);
   const builtCli = readFileSync(BUILT_CLI);
-  // A harness root that is present is what makes the installer link rather than skip, so the
-  // fixture leaves the two folders a real machine has, holding nothing of ours yet.
-  mkdirSync(join(tree.dir, ".claude/skills"), { recursive: true });
-  mkdirSync(join(tree.dir, ".gemini/config/skills"), { recursive: true });
   const deps: WorkerDeps = {
     ...productionDeps(),
     env: { HOME: tree.dir },
@@ -218,12 +214,11 @@ test("the worker's check installs the skill, its harness links, and the CLI the 
     assert.ok(named.length > 0, "the shipped skill names the command");
     assert.equal(cli, join(roots.home, ...(named[0] ?? "").split("/")), `${cli} is not the path the installed skill tells an agent to run`);
 
-    // Each harness root reaches the shared folder through a link, which is how a skill stays one
-    // file rather than three that drift.
-    for (const harness of HARNESS_SKILL_ROOT_SEGMENTS) {
-      const link = harnessSkillDir(roots, harness);
-      assert.ok(lstatSync(link).isSymbolicLink(), `${link} is not a symlink into the shared root`);
-      assert.equal(realpathSync(link), realpathSync(sharedSkillDir(roots)), `${link} does not lead to the shared skill folder`);
+    // The install stops at the shared root. claude reads `~/.claude/skills` and antigravity reads
+    // `~/.gemini/config/skills`, and this plugin makes no entry in either, so a home that had
+    // neither keeps having neither.
+    for (const folder of [".claude", ".gemini"]) {
+      assert.equal(existsSync(join(tree.dir, folder)), false, `${folder} was not created by the install`);
     }
     // pi reads the shared root itself, and a folder of ours in pi's own root would shadow it, so
     // nothing belongs there.
@@ -258,9 +253,6 @@ test("a check under plugin check installs neither copy", async () => {
     assert.deepEqual(fs.writes(), [], "nothing was written");
     assert.ok(!existsSync(resolveSkillPath(deps.roots)), "and the skill's folder was not created either");
     assert.ok(!existsSync(teamCliPath(deps.roots)), "nor was the command the skill names");
-    for (const harness of HARNESS_SKILL_ROOT_SEGMENTS) {
-      assert.ok(!existsSync(harnessSkillDir(deps.roots, harness)), `nor a link in ${harness.join("/")}, which a read-only check has no business creating`);
-    }
   } finally {
     tree.remove();
   }
