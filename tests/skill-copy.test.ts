@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import {
   bundledSkillBytes,
@@ -24,6 +24,7 @@ import {
   readMarkdownOwnership,
   skillBytesWithHeader,
   skillOwnershipHeader,
+  type SkillInstall,
 } from "../src/worker/skill-copy.ts";
 import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installStableCopy, ownedBytesWithHeader, type Ownership } from "../src/worker/mcp-copy.ts";
 import { assertInstalledBundle, HEADER_MIGRATION } from "./install-invariants.ts";
@@ -49,9 +50,9 @@ function distBytes(path: string): Uint8Array {
   return new Uint8Array(readFileSync(path));
 }
 
-/** The shipped skill's text, as the repository holds it. */
-function shipped(): string {
-  return readFileSync(join(repoRoot, "skills", SKILL_NAME, SKILL_FILE), "utf8");
+/** One shipped skill's text, as the repository holds it. */
+function shipped(name: string = SKILL_NAME): string {
+  return readFileSync(join(repoRoot, "skills", name, SKILL_FILE), "utf8");
 }
 
 function skillTarget(tree: ReturnType<typeof tempTree>): string {
@@ -723,6 +724,56 @@ test("a same-named skill in pi's own root stops the install before anything is w
     assert.equal(existsSync(resolveSkillPath(roots)), false, "and nothing was written to the shared root either");
     assert.deepEqual(fs.writes(), [], "not one write was performed");
     assert.equal(readFileSync(shadow, "utf8"), "---\nname: agent-profiles-team\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n", "the copy that shadowed us is untouched");
+  } finally {
+    tree.remove();
+  }
+});
+
+/** One shipped name's install, from the loop that ran the worker's own calls. */
+function installOf(byName: ReadonlyMap<string, SkillInstall>, name: string): SkillInstall {
+  const install = byName.get(name);
+  assert.ok(install !== undefined, `${name} is a shipped name, so the loop installed it`);
+  return install;
+}
+
+test("a same-named dispatch skill in pi's own root refuses that skill alone, and the team skill still installs", () => {
+  const tree = tempTree("agent-profiles-set-");
+  const fs = recordingWriteFs();
+  const roots = rootsFor(tree);
+  try {
+    // The guard is asked per name, so one shadowed name cannot speak for the other: pi keeps the
+    // first registration of a name, and this folder is named for the dispatch skill alone, so the
+    // team skill has nothing above it in pi's own root and stays installable.
+    const shadowDir = piSkillDir(roots, DISPATCH_SKILL_NAME);
+    const shadow = join(shadowDir, SKILL_FILE);
+    mkdirSync(shadowDir, { recursive: true });
+    writeFileSync(shadow, "---\nname: agent-profiles-dispatch\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n");
+
+    // The worker's own shape: one call per shipped name, each call keeping its own problems.
+    const byName = new Map<string, SkillInstall>();
+    const problems: string[] = [];
+    for (const name of SHIPPED_SKILL_NAMES) {
+      const install = installSkillSet({ name, skill: shipped(name), ownership: OWNERSHIP, roots, fs });
+      byName.set(name, install);
+      problems.push(...install.problems);
+    }
+    const team = installOf(byName, SKILL_NAME);
+    const dispatch = installOf(byName, DISPATCH_SKILL_NAME);
+
+    assert.equal(dispatch.skill.status, "refused", JSON.stringify(dispatch.skill));
+    assert.equal(team.skill.status, "installed", `the refusal above the other skill is no business of its own: ${JSON.stringify(team.skill)}`);
+    assert.equal(problems.length, 1, `only the shadowed name has anything to report: ${problems.join(" | ")}`);
+    assert.match(problems[0] ?? "", /pi reads its own skills folder before the shared one/, "the refusal explains the precedence it refused on");
+    assert.ok((problems[0] ?? "").includes(shadowDir), `and it names the folder the owner has to move or rename: ${problems[0]}`);
+
+    assert.equal(existsSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME)), false, "the refused name leaves nothing at the shared root");
+    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [SKILL_NAME], "the shared root holds the one skill that could be installed");
+    assert.deepEqual(
+      fs.writes().filter((record) => record.path.includes(DISPATCH_SKILL_NAME)),
+      [],
+      "and not one write named the refused skill",
+    );
+    assert.equal(readFileSync(shadow, "utf8"), "---\nname: agent-profiles-dispatch\ndescription: A copy pi reads first.\n---\n\nSomeone else's guidance.\n", "the copy that shadowed the dispatch skill is untouched");
   } finally {
     tree.remove();
   }
