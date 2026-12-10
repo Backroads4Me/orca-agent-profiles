@@ -1,11 +1,12 @@
-// Saving a team file through the worker's one save path.
+// Saving a team file through the worker's save path.
 //
-// `saveTeam` is the door the panel and the team CLI write a team file through, so these
-// tests measure the properties a person feels: a save that races another writer is refused
-// rather than won, a document the validator refuses never reaches the disk, and a file is
-// replaced in one step so a crash leaves the old team whole. Every refusal is checked
-// against the bytes still standing at the path, and "wrote nothing" is measured on the
-// injected `WriteFs` rather than inferred (amendment 50).
+// The worker's member toggle is `saveTeam`'s only caller; the owner-side team CLI still writes
+// through `saveTeamFile` and `createTeamFile` in `src/worker/teams.ts`. These tests measure the
+// properties a person feels: a save that races another writer is refused rather than won, a
+// document the validator refuses never reaches the disk, and a file is replaced in one step so a
+// crash leaves the old team whole. Every refusal is checked against the bytes still standing at
+// the path, and "wrote nothing" is measured on the injected `WriteFs` rather than inferred
+// (amendment 50).
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
