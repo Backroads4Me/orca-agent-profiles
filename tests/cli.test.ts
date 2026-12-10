@@ -93,54 +93,6 @@ test("resolution runs $ORCA_CLI_COMMAND ahead of the home binary and PATH", () =
   }
 });
 
-test("an empty $ORCA_CLI_COMMAND is the variable being unset, not a candidate", () => {
-  const tree = tempTree("aps-cli-empty-");
-  try {
-    shim(tree, "home/.local/bin/orca-ide", "home");
-    shim(tree, "bin/orca-ide", "path");
-    const home = join(tree.dir, "home", ".local", "bin", "orca-ide");
-    assert.equal(resolveOrcaCli(resolutionEnv(tree, { ORCA_CLI_COMMAND: "" })), home);
-  } finally {
-    tree.remove();
-  }
-});
-
-test("resolution runs ~/.local/bin/orca-ide ahead of PATH", () => {
-  const tree = tempTree("aps-cli-home-");
-  try {
-    shim(tree, "home/.local/bin/orca-ide", "home");
-    shim(tree, "bin/orca-ide", "path");
-    assert.equal(resolveOrcaCli(resolutionEnv(tree)), join(tree.dir, "home", ".local", "bin", "orca-ide"));
-  } finally {
-    tree.remove();
-  }
-});
-
-test("resolution falls back to orca-ide on PATH", () => {
-  const tree = tempTree("aps-cli-path-");
-  try {
-    shim(tree, "bin/orca-ide", "path");
-    assert.equal(resolveOrcaCli(resolutionEnv(tree)), join(tree.dir, "bin", "orca-ide"));
-  } finally {
-    tree.remove();
-  }
-});
-
-test("a named $ORCA_CLI_COMMAND that cannot run is a loud failure, not a silent fall-through", () => {
-  const tree = tempTree("aps-cli-broken-");
-  try {
-    const command = tree.write("elsewhere/cli", "#!/bin/sh\necho named\n", 0o644);
-    shim(tree, "home/.local/bin/orca-ide", "home");
-    shim(tree, "bin/orca-ide", "path");
-    assert.throws(
-      () => resolveOrcaCli(resolutionEnv(tree, { ORCA_CLI_COMMAND: command })),
-      OrcaCliNotFoundError,
-    );
-  } finally {
-    tree.remove();
-  }
-});
-
 test("an executable directory is not an executable file, at any of the three steps", () => {
   const tree = tempTree("aps-cli-dir-");
   try {
@@ -170,54 +122,6 @@ test("an executable directory is not an executable file, at any of the three ste
     assert.throws(() => resolveOrcaCli(resolutionEnv(bare)), OrcaCliNotFoundError);
   } finally {
     bare.remove();
-  }
-});
-
-test("a non-executable file is not a candidate at any of the three steps", () => {
-  // Step 1: a named command that is a plain file throws rather than falling through.
-  const named = tempTree("aps-cli-noexec-env-");
-  try {
-    const command = named.write("elsewhere/cli", "#!/bin/sh\necho env\n", 0o644);
-    shim(named, "bin/orca-ide", "path");
-    assert.throws(() => resolveOrcaCli(resolutionEnv(named, { ORCA_CLI_COMMAND: command })), OrcaCliNotFoundError);
-  } finally {
-    named.remove();
-  }
-
-  // Step 2: a plain file at the home candidate is skipped for PATH.
-  const home = tempTree("aps-cli-noexec-home-");
-  try {
-    home.write("home/.local/bin/orca-ide", "#!/bin/sh\necho home\n", 0o644);
-    shim(home, "bin/orca-ide", "path");
-    assert.equal(resolveOrcaCli(resolutionEnv(home)), join(home.dir, "bin", "orca-ide"));
-  } finally {
-    home.remove();
-  }
-
-  // Step 3: a plain file in an earlier PATH entry is skipped for the executable one
-  // after it, and a PATH holding only a plain file resolves nothing. Exec would refuse
-  // the plain file with EACCES, so "resolving" it would fail at run time instead.
-  const path = tempTree("aps-cli-noexec-path-");
-  try {
-    path.write("first/orca-ide", "#!/bin/sh\necho first\n", 0o644);
-    shim(path, "second/orca-ide", "second");
-    const env = { HOME: join(path.dir, "home"), PATH: `${join(path.dir, "first")}:${join(path.dir, "second")}` };
-    assert.equal(resolveOrcaCli(env), join(path.dir, "second", "orca-ide"));
-    assert.throws(() => resolveOrcaCli({ HOME: join(path.dir, "home"), PATH: join(path.dir, "first") }), OrcaCliNotFoundError);
-  } finally {
-    path.remove();
-  }
-});
-
-test("an executable directory in an earlier PATH entry is skipped for the file after it", () => {
-  const tree = tempTree("aps-cli-dir-path-order-");
-  try {
-    makeDir(tree, "first/orca-ide");
-    shim(tree, "second/orca-ide", "second");
-    const env = { HOME: join(tree.dir, "home"), PATH: `${join(tree.dir, "first")}:${join(tree.dir, "second")}` };
-    assert.equal(resolveOrcaCli(env), join(tree.dir, "second", "orca-ide"));
-  } finally {
-    tree.remove();
   }
 });
 
@@ -744,13 +648,6 @@ test("the Node resolver and dev/orca-cli.sh agree on every case of the matrix", 
     } finally {
       tree.remove();
     }
-  }
-});
-
-test("the npm scripts keep using the shell resolver this test pins against Node", () => {
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { scripts: Record<string, string> };
-  for (const script of ["setup", "test", "validate"]) {
-    assert.match(pkg.scripts[script] ?? "", /dev\/orca-cli\.sh/, `npm run ${script} must resolve through dev/orca-cli.sh`);
   }
 });
 

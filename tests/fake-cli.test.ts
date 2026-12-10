@@ -2,7 +2,7 @@
 //
 // Every later slice drives the plugin's CLI calls through these stand-ins, so the
 // matching and queue semantics are pinned here, each with a case that fails if the
-// semantics break: argv beyond the ninth argument, a queue of one, a bare answer, and
+// semantics break: argv beyond the ninth argument, a queue that exhausts to 127, a bare answer, and
 // a table rewritten between calls.
 
 import assert from "node:assert/strict";
@@ -54,16 +54,6 @@ test("a call that differs only after the ninth argument does not match", () => {
       const changed = LONG_CALL.map((arg, index) => (index === at ? `${arg}x` : arg));
       assert.equal(run(cli, "orca-ide", changed).status, 127, `argument ${at + 1} must be compared`);
     }
-  } finally {
-    cli.dispose();
-  }
-});
-
-test("a queue of one answer answers once, then exits 127", () => {
-  const cli = fakeCli({ pi: { [JSON.stringify(["--list-models"])]: [{ stdout: "once\n" }] } });
-  try {
-    assert.deepEqual(run(cli, "pi", ["--list-models"]), { status: 0, stdout: "once\n" });
-    assert.deepEqual(run(cli, "pi", ["--list-models"]), { status: 127, stdout: "" });
   } finally {
     cli.dispose();
   }

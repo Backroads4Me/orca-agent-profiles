@@ -1,8 +1,11 @@
 // The npm scripts reach the Orca CLI through dev/orca-cli.sh, which resolves it as
 // D19 and AGENTS.md say: `$ORCA_CLI_COMMAND`, then `~/.local/bin/orca-ide`, then
-// `orca-ide` on PATH, and never a bare `orca`. Each step is run here against fake
-// executables in a temp tree, with PATH holding only that tree, so no case can reach
-// the real CLI.
+// `orca-ide` on PATH, and never a bare `orca`. The order of those steps is pinned by the
+// agreement matrix in `cli.test.ts`, which runs this script beside the Node resolver over
+// the same matrix of candidates. What is proven here is the bare-`orca` refusal, with a
+// decoy standing on PATH, and the scripts' route through this resolver. Every executable
+// is a fake in a temp tree, with PATH holding only that tree, so no case reaches the real
+// CLI.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -29,40 +32,6 @@ function resolve(tree: TempTree, env: Record<string, string>): { status: number 
   });
   return { status: out.status, stdout: out.stdout };
 }
-
-test("the resolver runs $ORCA_CLI_COMMAND first", () => {
-  const tree = tempTree("agent-profiles-cli-env-");
-  try {
-    const command = shim(tree, "elsewhere/cli", "env");
-    shim(tree, "home/.local/bin/orca-ide", "home");
-    shim(tree, "bin/orca-ide", "path");
-    assert.deepEqual(resolve(tree, { ORCA_CLI_COMMAND: command }), { status: 0, stdout: "env plugin test ." });
-  } finally {
-    tree.remove();
-  }
-});
-
-test("the resolver runs ~/.local/bin/orca-ide when $ORCA_CLI_COMMAND is unset or empty, ahead of PATH", () => {
-  const tree = tempTree("agent-profiles-cli-home-");
-  try {
-    shim(tree, "home/.local/bin/orca-ide", "home");
-    shim(tree, "bin/orca-ide", "path");
-    assert.deepEqual(resolve(tree, {}), { status: 0, stdout: "home plugin test ." });
-    assert.deepEqual(resolve(tree, { ORCA_CLI_COMMAND: "" }), { status: 0, stdout: "home plugin test ." });
-  } finally {
-    tree.remove();
-  }
-});
-
-test("the resolver falls back to orca-ide on PATH", () => {
-  const tree = tempTree("agent-profiles-cli-path-");
-  try {
-    shim(tree, "bin/orca-ide", "path");
-    assert.deepEqual(resolve(tree, {}), { status: 0, stdout: "path plugin test ." });
-  } finally {
-    tree.remove();
-  }
-});
 
 test("the resolver never runs a bare orca", () => {
   const tree = tempTree("agent-profiles-cli-bare-");

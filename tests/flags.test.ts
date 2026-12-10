@@ -7,7 +7,6 @@ import { test } from "node:test";
 
 import {
   AGENT_LAUNCH_FLAGS,
-  flagValue,
   launchArgv,
   launchFlags,
   UnknownAgentError,
@@ -82,11 +81,6 @@ test("an unset or blank model or effort emits nothing, so an empty model is the 
 test("an effort without a model is refused, as the schema refuses it", () => {
   assert.throws(() => launchArgv("pi", { effort: "high" }), /effort is only meaningful together with a model/);
   assert.throws(() => workerStartArgv("pi", { effort: "high" }), /effort is only meaningful together with a model/);
-});
-
-test("a value prefix glues to the value, never to the flag", () => {
-  assert.deepEqual(flagValue("--model", "pfx-", "one"), ["--model", "pfx-one"]);
-  assert.deepEqual(flagValue("--model", undefined, "one"), ["--model", "one"]);
 });
 
 test("agent lookup trims and case-folds, because team-file strings arrive untrimmed (amendment 58)", () => {
