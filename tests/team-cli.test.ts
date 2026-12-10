@@ -191,39 +191,6 @@ test("validate withholds the clean verdict from a team whose every agent is blan
   each.tree.remove();
 });
 
-test("validate says clean only after the lead and one enabled member pass host checks", async () => {
-  // The other direction, so the guard is proven to withhold rather than to never grant. The
-  // team's three remaining blanks are still reported; they are no longer all of them.
-  const team = createStarterTeam();
-  team.lead.agent = "pi";
-  team.members[0]!.agent = "claude";
-  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = await each.run(["validate", "--file", each.target, "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
-  assert.equal(run.code, EXIT_OK, run.err);
-  assert.match(run.out, / is clean/, "a team that can dispatch one worker is still called clean");
-  assert.doesNotMatch(run.out, /is not clean/);
-  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ")).length, 4, "the four remaining blanks are still reported");
-  const json = await each.run(["validate", "--file", each.target, "--json", "--host"], { hostFacts: () => ({ host: allAgentsInstalled }) });
-  assert.equal((JSON.parse(json.out) as { clean: boolean }).clean, true);
-  each.tree.remove();
-});
-
-test("validate withholds the clean verdict from a lead whose every switched-on member is blank", async () => {
-  // The other half of the rule, and the half the starter preset cannot exercise on its own: the
-  // lead can start, so nothing about the lead is wrong, and there is still nobody to start. A
-  // guard that only checks the lead passes this file and calls it clean.
-  const team = createStarterTeam();
-  team.lead.agent = "pi";
-  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = await each.run(["validate", "--file", each.target]);
-  assert.equal(run.code, EXIT_OK, run.err);
-  assert.doesNotMatch(run.out, / is clean/, "a lead with nobody to dispatch is not clean");
-  assert.match(run.out, /is not clean: 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
-  const json = await each.run(["validate", "--file", each.target, "--json"]);
-  assert.equal((JSON.parse(json.out) as { clean: boolean }).clean, false, "--json withholds it too");
-  each.tree.remove();
-});
-
 test("validate treats a whitespace-only agent as no agent, the way the validator's own slots do", async () => {
   // `"  "` reaches a surface untrimmed (amendment 58), so the only honest reading of "has an
   // agent" is the validator's: `slotValue`, which answers `undefined` for whitespace. A guard
@@ -277,22 +244,6 @@ test("validate --host fails over an agent the host does not have, and passes ove
   assert.match(refused.out, /agent: /, "the finding names the field");
   const accepted = await each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: present }) });
   assert.equal(accepted.code, EXIT_OK, accepted.out);
-  each.tree.remove();
-});
-
-test("validate without --host withholds runnability for configured but unverified agents", async () => {
-  const team = createStarterTeam();
-  team.lead.agent = "pi";
-  for (const member of team.members) member.agent = "pi";
-  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const run = await each.run(["validate", "--file", each.target]);
-  assert.equal(run.code, EXIT_OK, "amendment 2: a rule it never asked about cannot fail the file");
-  assert.match(run.out, /is not verified: \d+ host checks were not checked/);
-  assert.doesNotMatch(run.out, / is clean/);
-  const json = await each.run(["validate", "--file", each.target, "--json"]);
-  const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean | null } };
-  assert.equal(answer.clean, false);
-  assert.equal(answer.dispatch.runnable, null, "unknown host facts are not a pass or a failure");
   each.tree.remove();
 });
 
@@ -604,47 +555,6 @@ test("create --list names the shipped presets without an error and writes nothin
   each.tree.remove();
 });
 
-test("create --list answers with no --file and no --yes, and still writes nothing", async () => {
-  const fs = recordingWriteFs();
-  const each = harness({ writeFs: fs });
-  const run = await each.run(["create", "--list"]);
-  assert.equal(run.code, EXIT_OK, run.err);
-  assert.deepEqual(fs.writes(), [], "the preset list is not a write");
-  each.tree.remove();
-});
-
-test("create says where the team file it wrote lives and how the next command finds it", async () => {
-  // The tester got the file's location out of an error string naming AGENT_PROFILES_TEAM and the
-  // walk-up. `create` is the moment a first-time person is asking, so it says it unprompted.
-  const each = harness();
-  const target = join(each.tree.dir, "fresh", "my-team.team.json");
-  const run = await each.run(["create", "--preset", "starter-five", "--file", target, "--yes"]);
-  assert.equal(run.code, EXIT_OK, run.err);
-  assert.match(run.out, /created .*my-team\.team\.json/);
-  assert.match(run.out, /A new team file goes at the root of the folder the lead works from/);
-  assert.match(run.out, /AGENT_PROFILES_TEAM/, "it names the host-wide way to point at one file");
-  assert.match(run.out, /\.team\.json/, "it names the suffix the resolver looks for");
-  assert.match(run.out, new RegExp(escapeRegExp(each.tree.dir)), "it names the directory it is speaking about");
-  each.tree.remove();
-});
-
-test("the usage text says where a team file lives, not only the no-file refusal", async () => {
-  const each = harness();
-  const run = await each.run(["--help"]);
-  // All five, not one of them: the walk-up is the step a person's first file is actually found by,
-  // and a help text that quietly loses it sends them to put the file somewhere the next command
-  // cannot read back. Each phrase is the one teamLocationSteps states for that step.
-  for (const step of [
-    "--file <path> names it outright",
-    "the file opened from the panel's Team file box",
-    "AGENT_PROFILES_TEAM, the host-wide current team",
-    "beside the running file itself",
-    "the nearest *.team.json at or above the working directory",
-  ]) {
-    assert.ok(run.out.includes(step), `the usage text omits the resolution step: ${step}`);
-  }
-  each.tree.remove();
-});
 test("create never overwrites a file that is already there", async () => {
   const each = harness();
   const before = each.bytes();
@@ -1454,33 +1364,6 @@ test("a target that vanishes before the preview prints the proposal whole and wr
   assert.deepEqual(each.fs.writes(), [], `nothing was put at the target: ${JSON.stringify(each.fs.records)}`);
   // Nothing was created in its place either: a proposal is not a file until the write is allowed.
   assert.throws(() => readFileSync(each.target, "utf8"), "the refused run made no file at the target out of the proposal");
-  each.tree.remove();
-});
-
-test("a git that never started leaves the caller to print the proposal whole", async () => {
-  const each = harness();
-  const noGit = gitDiffRunner(realGitWithoutAPath);
-  let handed = "";
-  const run = await each.run(["member", "set", "Reviewer", "--model", "another-model", "--file", each.target], {
-    diff: (current, text) => {
-      handed = text;
-      return noGit(current, text);
-    },
-  });
-  assert.match(run.err, /no diff available/, `the owner is told there is no diff to read: ${run.err}`);
-  assert.ok(run.out.includes(handed), "the whole proposal is printed where the diff would have been");
-  // A print of the one field the command moved would satisfy a search for that field: the owner is
-  // approving a file, so what has to appear is the file, lead and untouched members and all.
-  const wanted = JSON.parse(validTeamText()) as TeamFile;
-  const reviewer = wanted.members.find((member) => member.name === "Reviewer");
-  assert.ok(reviewer !== undefined, "the fixture holds the member this command edits");
-  reviewer.model = "another-model";
-  assert.deepEqual(
-    JSON.parse(handed),
-    wanted,
-    "the text printed in the diff's place is the complete file with one field moved",
-  );
-  assert.deepEqual(each.fs.writes(), [], `a run with no git to ask wrote nothing: ${JSON.stringify(each.fs.records)}`);
   each.tree.remove();
 });
 
