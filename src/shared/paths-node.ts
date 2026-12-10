@@ -22,6 +22,8 @@ import {
   SKILL_SEGMENTS,
   STABLE_COPY_SEGMENTS,
   TEAM_CLI_FILE,
+  claudeSkillsDir,
+  secondSkillPath,
   piSkillDir,
   piSkillsDir,
   sharedSkillsDir,
@@ -100,6 +102,7 @@ export function resolveTeamCliPath(roots?: Partial<PathRoots>): string {
 function liveSkillsRoots(roots: PathRoots): string[] {
   return [
     sharedSkillsDir(roots),
+    claudeSkillsDir(roots),
     piSkillsDir(roots),
   ];
 }
@@ -129,6 +132,22 @@ function assertNotLiveSkillsPath(target: string): void {
  */
 export function resolveSkillPath(roots: Partial<PathRoots> = {}, name: string = SKILL_NAME): string {
   const target = skillPath({ ...defaultRoots(), ...roots }, name);
+  assertNotLiveSkillsPath(target);
+  return target;
+}
+
+/**
+ * The extra home one shipped skill is installed in, or nothing when the shared root holds every
+ * reader of it. The dispatch skill is the one that has it: a lead whose agent is claude reads its
+ * guidance under claude's own skills root and nowhere under `~/.agents`.
+ *
+ * That root is a skills folder of the same machine-wide kind as the shared one, so it is asked the
+ * same question about the live host folders: a test that resolved it from the real home would
+ * install this plugin's guidance into the owner's own claude skills folder.
+ */
+export function resolveSecondSkillPath(roots: Partial<PathRoots> = {}, name: string): string | undefined {
+  const target = secondSkillPath({ ...defaultRoots(), ...roots }, name);
+  if (target === undefined) return undefined;
   assertNotLiveSkillsPath(target);
   return target;
 }

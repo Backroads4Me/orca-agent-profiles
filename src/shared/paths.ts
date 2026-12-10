@@ -41,6 +41,9 @@ export const TEAM_CLI_FILE = "team-cli.mjs";
 /** The stable copy of the team CLI, as segments under the home directory. */
 export const TEAM_CLI_SEGMENTS = [...STABLE_COPY_DIR_SEGMENTS, TEAM_CLI_FILE] as const;
 
+/** The folder claude keeps the skills it loads in, under the home directory. */
+export const CLAUDE_SKILLS_DIR_NAME = ".claude";
+
 /** The one skills root the plugin installs into, under the home directory. */
 export const SHARED_SKILLS_DIR_NAME = ".agents";
 
@@ -56,7 +59,9 @@ export const SKILL_NAME = "agent-profiles-team";
  * The folder the dispatch skill is installed under, beside the editing skill.
  *
  * An owner's agent reads the editing skill to repair a team file and a lead reads this one to
- * choose and launch a member, so the two are installed together, in folders named alike.
+ * choose and launch a member, so the two are installed together, in folders named alike. A lead
+ * whose agent is claude never reads the shared root, so this one skill is installed again under
+ * `claudeSkillsDir`; the editing skill keeps the shared root as its single home.
  */
 export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
 
@@ -188,10 +193,11 @@ export function teamCliPath(roots: PathRoots): string {
 /**
  * The shared skills root: `<home>/.agents/skills`.
  *
- * pi reads this root directly, after its own `~/.pi/agent/skills`, and Orca's own skill installer
- * writes to it, so it is the single source of truth for the plugin's skill. claude reads only
- * `~/.claude/skills` and antigravity only `~/.gemini/config/skills`, and neither looks under
- * `~/.agents`, so neither reaches this install and the plugin creates no entry in either folder.
+ * writes to it, so it is the single source of truth for the plugin's skills. claude reads only
+ * `~/.claude/skills` and never looks under `~/.agents`, which is why the dispatch skill carries a
+ * second copy under `claudeSkillsDir`; the editing skill keeps this one home. antigravity reads
+ * only `~/.gemini/config/skills`, no guidance of this plugin's lives there, and the install
+ * creates no entry in that folder.
  */
 export function sharedSkillsDir(roots: PathRoots): string {
   return append(roots.home, [SHARED_SKILLS_DIR_NAME, "skills"]);
@@ -205,6 +211,33 @@ export function sharedSkillDir(roots: PathRoots, name: string = SKILL_NAME): str
 /** One shipped skill's installed file: `<home>/.agents/skills/<name>/SKILL.md`. */
 export function skillPath(roots: PathRoots, name: string = SKILL_NAME): string {
   return append(sharedSkillDir(roots, name), [SKILL_FILE]);
+}
+
+/**
+ * The skills root a lead running on claude reads: `<home>/.claude/skills`.
+ *
+ * claude loads a skill from this folder and from nowhere under `~/.agents`, so the dispatch skill
+ * is installed here as well as at the shared root. The editing skill is not: its reader is the
+ * owner's agent session, and every harness that reads it reads the shared root. A folder of this
+ * plugin's is created here only for that one skill, and antigravity's `~/.gemini/config/skills`
+ * is never created at all.
+ */
+export function claudeSkillsDir(roots: PathRoots): string {
+  return append(roots.home, [CLAUDE_SKILLS_DIR_NAME, "skills"]);
+}
+
+/**
+ * The extra home one shipped skill is installed in, beyond the shared root, or nothing.
+ *
+ * The dispatch skill has one because its reader is a lead whose agent is claude, and claude loads
+ * a skill only from `<home>/.claude/skills`: written there, the guidance reaches the session that
+ * chooses and launches a member. Every other shipped skill's readers all read the shared root, so
+ * this answers nothing and the install writes one file for it. The editing skill is the one that
+ * keeps a single home.
+ */
+export function secondSkillPath(roots: PathRoots, name: string): string | undefined {
+  if (name !== DISPATCH_SKILL_NAME) return undefined;
+  return append(claudeSkillsDir(roots), [name, SKILL_FILE]);
 }
 
 /** pi's own skills root, which pi discovers before the shared one. */
