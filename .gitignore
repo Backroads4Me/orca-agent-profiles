@@ -4,3 +4,4 @@ dist/
 *.log
 local/
 dev-docs/
+/AGENTS.md
