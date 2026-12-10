@@ -93,3 +93,10 @@ installed-copy drift reporting, the rest of the CLI.
   `readBackBytes` in `src/worker/fs-writer.ts` reads with `readNoFollow`.
 - After a write that failed and left the file unreadable, the panel's card still says the file
   is left exactly as it is, which is the one thing a failed write may not have done.
+
+- `saveDocument` puts no size limit on the document it accepts.
+- Under a plugin check `saveDocument` refuses a save that would change nothing.
+- Saving an unchanged document reformats a hand-formatted file.
+- A team file starting with a byte order mark is reported as invalid.
+- The team CLI's `saveTeamFile` answers `saved` on a dangling symlink and turns the link
+  into a plain file, and its link errors escape as raw exceptions.
