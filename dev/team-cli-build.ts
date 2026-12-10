@@ -1,9 +1,9 @@
-// The team CLI and the shipped skill, built into `dist/` beside the manifest entries.
+// The team CLI and the shipped skills, built into `dist/` beside the manifest entries.
 //
-// `build.mjs` builds the four files the manifest names. These two are not manifest entries: the
-// worker installs the CLI into the stable copy directory and the skill into the shared skills
-// root, so no manifest names them and Orca never asks for them by path. They are built here so
-// that wiring them up is one added call rather than a second build system:
+// `build.mjs` builds the four files the manifest names. These are not manifest entries: the
+// worker installs the CLI into the stable copy directory and every shipped skill into the shared
+// skills root, so no manifest names them and Orca never asks for them by path. They are built here
+// so that wiring them up is one added call rather than a second build system:
 //
 //   import { buildTeamArtifacts } from "./dev/team-cli-build.ts";
 //   ...
@@ -21,14 +21,14 @@ import { pathToFileURL } from "node:url";
 
 import { build, type BuildOptions } from "esbuild";
 
-import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE } from "../src/shared/paths.ts";
+import { SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE } from "../src/shared/paths.ts";
 import { sharedCommon } from "./browser-targets.ts";
 
 /** The CLI's entry, bundled to the file the worker installs under its stable name. */
 export const TEAM_CLI_ENTRY = "src/cli/team-cli.ts";
 
-/** Where the shipped skill's text lives in the repository. */
-export const SKILL_SOURCE_DIR = join("skills", SKILL_NAME);
+/** The folder the shipped skills' text lives in, at the repository root. */
+export const SKILL_SOURCE_DIR = "skills";
 
 /** The esbuild options for the team CLI: a Node program, not a browser bundle. */
 export function teamCliTarget(options: { outDir?: string; entry?: string } = {}): BuildOptions {
@@ -45,38 +45,47 @@ export function teamCliTarget(options: { outDir?: string; entry?: string } = {})
   };
 }
 
-/** Where the built skill lands, beside the worker bundle the worker reads it from. */
-export function skillDistPath(outDir = "dist"): string {
-  return join(outDir, "skills", SKILL_NAME, SKILL_FILE);
+/** Where one built skill lands, beside the worker bundle the worker reads it from. */
+export function skillDistPath(outDir = "dist", name: string = SKILL_NAME): string {
+  return join(outDir, "skills", name, SKILL_FILE);
 }
 
-/** The shipped skill's text in the repository, before any ownership header. */
-export function skillSourcePath(sourceDir = SKILL_SOURCE_DIR): string {
+/** One shipped skill's text in the repository, before any ownership header. */
+export function skillSourcePath(sourceDir = join(SKILL_SOURCE_DIR, SKILL_NAME)): string {
   return join(sourceDir, SKILL_FILE);
 }
 
 /**
- * Build the CLI and copy the skill, returning the two paths that were written.
+ * Build the CLI and copy every shipped skill, returning the paths that were written.
  *
- * The skill is copied rather than bundled - it is text an agent reads, not code - but it goes
+ * A skill is copied rather than bundled - it is text an agent reads, not code - but it goes
  * through the same `dist/` step so "what ships" is one folder and one build, and a stale copy
- * cannot survive a build that renamed or deleted the source.
+ * cannot survive a build that renamed or deleted the source. One loop copies every name in
+ * `SHIPPED_SKILL_NAMES`, so the build and the worker's install cannot disagree about how many
+ * skills ship: a name added to that list is built, installed and read by the same step.
  */
 export async function buildTeamArtifacts(
   options: { outDir?: string; entry?: string; skillSource?: string } = {},
-): Promise<{ cli: string; skill: string }> {
+): Promise<{ cli: string; skills: string[] }> {
   const outDir = options.outDir ?? "dist";
   await build(teamCliTarget({ outDir, ...(options.entry === undefined ? {} : { entry: options.entry }) }));
 
-  const source = options.skillSource ?? skillSourcePath();
-  if (!existsSync(source)) throw new Error(`team-cli build: ${source} is missing; the skill ships with the plugin`);
-  const target = skillDistPath(outDir);
-  mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(source, target);
-  // esbuild prints every bundle it writes; the copied skill has to appear in the same list, or
-  // `node build.mjs` reads as a build that emitted a CLI and no guidance to go with it.
-  console.log(`  ${target}  ${(readFileSync(source).byteLength / 1024).toFixed(1)}kb`);
-  return { cli: join(outDir, TEAM_CLI_FILE), skill: target };
+  // `skillSource` names the folder the guidance is read from, which is how a test builds a pair
+  // of skills of its own instead of the shipped ones.
+  const sourceRoot = options.skillSource ?? SKILL_SOURCE_DIR;
+  const skills: string[] = [];
+  for (const name of SHIPPED_SKILL_NAMES) {
+    const source = skillSourcePath(join(sourceRoot, name));
+    if (!existsSync(source)) throw new Error(`team-cli build: ${source} is missing; the skill ships with the plugin`);
+    const target = skillDistPath(outDir, name);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(source, target);
+    // esbuild prints every bundle it writes; the copied skills have to appear in the same list, or
+    // `node build.mjs` reads as a build that emitted a CLI and no guidance to go with it.
+    console.log(`  ${target}  ${(readFileSync(source).byteLength / 1024).toFixed(1)}kb`);
+    skills.push(target);
+  }
+  return { cli: join(outDir, TEAM_CLI_FILE), skills };
 }
 
 /** The bytes of one built artifact, read from the repository root. */
@@ -102,7 +111,7 @@ if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === imp
   try {
     const outDir = argvOutDir(process.argv.slice(2));
     const built = await buildTeamArtifacts(outDir === undefined ? {} : { outDir });
-    console.error(`built ${built.cli} and ${built.skill}`);
+    console.error(`built ${built.cli} and ${built.skills.join(", ")}`);
   } catch (error) {
     console.error(`team-cli build: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
