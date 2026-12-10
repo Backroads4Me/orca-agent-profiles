@@ -52,12 +52,13 @@ import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
-import { gateIssues } from "../shared/schema.ts";
+import { gateIssues, type ValidationIssue } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
   READINESS_REQUEST,
   RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
   SCRUB_REQUEST,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
@@ -73,6 +74,7 @@ import {
   UNVERIFIED_WORD,
   type Readiness,
   type ReadinessInput,
+  type SaveDocumentInput,
   type ScrubAnswer,
   type SetMemberInput,
   type SetMemberResult,
@@ -87,12 +89,13 @@ import { REQUIRED_MEMBER_FIELDS, asRecord, setField } from "../shared/proposal.t
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
-import { fileHash, saveTeam } from "./save-team.ts";
+import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
 import {
   loadTeamFile,
   listTeamFiles,
   nodeReadFs,
   resolveTeamTarget,
+  teamFileText,
   type ReadableTeamFile,
   type ReadFs,
   type TeamTarget,
@@ -116,6 +119,7 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 export {
   READINESS_REQUEST,
   RECHECK_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
   SCRUB_REQUEST,
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
@@ -838,6 +842,83 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
 const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "environment"];
 
 /**
+ * The three refusals a write may answer with, each built over the aim the request carried.
+ *
+ * The team that travels with a refusal is drawn on the same screen as the refusal, so it is the
+ * answer for the file that screen is showing and not for whatever the worker's own search reaches.
+ * Which of the three a caller takes depends on what the worker knows about the disk:
+ *
+ * - `refused` is a refusal about a file the plugin left alone. Every such refusal returns before a
+ *   byte is asked for, so the worker may say so, and it should: whoever read the refusal has just
+ *   been told their team file is unusable, and whether anything was done to it is their next
+ *   question. Only the worker can answer it, so the sentence is the worker's and not a screen's
+ *   reassurance.
+ * - `noFile` is a refusal that resolved to no file at all, which has no file to say anything about.
+ * - `unconfirmed` is a refusal about a write that may or may not have reached the disk. It promises
+ *   nothing about what stands at the path, because a failed write may have left bytes there.
+ */
+function writeRefusals(deps: WorkerDeps, target: ReadTarget): {
+  refused: (reason: string) => SetMemberResult;
+  noFile: (reason: string) => SetMemberResult;
+  unconfirmed: (reason: string) => SetMemberResult;
+} {
+  const team = (): TeamAnswer => teamAnswer(deps, target);
+  return {
+    refused: (reason: string) => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: team() }),
+    noFile: (reason: string) => ({ status: "refused", reason, team: team() }),
+    unconfirmed: (reason: string) => ({ status: "refused", reason, team: team() }),
+  };
+}
+
+/** What both write paths say when the file moved under the screen that had read it. */
+function staleSave(path: string): string {
+  return `${path} changed after this screen read it, so the change was not written; reload the file and make the change again`;
+}
+
+/** What both write paths say when the save gate refuses a document, in the validator's own paths. */
+function invalidSave(path: string, issues: readonly ValidationIssue[]): string {
+  return `${path} would not be a valid team: ${issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`;
+}
+
+/**
+ * The file a write is aimed at, with its bytes, or the reason it is refused before a byte is asked.
+ *
+ * Both of the worker's writes are asked the same four questions about the same file, so both ask
+ * them here: which file the request is about, whether a person may have that name written to,
+ * whether the aim of the request and the file the plugin resolved are one file, and whether the
+ * file can be read and parsed at all. Two copies of these checks is how one write path came to
+ * honour the naming rule and the other to skip it.
+ */
+function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: ReadableTeamFile } | { ok: false; namesFile: boolean; reason: string } {
+  const located = resolveTeamFile(deps, target);
+  if (located === undefined) return { ok: false, namesFile: false, reason: refusalFor(teamAnswer(deps, target)) };
+  // A path a person named is written to only if its name is a team file's name, the rule the
+  // owner-side team CLI applies to `--file` as well. Reading such a path stays allowed: a person
+  // who typed it is entitled to see what is in it, and refusing to look would hide it. Writing to
+  // a name no team tool will open would leave them holding a file nothing can check, so the
+  // refusal names the rule that refused it rather than just refusing. The plugin's own two routes
+  // - the file beside the running file, and the `*.team.json` the search reaches - are exempt:
+  // one is the plugin's own name for its own file and the other is filtered by this rule already.
+  if (NAMED_ORIGINS.includes(located.origin) && !isTeamFileName(located.path)) {
+    return { ok: false, namesFile: true, reason: `${located.path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}` };
+  }
+  // The lever and the document have to describe one file. A request that named a path is answered
+  // against that path by every other surface, so a write that landed anywhere else would be
+  // editing a file the person on screen is not looking at, and the refusal is the only thing
+  // standing between the two.
+  if (target !== undefined && resolve(deps.cwd, target) !== located.path) {
+    return { ok: false, namesFile: true, reason: `the change named ${target}, which is not the file the plugin reads (${located.path})` };
+  }
+  const loaded = loadTeamFile(located.path, deps.readFs);
+  if (!loaded.ok) {
+    // A path `stat` answered nothing about has no file to leave alone, so that refusal is the plain
+    // one; every other failure is about bytes that are there and were not touched.
+    return { ok: false, namesFile: loaded.cause !== "no file at this path", reason: loaded.failure };
+  }
+  return { ok: true, loaded };
+}
+
+/**
  * Show one member to the lead, or hide it: the only change a panel may make.
  *
  * Four things, and together they are the whole of what a save confirms. The value written is the
@@ -861,41 +942,10 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  */
 export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMemberResult {
   const target = requestedTarget(input);
-  /**
-   * A refusal is the plugin declining to touch a file, and whoever read it has just been told
-   * their team file is unusable. Whether anything was done to it is their next question, and only
-   * the worker can answer it: the write path is this module's, and every refusal built here
-   * returns before the write runs, so the bytes still stand where the person left them. The
-   * sentence is therefore the worker's, not a screen's reassurance. The refusal that comes back
-   * from a save that could not be confirmed is not built here and says nothing of the kind,
-   * because a write that failed may still have reached the disk.
-   */
-  const refused = (reason: string): SetMemberResult => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: teamAnswer(deps, target) });
-  /** The refusals that resolved to no file at all, which have no file to say anything about. */
-  const noFile = (reason: string): SetMemberResult => ({ status: "refused", reason, team: teamAnswer(deps, target) });
-  const located = resolveTeamFile(deps, target);
-  if (located === undefined) return noFile(refusalFor(teamAnswer(deps, target)));
-  // A path a person named is written to only if its name is a team file's name, the rule the
-  // owner-side team CLI applies to `--file` as well. Reading such a path stays allowed: a person
-  // who typed it is entitled to see what is in it, and refusing to look would hide it. Writing to
-  // a name no team tool will open would leave them holding a file nothing can check, so the
-  // refusal names the rule that refused it rather than just refusing. The plugin's own two routes
-  // - the file beside the running file, and the `*.team.json` the search reaches - are exempt:
-  // one is the plugin's own name for its own file and the other is filtered by this rule already.
-  if (NAMED_ORIGINS.includes(located.origin) && !isTeamFileName(located.path)) {
-    return refused(`${located.path} is not a team file name: a change is written only to a file whose name ends in ${TEAM_FILE_SUFFIX}`);
-  }
-  // The switch and the roster have to describe one file. A request that named a path is
-  // answered against that path by every other surface, so a write that landed anywhere else
-  // would be editing a file the person on screen is not looking at, and the refusal is the
-  // only thing standing between the two.
-  if (target !== undefined && resolve(deps.cwd, target) !== located.path) {
-    return refused(`the change named ${target}, which is not the file the plugin reads (${located.path})`);
-  }
-  const loaded = loadTeamFile(located.path, deps.readFs);
-  // A path `stat` answered nothing about has no file to leave alone, so that refusal is the plain
-  // one; every other failure is about bytes that are there and were not touched.
-  if (!loaded.ok) return loaded.cause === "no file at this path" ? noFile(loaded.failure) : refused(loaded.failure);
+  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  const aimed = writeTarget(deps, target);
+  if (!aimed.ok) return aimed.namesFile ? refused(aimed.reason) : noFile(aimed.reason);
+  const loaded = aimed.loaded;
   const index = loaded.team.members.findIndex((member) => member.name === input.name);
   if (index === -1) return refused(`${input.name} is not a member of ${loaded.path}`);
   // The switch and the command line read the one `enabled` rule through
@@ -924,21 +974,73 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   // built from text somebody else has since replaced is refused rather than won.
   const saved = saveTeam(loaded.path, fileHash(loaded.text), doc, deps.writeFs);
   if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
-  if (saved.reason === "stale") {
-    return refused(`${loaded.path} changed after this screen read it, so the change was not written; reload the file and make the change again`);
-  }
-  if (saved.reason === "invalid") {
-    const lines = saved.issues.map((issue) => `${issue.path}: ${issue.message}`);
-    return refused(`${loaded.path} would not be a valid team: ${lines.join("; ")}`);
-  }
+  if (saved.reason === "stale") return refused(staleSave(loaded.path));
+  if (saved.reason === "invalid") return refused(invalidSave(loaded.path, saved.issues));
   // A save that could not be confirmed says nothing about what the disk holds now: the bytes
   // may never have arrived, or arrived and come back different. So this refusal carries the
   // save's own words and no promise that the file still stands as the person left it.
-  return {
-    status: "refused",
-    reason: `the change to ${loaded.path} could not be confirmed as saved: ${saved.message}`,
-    team: teamAnswer(deps, target),
-  };
+  return unconfirmed(`the change to ${loaded.path} could not be confirmed as saved: ${saved.message}`);
+}
+
+/**
+ * Put the editor's document on disk: what its Save button asks for.
+ *
+ * Four things make the write safe, and each is asked before a byte is written. The request carries
+ * the hash of the bytes the screen read, and the file standing at the path has to answer to it, so
+ * a document built from text somebody else has since replaced is refused rather than won. The
+ * whole document is judged at the save gate, so a team the validator refuses never reaches the
+ * disk, and the refusal names the validator's own path for every entry, which is all the owner has
+ * to find the field. The document goes to disk as it was handed over, keys no screen shows a field
+ * for included, because the file is the owner's and not the editor's. And the bytes are confirmed
+ * by being read back, which is what earns `ok` from `saveTeam`.
+ *
+ * Whether the answer is `saved` or `unchanged` comes from the bytes rather than from the save,
+ * because `saveTeam` answers `ok` for a write and for a file that already held those bytes alike:
+ * the file's own hash is compared with the hash the request carried, and the document's bytes with
+ * the file's. Those two answers are also the only two moments a panel is told to re-read the file.
+ * A refusal writes nothing and tells no panel anything. The one refusal that may not speak about
+ * the file is a save that could not be confirmed: its bytes may have arrived, or may not have, and
+ * only the disk knows which.
+ */
+export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefined): SetMemberResult {
+  const target = requestedTarget(input);
+  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  // The hash is the whole safety of the write, so a request missing either half of what it asks
+  // for is refused outright rather than answered with a weaker save: an absent hash is not "the
+  // file holds nothing", and an absent document is not an empty team.
+  if (input === undefined || input.doc === undefined || input.doc === null) {
+    return noFile("the request carries no team document to save");
+  }
+  if (typeof input.baseHash !== "string" || input.baseHash === "") {
+    return noFile("the request carries no baseHash, so the file has nothing to be compared against before it is written");
+  }
+  // Under `orca-ide plugin check` the worker writes nothing at all (D29), and the answer is the
+  // same whatever the file holds, so the guard is asked before the disk is. This is the only guard
+  // a team-file write gets, because `saveTeam` carries none: a check that saved the editor's
+  // document would be changing the machine it was only asked to look at.
+  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
+  const aimed = writeTarget(deps, target);
+  if (!aimed.ok) return aimed.namesFile ? refused(aimed.reason) : noFile(aimed.reason);
+  const { loaded } = aimed;
+  // The document is judged on its own before the file is asked anything, so a screen holding a
+  // team the rules refuse is told what is wrong with it rather than that its hash went stale.
+  const issues = saveGateIssues(input.doc);
+  if (issues.length > 0) return refused(invalidSave(loaded.path, issues));
+  const standing = fileHash(loaded.text);
+  if (standing !== input.baseHash) return refused(staleSave(loaded.path));
+  // The bytes this save would put down, rendered the only way the save path renders them. When the
+  // document renders to the bytes already standing at the path, the file holds what the editor is
+  // showing and there is nothing to write: that is `unchanged`, and it is decided here because a
+  // save that was never needed must leave no temp file and no rename beside the target.
+  if (fileHash(teamFileText(input.doc)) === standing) return { status: "unchanged", team: teamAnswer(deps, target) };
+  const saved = saveTeam(loaded.path, input.baseHash, input.doc, deps.writeFs);
+  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
+  if (saved.reason === "stale") return refused(staleSave(loaded.path));
+  if (saved.reason === "invalid") return refused(invalidSave(loaded.path, saved.issues));
+  // A save that could not be confirmed says nothing about what the disk holds now: the bytes may
+  // never have arrived, or arrived and come back different. So this refusal carries the save's own
+  // words and no promise that the file still stands as the person left it.
+  return unconfirmed(`the document could not be confirmed as saved to ${loaded.path}: ${saved.message}`);
 }
 
 /**
@@ -1130,6 +1232,18 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     orca.panels.handle(name, handler as (input: unknown) => unknown);
   };
 
+  /**
+   * Tell the panels open on a file to re-read it, which only a write that settled may do. `saved`
+   * and `unchanged` are the two answers that came from bytes standing on disk; a refusal is the
+   * worker declining to touch a file, and a panel told to re-read then would be told that a file
+   * changed when it did not.
+   */
+  const postTeamChanged = (result: SetMemberResult): void => {
+    if (result.status !== "refused" && result.team.state === "team") {
+      orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
+    }
+  };
+
   registerRequest(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
     const target = requestedTarget(input);
     return target === undefined ? handle.refresh() : checked(target);
@@ -1164,9 +1278,18 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     // handler that rebuilt the input without the target would send the one write the panel can
     // make to whatever the worker's own search reached, and then draw that other file's roster.
     const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
-    if (result.status !== "refused" && result.team.state === "team") {
-      orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
-    }
+    postTeamChanged(result);
+    return result;
+  });
+
+  // The editor's Save button, which hands over the whole document the screen is showing. The
+  // input arrives as one JSON value and `saveDocument` asks for both halves of it rather than
+  // trusting them, because the hash is the whole safety of the write. The aim travels with the
+  // request exactly as the toggle's does: a save that dropped it would write to whatever the
+  // worker's own search reached and then draw that other file's roster.
+  registerRequest(SAVE_DOCUMENT_REQUEST, (input: SaveDocumentInput | undefined) => {
+    const result = saveDocument(deps, input);
+    postTeamChanged(result);
     return result;
   });
 

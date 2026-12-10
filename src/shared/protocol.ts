@@ -60,6 +60,7 @@ export const STATUS_REQUEST = "agent-profiles.status" as const;
 export const TEAM_LIST_REQUEST = "agent-profiles.teamList" as const;
 export const TEAM_STATUS_REQUEST = "agent-profiles.teamStatus" as const;
 export const TEAM_DOCUMENT_REQUEST = "agent-profiles.teamDocument" as const;
+export const SAVE_DOCUMENT_REQUEST = "agent-profiles.saveDocument" as const;
 export const SET_MEMBER_REQUEST = "agent-profiles.setMember" as const;
 export const RECHECK_REQUEST = "agent-profiles.recheck" as const;
 export const SCRUB_REQUEST = "agent-profiles.scrub" as const;
@@ -73,6 +74,7 @@ export type PanelRequestName =
   | typeof TEAM_LIST_REQUEST
   | typeof TEAM_STATUS_REQUEST
   | typeof TEAM_DOCUMENT_REQUEST
+  | typeof SAVE_DOCUMENT_REQUEST
   | typeof SET_MEMBER_REQUEST
   | typeof RECHECK_REQUEST
   | typeof SCRUB_REQUEST
@@ -84,6 +86,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
   SET_MEMBER_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -438,12 +441,27 @@ export type TargetedRequest = { target?: TeamRequestTarget };
 export type SetMemberInput = { name: string; enabled: boolean } & TargetedRequest;
 
 /**
- * The answer to that write, and the only thing that establishes the `write` claim class.
+ * What the editor's Save button hands the worker: the document on screen, and the hash of the
+ * bytes that document was read from.
  *
- * `saved` and `unchanged` mean the worker wrote the member's `enabled` bit through the one write
- * path and re-read the file from disk, so the `team` answer is what the file holds now - not what
- * the click implied, and not a promise about what the lead will see, which is bot wiring this
- * branch does not have. `refused` is the worker answering and declining, with its own reason, and
+ * `baseHash` is the digest the document request gave the screen for those bytes, so the save is
+ * checked against the file standing at the path now rather than against whatever the worker's own
+ * search happens to reach. It is required: a save with no hash to check is a write that could not
+ * say whose work it was replacing. `doc` is the editor's document as the person left it, and the
+ * worker writes those bytes, keys no screen shows a field for included.
+ */
+export type SaveDocumentInput = { baseHash: string; doc: unknown } & TargetedRequest;
+
+/**
+ * The answer to either of the panel's two writes: the member's `enabled` switch, and the editor's
+ * Save button, which hands over a whole team document. It is the only thing that establishes the
+ * `write` claim class.
+ *
+ * `saved` and `unchanged` mean the worker put the document through `saveTeam` and re-read the file
+ * from disk, so the `team` answer is what the file holds now - not what the click or the editor
+ * implied, and not a promise about what the lead will see, which is bot wiring this branch does
+ * not have. `unchanged` is the case where the file already held exactly those bytes, so no write
+ * was asked for at all. `refused` is the worker answering and declining, with its own reason, and
  * the team answer is the file as it stands.
  */
 export type SetMemberResult = {
@@ -540,6 +558,7 @@ declare module "orca" {
     [TEAM_LIST_REQUEST]: { input: TargetedRequest | undefined; output: TeamList };
     [TEAM_STATUS_REQUEST]: { input: TargetedRequest | undefined; output: TeamAnswer };
     [TEAM_DOCUMENT_REQUEST]: { input: TargetedRequest | undefined; output: TeamDocumentAnswer };
+    [SAVE_DOCUMENT_REQUEST]: { input: SaveDocumentInput; output: SetMemberResult };
     [SET_MEMBER_REQUEST]: { input: SetMemberInput; output: SetMemberResult };
     [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
     [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };

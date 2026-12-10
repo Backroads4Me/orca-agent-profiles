@@ -23,7 +23,7 @@ import { PANEL_REQUESTS, SET_MEMBER_REQUEST, TEAM_ANSWER_STATES } from "../src/s
 import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
-import { runCheck, scrubTeam, statusFrom, teamAnswer, teamDocument, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
+import { runCheck, saveDocument, scrubTeam, statusFrom, teamAnswer, teamDocument, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
 import { askWorker } from "../tests/worker-host.ts";
 import {
   answeredState,
@@ -164,6 +164,21 @@ function writeFor(row: StateRow, deps: WorkerDeps): { answer: SetMemberResult; a
   return { answer, after: undefined };
 }
 
+/**
+ * The answer the editor's Save button would get on this row's tree.
+ *
+ * The scenarios are generated under the plugin-check guard, so the worker's own answer is a refusal
+ * to write: a check that saved the document would be changing the machine it was only asked to look
+ * at, and the fixture has to show that rather than a save it cannot have performed. The input is the
+ * document the worker's own document request hands the screen, so the save is asked about the bytes
+ * the editor would be holding, and a row with no document asks for nothing.
+ */
+function saveFor(deps: WorkerDeps, detail: TeamAnswer | undefined): SetMemberResult {
+  const document = detail === undefined ? undefined : teamDocument(deps, detail);
+  const input = document?.state === "document" ? { baseHash: document.hash, doc: JSON.parse(document.text) as unknown } : undefined;
+  return saveDocument(deps, input);
+}
+
 /** One row's answers, exactly as the worker gives them. */
 async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
   const { dir, cwd } = layOut(row);
@@ -186,6 +201,7 @@ async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
       "agent-profiles.teamList": answer(listing),
       "agent-profiles.teamStatus": answer(detail),
       "agent-profiles.teamDocument": answer(detail === undefined ? undefined : teamDocument(deps, detail)),
+      "agent-profiles.saveDocument": answer(saveFor(deps, detail)),
       "agent-profiles.setMember":
         row.write === undefined
           ? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } }
@@ -206,6 +222,9 @@ async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
     "agent-profiles.teamStatus": detail,
     // The editor's own view of that file: the worker's bytes and their digest, never a rendering.
     "agent-profiles.teamDocument": teamDocument(deps, detail),
+    // The same document asked back as a save, which the guard turns into the worker's refusal to
+    // write: the answer a check has to show for a Save button.
+    "agent-profiles.saveDocument": saveFor(deps, detail),
     "agent-profiles.setMember": written.answer,
     "agent-profiles.recheck": after,
     "agent-profiles.scrub": scrubTeam(deps),

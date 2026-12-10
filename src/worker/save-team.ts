@@ -33,6 +33,19 @@ export function fileHash(bytes: Uint8Array | string): string {
   return `sha256:${createHash("sha256").update(data).digest("hex")}`;
 }
 
+/**
+ * The issues the save gate raises against a document, in the validator's own paths.
+ *
+ * The gate is a function of the document alone, so a caller may ask it before it reads or writes
+ * anything: `saveTeam` asks it first, and the worker's Save handler asks it of the editor's
+ * document before it compares a single hash. It is the validator's `save` gate, which refuses the
+ * structure entries and nothing else, because team files travel between hosts through git and a
+ * save that refused an agent this machine does not offer would make a shared team uneditable there.
+ */
+export function saveGateIssues(doc: unknown): ValidationIssue[] {
+  return gateIssues(validateTeam(doc), "save");
+}
+
 /** What asking a path for its hash came back with. */
 type CurrentFile = { hash: string | null } | { failure: string };
 
@@ -135,7 +148,7 @@ function confirmSave(path: string, wanted: string, fs: WriteFs): string | undefi
  * is renamed over it, the one step the filesystem makes atomic.
  */
 export function saveTeam(path: string, baseHash: string | null, doc: unknown, fs: WriteFs = nodeWriteFs): SaveTeamResult {
-  const issues = gateIssues(validateTeam(doc), "save");
+  const issues = saveGateIssues(doc);
   if (issues.length > 0) return { ok: false, reason: "invalid", issues };
 
   const text = teamFileText(doc);

@@ -978,6 +978,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
     [
       "agent-profiles.readiness",
       "agent-profiles.recheck",
+      "agent-profiles.saveDocument",
       "agent-profiles.scrub",
       "agent-profiles.setMember",
       "agent-profiles.status",
