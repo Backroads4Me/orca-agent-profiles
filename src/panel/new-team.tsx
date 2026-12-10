@@ -27,6 +27,12 @@
 // opens on it. `refused` is the worker answering and declining, which is an answer and
 // not a breakdown: the chosen preset and the typed text stay where they are, and the worker's own
 // reason is what a person reads.
+//
+// The line under the box names the file `Create team` puts down, and it is asked of `typedTeamFile`
+// rather than spelled out here: a name is slugged on its way to the disk, so the line carries the
+// slugged file the create writes, and a name with nothing to slug from promises nothing at all. The
+// home is written `~` because a panel is a browser sandbox with no home directory of its own and
+// that is how a person spells theirs.
 
 import {
   atom,
@@ -52,7 +58,7 @@ import {
   type NewTeamPreview,
   type SetMemberResult,
 } from "../shared/protocol.ts";
-import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, teamsDir, typedTeamFile, type PathRoots } from "../shared/paths.ts";
 
 /**
  * The panel's own request helper, handed down so a failure is named by the request that failed.
@@ -207,6 +213,34 @@ export function NewTeamSection(props: NewTeamSectionProps): OrcaNode {
   );
 }
 
+/**
+ * The roots the hint spells a saved path under. A panel has no home directory of its own to ask,
+ * and `~` is how a person spells theirs, so the promise reads the way the path would be typed at a
+ * shell. `orcaRoot` travels with every `PathRoots`; this rule reads only the home.
+ */
+const SHOWN_ROOTS: PathRoots = { home: "~", orcaRoot: `~/${ORCA_ROOT_DIR_NAME}` };
+
+/** The line under the box while the box is empty: the rule itself, with the folder the save uses. */
+const NAME_RULE_LINE = `A name is saved as ${teamsDir(SHOWN_ROOTS)}/<name>${TEAM_FILE_SUFFIX}. A full path is used as it stands.`;
+
+/**
+ * What the line under the box says about the file the next press of `Create team` puts down.
+ *
+ * It is what `createTeam` will do with the same text, asked of the rule the create writes by, so a
+ * person reads the file they are about to get rather than a template: the slugged file under the
+ * teams folder behind a name, the text itself behind a path, and no file at all behind a name that
+ * holds nothing to slug. The answer for the last of those is the worker's own refusal, which is
+ * what the press would be answered with.
+ */
+function savePathLine(typed: string): string {
+  const aim = typedTeamFile(SHOWN_ROOTS, typed.trim());
+  if (aim.kind === "search") return NAME_RULE_LINE;
+  if (aim.kind === "empty") return emptyNameRefusal(SHOWN_ROOTS);
+  return aim.name === undefined
+    ? `A full path is used as it stands: ${aim.path}.`
+    : `Saved as ${aim.path}.`;
+}
+
 /** The picker, the preview, the new file's box, and the one press that asks for the create. */
 function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
   const choosePreset = (presetId: string): void => {
@@ -280,7 +314,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
         onChange={(value) => set(pathDraft, value)}
       />
       <Text muted>
-        {clip(`A name is saved as ~/.agents/teams/<name>${TEAM_FILE_SUFFIX}. A full path is used as it stands.`)}
+        {clip(savePathLine(typed))}
       </Text>
       <Row gap="sm" align="center" wrap>
         <Button variant="solid" disabled={!canPress} onPress={() => void pressCreate()}>

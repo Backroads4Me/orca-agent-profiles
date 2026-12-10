@@ -174,6 +174,5 @@ installed-copy drift reporting, the rest of the CLI.
 - A typed team name with only non-Latin letters is refused: `slugSegment` in `src/shared/paths.ts` turns every character outside `a-z0-9` into a hyphen, so a name in Chinese characters builds no file name and the schema refuses the file.
 - `team.name` keeps the text as typed while only the file name is slugged, so the name inside the file can read differently from the name of the file that holds it.
 - A `~/.agents/teams` folder the owner symlinked is written through: the writer asks the entry question about the team file's own name alone, and that look follows a linked folder above it, so the bytes land inside whatever the folder points at.
-- The New team hint in `src/panel/new-team.tsx` shows `~/.agents/teams/<name>.team.json` where the file on disk carries the slug, so a name typed as `My Team` is promised one path and saved to another.
 - `src/shared/paths.ts` has the doc comment of `teamFileName` written twice, one line above the other.
 - The key order of a team written from a preset has no test of its own.

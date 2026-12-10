@@ -151,6 +151,61 @@ export function teamsDir(roots: PathRoots): string {
   return append(roots.home, TEAMS_DIR_SEGMENTS);
 }
 
+/** What the text in a surface's box asks the plugin to act on. */
+export type TypedTeamFile =
+  /** An empty box: nobody asked for a file, which is the worker's own search. */
+  | { kind: "search" }
+  /**
+   * The one file to act on. `name` is the team to write into a new file when the text was a name,
+   * and `undefined` when the person spelled a path, which asks for no name of its own.
+   */
+  | { kind: "file"; path: string; name: string | undefined }
+  /** A name with nothing a file can be named from: it stands for no file at all. */
+  | { kind: "empty"; typed: string };
+
+/**
+ * Whether typed text is a team name rather than a path.
+ *
+ * The slash and the suffix are the two spellings that decide it: `crew.team.json` names the file
+ * beside wherever the person is standing, and `teams/crew.team.json` names one by its whole path,
+ * so both stay paths and nothing is derived behind them.
+ */
+function isTeamNameText(typed: string): boolean {
+  return !typed.includes("/") && !typed.endsWith(TEAM_FILE_SUFFIX);
+}
+
+/**
+ * The file `typed` asks for, with the team name to write into it when the text was a name.
+ *
+ * `typed` arrives trimmed, because a field the person cleared is them asking for the plugin's own
+ * search and not a file whose name is spaces. A path comes back as it was spelled: resolving one
+ * is the resolver's job, and it has to resolve it the one way every surface uses.
+ *
+ * This is the one rule that turns a box's text into a file. Every request the worker answers goes
+ * through it before a byte is touched, and the panel's "New team" hint asks it so the line under
+ * the box names the file the create will really put down. A surface that built its own path would
+ * be a second rule, and the screen and the disk would come to name two files.
+ */
+export function typedTeamFile(roots: PathRoots, typed: string): TypedTeamFile {
+  if (typed === "") return { kind: "search" };
+  if (!isTeamNameText(typed)) return { kind: "file", path: typed, name: undefined };
+  const fileName = teamFileName(typed);
+  if (fileName === "") return { kind: "empty", typed };
+  return { kind: "file", path: append(teamsDir(roots), [fileName]), name: typed };
+}
+
+/**
+ * What the plugin says when a typed name holds nothing a file can be named from.
+ *
+ * One sentence for both sides of the panel: the read says the name stands for no file, and the
+ * write refuses before it asks for a byte. Naming the folder is what makes the sentence actable,
+ * because the owner sees where a team file belongs and what its name has to end in.
+ */
+export function emptyNameRefusal(roots: PathRoots): string {
+  const dir = teamsDir(roots);
+  return `the name typed holds nothing a team file can be named from: a team file is named <name>${TEAM_FILE_SUFFIX} inside ${dir}`;
+}
+
 /**
  * Whether a `folders` entry names a path inside the repository (brief 338).
  *

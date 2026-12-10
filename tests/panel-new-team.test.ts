@@ -22,6 +22,7 @@
 // refuses to act on a disabled control, so whether Create team may be pressed is read off the
 // element's own props.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 // The harness arms test mode, which this file needs because it loads the worker for its status.
@@ -499,4 +500,112 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
   } finally {
     await view.unmount();
   }
+});
+
+// ---------------------------------------------------------------- the path the hint promises
+//
+// The muted line under the box tells a person where `Create team` puts the file, so it has to name
+// the file the write really reaches. A name is slugged on the way to the disk, so the line carries
+// the slug rather than the typed text, and a name with nothing to slug from promises nothing at
+// all. The folder, the slug and the suffix are the save's own: the hint asks `typedTeamFile`, the
+// rule `createTeam` writes by, so a screen cannot promise one file while the worker puts down
+// another. `~` is how a person spells their own home directory, and it is what the line spells.
+
+/** The screen's plain lines, which is where the hint under the box is drawn. */
+function drawnLines(view: TestPanel): string[] {
+  return view.findAll({ type: "Text" }).map((element) => element.text);
+}
+
+/** A concrete team file under the teams folder: a promise, unlike the `<name>` template. */
+const PROMISED_TEAM_FILE = /\/teams\/(?!<name>)[^\s]*\.team\.json/;
+
+test("the hint names the file a typed name is saved to, slug and all", async () => {
+  const { requests } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await typeNewPath(view, "My Team");
+    const lines = drawnLines(view);
+    assert.ok(
+      lines.some((line) => line.includes("~/.agents/teams/my-team.team.json")),
+      `"My Team" is promised the slugged file the create writes; the screen says ${lines.join(" | ")}`,
+    );
+    assert.ok(
+      !lines.some((line) => line.includes("~/.agents/teams/<name>")),
+      `and the template makes way for the file the typed name stands for; the screen says ${lines.join(" | ")}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the hint follows the box: the promised path is the one the text now typed stands for", async () => {
+  const { requests } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await typeNewPath(view, "My Team");
+    assert.ok(
+      drawnLines(view).some((line) => line.includes("my-team.team.json")),
+      "the first name is promised its own file",
+    );
+    await typeNewPath(view, "Other crew");
+    const lines = drawnLines(view);
+    assert.ok(
+      lines.some((line) => line.includes("~/.agents/teams/other-crew.team.json")),
+      `the re-typed name is promised its own file instead; the screen says ${lines.join(" | ")}`,
+    );
+    assert.ok(
+      !lines.some((line) => line.includes("my-team.team.json")),
+      `and the file the earlier name stood for stops being promised; the screen says ${lines.join(" | ")}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a name with nothing a file can be named from promises no path", async () => {
+  // Both hold characters outside the slug's alphabet and nothing else, so neither becomes a file
+  // name, and a line that promised one would point at a file no create ever writes.
+  for (const typed of ["!!!", "チーム名"]) {
+    const { requests } = panelRequests();
+    const view = await openPanel(requests);
+    try {
+      await openNewTeam(view);
+      await typeNewPath(view, typed);
+      const promised = drawnLines(view).filter((line) => PROMISED_TEAM_FILE.test(line));
+      assert.deepEqual(promised, [], `"${typed}" names no file, so the screen promises none`);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("a full path typed instead of a name is shown as the file that will be used", async () => {
+  const typed = "/data/crews/alpha.team.json";
+  const { requests } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await typeNewPath(view, typed);
+    // Read from the drawn lines and not from the whole tree, because the box itself carries the
+    // same text as a prop and would answer for a hint the screen never drew.
+    assert.ok(
+      drawnLines(view).some((line) => line.includes(typed)),
+      `a path is used as it stands, and the line says so; the screen says ${drawnLines(view).join(" | ")}`,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the hint asks the save for the folder and the slug rule rather than spelling them again", () => {
+  // The hint is only worth reading while it is the save's own answer. A folder spelled out here is
+  // a second rule that can drift from the one `createTeam` writes by, so the screen names none.
+  const source = readFileSync(new URL("../src/panel/new-team.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    source,
+    /\.agents/,
+    "the panel holds no teams folder of its own: the hint takes the path from `typedTeamFile`",
+  );
 });
