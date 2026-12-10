@@ -565,7 +565,7 @@ export type BindCommandAnswer =
       bot: string;
       /** The stable copy of the MCP server the command starts. */
       serverPath: string;
-      /** The one line to paste: `orca-ide bot tools add '<server command>' --name ... --bot ...`. */
+      /** The one line to paste: `orca-ide bot tools add '<server command>' --name ... --bot '<bot>'`. */
       addCommand: string;
       /** The line to paste first when the bot already carries the tool. */
       removeCommand: string;

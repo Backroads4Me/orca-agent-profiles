@@ -110,6 +110,38 @@ export function readOwnership(bytes: Uint8Array | string): Ownership | undefined
   return { plugin, pluginName: fields.get("plugin-name") ?? plugin, version };
 }
 
+/** Whose file an owned path holds, as one read of its header decides it. */
+export type OwnershipVerdict =
+  /** A readable header naming this plugin: this plugin may replace the file, and a command may name it. */
+  | { kind: "ours"; owner: Ownership }
+  /** No header, or one too damaged to read: the safe answer to "whose file is this?" is that it is not ours. */
+  | { kind: "unowned" }
+  /** A readable header naming a different plugin. */
+  | { kind: "foreign"; owner: Ownership };
+
+/**
+ * Ask one file whose it is, against the plugin asking.
+ *
+ * `readOwnership` answers whether a header can be read; this answers whether the header names
+ * *this* plugin, which is the question the two holders of an owned path really face. The install
+ * refuses to replace a file this does not call ours, and the bind command hands a line over only
+ * for a file the same install would accept. Both ask through here so they cannot disagree: an
+ * answer that accepted any header at all would tell the owner to register as this plugin's tool
+ * the very program its own installer refuses to write. A header that cannot be read counts as
+ * not ours, which is `readOwnership`'s own rule. The header's version plays no part, because it
+ * decides who may overwrite whom, not whose file the path holds.
+ */
+export function judgeOwnership<Bytes extends Uint8Array | string>(
+  bytes: Bytes,
+  ownership: Ownership,
+  readHeader: (bytes: Bytes) => Ownership | undefined = readOwnership,
+): OwnershipVerdict {
+  const owner = readHeader(bytes);
+  if (owner === undefined) return { kind: "unowned" };
+  if (owner.plugin !== ownership.plugin) return { kind: "foreign", owner };
+  return { kind: "ours", owner };
+}
+
 /**
  * Compare two versions written as dot-separated numbers.
  *
@@ -301,15 +333,15 @@ export function installOwnedFile(options: {
         // nothing here claims a read was attempted or a byte was in doubt.
         return { path, status: "blocked", wrote: false, reason: "the answer this module holds for the path carries no bytes, which is its own bookkeeping rather than anything the filesystem said, so nothing was written" };
       }
-      const owner = options.readHeader(bytes);
-      if (owner === undefined) {
+      const owned = judgeOwnership(bytes, ownership, options.readHeader);
+      if (owned.kind === "unowned") {
         return { path, status: "refused", reason: `the file carries no agent-profiles ownership header, so it is not this plugin's file to replace` };
       }
-      if (owner.plugin !== ownership.plugin) {
-        return { path, status: "refused", reason: `the file belongs to plugin "${owner.plugin}", not "${ownership.plugin}"`, ownership: owner };
+      if (owned.kind === "foreign") {
+        return { path, status: "refused", reason: `the file belongs to plugin "${owned.owner.plugin}", not "${ownership.plugin}"`, ownership: owned.owner };
       }
-      if (compareVersions(owner.version, ownership.version) > 0) {
-        return { path, status: "refused", reason: `the file was installed by a newer version (${owner.version}) than this one (${ownership.version})`, ownership: owner };
+      if (compareVersions(owned.owner.version, ownership.version) > 0) {
+        return { path, status: "refused", reason: `the file was installed by a newer version (${owned.owner.version}) than this one (${ownership.version})`, ownership: owned.owner };
       }
     }
     let wrote: WriteOutcome;
@@ -568,9 +600,11 @@ const ORCA_CLI = "orca-ide";
 
 /**
  * `text` inside one POSIX single-quote pair, with any quote inside it leaving the pair and
- * returning as `'\''`. The command `botToolCommand` builds is one argument to `bot tools add`
- * and it carries two paths, so the pair is what keeps a space in a folder one argument. A single
- * quote is not refused the way the other four shell-active characters are: it cannot start an
+ * returning as `'\''`. The owner pastes the line `botToolLines` composes into a shell, and three
+ * of the values in it are read from elsewhere: the two paths inside the command `bot tools add`
+ * registers, and the bot it registers them on. The pair is what keeps a space in a folder, or a
+ * space in a bot name, one argument, and it holds every metacharacter down. A single quote is
+ * not refused the way the other four shell-active characters are: it cannot start an
  * expansion, and leaving the pair and returning is the one spelling that survives it.
  */
 function singleQuoted(text: string): string {
@@ -585,7 +619,10 @@ function singleQuoted(text: string): string {
  * command starts are all facts about the owner's disk that only the worker reads. A screen that
  * rebuilt either line would be free to name a file the worker never confirmed. `botToolCommand`
  * throws for a path a shell could act on, and that refusal is the answer: no half line, and no
- * escaping invented here to stand in for the refusal.
+ * escaping invented here to stand in for the refusal. The bot arrives out of the saved file, and
+ * the schema confines `lead.bot` to a plain slug today, so it is quoted rather than trusted: the
+ * line is pasted into a shell, and a quoting that leaned on that rule would break the day the
+ * rule moved.
  */
 export function botToolLines(options: {
   /** The stable copy the command starts. */
@@ -599,8 +636,8 @@ export function botToolLines(options: {
 }): { addCommand: string; removeCommand: string } {
   const { serverPath, teamFile, toolName, bot } = options;
   return {
-    addCommand: `${ORCA_CLI} bot tools add ${singleQuoted(botToolCommand(serverPath, teamFile))} --name ${toolName} --bot ${bot}`,
-    removeCommand: `${ORCA_CLI} bot tools rm ${toolName} --bot ${bot}`,
+    addCommand: `${ORCA_CLI} bot tools add ${singleQuoted(botToolCommand(serverPath, teamFile))} --name ${toolName} --bot ${singleQuoted(bot)}`,
+    removeCommand: `${ORCA_CLI} bot tools rm ${toolName} --bot ${singleQuoted(bot)}`,
   };
 }
 

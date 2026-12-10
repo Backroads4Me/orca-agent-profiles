@@ -143,6 +143,11 @@ const statusOf = (answer: TeamAnswer): WorkerStatus => worker.statusFrom(answer,
 /** The pair of lines the worker hands over for one file: the mock's own, in the shape the contract gives. */
 type BindReady = Extract<BindCommandAnswer, { state: "ready" }>;
 
+/** POSIX single-quoting, spelled the way the worker spells it in the lines it hands over. */
+function quoted(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
 /** The pair of lines the worker hands over for one file: the mock's own, in the shape the contract gives. */
 function bindReady(path: string, bot: string, serverPath: string = STABLE_SERVER): BindReady {
   return {
@@ -150,8 +155,8 @@ function bindReady(path: string, bot: string, serverPath: string = STABLE_SERVER
     path,
     bot,
     serverPath,
-    addCommand: `orca-ide bot tools add 'node "${serverPath}" --team "${path}"' --name ${TOOL_NAME} --bot ${bot}`,
-    removeCommand: `orca-ide bot tools rm ${TOOL_NAME} --bot ${bot}`,
+    addCommand: `orca-ide bot tools add 'node "${serverPath}" --team "${path}"' --name ${TOOL_NAME} --bot ${quoted(bot)}`,
+    removeCommand: `orca-ide bot tools rm ${TOOL_NAME} --bot ${quoted(bot)}`,
   };
 }
 
@@ -272,7 +277,7 @@ test("the panel draws the one line that adds the tool, and the line that takes i
     assert.ok(add !== undefined, "one line adds the tool");
     assert.ok(add.includes(`--team "${FILE_A}"`), "it binds the team file the panel has open");
     assert.ok(add.includes(`--name ${TOOL_NAME}`), "it registers the tool under the plugin's name");
-    assert.ok(add.includes(`--bot ${LEAD_BOT}`), "and it names the lead bot the saved file holds");
+    assert.ok(add.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the lead bot the saved file holds");
   } finally {
     await view.unmount();
   }
@@ -298,7 +303,7 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
   try {
     const atRest = addLine(view);
     assert.ok(atRest !== undefined, "the line is on the screen before anyone edits");
-    assert.ok(atRest.includes(`--bot ${LEAD_BOT}`), "and it names the bot the saved file holds");
+    assert.ok(atRest.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the bot the saved file holds");
 
     await view.type(controlFor(view, "Lead bot"), "crew-two", { replace: true });
     await view.press({ type: "Button", text: "Save" });
@@ -307,7 +312,7 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
     assert.equal(saved.length, 1, "one save carried the edit to the worker");
     const after = addLine(view);
     assert.ok(after !== undefined, "the screen still shows a command after the save");
-    assert.ok(after.includes("--bot crew-two"), `the line now names the bot the file holds; it says ${after}`);
+    assert.ok(after.includes("--bot 'crew-two'"), `the line now names the bot the file holds; it says ${after}`);
     assert.notEqual(after, atRest, "and it is a different line, because the file is a different file");
   } finally {
     await view.unmount();
@@ -404,6 +409,35 @@ test("a command longer than a control may carry is drawn whole, never cut short"
       "and no part of it is drawn cut short, because a pasted half-command registers a server nobody chose",
     );
     assert.deepEqual(view.warnings, [], "and Orca would drop no prop of what the panel drew");
+    assert.deepEqual(view.errors, [], "and no part of the render was refused");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a command too long for the screen is said, and no part of it is drawn to paste", async () => {
+  // Both paths are long, which is how a real owner reaches this: the add line carries the
+  // server's path and the team file's path, and each of them needs around 1,400 characters
+  // before the pair passes what one text child may hold.
+  const longDir = `/${"s".repeat(2_000)}`;
+  const server = `${longDir}/.orca/scripts/agent-profiles/mcp-server.mjs`;
+  const team = `${longDir}/teams/delivery.team.json`;
+  const answer = bindReady(team, LEAD_BOT, server);
+  assert.ok(answer.addCommand.length > 3_000, `the fixture is past what one text child may carry: ${String(answer.addCommand.length)} characters`);
+
+  const { requests } = panelRequests(filesAsMounted(), { bind: answer });
+  const view = await openPanel(requests);
+  try {
+    assert.deepEqual(
+      commandLines(view),
+      [],
+      `the pair is withheld together, because a remove line pasted without its add line leaves the bot holding nothing; the screen says ${JSON.stringify(commandLines(view).map((text) => text.slice(0, 60)))}`,
+    );
+    assert.ok(
+      drawn(view).some((text) => text.includes("too long to show")),
+      `the screen says the command is too long to show; it drew ${drawn(view).join(" | ").slice(0, 300)}`,
+    );
+    assert.deepEqual(view.warnings, [], "and Orca dropped no prop of what the panel drew");
     assert.deepEqual(view.errors, [], "and no part of the render was refused");
   } finally {
     await view.unmount();

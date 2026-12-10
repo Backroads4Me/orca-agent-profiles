@@ -10,9 +10,10 @@
 //
 //   - The answer for a saved team file names the file on disk, the lead bot that file holds,
 //     and the stable copy of the server this plugin installed. The lines are the whole
-//     instruction: `orca-ide bot tools add '<server command>' --name agent-profiles --bot <bot>`
-//     with `orca-ide bot tools rm agent-profiles --bot <bot>` beside it, for the bot that
-//     already carries the tool.
+//     instruction: `orca-ide bot tools add '<server command>' --name agent-profiles
+//     --bot '<bot>'` with `orca-ide bot tools rm agent-profiles --bot '<bot>'` beside it, for
+//     the bot that already carries the tool. The bot is quoted because the owner pastes the line
+//     into a shell, and a name is the one part of it the worker did not read off its own disk.
 //   - The line is honest as pasted. It is run here in `sh` against the fake-CLI harness's
 //     stand-in `orca-ide`, which records the argv it was handed, so what is certified is the
 //     argument list the owner's own shell would pass - for a path holding a space and one
@@ -36,7 +37,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
@@ -45,7 +46,7 @@ import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { stableServerPath, type PathRoots } from "../src/shared/paths.ts";
 import { TEAM_STATUS_REQUEST, WORKER_REQUESTS, type TargetedRequest, type TeamAnswer } from "../src/shared/protocol.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
-import { botToolCommand, readOwnership } from "../src/worker/mcp-copy.ts";
+import { botToolCommand, botToolLines, ownershipHeader, readOwnership } from "../src/worker/mcp-copy.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, silentWriteFs, validTeamText } from "./team-fixtures.ts";
@@ -261,12 +262,12 @@ test("a saved team file is answered with the one line that adds the tool for the
     assert.equal(readyAnswer.serverPath, world.stablePath, "the command starts the stable copy of the server");
     assert.equal(
       readyAnswer.addCommand,
-      `orca-ide bot tools add ${quoted(botToolCommand(world.stablePath, world.teamPath))} --name ${TOOL_NAME} --bot ${LEAD_BOT}`,
+      `orca-ide bot tools add ${quoted(botToolCommand(world.stablePath, world.teamPath))} --name ${TOOL_NAME} --bot ${quoted(LEAD_BOT)}`,
       "the whole line, spelled as the owner pastes it",
     );
     assert.equal(
       readyAnswer.removeCommand,
-      `orca-ide bot tools rm ${TOOL_NAME} --bot ${LEAD_BOT}`,
+      `orca-ide bot tools rm ${TOOL_NAME} --bot ${quoted(LEAD_BOT)}`,
       "and the line that takes an existing tool off the bot first",
     );
     assert.ok(
@@ -290,7 +291,7 @@ test("the line the contract states is one a shell splits into the arguments it s
       `the fixture really is such a path: ${world.teamPath}`,
     );
     const expected = addArguments(world.stablePath, world.teamPath, LEAD_BOT);
-    const line = `orca-ide bot tools add ${quoted(botToolCommand(world.stablePath, world.teamPath))} --name ${TOOL_NAME} --bot ${LEAD_BOT}`;
+    const line = `orca-ide bot tools add ${quoted(botToolCommand(world.stablePath, world.teamPath))} --name ${TOOL_NAME} --bot ${quoted(LEAD_BOT)}`;
     const pasted = paste(line, { cwd: world.tree.dir, expects: expected });
     assert.deepEqual(pasted.args, expected, `the line the contract states was ${line}`);
   } finally {
@@ -450,6 +451,87 @@ test("a foreign file at the stable path is not a server this plugin installed", 
     if (answer.state !== "noServer") return;
     assert.equal(answer.serverPath, world.stablePath, "the answer names the path it looked at");
     assert.equal(readFileSync(world.stablePath, "utf8"), foreign, "and the owner's own file is left where it stood");
+  } finally {
+    world.remove();
+  }
+});
+
+test("a server at the stable path that names another plugin in its header is not this plugin's", async () => {
+  // The install decides whose file the stable path holds by the plugin id inside the ownership
+  // header, not by the header's mere presence, and the bind answer owes the owner the same
+  // decision: a line pasted for this file registers it as this plugin's tool. This fixture is
+  // the file only the install's half of that decision refuses, and `settle` proves the install
+  // refused it by leaving the bytes exactly as they stood.
+  const claimed = `${ownershipHeader({ plugin: "some-other-plugin", pluginName: "Some Other Plugin", version: "9.9.9" })}console.log("not this plugin's server");\n`;
+  const world = await openWorld({ foreignServer: claimed });
+  try {
+    await world.settle();
+    assert.equal(await fileState(world), "team", "the team file is there; only the server belongs to somebody else");
+    assert.notEqual(readOwnership(claimed), undefined, "the fixture carries a header that reads, so this is about whose file it is, not whether it has a header");
+
+    const answer = await world.ask<BindCommandAnswer>(BIND_COMMAND_REQUEST, undefined);
+    assert.equal(answer.state, "noServer", `another plugin's server is not this plugin's to hand over: ${JSON.stringify(answer)}`);
+    assertNoCommand(answer, "no command is handed over for a server this plugin's install would refuse");
+    if (answer.state !== "noServer") return;
+    assert.equal(answer.serverPath, world.stablePath, "the answer names the path it looked at");
+    assert.ok(answer.reason.includes("some-other-plugin"), `the reason says whose file stands at the path; it says ${answer.reason}`);
+    assert.equal(readFileSync(world.stablePath, "utf8"), claimed, "and the other plugin's file is left where it stood");
+  } finally {
+    world.remove();
+  }
+});
+
+/**
+ * Bot names a shell would act on if the line carried one bare. None is a name the schema admits
+ * (`LEAD_BOT_PATTERN` in `src/shared/schema.ts` confines `lead.bot` to a plain slug), and none
+ * reaches the screen today; the quoting is certified against them because the line is pasted
+ * into a shell, and a quoting that leans on a rule kept in another module breaks the day that
+ * rule widens. `marker` is the file the payload would leave in the working folder.
+ */
+const HOSTILE_BOTS: readonly { bot: string; marker?: string }[] = [
+  { bot: "team-delivery" },
+  { bot: "team lead" },
+  { bot: "it's-bot" },
+  { bot: "$HOME" },
+  { bot: "-bot" },
+  { bot: "t;touch PWNED_BSEMI", marker: "PWNED_BSEMI" },
+  { bot: "t&touch PWNED_BAMP", marker: "PWNED_BAMP" },
+  { bot: "t\ntouch PWNED_BNL", marker: "PWNED_BNL" },
+  { bot: "t`touch PWNED_BBT`", marker: "PWNED_BBT" },
+  { bot: "t$(touch PWNED_BPAR)u", marker: "PWNED_BPAR" },
+];
+
+test("the bot the line names arrives as one argument and runs nothing, whatever the name holds", async () => {
+  // Composed from `botToolLines` directly rather than through the worker, because the schema
+  // stops a hostile name before the worker ever reads it: what this row holds is the composition,
+  // which is the part that meets the shell.
+  const world = await openWorld();
+  try {
+    await world.settle();
+    for (const { bot, marker } of HOSTILE_BOTS) {
+      const lines = botToolLines({ serverPath: world.stablePath, teamFile: world.teamPath, toolName: TOOL_NAME, bot });
+      const add = addArguments(world.stablePath, world.teamPath, bot);
+      const remove = removeArguments(bot);
+      assert.deepEqual(
+        paste(lines.addCommand, { cwd: world.tree.dir, expects: add }).args,
+        add,
+        `the add line hands the bot over as one argument; the line was ${JSON.stringify(lines.addCommand)}`,
+      );
+      assert.deepEqual(
+        paste(lines.removeCommand, { cwd: world.tree.dir, expects: remove }).args,
+        remove,
+        `and the remove line does the same; the line was ${JSON.stringify(lines.removeCommand)}`,
+      );
+      assert.ok(
+        marker === undefined || !existsSync(join(world.tree.dir, marker)),
+        `a payload the bot name carried ran: ${marker}`,
+      );
+    }
+    assert.deepEqual(
+      readdirSync(world.tree.dir).filter((name) => name.startsWith("PWNED")),
+      [],
+      "no marker file from any bot name stands in the working folder",
+    );
   } finally {
     world.remove();
   }

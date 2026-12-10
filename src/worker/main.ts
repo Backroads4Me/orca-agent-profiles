@@ -92,7 +92,7 @@ import {
   type TargetedRequest,
   type WorkerStatus,
 } from "../shared/protocol.ts";
-import { botToolLines, bundledServerBytes, installStableCopy, probeStableServer, readOwnership, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
+import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
@@ -826,7 +826,8 @@ export function teamDocument(deps: Pick<WorkerDeps, "readFs" | "writeFs">, team:
  *
  * Nothing here writes, so the request is answered under `plugin check` as well (D29). The guard
  * stops the install that puts the server at the stable path; this request only reads what such an
- * install left there, and it runs nothing of what it hands over.
+ * install left there, asking that install's own ownership question of it, and it runs nothing of
+ * what it hands over.
  */
 export function bindCommand(deps: WorkerDeps, team: TeamAnswer): BindCommandAnswer {
   if (team.state !== "team") {
@@ -843,11 +844,17 @@ export function bindCommand(deps: WorkerDeps, team: TeamAnswer): BindCommandAnsw
       reason: `no MCP server this plugin installed stands at ${serverPath}, so a bot tool would have nothing to start. Open the Agent Profiles panel and press Refresh to install it.`,
     };
   }
-  if (readOwnership(bytes) === undefined) {
+  // The same question the install asks before it may replace this path, asked the same way, so a
+  // line is never handed over for a file the plugin's own refresh refuses to write.
+  const owned = judgeOwnership(bytes, PLUGIN_OWNERSHIP);
+  if (owned.kind !== "ours") {
+    const found = owned.kind === "unowned"
+      ? "carries no ownership header"
+      : `carries an ownership header naming plugin "${owned.owner.plugin}"`;
     return {
       state: "noServer",
       serverPath,
-      reason: `${serverPath} holds a file that carries no ownership header, so it is not a server this plugin installed and a bot tool would be pointed at somebody else's program.`,
+      reason: `${serverPath} holds a file that ${found}, so it is not a server this plugin installed and a bot tool would be pointed at somebody else's program.`,
     };
   }
   const bot = team.leadProfile.bot;

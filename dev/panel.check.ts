@@ -101,8 +101,8 @@ function bindLines(path: string, bot: string): BindCommandAnswer {
     path,
     bot,
     serverPath: STABLE_SERVER,
-    addCommand: `orca-ide bot tools add 'node "${STABLE_SERVER}" --team "${path}"' --name agent-profiles --bot ${bot}`,
-    removeCommand: `orca-ide bot tools rm agent-profiles --bot ${bot}`,
+    addCommand: `orca-ide bot tools add 'node "${STABLE_SERVER}" --team "${path}"' --name agent-profiles --bot '${bot}'`,
+    removeCommand: `orca-ide bot tools rm agent-profiles --bot '${bot}'`,
   };
 }
 
