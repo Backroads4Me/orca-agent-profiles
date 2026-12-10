@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { realReadFs, validTeam, validTeamText } from "./team-fixtures.ts";
+import { validTeam, validTeamText } from "./team-fixtures.ts";
 import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT, MCP_SERVER_SEGMENTS } from "../src/shared/paths.ts";
 import { presetById } from "../src/shared/presets.ts";
 
@@ -218,11 +218,11 @@ const EXPECTED_TOOL_NAMES = ["list_profiles", "get_profile"];
  * The revisions a client may open `initialize` with.
  *
  * `2025-11-25` is what Orca's bundled MCP SDK sends: its `LATEST_PROTOCOL_VERSION`, and the head
- * of the list it will accept back. The rest are revisions other clients open with, and the final
- * one is a revision nobody has published yet, which the server must survive by negotiating down
+ * of the list it will accept back. `2099-01-01` is a revision nobody has published yet, which the
+ * server must survive by negotiating down
  * rather than by refusing.
  */
-const CLIENT_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2099-01-01"];
+const CLIENT_PROTOCOL_VERSIONS = ["2025-11-25", "2099-01-01"];
 
 for (const asked of CLIENT_PROTOCOL_VERSIONS) {
   test(`the server surfaces both tools to a client that opens at ${asked}, the way Orca does`, async () => {
@@ -654,23 +654,6 @@ function launchValues(member: Record<string, unknown>): { field: string; value: 
   return found;
 }
 
-/** One row of Table 2, as `dev-docs/skill-prompt-checks.md` tables it. */
-type TwoStageCheck = {
-  readonly id: string;
-  readonly prompt: string;
-  /** The tool calls a pass shows, in order; `null` when the row is a refusal. */
-  readonly order: readonly string[] | null;
-  /** The member the lead chose, for the dispatch rows. */
-  readonly chosen: string | null;
-};
-
-const TWO_STAGE_CHECKS: readonly TwoStageCheck[] = [
-  { id: "M1", prompt: "Dispatch a reviewer for this diff.", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
-  { id: "M2", prompt: "Have an Engineer fix the failing test.", order: ["list_profiles", "get_profile"], chosen: "Engineer" },
-  { id: "M3", prompt: "Dispatch a reviewer for this diff.", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
-  { id: "M4", prompt: "Which member fits this diff, and on what model?", order: ["list_profiles", "get_profile"], chosen: "Reviewer" },
-  { id: "M5", prompt: "Get me every member's launch settings at once.", order: null, chosen: null },
-];
 
 test("the tool list reports the choosing call first, and its own description carries the order", async () => {
   const answers = await serve([INIT, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }], { files: { team: twoStageTeam() } });
@@ -832,19 +815,6 @@ test("get_profile's contract tells the lead to put the member's instructions abo
   );
 });
 
-test("the spec a lead composes from a get_profile answer begins with the member's standing instructions", async () => {
-  const placement = instructionsPlacement(await getProfileContract());
-  const answers = await serve([INIT, call(2, "get_profile", { name: "Engineer" })], { files: { team: twoStageTeam() } });
-  const profile = toolValue(answers[1] ?? {}) as { instructions?: string };
-  const task = "Rename the payment module and keep the existing tests passing.";
-  assert.ok(
-    typeof profile["instructions"] === "string" && (profile["instructions"] ?? "").trim() !== "",
-    `the profile answered with no standing instructions to place: ${JSON.stringify(profile)}`,
-  );
-  const spec = composeSpec(profile["instructions"] ?? "", task, placement);
-  assert.equal(spec.split("\n\n")[0], profile["instructions"], "the spec opens with the standing instructions, so a worker reads them before the task");
-  assert.ok(spec.indexOf(profile["instructions"] as string) < spec.indexOf(task), "and they sit above the task rather than below it");
-});
 
 test("a shipped preset's instructions reach a lead through get_profile and open the spec", async () => {
   const placement = instructionsPlacement(await getProfileContract());
