@@ -1084,6 +1084,177 @@ test("a claude skills root the owner linked at the shared skills root holds one 
   }
 });
 
+test("a folder link at the dispatch skill's second home is refused even when the file at its end is this plugin's own", () => {
+  // An owner who keeps a skill in a folder of their own and points claude's entry at it has a file
+  // at the end of that link which can carry this plugin's header from an earlier install. That is
+  // the file the ownership judgement alone would let this run replace, because an older version of
+  // ours is a file this plugin may overwrite. The link above it is what stops the write.
+  const tree = tempTree("agent-profiles-set-");
+  const fs = recordingWriteFs();
+  const roots = rootsFor(tree);
+  const older: Ownership = { ...OWNERSHIP, version: "0.0.1" };
+  try {
+    const held = tree.write(
+      join("skill-checkout", DISPATCH_SKILL_NAME, SKILL_FILE),
+      skillBytesWithHeader(shipped(DISPATCH_SKILL_NAME), older),
+    );
+    const folder = claudeSkillDir(roots, DISPATCH_SKILL_NAME);
+    mkdirSync(join(roots.home, ".claude", "skills"), { recursive: true });
+    symlinkSync(dirname(held), folder);
+
+    const install = installSkillSet({ name: DISPATCH_SKILL_NAME, skill: shipped(DISPATCH_SKILL_NAME), ownership: OWNERSHIP, roots, fs });
+
+    assert.deepEqual(
+      new Uint8Array(readFileSync(held)),
+      skillBytesWithHeader(shipped(DISPATCH_SKILL_NAME), older),
+      "the file at the end of the owner's link keeps the bytes it was found with, older header included",
+    );
+    assert.deepEqual(
+      readdirSync(join(tree.dir, "skill-checkout", DISPATCH_SKILL_NAME)),
+      [SKILL_FILE],
+      "and the folder the link leads at gained no entry, not even a temp file beside the skill",
+    );
+    assert.equal(lstatSync(folder).isSymbolicLink(), true, "the folder stays the link the owner made");
+    assert.equal(install.secondHome?.status, "refused", JSON.stringify(install.secondHome));
+    assert.notEqual(install.secondHome?.wrote, true, "a copy refused at the link wrote nothing of its own");
+    assert.ok(
+      install.problems.some((problem) => problem.includes(folder)),
+      `a second home behind a link this plugin did not make is reported, naming the link: ${install.problems.join(" | ")}`,
+    );
+    assert.deepEqual(
+      new Uint8Array(readFileSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME))),
+      skillBytesWithHeader(shipped(DISPATCH_SKILL_NAME), OWNERSHIP),
+      "the shared copy still installs, because the two files are separate questions",
+    );
+    assert.deepEqual(
+      fs.writes().filter((record) => !record.path.startsWith(join(roots.home, ".agents"))),
+      [],
+      "no byte and no entry was created outside the shared root, neither under the claude skills root nor inside the owner's folder",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
+/**
+ * A `.claude` area that cannot hold a folder, and how to put a fake home in that state.
+ *
+ * The writer makes the folder above the dispatch skill's second file only when it has bytes to put
+ * in it, and the folders above that file are the owner's. Each row is a state where one of them
+ * cannot take the folder at all, which the filesystem answers by throwing.
+ */
+const CLAUDE_FOLDER_STATES: { name: string; prepare: (roots: PathRoots) => void }[] = [
+  {
+    name: "a file stands where `.claude` belongs",
+    prepare: (roots) => {
+      writeFileSync(join(roots.home, ".claude"), "not a folder\n");
+    },
+  },
+  {
+    name: "a file stands where `.claude/skills` belongs",
+    prepare: (roots) => {
+      mkdirSync(join(roots.home, ".claude"), { recursive: true });
+      writeFileSync(join(roots.home, ".claude", "skills"), "not a folder\n");
+    },
+  },
+  {
+    name: "a file stands where the dispatch skill's folder belongs",
+    prepare: (roots) => {
+      mkdirSync(join(roots.home, ".claude", "skills"), { recursive: true });
+      writeFileSync(join(roots.home, ".claude", "skills", DISPATCH_SKILL_NAME), "not a folder\n");
+    },
+  },
+  {
+    name: "`.claude/skills` refuses a new entry",
+    prepare: (roots) => {
+      mkdirSync(join(roots.home, ".claude", "skills"), { recursive: true });
+      chmodSync(join(roots.home, ".claude", "skills"), 0o500);
+    },
+  },
+  {
+    name: "`.claude/skills` is a link with nothing at the end of it",
+    prepare: (roots) => {
+      mkdirSync(join(roots.home, ".claude"), { recursive: true });
+      symlinkSync(join(roots.home, "gone"), join(roots.home, ".claude", "skills"));
+    },
+  },
+];
+
+for (const state of CLAUDE_FOLDER_STATES) {
+  test(`the dispatch skill's second copy is a refusal when ${state.name}`, () => {
+    // The folder the second copy needs is the owner's to hold and the filesystem's to make, and a
+    // refusal to make it is an answer about this one file. The shared copy was already written and
+    // answered for, and a throw would throw that answer away with it.
+    const tree = tempTree("agent-profiles-set-");
+    const fs = recordingWriteFs();
+    const roots = rootsFor(tree);
+    state.prepare(roots);
+    try {
+      const install = installSkillSet({ name: DISPATCH_SKILL_NAME, skill: shipped(DISPATCH_SKILL_NAME), ownership: OWNERSHIP, roots, fs });
+
+      assert.equal(install.skill.status, "installed", `the shared copy is a separate question, and it took its bytes: ${JSON.stringify(install.skill)}`);
+      assert.deepEqual(
+        new Uint8Array(readFileSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME))),
+        skillBytesWithHeader(shipped(DISPATCH_SKILL_NAME), OWNERSHIP),
+        "the file the shared install wrote stands on the disk, reported or not",
+      );
+      assert.equal(install.secondHome?.status, "refused", JSON.stringify(install.secondHome));
+      assert.notEqual(install.secondHome?.wrote, true, "a second copy the folder would not hold claims no bytes of its own");
+      assert.ok(
+        (install.secondHome?.reason ?? "").includes(claudeSkillDir(roots, DISPATCH_SKILL_NAME)),
+        `the refusal names the folder that would not hold the copy: ${install.secondHome?.reason ?? ""}`,
+      );
+      assert.match(
+        install.secondHome?.reason ?? "",
+        /E(NOTDIR|EXIST|ACCES|NOENT)/,
+        `and carries the filesystem's own words about it: ${install.secondHome?.reason ?? ""}`,
+      );
+      assert.equal(install.problems.length, 1, `one problem naming the one copy that was refused: ${install.problems.join(" | ")}`);
+      assert.ok(
+        install.problems[0]?.includes(claudeSkillFile(roots, DISPATCH_SKILL_NAME)) === true,
+        `the problem names the file the owner has to look at: ${install.problems[0] ?? ""}`,
+      );
+      assert.equal(existsSync(claudeSkillFile(roots, DISPATCH_SKILL_NAME)), false, "nothing stands where the second copy would have gone");
+      assert.deepEqual(
+        fs.writes().filter((record) => !record.path.startsWith(join(roots.home, ".agents"))),
+        [],
+        "no byte and no entry was created outside the shared root",
+      );
+    } finally {
+      tree.remove();
+    }
+  });
+}
+
+test("a second home that cannot hold the dispatch skill stops neither the other skill nor the team CLI", () => {
+  // The three files of one install are three questions, and the answer to this one is a refusal of
+  // the second copy alone: the shared copies and the command the guidance names are all still there.
+  const tree = tempTree("agent-profiles-set-");
+  const fs = recordingWriteFs();
+  const roots = rootsFor(tree);
+  mkdirSync(join(roots.home, ".claude"), { recursive: true });
+  writeFileSync(join(roots.home, ".claude", "skills"), "not a folder\n");
+  try {
+    const { byName, problems } = installEveryShippedSkill(roots, fs);
+    const cli = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, roots, fs });
+
+    assert.equal(installOf(byName, DISPATCH_SKILL_NAME).skill.status, "installed", "the dispatch skill's shared copy is installed");
+    assert.equal(installOf(byName, DISPATCH_SKILL_NAME).secondHome?.status, "refused", "and only its second copy is refused");
+    assert.equal(installOf(byName, SKILL_NAME).skill.status, "installed", "the editing skill installs at the shared root");
+    assert.equal(installOf(byName, SKILL_NAME).secondHome, undefined, "and the editing skill has no second home to be refused");
+    assert.equal(existsSync(join(sharedSkillDir(roots, SKILL_NAME), SKILL_FILE)), true, "the editing skill's file is on the disk");
+    assert.equal(cli.status, "installed", JSON.stringify(cli));
+    assert.equal(existsSync(teamCliPath(roots)), true, "the command the guidance tells an agent to run is there");
+    assert.deepEqual(
+      problems,
+      [`${claudeSkillFile(roots, DISPATCH_SKILL_NAME)}: ${installOf(byName, DISPATCH_SKILL_NAME).secondHome?.reason ?? ""}`],
+      "the install reports the second copy alone, at its own path",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
 test("a same-named skill in pi's own root stops the install before anything is written", () => {
   const tree = tempTree("agent-profiles-set-");
   const fs = recordingWriteFs();

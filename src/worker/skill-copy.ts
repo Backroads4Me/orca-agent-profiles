@@ -52,7 +52,7 @@ import {
   resolveSkillPath,
   resolveTeamCliPath,
 } from "../shared/paths-node.ts";
-import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
+import { nodeWriteFs, WriteFailure, type WriteFs } from "./fs-writer.ts";
 import { HEADER_END, HEADER_SCAN_BYTES, HEADER_START, installOwnedFile, ownedBytesWithHeader, readOwnership, type InstallOutcome, type Ownership } from "./mcp-copy.ts";
 
 /** The line that opens and closes a skill's YAML frontmatter block. */
@@ -231,7 +231,11 @@ function realPathOrNull(path: string): string | undefined {
  * shared root - is not written here at all.
  *
  * The refusals are the shared root's three, asked of their own file, because this folder is the
- * owner's and holds every other skill they install for claude.
+ * owner's and holds every other skill they install for claude. The folder above the file is the
+ * owner's as well and the filesystem answers for it, so a file standing where `.claude`,
+ * `.claude/skills` or this skill's own folder belongs, a skills root that refuses a new entry, and
+ * a link with nothing at the end of it are each answered as a refusal of this copy alone, carrying
+ * the filesystem's own words.
  *
  * A link is never written through. `<home>/.claude/skills/<skill>` and its `SKILL.md` are entries
  * the owner makes - the owner's own machine carries a folder link of that shape for the other
@@ -265,7 +269,7 @@ function installClaudeSkillCopy(options: {
       path: options.path,
       status: "unchanged",
       wrote: false,
-      reason: `the owner's own links make this path the shared copy at ${sharedPath}, which this run wrote once`,
+      reason: `the owner's own links make this path the shared copy at ${sharedPath}, which this run answered for at that path alone`,
     };
   }
   const standing = [
@@ -279,7 +283,23 @@ function installClaudeSkillCopy(options: {
       reason: `${standing.at} is a link this plugin did not make, and it leads nowhere near the shared copy at ${sharedPath}, so nothing was written through it`,
     };
   }
-  return installSkill({ skill, ownership, path: options.path, fs });
+  try {
+    return installSkill({ skill, ownership, path: options.path, fs });
+  } catch (error) {
+    // The writer asks the filesystem for the folder above this file only once it holds bytes to put
+    // inside, and that ask can be declined: a file standing above the folder or at its own name, a
+    // skills root that refuses a new entry, a link with nothing at the end of it. The decline
+    // arrives as a throw from that one step, before any byte of this copy is on the disk, which is
+    // what makes a refusal the honest answer here. `WriteFailure` is the writer's own verdict on
+    // bytes that may already be on the disk, so it keeps its own report rather than borrowing this.
+    if (error instanceof WriteFailure) throw error;
+    const words = error instanceof Error ? error.message : String(error);
+    return {
+      path: options.path,
+      status: "refused",
+      reason: `${folder} could not be made to hold the dispatch skill's second copy, so this copy wrote nothing: ${words}`,
+    };
+  }
 }
 
 /**
