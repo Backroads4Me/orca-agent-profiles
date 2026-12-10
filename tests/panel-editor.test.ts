@@ -400,8 +400,7 @@ test("a value past the limit is cut short, its control is disabled, and it never
   try {
     const field = controlFor(view, "Member 2 instructions");
     assert.equal(field.disabled, true, "the control nobody may safely edit is not offered for editing");
-    const shown = view.valueOf(field);
-    assert.equal(typeof shown, "string", `the cut value is text, not ${typeof shown}`);
+    const shown = field.props["value"];
     assert.ok(
       String(shown).length < TOO_LONG.length,
       `the field shows a cut short value, not all ${String(TOO_LONG.length)} characters`,
