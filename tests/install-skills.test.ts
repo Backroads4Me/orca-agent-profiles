@@ -5,8 +5,9 @@
 // lead's copy is the half the dispatch path reads, and it is only real once it sits in the shared
 // skills root beside the authoring one, where every harness the owner actually uses can read it.
 //
-// One location, no symlink farm: the install's footprint in the home is `<home>/.agents/skills`,
-// and the folders the other harnesses keep their skills in are left as they were.
+// One location, no symlink farm: the install's footprint in the home is `<home>/.agents/skills`.
+// The folders the other harnesses keep their skills in are left as they were, whether they are
+// there at all or sitting empty waiting for a link.
 //
 // Every case runs the worker's own install step - `runCheck` with the guard off - so the test
 // certifies the path the host takes rather than a helper the host does not call. The deps come
@@ -17,7 +18,7 @@
 // is driven with an empty environment, the way a session the owner is using has one.
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -154,6 +155,33 @@ test("the install creates nothing under .claude or .gemini", async () => {
 
     for (const harness of [".claude", ".gemini"]) {
       assert.equal(existsSync(join(home.dir, harness)), false, `${harness} is not there because the install did not make it`);
+    }
+  } finally {
+    home.remove();
+  }
+});
+
+test("harness roots that are already there gain no entry from the install", async () => {
+  const home = tempTree("agent-profiles-install-skills-");
+  const fs = recordingWriteFs();
+  try {
+    cleanTeam(home);
+    // The folders claude and antigravity keep their own skills in, present the way they are on a
+    // machine that has those harnesses. The install reaches an agent in front of them through the
+    // shared root alone, so it leaves an entry in neither, and no link into `~/.agents` either.
+    const harnessRoots = [join(home.dir, ".claude", "skills"), join(home.dir, ".gemini", "config", "skills")];
+    for (const root of harnessRoots) {
+      mkdirSync(root, { recursive: true });
+    }
+
+    const check = await runCheck(depsFor(home, fs));
+
+    for (const root of harnessRoots) {
+      assert.deepEqual(readdirSync(root), [], `${root} holds nothing the install put there`);
+    }
+    assert.deepEqual(check.status.problems, [], "a healthy install reports nothing");
+    for (const name of PLUGIN_SKILLS) {
+      assert.ok(existsSync(skillFile(home, name)), `${name} still installs in the shared root`);
     }
   } finally {
     home.remove();
