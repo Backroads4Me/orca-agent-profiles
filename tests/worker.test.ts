@@ -991,9 +991,9 @@ test("the member toggle edits the member it names, and writes the file back whol
 
     // The route, not only the result. A handler reimplemented to reach for the writer itself
     // would still produce the file asserted above, so the file proves the outcome and nothing
-    // about the path it took. The toggle's value is that it goes through the contract's two
-    // stages, where the whole proposed file is validated, the privacy scan runs, the stale read
-    // happens and the bytes are read back; that is what these lines hold the handler to.
+    // about the path it took. The toggle's value is that one call reaches `saveTeam`, where the
+    // whole document is judged at the save gate and a file that changed since it was read is
+    // refused rather than won; that is what these lines hold the handler to.
     const workerSource = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "src/worker/main.ts"), "utf8");
     const handlerStart = workerSource.indexOf("export function setMemberEnabled(");
     assert.ok(handlerStart >= 0, "the member toggle's handler is no longer in the worker to be held to the contract");
@@ -1002,13 +1002,38 @@ test("the member toggle edits the member it names, and writes the file back whol
     // does to a file is held by the tests that drive the request and read the bytes back; this one
     // holds the route, which is where an unvalidated save once came from.
     const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
-    assert.match(handler, /buildProposal\(/, "the toggle no longer builds its change through the contract's proposal stage");
-    assert.match(handler, /writeProposal\(/, "the toggle no longer writes through the contract's save stage");
+    assert.match(handler, /saveTeam\(/, "the toggle no longer saves the file through the worker's one save path");
     assert.doesNotMatch(
       handler,
-      /saveTeamFile\(|writeFileIfChanged\(|createTeamFile\(|deps\.writeFs\./,
-      "the toggle writes the file itself instead of going through the contract, which is how a save came to mean an unvalidated file",
+      /buildProposal\(|writeProposal\(|saveTeamFile\(|writeFileIfChanged\(|createTeamFile\(/,
+      "the toggle writes the file itself instead of going through `saveTeam`, which is how a save came to mean an unvalidated file",
     );
+  } finally {
+    tree.remove();
+  }
+});
+
+// `orca-ide plugin check` loads the worker to look at the plugin, and a check that saved a team
+// file would be changing the machine it was only asked to inspect (D29). The switch is the
+// panel's one write, so it is the press a check has to survive with the file's bytes intact.
+test("a member toggle under a plugin check is refused and writes nothing", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    // The real writer on purpose: a save that happened would reach the disk and show up in the
+    // bytes read back below, where a recording one would hide it behind its own refusals.
+    const path = teamFile(tree, VALID_TEAM);
+    const original = readFileSync(path, "utf8");
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" }, writeFs: nodeWriteFs }));
+    await handle.refresh();
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+
+    const result = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
+    assert.equal(result.status, "refused", `a plugin check was allowed to write: ${JSON.stringify(result)}`);
+    assert.match(result.reason ?? "", /plugin check/, "the refusal says which guard refused the press");
+    assert.equal(readFileSync(path, "utf8"), original, "the file holds the bytes that went in, switch and all");
+    assert.deepEqual(orca.posts, [], "a refused toggle tells no panel to re-read a file that did not change");
   } finally {
     tree.remove();
   }
