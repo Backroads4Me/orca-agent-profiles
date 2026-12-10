@@ -108,3 +108,12 @@ installed-copy drift reporting, the rest of the CLI.
   the team CLI go uninstalled as well, each without a problem line of its own.
 - No screen shows the owner the bind command: `botToolCommand` returns it and neither the
   panel nor the team command prints it, so the owner has to know to ask for it.
+- The dispatch skill's fallback tells the lead to read the team file its owner bound and leaves
+  it no way to learn that path: nothing prints the `--team` of the lead's own bot tool command,
+  and `AGENT_PROFILES_TEAM` names a file only where someone set it.
+- The check's install report carries the stable server copy's status alone, so a run that wrote
+  a shipped skill or the team CLI and found the server's bytes already in place answers
+  `unchanged`, which reads as though nothing at all was written.
+- A skill folder the owner symlinked is written through: the install asks the entry question
+  about the `SKILL.md` at the shared path, and that look follows a linked folder above the name,
+  so the bytes land inside whatever the folder points at.

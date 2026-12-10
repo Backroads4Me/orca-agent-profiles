@@ -9,7 +9,7 @@
 // splits one, and launches exactly the result.
 //
 // Four claims carry the file.
-//
+// Five claims carry the file.
 //   - The copy the installer leaves in a fake home really runs. The ownership header sits
 //     after the shebang rather than in front of it, so a header placed at byte 0 would make
 //     every lead's command die before it answered anything.
@@ -22,10 +22,14 @@
 //     from a team nobody chose.
 //   - A path holding a character a shell acts on is refused before it becomes part of the
 //     command. A double quote closes the quoting around its own path and the rest of the
-//     path arrives as further arguments, and a dollar sign or a backtick opens an expansion
-//     the shell carries out inside the pair, so any of them can put the lead on a file the
-//     owner never named. Because the split is undocumented, there is no escaping to trust
-//     in place of the refusal.
+//     path arrives as further arguments, a dollar sign or a backtick opens an expansion the
+//     shell carries out inside the pair, and a backslash is the escape character a split
+//     honours, so any of them can put the lead on a file the owner never named. Because the
+//     split is undocumented, there is no escaping to trust in place of the refusal.
+//   - A path that is not absolute is refused. The server resolves a relative name against
+//     the working folder of the session that launches it, and the session a registered
+//     command runs in is the lead's, so a relative name binds the lead to whatever file the
+//     lead's folder holds under that name rather than the file the owner pointed at.
 //
 // The home, the working folder and the team file each sit in their own temp tree, so a
 // folder that could be mistaken for the bound one is a folder this test can see. Nothing
@@ -402,6 +406,78 @@ test("a path holding a character a shell expands is refused, with the path named
         error.message.includes(each.label) &&
         each.name.test(error.message),
       `a ${each.label} holding ${each.path} must be refused, and the refusal must name that path and the character in it`,
+    );
+  }
+});
+
+test("a path holding a backslash is refused, with the path named", () => {
+  // The quoting `botToolCommand` puts around each path carries a backslash through unchanged,
+  // and a split that honours escapes reads it as the character that escapes whatever follows.
+  // A trailing one escapes the closing quote, so the rest of the command joins the path the
+  // server is handed. Orca's split of the registered string is not documented (amendment 45),
+  // so there is no escaping to trust in place of the refusal.
+  const plainServer = "/srv/some one/.orca/scripts/agent-profiles/mcp-server.mjs";
+  const plainTeam = "/srv/some one/the lead.team.json";
+  const cases = [
+    {
+      dirty: "team",
+      label: "team file path",
+      path: "/srv/some one/the lead\\.team.json",
+    },
+    {
+      dirty: "team",
+      label: "team file path",
+      path: "/srv/some one/the lead.team.json\\",
+    },
+    {
+      dirty: "server",
+      label: "server path",
+      path: "/srv/some one/mcp\\-server.mjs",
+    },
+    {
+      dirty: "server",
+      label: "server path",
+      path: "/srv/some one/.orca/scripts/agent-profiles\\",
+    },
+  ] as const;
+  for (const each of cases) {
+    assert.throws(
+      () => botToolCommand(each.dirty === "server" ? each.path : plainServer, each.dirty === "team" ? each.path : plainTeam),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(each.path) &&
+        error.message.includes(each.label) &&
+        /backslash/i.test(error.message),
+      `a ${each.label} holding ${each.path} must be refused, and the refusal must name that path and the backslash in it`,
+    );
+  }
+});
+
+test("a path that is not absolute is refused, with the path named", () => {
+  // A relative name reaches the server as it was written and the server resolves it against
+  // the working folder it was launched in (`resolve(options.cwd, ...)` in
+  // `src/shared/team-target.ts`). For a registered bot tool that folder is the lead's own, so
+  // a relative team path points the lead at a file in the lead's folder instead of the file
+  // the owner bound, and a relative server path leaves the launcher looking for the server
+  // wherever the lead happens to be standing.
+  const plainServer = "/srv/some one/.orca/scripts/agent-profiles/mcp-server.mjs";
+  const plainTeam = "/srv/some one/the lead.team.json";
+  const cases = [
+    { dirty: "team", label: "team file path", path: "the lead.team.json" },
+    { dirty: "team", label: "team file path", path: "./teams/the lead.team.json" },
+    { dirty: "team", label: "team file path", path: "../shared/the lead.team.json" },
+    { dirty: "server", label: "server path", path: ".orca/scripts/agent-profiles/mcp-server.mjs" },
+    { dirty: "server", label: "server path", path: "./mcp-server.mjs" },
+  ] as const;
+  for (const each of cases) {
+    assert.throws(
+      () => botToolCommand(each.dirty === "server" ? each.path : plainServer, each.dirty === "team" ? each.path : plainTeam),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(each.path) &&
+        error.message.includes(each.label) &&
+        /absolute/i.test(error.message),
+      `a ${each.label} given as the relative path ${each.path} must be refused, and the refusal must name that path and say the path is not absolute`,
     );
   }
 });
