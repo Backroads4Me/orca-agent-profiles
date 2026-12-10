@@ -52,6 +52,23 @@ export const SHARED_SKILLS_DIR_NAME = ".agents";
  */
 export const SKILL_NAME = "agent-profiles-team";
 
+/**
+ * The folder the dispatch skill is installed under, beside the editing skill.
+ *
+ * An owner's agent reads the editing skill to repair a team file and a lead reads this one to
+ * choose and launch a member, so the two are installed together, in folders named alike.
+ */
+export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
+
+/**
+ * Every skill folder the plugin's install owns, in the order it installs them.
+ *
+ * One list means one install: the same ownership rules and the same pi-shadow guard are asked of
+ * each name, and a build or an install that forgets one leaves an agent reading guidance whose
+ * next step points at a file nobody wrote.
+ */
+export const SHIPPED_SKILL_NAMES: readonly string[] = [SKILL_NAME, DISPATCH_SKILL_NAME];
+
 /** The one file a skill folder's guidance lives in. */
 export const SKILL_FILE = "SKILL.md";
 
@@ -165,14 +182,14 @@ export function sharedSkillsDir(roots: PathRoots): string {
   return append(roots.home, [SHARED_SKILLS_DIR_NAME, "skills"]);
 }
 
-/** The skill's own folder under the shared root: `<shared>/<name>`. */
-export function sharedSkillDir(roots: PathRoots): string {
-  return append(sharedSkillsDir(roots), [SKILL_NAME]);
+/** One shipped skill's folder under the shared root: `<shared>/<name>`. */
+export function sharedSkillDir(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(sharedSkillsDir(roots), [name]);
 }
 
-/** The skill's installed file: `<home>/.agents/skills/agent-profiles-team/SKILL.md`. */
-export function skillPath(roots: PathRoots): string {
-  return append(sharedSkillDir(roots), [SKILL_FILE]);
+/** One shipped skill's installed file: `<home>/.agents/skills/<name>/SKILL.md`. */
+export function skillPath(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(sharedSkillDir(roots, name), [SKILL_FILE]);
 }
 
 /** pi's own skills root, which pi discovers before the shared one. */
@@ -180,7 +197,7 @@ export function piSkillsDir(roots: PathRoots): string {
   return append(roots.home, PI_SKILL_ROOT_SEGMENTS);
 }
 
-/** The path that would shadow the installed skill in pi: `<home>/.pi/agent/skills/<name>`. */
-export function piSkillDir(roots: PathRoots): string {
-  return append(piSkillsDir(roots), [SKILL_NAME]);
+/** The path whose occupant would shadow one installed skill in pi: `<home>/.pi/agent/skills/<name>`. */
+export function piSkillDir(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(piSkillsDir(roots), [name]);
 }

@@ -18,6 +18,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   MCP_SERVER_FILE,
   ORCA_ROOT_DIR_NAME,
+  SKILL_NAME,
   SKILL_SEGMENTS,
   STABLE_COPY_SEGMENTS,
   TEAM_CLI_FILE,
@@ -120,16 +121,26 @@ function assertNotLiveSkillsPath(target: string): void {
   }
 }
 
-/** The skill's installed file, under the shared root. */
-export function resolveSkillPath(roots: Partial<PathRoots> = {}): string {
-  const target = skillPath({ ...defaultRoots(), ...roots });
+/**
+ * One shipped skill's installed file, under the shared root.
+ *
+ * The name is the skill's own folder, so every shipped skill is resolved by the same rule and
+ * asked the same question about the live skills folders below.
+ */
+export function resolveSkillPath(roots: Partial<PathRoots> = {}, name: string = SKILL_NAME): string {
+  const target = skillPath({ ...defaultRoots(), ...roots }, name);
   assertNotLiveSkillsPath(target);
   return target;
 }
 
-/** The path whose occupant would shadow the installed skill in pi. */
-export function resolvePiSkillDir(roots: Partial<PathRoots> = {}): string {
-  const target = piSkillDir({ ...defaultRoots(), ...roots });
+/**
+ * The path whose occupant would shadow one installed skill in pi.
+ *
+ * It is asked per name because pi keeps the first registration of a name: a folder of ours in
+ * pi's own root shadows only the skill it is named for, and the other still loads.
+ */
+export function resolvePiSkillDir(roots: Partial<PathRoots> = {}, name: string = SKILL_NAME): string {
+  const target = piSkillDir({ ...defaultRoots(), ...roots }, name);
   assertNotLiveSkillsPath(target);
   return target;
 }

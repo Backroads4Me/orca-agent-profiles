@@ -1,9 +1,11 @@
-// The editing skill the plugin installs into the shared skills root.
+// The shipped skills the plugin installs into the shared skills root.
 //
 // A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
 // told to "edit the team" in a panel they have not opened has nothing to do. The shipped
-// `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and this module
-// installs it into the shared skills root, `~/.agents/skills/agent-profiles-team/`.
+// shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and the
+// shipped `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member
+// and launch it. This module installs either into the shared skills root, at
+// `~/.agents/skills/<folder>/SKILL.md`, and the worker asks for one call per shipped name.
 //
 // One location holds the skill. pi reads the shared root directly, after its own
 // `~/.pi/agent/skills`, and Orca's own skill installer writes to that same root, so a pi session
@@ -28,11 +30,13 @@
 // re-install really writes nothing.
 // pi reads `~/.pi/agent/skills` before the shared root and keeps the first registration of a
 // name, so a same-named skill there wins with nothing but a startup warning. `installSkillSet`
-// refuses when anything stands at that path rather than installing guidance no session loads.
+// refuses the name it is installing when anything stands at that path rather than installing
+// guidance no session loads, and it asks that question per name: a folder of ours in pi's root
+// shadows the skill it is named for and leaves the other one readable.
 //
 // The worker calls this module from its install step, beside the stable server copy:
-// `installSkillSet` for the guidance, and `installTeamCli` for the command that guidance names,
-// written executable at the path the skill's own text gives.
+// `installSkillSet` once for each name in `SHIPPED_SKILL_NAMES`, and `installTeamCli` for the
+// command that guidance names, written executable at the path the skill's own text gives.
 import { readFileSync } from "node:fs";
 
 import { SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, type PathRoots } from "../shared/paths.ts";
@@ -138,7 +142,7 @@ export function skillBytesWithHeader(skill: Uint8Array | string, ownership: Owne
  * produces the same output and a re-install that changes nothing really writes nothing.
  */
 export function installSkill(options: {
-  /** The shipped skill's text, as `dist/skills/agent-profiles-team/SKILL.md` holds it. */
+  /** The shipped skill's text, as `dist/skills/<folder>/SKILL.md` holds it. */
   skill: Uint8Array | string;
   /** Who is writing. */
   ownership: Ownership;
@@ -195,15 +199,23 @@ export type SkillInstall = {
 };
 
 /**
- * Install the skill at the one location its readers read, or say what stands in the way.
+ * Install one shipped skill at the one location its readers read, or say what stands in the way.
  *
  * Two surfaces have to be clear before the guidance is readable by the agent the owner actually
  * instructs: pi's own skills root, which pi reads before the shared one and where a same-named
  * skill wins with nothing but a startup warning, and the shared root, which holds the bytes.
- * Nothing is written when the first of those is occupied, because guidance no session can load is
- * not a partial success - it is a silent failure with a file in it.
+ * Nothing is written for that name when the first of those is occupied, because guidance no
+ * session can load is not a partial success - it is a silent failure with a file in it.
+ *
+ * The guard is asked per name and the refusal covers only that name, because pi keeps the first
+ * registration of a name: a folder of ours in pi's own root shadows the skill it is named for and
+ * leaves the other shipped skill loading from the shared root. The worker calls this once per
+ * entry of `SHIPPED_SKILL_NAMES`, which is what puts both skills in `~/.agents/skills` under one
+ * set of rules.
  */
 export function installSkillSet(options: {
+  /** The skill's own folder under the shared root. Defaults to the editing skill's. */
+  name?: string;
   skill: Uint8Array | string;
   ownership: Ownership;
   /** The roots to install under. Defaults to the real ones, guarded by the test tripwire. */
@@ -212,12 +224,13 @@ export function installSkillSet(options: {
 }): SkillInstall {
   const fs = options.fs ?? nodeWriteFs;
   const roots = options.roots ?? defaultRoots();
-  const path = resolveSkillPath(roots);
+  const name = options.name ?? SKILL_NAME;
+  const path = resolveSkillPath(roots, name);
 
-  const shadow = resolvePiSkillDir(roots);
+  const shadow = resolvePiSkillDir(roots, name);
   const standing = fs.entry(shadow);
   if (standing.kind !== "absent") {
-    const reason = `${shadow} already holds a ${standing.kind} named ${SKILL_NAME}, and pi reads its own skills folder before the shared one, so the installed skill would never be loaded. Nothing was written; move or rename that folder and run again.`;
+    const reason = `${shadow} already holds a ${standing.kind} named ${name}, and pi reads its own skills folder before the shared one, so the installed skill would never be loaded. Nothing was written; move or rename that folder and run again.`;
     return { skill: { path, status: "refused", reason }, problems: [reason] };
   }
 
@@ -234,9 +247,14 @@ export function installSkillSet(options: {
   return { skill, problems };
 }
 
-/** Where the shipped skill is read from, beside the worker bundle this module is bundled into. */
-export function bundledSkillBytes(moduleUrl: string): Uint8Array {
-  return readFileSync(new URL(`./skills/${SKILL_NAME}/${SKILL_FILE}`, moduleUrl));
+/**
+ * Where one shipped skill is read from, beside the worker bundle this module is bundled into.
+ *
+ * `buildTeamArtifacts` copies every name in `SHIPPED_SKILL_NAMES` to this layout, so the reader
+ * and the build agree on `dist/skills/<folder>/SKILL.md`.
+ */
+export function bundledSkillBytes(moduleUrl: string, name: string = SKILL_NAME): Uint8Array {
+  return readFileSync(new URL(`./skills/${name}/${SKILL_FILE}`, moduleUrl));
 }
 
 /** Where the built team CLI is read from, beside the worker bundle. */
