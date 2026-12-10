@@ -89,6 +89,7 @@ import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
 import { applyEdit, fieldsFor, sectionsFor, type TeamField } from "./team-form.ts";
 
+import { NewTeamSection, resetNewTeam } from "./new-team.tsx";
 // ---------------------------------------------------------------------------
 // State. The screen is rebuilt from the worker's answers, and the one value here that outlives
 // the panel is the path of the last Open.
@@ -331,6 +332,20 @@ async function load(): Promise<void> {
 }
 
 /**
+ * Aim the screen at a file it has just learned about, exactly as a press of Open aims it at a path a
+ * person typed: the box shows that path, the requests carry it, and the next panel of this plugin
+ * opens on it. The create that answers `saved` hands back the file it put down, so the fields, the
+ * status line and the remembered file all move to the new team at once, and nobody has to type the
+ * path they just named into a second box.
+ */
+function openTeamFile(path: string): void {
+  set(targetDraft, path);
+  set(target, { path });
+  set(openedTeamFile, path);
+  void load();
+}
+
+/**
  * The value the person holds for one field of these very bytes, or nothing when they left
  * the field alone. The bytes are part of the key: an edit belongs to the text it was made
  * against, and the same path in another document is a different question.
@@ -442,6 +457,9 @@ export function setup(ctx: PanelContext): () => void {
   // A run starts with no edits and ends with no edits, so the panel that opens next is never
   // the panel that was closed still holding what somebody typed into it.
   forgetHeldEdits();
+  // The section that starts a team begins every run closed, on no preset and with an empty path, so
+  // no half-finished order carries over from the panel that was just closed.
+  resetNewTeam();
   // The file the last Open settled on is the file this panel reads, so coming back to the plugin
   // screen shows that team again. The worker answers a remembered file that has moved or gone the
   // same way it answers a path typed now, and an empty key leaves its own search in force.
@@ -512,6 +530,10 @@ export default function Panel(): OrcaNode {
       {notices()}
       {teamList()}
       {bodySlot()}
+      {/* Starting a team is what a person needs most when no team file is open, so this section is
+          drawn in every state the panel can be in. It is closed at first, which is what keeps its
+          preset request from going out until somebody means to start a team. */}
+      <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
     </Stack>
   );
 }
