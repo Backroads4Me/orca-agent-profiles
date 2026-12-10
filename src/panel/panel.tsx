@@ -27,8 +27,8 @@
 // state: absence may be claimed only in `none`, cleanliness only in a `team` with nothing
 // counted, the problem count only from `WorkerStatus.problems` - the lines this panel lists and
 // the bar numbers - and installation by no state at all, because nothing here installs anything.
-// `tests/state-table.ts` is the table that holds every row of it, and the panel's own check
-// scenarios are generated from that table rather than hand-written beside it.
+// `src/shared/protocol.ts` states them beside the union they belong to, and the panel's own
+// check scenarios in `dev/panel.check.ts` are hand-written beside the screens they draw.
 //
 // What the owner decides about privacy - that a `possible` finding is not private after all -
 // lives in this panel's memory for as long as the panel is open, and nowhere else. It is never

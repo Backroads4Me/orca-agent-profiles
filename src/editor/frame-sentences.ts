@@ -239,10 +239,10 @@ export function frameClaimTexts(): string[] {
 }
 
 /**
- * The cross-check the manifest suite runs: no approved sentence may carry a phrase the shared claim
- * vocabulary forbids. The phrases are handed in, because that vocabulary belongs to `CLAIMS` in
- * `tests/state-table.ts` - reading it from here would put one side of the comparison inside the other
- * and leave nothing to check the check.
+ * The cross-check a suite runs over the frame's words: no approved sentence may carry a phrase
+ * the shared claim vocabulary forbids. The phrases are handed in, because that vocabulary
+ * belongs to the claims and not to the frame - reading it from here would put one side of the
+ * comparison inside the other and leave nothing to check the check.
  *
  * An empty list is a violation, not a pass: a guard that was handed nothing compared nothing, and the
  * way a cross-check like this starts passing for the wrong reason is by the other side going quiet. A
