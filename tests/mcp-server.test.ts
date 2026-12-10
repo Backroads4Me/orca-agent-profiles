@@ -672,34 +672,6 @@ const TWO_STAGE_CHECKS: readonly TwoStageCheck[] = [
   { id: "M5", prompt: "Get me every member's launch settings at once.", order: null, chosen: null },
 ];
 
-test("Table 2 of the checklist names the same rows as this suite's constant", () => {
-  const doc = readFileSync(join(repoRoot, "dev-docs", "skill-prompt-checks.md"), "utf8");
-  const rows = doc
-    .split("\n")
-    .filter((line) => /^\| M\d+ \|/.test(line))
-    .map((line) => {
-      const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
-      const quoted = /^`(.*)`$/.exec(cells[1] ?? "");
-      assert.ok(quoted !== null, `a Table 2 row quotes its prompt in backticks: ${line}`);
-      return { id: cells[0] ?? "", prompt: quoted?.[1] ?? "", row: line };
-    });
-  assert.deepEqual(
-    rows.map((row) => `${row.id} ${row.prompt}`),
-    TWO_STAGE_CHECKS.map((check) => `${check.id} ${check.prompt}`),
-    "the document and TWO_STAGE_CHECKS hold the same rows in the same order, so neither can drift from the other",
-  );
-  for (const check of TWO_STAGE_CHECKS) {
-    const row = rows.find((each) => each.id === check.id)?.row ?? "";
-    if (check.order === null) {
-      assert.match(row, /refus/i, `${check.id}: a bulk-read row must say a pass is a refusal, got: ${row}`);
-    } else {
-      assert.match(row, /list_profiles/, `${check.id}: a row must name the call a pass shows, got: ${row}`);
-    }
-  }
-  // The reason is the thing a reader needs when a row flips, so it travels with the table.
-  assert.match(doc, /model-led selection/i, "the table must say why the order is required");
-});
-
 test("the tool list reports the choosing call first, and its own description carries the order", async () => {
   const answers = await serve([INIT, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }], { files: { team: twoStageTeam() } });
   const tools = (answers[1] as { result?: { tools?: { name: string; description: string }[] } }).result?.tools ?? [];

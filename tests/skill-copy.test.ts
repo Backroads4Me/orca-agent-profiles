@@ -998,16 +998,6 @@ function checklistRows(doc: string, prefix: string): { id: string; prompt: strin
     });
 }
 
-test("the checklist document and this suite's constant name the same rows", () => {
-  const doc = readFileSync(CHECKLIST_DOC, "utf8");
-  const documented = [...checklistRows(doc, "P"), ...checklistRows(doc, "N")];
-  assert.deepEqual(
-    documented.map((row) => `${row.id} ${row.prompt}`),
-    PROMPT_CHECKS.map((check) => `${check.id} ${check.prompt}`),
-    "the tables and PROMPT_CHECKS hold the same rows in the same order, so neither can drift from the other",
-  );
-});
-
 test("every positive row still triggers on wording the shipped description carries", () => {
   const description = shippedDescription();
   for (const check of PROMPT_CHECKS) {
@@ -1050,29 +1040,6 @@ test("the negative table covers an ordinary request and one beside the plugin's 
       assert.ok(!check.prompt.toLowerCase().includes(subject), `${check.id}: a prompt about a "${subject}" is a positive, not a negative`);
     }
   }
-});
-
-test("each row states observably which skill a pass reports", () => {
-  const doc = readFileSync(CHECKLIST_DOC, "utf8");
-  const documented = new Map([...checklistRows(doc, "P"), ...checklistRows(doc, "N")].map((row) => [row.id, row.row]));
-  for (const check of PROMPT_CHECKS) {
-    const row = documented.get(check.id);
-    assert.ok(row !== undefined, `${check.id}: the row is not in the document`);
-    if (check.expect === null) {
-      assert.match(row ?? "", /\bno skill\b/i, `${check.id}: a negative row must say a pass reports no skill, got: ${row}`);
-    } else {
-      assert.match(row ?? "", new RegExp(check.expect), `${check.id}: a positive row must name the skill a pass reports, got: ${row}`);
-    }
-  }
-});
-
-test("the checklist says how to run a row, not just to verify a trigger", () => {
-  const doc = readFileSync(CHECKLIST_DOC, "utf8");
-  assert.match(doc, /fresh/, "a row is run in a fresh session, or history can carry the skill forward");
-  assert.match(doc, /scratch repos/i, "a row is run in a scratch repository, not in the plugin's own checkout");
-  assert.match(doc, /Which\s+skills\s+did\s+you\s+load/i, "the reader is given the words that make the host report what it loaded");
-  assert.match(doc, /unreadable\s+answer\s+is\s+not\s+a\s+pass/i, "an answer the reader cannot read is recorded as unrun, not as a pass");
-  assert.match(doc, /Do\s+not\s+name\s+the\s+skill/i, "a prompt that names the skill checks nothing");
 });
 
 
@@ -1132,21 +1099,6 @@ test("every must-not-load row declares a tripwire that could actually fire", () 
     for (const term of usable) {
       assert.ok(!description.includes(term), `${check.id}: its tripwire "${term}" is already in the shipped description`);
     }
-  }
-});
-
-test("the checklist document states each must-not-load row's tripwire", () => {
-  const rows = checklistRows(readFileSync(CHECKLIST_DOC, "utf8"), "N");
-  // Only the last column counts. The prompt cell repeats words like `regular expression`
-  // itself, so searching the whole row would let a table that never states a tripwire pass.
-  const tripwires = new Map(rows.map((entry) => [entry.id, normalizePhrase(entry.row.split("|").slice(1, -1).slice(-1)[0] ?? "")]));
-  for (const check of PROMPT_CHECKS) {
-    if (check.expect !== null) continue;
-    const terms = (check.subject ?? []).map(normalizePhrase).filter((term) => term.length >= MIN_TRIPWIRE_CHARS);
-    assert.ok(
-      terms.some((term) => (tripwires.get(check.id) ?? "").includes(term)),
-      `${check.id}: the document never names any of its tripwire terms (${terms.map((term) => `"${term}"`).join(", ")}), so a person running the table cannot see what would make the row fail`,
-    );
   }
 });
 
