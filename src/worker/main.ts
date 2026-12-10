@@ -43,7 +43,7 @@
 // `runCheck` and the switch in `setMemberEnabled`, consults it before it touches the disk.
 
 import { hostname, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
@@ -52,10 +52,20 @@ import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
-import { gateIssues, type ValidationIssue } from "../shared/schema.ts";
-import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
+  codePresetProvider,
+  copyPreset,
+  listPresets,
+  selectPreset,
+  type Preset,
+  type PresetProvider,
+} from "../shared/preset-provider.ts";
+import { gateIssues, type ValidationIssue } from "../shared/schema.ts";
+import { isReadCause, isTeamFileName, type AimedPathRefusal, type ReadCause } from "../shared/team-target.ts";
+import {
+  CREATE_TEAM_REQUEST,
   FILE_LEFT_AS_IT_IS,
+  NEW_TEAM_PREVIEW_REQUEST,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
@@ -72,6 +82,9 @@ import {
   reportedCount,
   statusTone,
   UNVERIFIED_WORD,
+  type CreateTeamInput,
+  type NewTeamPreview,
+  type NewTeamPreviewInput,
   type Readiness,
   type ReadinessInput,
   type SaveDocumentInput,
@@ -117,6 +130,8 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 // The panel request and event names are the shared contract in `src/shared/protocol.ts`;
 // they are re-exported here because the worker is the side that registers them.
 export {
+  CREATE_TEAM_REQUEST,
+  NEW_TEAM_PREVIEW_REQUEST,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
@@ -370,6 +385,15 @@ export type WorkerDeps = {
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
+  /**
+   * The source the new-team requests read their presets from.
+   *
+   * A preset is shipped code, so a surface never reaches `src/shared/presets.ts` itself: it asks
+   * the provider it was handed, which is what lets a future host store replace the shipped list
+   * without a second route to it. The shipped provider is the default, so a run that names none
+   * still answers with what the plugin ships.
+   */
+  presets?: PresetProvider;
 };
 
 /**
@@ -1066,6 +1090,121 @@ export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefi
 }
 
 /**
+ * The preset source this run reaches.
+ *
+ * Presets ship as code, and `src/shared/preset-provider.ts` is the only route to them, so the
+ * worker asks a provider rather than reading a list: a run that was handed none gets the shipped
+ * one, and a run that was handed another source answers from that source.
+ */
+function presetSource(deps: WorkerDeps): PresetProvider {
+  return deps.presets ?? codePresetProvider();
+}
+/** The id a new-team request names, or the empty string when it names none. */
+function requestedPresetId(input: { presetId?: unknown } | undefined): string {
+  return typeof input?.presetId === "string" ? input.presetId.trim() : "";
+}
+/** The three fields a preset picker has to draw, read off the preset the provider handed over. */
+function presetOffer(preset: Preset): { id: string; name: string; description: string } {
+  return { id: preset.id, name: preset.name, description: preset.team.team.description ?? "" };
+}
+/**
+ * What stands where a create is aimed, in the filesystem's own words, or `undefined` when the name
+ * is free.
+ *
+ * A create is asked of a path that holds nothing, and three different things can be standing there
+ * instead - a file whose bytes are barred, a directory, something that is neither - each a fact the
+ * person can act on and each its own sentence. Only the filesystem's own answer counts: an fs that
+ * will not say is answered by letting the write path ask its own questions of the path.
+ */
+function standingAt(path: string, fs: ReadFs): ReadCause | undefined {
+  const said = fs.cause?.(path);
+  if (said === undefined || !isReadCause(said) || said === "no file at this path") return undefined;
+  return said;
+}
+/**
+ * Show the "New team" screen what it can offer: every preset the plugin ships, and for the one the
+ * request names, the document a create would put down.
+ *
+ * A preview is a read and nothing else. It asks the writer for no bytes and posts nothing to a
+ * panel, because a person who asked to look at a team has not asked to start one. The document is
+ * `copyPreset`'s copy rather than the shipped preset, so what a screen edits is never the data the
+ * plugin ships. The presets arrive here rather than on the screen because the preset data is worker
+ * code and a screen's bundle is held to the plugin's own byte budget: this request and
+ * `CREATE_TEAM_REQUEST` are the only place a shipped preset reaches a surface.
+ */
+export async function newTeamPreview(deps: WorkerDeps, input: NewTeamPreviewInput | undefined): Promise<NewTeamPreview> {
+  const source = presetSource(deps);
+  const listed = await listPresets(source);
+  if (!listed.ok) return { presets: [], refusal: listed.refusal };
+  const presets = listed.presets.map(presetOffer);
+  // An empty box is nobody's preset, so it is the listing alone - the same reading a cleared Team
+  // file box gets from `requestedTarget`.
+  const presetId = requestedPresetId(input);
+  if (presetId === "") return { presets };
+  const picked = await selectPreset(source, presetId);
+  // An id the source has no answer for carries the sentence and no document: a screen offered a
+  // team beside that refusal would offer to create a roster nobody chose.
+  if (!picked.ok) return { presets, refusal: picked.refusal };
+  return { presets, team: copyPreset(picked.preset) };
+}
+/**
+ * Put a copy of a shipped preset at the path the request names: the screen's Create button, and the
+ * one place a preset becomes a file of the owner's.
+ *
+ * It creates and never replaces. `saveTeam` is asked with a `null` base hash, which is the hash only
+ * an absent path answers to, so whatever stands at the name - a team someone wrote, a file of any
+ * other kind, a folder - is left standing. Every question is asked before a byte is. The plugin-check
+ * guard comes first, because `saveTeam` carries none and a create that reached the disk during a
+ * check would be changing the machine the check only asked to look at (D29). Then the name: an
+ * absolute path ending in the team file suffix, because a team created under a name no team tool
+ * will ever open is a team the owner is left holding, and a name the worker would have to guess a
+ * directory for is a write into wherever the worker happens to be standing. Then what stands there.
+ * Then the preset, whose absence is the one refusal that names the id it has no answer for.
+ *
+ * The answer is the new file re-read from disk, the same reading every other surface takes, so a
+ * create that put no team down is never reported as a roster. The one refusal that may not speak
+ * about the file is a write that failed or could not be confirmed: those bytes may have arrived, or
+ * arrived and come back different, so that answer says the create went unconfirmed and promises
+ * nothing about the path.
+ */
+export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamInput | undefined): Promise<SetMemberResult> {
+  const target = requestedTarget(input);
+  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  const presetId = requestedPresetId(input);
+  if (presetId === "") return noFile("the request names no preset to create a team from");
+  if (target === undefined) return noFile("the request names no file to create the team at");
+  if (!isAbsolute(target)) {
+    return noFile(`"${target}" is not an absolute path, so this request does not name one file to create`);
+  }
+  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
+  if (!isTeamFileName(target)) {
+    return refused(`${target} is not a team file name: a team is created only at a name ending in ${TEAM_FILE_SUFFIX}`);
+  }
+  // The one resolution every other surface uses, so the file this write aims at and the file the
+  // answer re-reads cannot come to be two files.
+  const path = resolve(deps.cwd, target);
+  const standing = standingAt(path, deps.readFs);
+  if (standing !== undefined) {
+    return refused(`${path} is there already (${standing}), and creating a team from a preset never replaces what stands at its name`);
+  }
+  const picked = await selectPreset(presetSource(deps), presetId);
+  if (!picked.ok) return refused(picked.refusal);
+  // The document is the preview's own copy, judged at the save gate before the disk is asked
+  // anything, so a team the rules refuse never causes a write.
+  const doc = copyPreset(picked.preset);
+  const issues = saveGateIssues(doc);
+  if (issues.length > 0) return refused(invalidSave(path, issues));
+  // `null` is the hash of no file at all, which is what makes this a create: `saveTeam` compares it
+  // with the bytes standing at the path now, so a file that arrived since the question above was
+  // asked wins the name and this create is refused.
+  const saved = saveTeam(path, null, doc, deps.writeFs);
+  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
+  if (saved.reason === "stale") return refused(`${path} holds a file, and creating a team from a preset never replaces what is there`);
+  if (saved.reason === "invalid") return refused(invalidSave(path, saved.issues));
+  return unconfirmed(`the team could not be confirmed as created at ${path}: ${saved.message}`);
+}
+
+/**
  * The request names this worker answers, enforced where a name is registered.
  *
  * `WORKER_REQUESTS` is the whole vocabulary: the panel reads, and nothing else.
@@ -1315,6 +1454,23 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     return result;
   });
 
+  // The "New team" screen's preset picker. A preview is a read and nothing else: it asks the writer
+  // for no bytes and posts nothing to a panel, because a person who asked what a preset would look
+  // like has not asked to start a team. The presets come from the worker because the screen's
+  // bundle is held to the plugin's own byte budget and cannot carry the preset data.
+  registerRequest(NEW_TEAM_PREVIEW_REQUEST, (input: NewTeamPreviewInput | undefined) => newTeamPreview(deps, input));
+
+  // The screen's Create button. The preset id and the aim travel with the request exactly as a
+  // save's do: a create that dropped the id would invent a roster nobody chose, and one that dropped
+  // the aim would put a team wherever the worker happens to be standing. `saved` is the only answer
+  // that put a file down, so it is the only one that sends a panel to re-read one; the refusals,
+  // including a create whose bytes could not be confirmed, tell no panel anything.
+  registerRequest(CREATE_TEAM_REQUEST, async (input: CreateTeamInput | undefined) => {
+    const result = await createTeamFromPreset(deps, input);
+    if (result.status === "saved") postTeamChanged(result);
+    return result;
+  });
+
   // The other half of the boundary: the list is not allowed to drift from what is
   // registered in either direction. A request the protocol names and the worker does
   // not answer is a screen waiting forever; one the worker answers and the protocol
@@ -1367,6 +1523,7 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
     hostFacts: readHostFacts,
+    presets: codePresetProvider(),
   };
 }
 

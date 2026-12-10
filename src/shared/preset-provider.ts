@@ -7,9 +7,11 @@
 // A consumer takes a `PresetProvider` and asks it for what it needs; it never imports the
 // preset data. This module is the only file under `src/` that reads `src/shared/presets.ts` as
 // data; the one other import of it is the `copyPreset` transform, which turns a preset the provider
-// already handed over into a new team file. `tests/preset-provider.test.ts` holds that by walking
-// the import graph. The team CLI consumes this provider; the panel's create-from-preset flow
-// is not implemented yet.
+// already handed over into a new team file, and which this module re-exports so a consumer reaches
+// the transform without importing the data. `tests/preset-provider.test.ts` holds that by walking
+// the import graph. The team CLI and the worker's new-team requests consume this provider, and a
+// panel reaches the presets through those two requests: its bundle is held to the plugin's own byte
+// budget, so it imports neither this module nor the data.
 //
 // A failed read is handled here too, in one place: `listPresets`, `selectPreset` and
 // `presetRefusal` turn a provider's answer into what a surface says and does next. A state
@@ -63,6 +65,16 @@ import { PRESETS, type Preset } from "./presets.ts";
 
 /** The shape of one shipped team, named here so a surface needs only this module to import. */
 export type { Preset };
+
+/**
+ * The one transform a consumer may apply to a preset it was handed: a copy that records the preset
+ * it came from, which is the document a new team file is written from (brief 126-128).
+ *
+ * It is re-exported here so the create path reaches the transform without importing the data
+ * module; the list of shipped presets stays behind this module, which is what
+ * `tests/preset-provider.test.ts` walks.
+ */
+export { copyPreset } from "./presets.ts";
 
 /** The preset document version this build reads. A future source's document names its own. */
 export const PRESET_SCHEMA_VERSION = 1;
