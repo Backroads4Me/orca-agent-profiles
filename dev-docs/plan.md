@@ -132,8 +132,6 @@ installed-copy drift reporting, the rest of the CLI.
 - A foreign file at the stable server's path stops the whole install: `runCheck` returns
   before the skills loop and the team CLI step, so the dispatch skill, the team skill and
   the team CLI go uninstalled as well, each without a problem line of its own.
-- No screen shows the owner the bind command: `botToolCommand` returns it and neither the
-  panel nor the team command prints it, so the owner has to know to ask for it.
 - The dispatch skill's fallback tells the lead to read the team file its owner bound and leaves
   it no way to learn that path: nothing prints the `--team` of the lead's own bot tool command,
   and `AGENT_PROFILES_TEAM` names a file only where someone set it.
@@ -143,6 +141,11 @@ installed-copy drift reporting, the rest of the CLI.
 - A skill folder the owner symlinked is written through: the install asks the entry question
   about the `SKILL.md` at the shared path, and that look follows a linked folder above the name,
   so the bytes land inside whatever the folder points at.
+- Two answers in `installClaudeSkillCopy` have no test of their own. Nothing drives the
+  `WriteFailure` it re-throws when the folder above the dispatch skill's second copy declines the
+  bytes, so the line that keeps the writer's own verdict rather than the refusal beside it is unheld,
+  and nothing makes the owner's own links put that path on the shared copy, so the reason the
+  `unchanged` answer carries is unheld too.
 
 - A create makes the folders its path is missing: `createFileIfAbsent` runs `fs.mkdir` on the parent
   before the exclusive open, so a mistyped folder name is created on the way to a file nobody meant.

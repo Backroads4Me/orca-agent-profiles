@@ -26,6 +26,7 @@ import { tempTree } from "../dev/fixtures.ts";
 import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
+  BIND_COMMAND_REQUEST,
   PANEL_REQUESTS,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
@@ -35,6 +36,7 @@ import {
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
+  type BindCommandAnswer,
   type TeamDocumentAnswer,
   type SetMemberResult,
   type TeamList,
@@ -105,6 +107,26 @@ const LIST: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CH
  * team carrying a defect that blocks a save, which is the parting the ruling forbids. The
  * counting rule itself is pinned against the real worker in `tests/worker.test.ts`.
  */
+/**
+ * The bind command the worker hands over for the answer on screen. Both lines are composed here
+ * from the answer's own path and lead bot, because a mock that typed its own command could name a
+ * file other than the one the rest of the screen is drawing.
+ */
+function bindAnswerFor(answer: TeamAnswer): BindCommandAnswer {
+  if (answer.state !== "team") {
+    return { state: "noTeamFile", reason: "there is no saved team file to bind: no team file was found" };
+  }
+  const server = "/srv/owner/.orca/scripts/agent-profiles/mcp-server.mjs";
+  const bot = answer.leadProfile.bot;
+  return {
+    state: "ready",
+    path: answer.path,
+    bot,
+    serverPath: server,
+    addCommand: `orca-ide bot tools add 'node "${server}" --team "${answer.path}"' --name agent-profiles --bot ${bot}`,
+    removeCommand: `orca-ide bot tools rm agent-profiles --bot ${bot}`,
+  };
+}
 function statusForTeam(answer: TeamAnswer): WorkerStatus {
   const problems =
     answer.state === "team"
@@ -129,6 +151,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no document was asked for in this scenario", team } satisfies TeamDocumentAnswer,
     [SET_MEMBER_REQUEST]: { status: "unchanged", team } satisfies SetMemberResult,
     [RECHECK_REQUEST]: said,
+    [BIND_COMMAND_REQUEST]: bindAnswerFor(team),
     ...overrides,
   };
 }
@@ -403,6 +426,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
   assert.deepEqual(
     [...PANEL_REQUESTS].sort(),
     [
+      "agent-profiles.bindCommand",
       "agent-profiles.createTeam",
       "agent-profiles.newTeamPreview",
       "agent-profiles.readiness",

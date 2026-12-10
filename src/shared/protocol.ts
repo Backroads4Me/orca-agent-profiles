@@ -69,6 +69,8 @@ export const READINESS_REQUEST = "agent-profiles.readiness" as const;
 export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const;
 /** Put a copy of a shipped preset at the path the request names, where none stands. */
 export const CREATE_TEAM_REQUEST = "agent-profiles.createTeam" as const;
+/** Ask for the command that puts this plugin's tool on the lead's bot, for the file on screen. */
+export const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand" as const;
 
 /** The worker posts this after it has written a team file, so open panels re-read (D18). */
 export const TEAM_CHANGED_EVENT = "agent-profiles.teamChanged" as const;
@@ -84,7 +86,8 @@ export type PanelRequestName =
   | typeof SCRUB_REQUEST
   | typeof READINESS_REQUEST
   | typeof NEW_TEAM_PREVIEW_REQUEST
-  | typeof CREATE_TEAM_REQUEST;
+  | typeof CREATE_TEAM_REQUEST
+  | typeof BIND_COMMAND_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
 export const PANEL_REQUESTS: readonly PanelRequestName[] = [
@@ -99,6 +102,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   READINESS_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   CREATE_TEAM_REQUEST,
+  BIND_COMMAND_REQUEST,
 ];
 
 /** The tones Orca's status bar item and badges accept; the worker may not invent others. */
@@ -580,6 +584,40 @@ export type TeamList = {
 };
 
 /**
+ * The command the owner pastes to put this plugin's tool on the lead's bot.
+ *
+ * The worker owns the whole line, the quoting included. The paths, the bot and the server the
+ * line starts are facts about the owner's disk that only the worker reads, so a screen that
+ * rebuilt the line would be free to name a file the worker never confirmed; it draws what it is
+ * given. `path`, `bot` and `serverPath` are the facts the line was built from, so the screen can
+ * say which file it binds without repeating a path it did not read.
+ *
+ * A state that hands over no command carries no `addCommand` or `removeCommand` at all. A half
+ * line is worse than none: pasting a command for a file the owner never chose starts their lead on
+ * the wrong team, and one for a server nobody installed registers a tool that dies on the first
+ * dispatch. So `noTeamFile` says the screen holds no saved team file, `noServer` names the stable
+ * path it checked and what was missing there, and `refused` carries the reason the command builder
+ * gave for a path a shell could act on.
+ */
+export type BindCommandAnswer =
+  | {
+      state: "ready";
+      /** The team file the command binds, as the disk holds it. */
+      path: string;
+      /** The lead bot the saved file names. */
+      bot: string;
+      /** The stable copy of the MCP server the command starts. */
+      serverPath: string;
+      /** The one line to paste: `orca-ide bot tools add '<server command>' --name ... --bot ...`. */
+      addCommand: string;
+      /** The line to paste first when the bot already carries the tool. */
+      removeCommand: string;
+    }
+  | { state: "noTeamFile"; reason: string }
+  | { state: "noServer"; serverPath: string; reason: string }
+  | { state: "refused"; reason: string };
+
+/**
  * Every request name the worker answers, and the only names it answers. Handler
  * registration is driven from this list, so a name outside it reaches no handler
  * at runtime: the list is the boundary, not a description of one.
@@ -609,6 +647,9 @@ declare module "orca" {
     [READINESS_REQUEST]: { input: ReadinessInput | undefined; output: Readiness };
     [NEW_TEAM_PREVIEW_REQUEST]: { input: NewTeamPreviewInput | undefined; output: NewTeamPreview };
     [CREATE_TEAM_REQUEST]: { input: CreateTeamInput; output: SetMemberResult };
+    // The bind command is a read of the file on screen and of the stable copy's path: the panel
+    // draws the lines the worker composed and runs nothing.
+    [BIND_COMMAND_REQUEST]: { input: TargetedRequest | undefined; output: BindCommandAnswer };
   }
 
   interface PluginPanelEvents {
