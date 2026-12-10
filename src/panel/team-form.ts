@@ -5,9 +5,8 @@
 // This module holds no drawing and no state. The panel maps over `fieldsFor`, so
 // a control and the path it edits cannot be written down twice and disagree, and
 // a later save can take the edited paths and values as they stand. The paths are
-// the document's own (`team.name`, `members.0.model`), not the roster's: the
-// screen numbers members from 1 in the file's order, which is not the order the
-// roster sorts them into.
+// the document's own (`team.name`, `members.0.model`). The form numbers members
+// from 1 in the file's own order, which is the order it draws them in.
 //
 // The file is the source of every value. A key the file does not carry reads as
 // absent, and no default is invented here: the panel shows the empty value, and
@@ -128,7 +127,7 @@ export function sectionsFor(document: Record<string, unknown>): readonly FieldSe
       kind,
       optional,
       // A switch the file says nothing about is on: that is the schema's answer to an
-      // absent `enabled` or `writes`, and the roster's count of members follows it too.
+      // absent `enabled` or `writes`, and the form shows the member as it holds it.
       read: () => (kind === "switch" ? member[key] !== false : textAt(member, key)),
     }));
     sections.push({ heading: name === "" ? `Member ${String(index + 1)}` : name, fields });

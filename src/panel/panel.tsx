@@ -8,7 +8,7 @@
 // kept its own editable team would be a second copy of a file that is shared through git,
 // and the two would disagree (brief 251-255, design part 4).
 //
-// The editable fields beside the cards keep the same rule. The document the worker
+// The editable fields keep the same rule. The document the worker
 // handed over is the source of every value, and what the person types is held
 // beside it as a field path and a value, tied to the hash those bytes were read
 // under; the panel never rebuilds a document from its own form. A value longer
@@ -27,24 +27,17 @@
 // state: absence may be claimed only in `none`, cleanliness only in a `team` with nothing
 // counted, the problem count only from `WorkerStatus.problems` - the lines this panel lists and
 // the bar numbers - and installation by no state at all, because nothing here installs anything.
-// `tests/state-table.ts` is the table that holds every row of it, and the panel's own check
-// scenarios are generated from that table rather than hand-written beside it.
+// `dev/panel.check.ts` draws each of these states once, by hand, so a state that begins to claim
+// more than it owns turns up as a line on the screen that nobody wrote.
 //
-// What the owner decides about privacy - that a `possible` finding is not private after all -
-// lives in this panel's memory for as long as the panel is open, and nowhere else. It is never
-// written to plugin storage, and the worker treats it as an unauthenticated claim: it
-// recomputes the report from the file and matches each acceptance by path, class and digest
-// (amendments 63, 70, 74). Whether an export may go ahead is the worker's answer, never this
-// panel's arithmetic.
+// The panel keeps no record of how it drew itself. It holds no sort of its own, no word about
+// which card was open, and no copy of the team: a panel that opens has been shown nothing.
 //
-// The panel keeps no record of how it drew itself. The roster shows the members in the order
-// the file puts them, and a collapsible card opens and closes with the panel that opened it.
-// The panel's bundle stays a panel's bundle: it asks the worker to validate and to scrub,
-// which is what keeps `dist/panel.mjs` well inside the 1 MiB one file may take in the browser
-// sandbox (amendment 53).
+// The panel's bundle stays a panel's bundle: every fact that needs the schema or the file system
+// is asked of the worker, which is what keeps `dist/panel.mjs` well inside the 1 MiB one file may
+// take in the browser sandbox (amendment 53).
 import {
   atom,
-  Badge,
   Button,
   Callout,
   Card,
@@ -52,13 +45,11 @@ import {
   EmptyState,
   Heading,
   Input,
-  KeyValue,
   List,
   ListItem,
   Row,
   Stack,
   Switch,
-  Table,
   Text,
   Textarea,
   Toolbar,
@@ -67,15 +58,13 @@ import {
   set,
   update,
 } from "orca";
-import type { OrcaNode, PanelContext, TableColumn } from "orca";
+import type { OrcaNode, PanelContext } from "orca";
 import {
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
   UNVERIFIED_WORD,
-  READINESS_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
-  SCRUB_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
   TEAM_LIST_REQUEST,
@@ -86,8 +75,6 @@ import {
   reportedCount,
   reportedIssues,
   type AimedPathRefusal,
-  type Readiness,
-  type ScrubAnswer,
   type SaveDocumentInput,
   type TeamAnswer,
   type TeamList,
@@ -100,21 +87,10 @@ import {
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
 import { applyEdit, fieldsFor, sectionsFor, type TeamField } from "./team-form.ts";
-import {
-  acceptFinding,
-  acceptPossible,
-  type ScrubAcceptance,
-  type ScrubFinding,
-  type ScrubReport,
-} from "../shared/scrubber.ts";
-// The two defaults come from `defaults.ts`, not from the schema: importing the schema module here
-// would put zod in the bundle the renderer loads. The type is a type-only import, which leaves no
-// code behind.
-import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaultedText } from "../shared/defaults.ts";
 
 // ---------------------------------------------------------------------------
-// State. The screen is rebuilt from the worker's answers, and `accepted` lives in memory alone
-// (amendment 70). The one value here that outlives the panel is the path of the last Open.
+// State. The screen is rebuilt from the worker's answers, and the one value here that outlives
+// the panel is the path of the last Open.
 // ---------------------------------------------------------------------------
 /**
  * A line the panel has to say about a request, and which of the two things happened. A worker
@@ -128,9 +104,9 @@ const listing = atom<TeamList | null>(null);
 const detail = atom<TeamAnswer | null>(null);
 /**
  * The document the worker handed over for the file on screen, kept as it came:
- * `state: "document"` carries the file's own text and the hash of the bytes it was
- * read from, and the fields below are filled from that text. `unavailable` is what
- * the panel draws nothing from, and an unanswered request keeps the atom null.
+ * read from, and the form's controls are filled from that text. `unavailable` is the worker
+ * saying there are no such bytes, and its reason is what the screen says in the form's place.
+ * An unanswered request keeps the atom null.
  */
 const document = atom<TeamDocumentAnswer | null>(null);
 /**
@@ -148,9 +124,6 @@ let stash: { against: string; edits: Record<string, string | boolean> } | null =
  * which is a fact about one gesture rather than about the screen being busy.
  */
 let saving = false;
-const scan = atom<ScrubAnswer | null>(null);
-const readiness = atom<Readiness | null>(null);
-const accepted = atom<readonly ScrubAcceptance[]>([]);
 const notice = atom<Notice[]>([]);
 /**
  * The lines the panel has to say about edits it dropped. A field the person changed
@@ -189,9 +162,9 @@ let signal: AbortSignal | undefined;
  * into a team file. A text node over 16 KiB refuses the whole render ("text is too long"), so
  * every text child is clipped here at 3000 characters, which is under the limit even where one
  * character costs four bytes. A string a component *carries as a prop* has a far tighter limit
- * of 1,024 characters, and it fails worse: an oversized cell is not dropped on its own, the
- * whole Table row set is discarded and Orca draws a placeholder, and an oversized ListItem key
- * refuses the render outright. So props - cells, labels, keys, titles, descriptions, values -
+ * of 1,024 characters, and it fails worse: an oversized prop is not dropped on its own. A whole
+ * set of rows can be discarded and Orca draws a placeholder in their place, and an oversized
+ * ListItem key refuses the render outright. So props - cells, labels, keys, titles, descriptions, values -
  * go through `clipProp`, and nothing may assume a length it did not measure.
  */
 const MAX_TEXT = 3_000;
@@ -222,12 +195,8 @@ function positionKey(prefix: string, index: number): string {
   return `${prefix}.${String(index)}`;
 }
 
-/** The team variant of the answer, which is the only one that has a roster to draw. */
+/** The team variant of the answer: the one state whose fields and problem lists can be drawn. */
 type TeamView = Extract<TeamAnswer, { state: "team" }>;
-
-function teamOf(answer: TeamAnswer | null): TeamView | null {
-  return answer !== null && answer.state === "team" ? answer : null;
-}
 
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
@@ -334,10 +303,9 @@ function fieldValue(document: TeamDocumentAnswer & { state: "document" }, path: 
 }
 
 async function load(): Promise<void> {
-  const grants = [...read(accepted)];
   // The one target every request on this screen is made against, read once. Read per request
-  // and the status line, the roster, the card, the scan and the export would answer for
-  // whatever the box happened to hold as each of them happened to fire. Wrapped once here,
+  // and the status line, the listing and the fields would answer for whatever the box happened
+  // to hold as each of them happened to fire. Wrapped once here,
   // because a request asks for a target as a field of its input and not as the input itself.
   const aimed = requested();
   // An aim is part of the question, so asking again with one is asking the same question again:
@@ -352,12 +320,6 @@ async function load(): Promise<void> {
       ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
       ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
       ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), keepDocument),
-      ask(SCRUB_REQUEST, () => plugin.request(SCRUB_REQUEST, aimed, options()), (next) => set(scan, next)),
-      ask(
-        READINESS_REQUEST,
-        () => plugin.request(READINESS_REQUEST, { accepted: grants, ...aimed }, options()),
-        (next) => set(readiness, next),
-      ),
     ]);
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
@@ -445,7 +407,7 @@ async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fie
   if (doc === null) return;
   // The write is addressed to the file on screen. Sent wherever the worker's own search
   // lands, it would edit a file this person is not looking at and bring back that other
-  // file's roster to prove it.
+  // file's own answer to prove it.
   const aimed = read(target);
   const input: SaveDocumentInput = { baseHash: opened.hash, doc, ...(aimed === undefined ? {} : { target: aimed }) };
   set(busy, true);
@@ -468,77 +430,6 @@ async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fie
     saving = false;
     set(busy, false);
   }
-}
-
-/**
- * Grant acceptances for findings the owner has decided are not private. The list is sent to
- * the worker, which recomputes the report from the file and answers what is left: the panel's
- * own view decides which rows read "accepted" and never whether an export may go ahead.
- */
-function grant(more: readonly ScrubAcceptance[]): void {
-  const next = [...read(accepted)];
-  for (const each of more) {
-    if (!next.some((had) => had.path === each.path && had.rule === each.rule && had.digest === each.digest)) next.push(each);
-  }
-  set(accepted, next);
-  void ask(READINESS_REQUEST, () => plugin.request(READINESS_REQUEST, { accepted: next }, options()), (answer) =>
-    set(readiness, answer),
-  );
-}
-
-/** The worker's scan as the report shape the scrubber's own gestures take. */
-function reportOf(answer: ScrubAnswer): ScrubReport {
-  return { findings: answer.findings, counts: answer.counts, clean: answer.clean, summary: () => answer.lines };
-}
-
-// ---------------------------------------------------------------------------
-// Member status. Each line is the validator's own entry for the member's slot, so this panel
-// adds no rules of its own and shows one line per slot (amendment 55).
-// ---------------------------------------------------------------------------
-import { badgeFor, type SlotEntry } from "../shared/badges.ts";
-
-/**
- * The roster's line for one member, in plain words. The vocabulary is the shared table in
- * `src/shared/badges.ts`, which the read-only team editor reads as well, so one validator entry
- * cannot be called one thing on this screen and another thing on that one. The panel adds no
- * rules and no facts of its own. The one thing it does add is a member the lead is never shown,
- * which the shared table has no room for: nothing is wrong with that profile, and it is not a
- * profile that does anything either.
- *
- * A member the validator said nothing about gets no line at all. Nothing reported is the absence
- * of an entry, not a verdict of its own, and a word here would claim a profile that runs on an
- * agent and a model no host was ever asked about.
- */
-function memberStatus(path: string, enabled: boolean): string | undefined {
-  const entries: SlotEntry[] = (teamOf(read(detail))?.issues ?? []).map((issue) => ({ path: issue.path, layer: issue.layer }));
-  const entry = badgeFor(path, entries);
-  if (entry !== undefined) return entry.label;
-  return enabled ? undefined : "hidden from the lead";
-}
-
-// The roster's own columns. The agent and the model a member is meant to run on are not
-// columns: a missing or refused one is a status, and the line under the member's control row
-// says which slot it is, in the validator's own terms (amendment 55).
-const MEMBER_COLUMNS: readonly TableColumn[] = [
-  { key: "member", label: "Member", minWidth: "sm" },
-  { key: "whenToUse", label: "Chooses it when", hideBelow: "sm" },
-  { key: "writes", label: "Writes", width: "sm", align: "center" },
-  { key: "selection", label: "Selection", width: "md", align: "center", hideBelow: "sm" },
-];
-
-/** The roster's rows, in the order the file puts its members. */
-function memberRows(): { key: string; cells: Record<string, string | boolean | null> }[] {
-  const members = teamOf(read(detail))?.members ?? [];
-  return members.map((member, index) => ({
-    key: positionKey("members", index),
-    cells: {
-      member: clipProp(member.name),
-      whenToUse: clipProp(member.whenToUse),
-      writes: member.writes ? "yes" : "no",
-      // A file that never mentioned `selection` shows the word the schema gives the lead.
-      selection: clipProp(member.selection ?? defaultedText(SELECTION_DEFAULT)),
-    },
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -980,7 +871,6 @@ function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly stri
 
 function TeamBody({ team }: { team: TeamView }): OrcaNode {
   const held = team.issues.filter((issue) => issue.layer === "unverified");
-  const enabled = team.members.filter((member) => member.enabled).length;
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -989,74 +879,10 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
         {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
       </Stack>
       <EditorCard />
-      <LeadCard team={team} />
-      <MembersCard team={team} enabled={enabled} />
+      {missingDocument()}
       <ProblemCard entries={team.issues} />
       <HeldCard held={held} />
-      <PrivacyCard />
     </Stack>
-  );
-}
-
-/**
- * What the file declares about the lead. No installation vocabulary appears here, in any state:
- * nothing in this branch installs, checks, or can check a dispatch skill, and the host's
- * `agents.list` lists running agents, which is not a fact about what is installed.
- *
- * A field the file leaves out travels as absent and is rendered as absent beside the default it
- * falls back to. The default is a schema fact and is read from the schema module, so this panel
- * does not hold a second copy of it, and the read does not rewrite silence into a value the
- * person never wrote.
- */
-function LeadCard({ team }: { team: TeamView }): OrcaNode {
-  const lead = team.leadProfile;
-  const skill = lead.dispatchSkill === undefined ? defaultedText(DISPATCH_SKILL_DEFAULT) : lead.dispatchSkill ? "enabled" : "disabled";
-  const mode = lead.projectMode === undefined ? defaultedText(PROJECT_MODE_DEFAULT) : lead.projectMode;
-  return (
-    <Card title="Lead" description={clipProp(lead.name)}>
-      <KeyValue
-        label="Lead"
-        items={[
-          { label: "Bot", value: clipProp(lead.bot), code: true },
-          { label: "Agent", value: clipProp(lead.agent === "" ? "not chosen" : lead.agent) },
-          { label: "Model", value: clipProp(lead.model ?? "not chosen") },
-          { label: "Dispatch skill", value: clipProp(skill) },
-          { label: "Project mode", value: clipProp(mode) },
-        ]}
-      />
-      <Text muted>These are what the file declares. Nothing here installs a skill or confirms a model.</Text>
-    </Card>
-  );
-}
-
-function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): OrcaNode {
-  return (
-    <Card title="Members" description={`${String(enabled)} of ${String(team.members.length)} shown to the lead`}>
-      {/* Each member gets one line under the table, opening with the validator's own word for its
-          slot when it has one. The roster writes nothing: turning a member on or off is the
-          "Member n enabled" switch in the form above, which is held until that form's Save is
-          pressed. */}
-      <Table
-        label="Team members"
-        columns={MEMBER_COLUMNS}
-        rows={memberRows()}
-      />
-      <Stack gap="xs">
-        {team.members.map((member, index) => {
-          const status = memberStatus(`members.${String(index)}`, member.enabled);
-          return (
-            <Row key={positionKey("control.members", index)} gap="sm" align="center" wrap>
-              {status === undefined ? null : <Text>{status}</Text>}
-              {/* The member's own line, wrapped and whole. The column above ellipsises it because a
-                  column is one line wide; this is where a person reads what the member is for. */}
-              <Text muted>
-                {member.whenToUse === "" ? "no whenToUse yet" : clip(member.whenToUse)}
-              </Text>
-            </Row>
-          );
-        })}
-      </Stack>
-    </Card>
   );
 }
 
@@ -1065,7 +891,7 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
  * team, lead and member so a person reads one member's fields together.
  *
  * The document the worker handed over is the only source: the controls are filled from the file's
- * text, the members come in the file's order (which is not the order the roster sorts them into),
+ * text, the members come in the file's own order,
  * and what the person types is held beside it as a path and a value rather than written back into
  * a copy of the document. The card opens with its Save button, so the way to write the file sits
  * above the fields rather than past the end of them: what the person changed is listed by label
@@ -1086,7 +912,7 @@ function EditorCard(): OrcaNode {
     parsed = JSON.parse(opened.text);
   } catch {
     // The worker read bytes this screen cannot read as a team: nothing here can say
-    // what they hold, so no field is offered and the cards above stay the account.
+    // what they hold, so no field is offered and the lists above stay the account.
     return null;
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
@@ -1153,6 +979,23 @@ function EditorCard(): OrcaNode {
         ))}
       </Stack>
     </Card>
+  );
+}
+
+/**
+ * The form's own absence, in the worker's words. The controls are filled from the document the
+ * worker handed over, so a team the worker answers with can arrive with no document beside it
+ * and the worker's reason for that. The heading, the path and the two lists beside this line
+ * come from the team answer alone and stay drawn; this says why the fields are missing, so a
+ * person reads the reason the worker gave rather than choosing one.
+ */
+function missingDocument(): OrcaNode {
+  const opened = read(document);
+  if (opened === null || opened.state !== "unavailable") return null;
+  return (
+    <Callout tone="warning" title="The form has no document to fill" icon="warning">
+      <Text muted>{clip(opened.reason)}</Text>
+    </Callout>
   );
 }
 
@@ -1285,73 +1128,3 @@ function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
   );
 }
 
-function PrivacyCard(): OrcaNode {
-  const answer = read(scan);
-  const decided = read(readiness);
-  const grants = read(accepted);
-  const possible = answer?.findings.filter((finding) => finding.tier === "possible").length ?? 0;
-  return (
-    <Collapsible
-      title="Privacy before export"
-      description={
-        answer === null
-          ? "not scanned yet"
-          : `${String(answer.findings.length)} finding${answer.findings.length === 1 ? "" : "s"} in ${String(answer.fields)} field${answer.fields === 1 ? "" : "s"}`
-      }
-      defaultOpen
-    >
-      {answer === null ? (
-        <Text muted>Asking the worker to scan the text an export would carry.</Text>
-      ) : answer.findings.length === 0 ? (
-        <Callout tone="success" title="Nothing private found" icon="check">
-          <Text>
-            {String(answer.fields)} field{answer.fields === 1 ? "" : "s"} scanned
-            {answer.unavailable.length === 0 ? "." : `, and these could not be checked here: ${clip(answer.unavailable.join(", "))}.`}
-          </Text>
-        </Callout>
-      ) : (
-        <Stack gap="sm">
-          <List label="Privacy findings">
-            {answer.findings.map((finding, index) => (
-              <ListItem
-                key={positionKey("finding", index)}
-                title={clipProp(answer.lines[index] ?? `${finding.path}: ${String(finding.count)} ${finding.tier === "possible" ? "possible " : ""}${finding.rule}`)}
-                description={
-                  finding.tier === "possible"
-                    ? "possible: a shape that is sometimes innocent. Accept it when this file may carry it."
-                    : "This one is a credential format or a fact about this machine."
-                }
-              >
-                {isGranted(grants, finding) ? (
-                  <Badge tone="success">accepted</Badge>
-                ) : (
-                  <Button variant="ghost" size="sm" onPress={() => grant([acceptFinding(finding)])}>
-                    Accept
-                  </Button>
-                )}
-              </ListItem>
-            ))}
-          </List>
-          {possible === 0 ? null : (
-            <Button variant="outline" disabled={read(busy)} onPress={() => grant(acceptPossible(reportOf(answer)))}>
-              Accept all possible findings
-            </Button>
-          )}
-          <Text tone={decided === null ? undefined : decided.allowed ? "success" : "warning"}>
-            {decided === null
-              ? "The worker has not said whether an export may go ahead."
-              : decided.allowed
-                ? "The worker says every finding is accepted or removed: an export would be allowed."
-                : `${String(decided.unresolved.length)} finding${decided.unresolved.length === 1 ? "" : "s"} still to decide.`}
-          </Text>
-          {answer.unavailable.length === 0 ? null : <Text muted>These could not be checked here: {clip(answer.unavailable.join(", "))}.</Text>}
-        </Stack>
-      )}
-    </Collapsible>
-  );
-}
-
-/** Whether the panel's own memory holds this finding's acceptance. Display only. */
-function isGranted(grants: readonly ScrubAcceptance[], finding: ScrubFinding): boolean {
-  return grants.some((each) => each.path === finding.path && each.rule === finding.rule && each.digest === finding.digest);
-}

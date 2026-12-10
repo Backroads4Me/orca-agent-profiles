@@ -103,7 +103,17 @@ installed-copy drift reporting, the rest of the CLI.
   function; the CLI command itself refuses a dangling link before it saves. The command's own
   fault is a link to a readable file, where `WriteModeUnknown` is thrown and nothing catches it,
   so the command dies by stack trace instead of answering.
-- The worker answers the `setMember` request and no screen sends it: the panel's roster writes
-  nothing, so the request is a write path with a handler, a test and no caller.
+- The panel no longer sends the `scrub`, `readiness` or `setMember` requests: the privacy card
+  and the read-only roster left with S3, so those three worker paths have a handler, a test and
+  no caller. Delete them together with the handlers when privacy and the roster are decided.
 
 - A team of about 100 members makes the panel refuse to draw.
+- The form offers no control for a member's `selection`, the lead's `projectMode` or
+  `dispatchSkill`, so a person cannot set them from the panel and the file keeps what it holds.
+- A stray `*.team.json` file under `/tmp` joins the worker's own upward search, so a test that
+  runs the worker from a temporary directory can be answered with that file and fail for bytes
+  nobody wrote.
+- The path of the last Open is kept in the plugin's own storage, which every Orca window shares,
+  so a save in one window decides which file the next panel in another window opens.
+- A path that Open refused is remembered like one that worked, so a mistyped path stays in the
+  box until it is typed over or the box is cleared and Open is pressed again.

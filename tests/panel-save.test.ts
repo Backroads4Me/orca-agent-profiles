@@ -3,9 +3,8 @@
 //
 // Edits are listed by label with the value each holds, and the button that sends them is "Save".
 // Nothing reads as a change until someone typed it or flipped it, and nothing is sent until that
-// button is pressed. The roster above the form writes nothing on its own, so the form's
-// "Member n enabled" switch is the only enabled control and it waits for the press like every
-// other field.
+// button is pressed. The form's "Member n enabled" switch is the only enabled control on the
+// screen, it changes no member on its own, and it waits for the press like every other field.
 //
 // One press sends one `saveDocument`: the file on screen as its aim, the hash the edits were made
 // against, and the file's own parsed text with only the edited fields changed. Keys the form
@@ -163,7 +162,7 @@ type SaveAnswer = SetMemberResult | ((input: SaveDocumentInput) => SetMemberResu
  * Every request the panel makes, answered, with the team file behind it.
  *
  * `files` is what the worker reads from, so a test moves the file under the panel by writing this
- * map. The document, the roster and the answer to the save all come out of the same bytes, so no
+ * map. The document, the team answer and the save's answer all come out of the same bytes, so no
  * two parts of the screen can describe two different files. The save answers what the test says;
  * a test that says nothing is refused, which is how a save nobody meant to allow still shows up as
  * a failed assertion rather than a silent write.
@@ -431,15 +430,12 @@ test("the enabled switch follows the file's own rule: off writes false, on remov
   }
 });
 
-test("the roster writes nothing: the form's Member n enabled switch is the only one, and it waits for Save", async () => {
+test("the form's Member n enabled switch is the only one, and it waits for Save", async () => {
   const { requests, saved, memberWrites } = panelRequests(filesAsMounted(), {
     save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
   });
   const view = await openPanel(requests);
   try {
-    for (const name of ["Verifier", "Builder", "Runner"]) {
-      assert.equal(view.find({ type: "Switch", label: name }), null, `the roster draws no switch labelled "${name}"`);
-    }
     const enabled = view.findAll({ type: "Switch" }).map((element) => element.label).filter((label) => label !== undefined && /\benabled$/.test(label));
     assert.deepEqual(enabled, ["Member 1 enabled", "Member 2 enabled", "Member 3 enabled"], "one enabled switch per member, in the form");
     await view.toggle(controlFor(view, "Member 1 enabled"));
