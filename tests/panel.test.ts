@@ -981,6 +981,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
       "agent-profiles.scrub",
       "agent-profiles.setMember",
       "agent-profiles.status",
+      "agent-profiles.teamDocument",
       "agent-profiles.teamList",
       "agent-profiles.teamStatus",
     ].sort(),
