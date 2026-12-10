@@ -47,7 +47,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
-| S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | |
+| S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | save works in the panel; cleanup and live check to come |
 | S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
 | S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
@@ -69,9 +69,9 @@ installed-copy drift reporting, the rest of the CLI.
   guard lives in the caller, so a path that forgets it writes during
   `plugin check`.
 
-- A cancelled toggle request still writes: the panel's switch saves on the click, and the
-  worker's handler never reads the request's abort signal, so a press the person abandons
-  has its bytes on disk whatever the screen does next.
+- A cancelled save request still writes: the worker's `saveDocument` handler never reads the
+  request's abort signal, so a save the person abandons after pressing Save has its bytes on
+  disk whatever the screen does next.
 - The save runs no secret scan: `saveTeam` judges the document at the save gate alone,
   which filters structure issues. The scan returns with the privacy scrubber, whose rules
   it would apply.
@@ -81,14 +81,15 @@ installed-copy drift reporting, the rest of the CLI.
 - A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
   the save still answers `ok`, because the check and the rename are two steps. The save
   `saveTeam` replaced had the same limit.
-- A team file whose bytes are not valid UTF-8 cannot be toggled: the text read from it is not
-  the bytes on disk, so the save is refused as `stale` and says the file changed when it did
-  not.
+- `teamDocument` reads the file twice, once for the hash and once for the text, so a file
+  someone else replaces between the two reads is drawn as the second read's bytes under the
+  first read's hash. The save it invites is refused as `stale`, so nothing is written; what is
+  wrong is the text on the screen, and the replacement characters it can hold.
 - The read-back after a create asks only the byte question. `createFileIfAbsent` reports the
   mode it set and `confirmSave` never asks it, so `ok` after a create says nothing about the
   file's permission bits.
-- The toggle's `stale` and `invalid` answers have no test: no case moves the file under a press
-  or hands `saveTeam` a document the save gate refuses.
+- The save's `stale` and `invalid` answers have no test from the screen: no case moves the file
+  under an open panel or hands `saveTeam` a document the save gate refuses.
 - `saveTeam`'s read-back uses `WriteFs.read`, which follows a final-component symlink, while
   `readBackBytes` in `src/worker/fs-writer.ts` reads with `readNoFollow`.
 - After a write that failed and left the file unreadable, the panel's card still says the file
@@ -98,5 +99,9 @@ installed-copy drift reporting, the rest of the CLI.
 - Under a plugin check `saveDocument` refuses a save that would change nothing.
 - Saving an unchanged document reformats a hand-formatted file.
 - A team file starting with a byte order mark is reported as invalid.
-- The team CLI's `saveTeamFile` answers `saved` on a dangling symlink and turns the link
-  into a plain file, and its link errors escape as raw exceptions.
+- The team CLI's `saveTeamFile` replaces a symlink with a plain file when it is called as a
+  function; the CLI command itself refuses a dangling link before it saves. The command's own
+  fault is a link to a readable file, where `WriteModeUnknown` is thrown and nothing catches it,
+  so the command dies by stack trace instead of answering.
+- The worker answers the `setMember` request and no screen sends it: the panel's roster writes
+  nothing, so the request is a write path with a handler, a test and no caller.
