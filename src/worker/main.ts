@@ -977,8 +977,7 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
  * The file still parses: the team this returns is the file re-read and re-validated from disk,
  * so a write whose bytes did not come back as a team is never reported as a saved roster.
  * The sentence a surface says about it names the change and the switch its value, and
- * nothing about what the lead will now see or whether a bot folder exists, which is
- * `WORDING.writeSays` and `CLAIMS.write` in `tests/state-table.ts`.
+ * nothing about what the lead will now see or whether a bot folder exists.
  *
  * The schema being strict is what makes a refusal cost nothing: every object is `.strict()`, the
  * way Orca refuses an unknown manifest key, so a file carrying a key this version does not know is

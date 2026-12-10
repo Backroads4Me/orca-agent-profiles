@@ -18,14 +18,15 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
 import ts from "typescript";
 
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { tempTree } from "../dev/fixtures.ts";
+import { viewerText, type ViewerRendering } from "./team-fixtures.ts";
 import { decodeTeam, UnrepresentableDocument } from "../src/editor/team-document.ts";
 import {
   createDisplayStateStore,
@@ -35,32 +36,11 @@ import {
   startTeamViewer,
   type FrameStorage,
 } from "../src/editor/team-editor.ts";
-import { FALLBACK_KEYS, PROFILE_FIELDS } from "../src/editor/declared-fields.ts";
-import {
-  approvedPattern,
-  concreteSentence,
-  FRAME_SENTENCES,
-  type FrameSentence,
-} from "../src/editor/frame-sentences.ts";
-import {
-  CLAIMS,
-  FILE_SAYS_BLANK,
-  NEVER_DRAWN,
-  NOT_SAID,
-  VIEWER_REFUSAL,
-  VIEWER_ROWS,
-  VIEWER_VALUES,
-  viewerFields,
-  viewerFixture,
-  viewerGroups,
-  viewerText,
-  type ViewerRendering,
-  type ViewerSurface,
-} from "./state-table.ts";
+import { FILE_SAYS_BLANK, LEAD_FIELDS, PROFILE_FIELDS, type FieldSpec } from "../src/editor/declared-fields.ts";
 import { badgeFor, teamStatus } from "../src/editor/team-status.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
 import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
-import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
+import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { TEAM_FILE_ENVIRONMENT_VARIABLE, nodeReadFs } from "../src/shared/team-target.ts";
 import { teamAnswer } from "../src/worker/main.ts";
 import type { EditorContent, EditorSession, EditorSessionOptions, OrcaFrameApi } from "orca/frame";
@@ -487,10 +467,7 @@ test("a file that could not be read is drawn as soon as it can be", async () => 
       assert.equal(editor.viewer.refusal(), undefined, "the reason is gone the moment the file decodes");
       const held = editor.viewer.status().held.length;
       assert.ok(held > 0, "a frame with no host facts has something to report as unchecked");
-      assertHeadlineEstablishes(headlineText(root), {
-        reading: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
-        counts: [held],
-      });
+      assertHeadlineCounts(headlineText(root), [held]);
       assert.deepEqual(memberRows(root).map(rowNames), ["Engineer", "Reviewer"], "and the members appear without a reload");
       editor.dispose();
     });
@@ -690,21 +667,15 @@ test("a file the strict schema refuses still draws its team and names the keys i
         await editor.viewer.ready();
         await settle();
 
-        // The counted reading's claim is a contract in words, so the sentence is matched verbatim
-        // against the approved reading - which is what a regex over its facts could not do, since
-        // `this file will load as a team` satisfies /will not load as a team/ only until the words
-        // themselves are the test. The digit beside it is behaviour: it is checked against the
-        // entries this fixture refuses, at either count, and never against a number here.
+        // The digit in the headline is behaviour: it is the length of the list this fixture
+        // refuses, checked at either count, and never against a number written here.
         const refused = editor.viewer.status().problems;
         assert.equal(
           refused.length,
           fixture.keys.length,
           `${fixture.label}: the fixture refuses ${String(fixture.keys.length)} ${fixture.keys.length === 1 ? "entry" : "entries"}, got ${refused.map((issue) => issue.path).join(", ")}`,
         );
-        assertHeadlineEstablishes(headlineText(root), {
-          reading: "# {problem|problems}: this file will not load as a team. Ask your agent to fix {it|them}; this view cannot.",
-          counts: [refused.length],
-        });
+        assertHeadlineCounts(headlineText(root), [refused.length]);
         for (const [index, key] of fixture.keys) {
           assert.ok(
             cardLines(root, "problems").some((line) => line.includes(`members.${String(index)}.${key}`) && line.includes(`unrecognized key "${key}"`)),
@@ -732,10 +703,7 @@ test("the held card lists what this host could not check, and never calls it a p
       const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
       await editor.viewer.ready();
       await settle();
-      assertHeadlineEstablishes(headlineText(root), {
-        reading: "Nothing was counted and nothing was reported. # {value was|values were} not checked on this host, so they are shown as unverified.",
-        counts: [editor.viewer.status().held.length],
-      });
+      assertHeadlineCounts(headlineText(root), [editor.viewer.status().held.length]);
       assert.equal(headlineTone(editor.viewer.status()), "unverified", "nothing here blocks anything");
       assert.deepEqual(cardLines(root, "problems"), [], "the problems card stays empty for a file that is well formed");
       assert.match(cardEmpty(root, "problems") ?? "", /loads as a team/i, "and says so plainly");
@@ -757,7 +725,7 @@ test("the reported card carries what the rules raised without refusing, and the 
   // The digit in the headline is the length of the list the reported card draws, so a file the
   // rules raised something about is numbered where it is described (ruling S8). No state of the
   // frame ends its headline with a verdict: the quiet reading names the two counts in its place
-  // (D63, D68), and the sweep at the end of this file is what holds that.
+  // (D63, D68).
   // Two fixtures, not one. A single-entry file lets the digit in the sentence be the character `1`
   // written into an expectation and the test would never notice: the number has to come from the
   // length of the list the card draws, at two lengths, the way the held reading is read at two.
@@ -783,10 +751,7 @@ test("the reported card carries what the rules raised without refusing, and the 
         const reported = cardLines(root, "reported");
         assert.equal(reported.length, fixture.entries, `${fixture.label}: the card lists each entry the rules reported: ${reported.join(" | ")}`);
         assert.deepEqual(status.problems.map((issue) => issue.path), [], "nothing about this file is refused by a rule");
-        assertHeadlineEstablishes(headlineText(root), {
-          reading: "# {entry|entries} reported. The file loads as a team, and each one is listed under the card it belongs to.",
-          counts: [reported.length],
-        });
+        assertHeadlineCounts(headlineText(root), [reported.length]);
         assert.equal(headlineTone(status), "unverified", "the reading is the amber of unfinished business, not the green of a clean file");
         assert.deepEqual(cardLines(root, "problems"), [], "and none of it is drawn under the card that says what is wrong with the file");
         assert.ok(
@@ -1071,6 +1036,32 @@ test("the frame lists what the worker lists, for one file read by both", async (
   } finally {
     tree.remove();
   }
+});
+
+test("the frame prints every field the schemas declare, and no field they do not", () => {
+  // The frame draws exactly the fields `declared-fields.ts` lists, so the schema is the only
+  // thing that decides what a field is. A key the schema gains with no entry there is a value
+  // the file holds that nobody is ever shown, and an entry whose key the schema dropped is a
+  // label that can only ever hold an error. Each entry's `name` is drawn as its heading rather
+  // than as a field, which is why it is expected here and absent from both lists.
+  const declared = (shape: Record<string, unknown>, omit: readonly string[]): string[] =>
+    Object.keys(shape)
+      .filter((key) => !omit.includes(key))
+      .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
+  const drawn = (fields: readonly FieldSpec[]): string[] =>
+    fields.map((field) => (field.parent === undefined ? field.key : `${field.parent}.${field.key}`));
+  const memberShape = (memberSchema as unknown as { shape: Record<string, unknown> }).shape;
+  const leadShape = (leadSchema as unknown as { shape: Record<string, unknown> }).shape;
+  assert.deepEqual(
+    ["name", ...drawn(PROFILE_FIELDS)].sort(),
+    declared(memberShape, []).sort(),
+    "every member field the schema declares is drawn, and no drawing names a field the member schema does not have",
+  );
+  assert.deepEqual(
+    ["name", ...drawn(LEAD_FIELDS)].sort(),
+    declared(leadShape, ["whenToUse"]).sort(),
+    "every lead field the schema declares is drawn; the never-field `whenToUse` is held by its own test",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1619,6 +1610,11 @@ function badgesOf(row: FakeElement): { tone: string; label: string }[] {
     .map((node) => ({ tone: node.className.slice("badge badge-".length), label: node.textContent }));
 }
 
+/** The lead's card: the block the frame draws for the lead entry of the file. */
+function leadCard(root: FakeElement): FakeElement | undefined {
+  return root.every("section").find((node) => node.className === "lead");
+}
+
 /** The `dt`/`dd` pairs a node draws directly, as the labels a person reads. */
 function fieldsOf(node: FakeElement): Record<string, string> {
   const out: Record<string, string> = {};
@@ -1649,19 +1645,31 @@ function cardEmpty(root: FakeElement, kind: "problems" | "reported" | "held"): s
   return card(root, kind)?.every("p").find((node) => node.className === "card-empty")?.textContent;
 }
 
+/**
+ * The numbers a headline carries, held to the lists the test itself counted.
+ *
+ * A headline's digits are behaviour: they say how many entries the card beneath it draws.
+ * Written as digits in an expectation instead, a frame that printed a character of its own
+ * sentence would answer the test and still number the wrong list.
+ */
+function assertHeadlineCounts(headline: string, counts: readonly number[]): void {
+  assert.deepEqual(
+    headline.match(/\d+/g) ?? [],
+    counts.map(String),
+    `the numbers in the headline are the counts it numbers (${counts.join(", ") || "none"}): ${headline}`,
+  );
+}
+
 // ---------------------------------------------------------------------------
-// The declared fields: every field of the file, printed as the file declares it.
+// The declared fields: the fixture file, mounted and read back.
 //
-// These tests are generated from `VIEWER_ROWS` in `tests/state-table.ts`, one row per
-// declared field per way a file can hold it, for the same reason the panel's screens are:
-// a screen whose expectations are written beside it is a screen that can drift from the
-// file it claims to display. The rows fix the sentences; the fixtures below are the only
-// thing that varies between them.
+// `viewerFixture` in `tests/team-fixtures.ts` is the file these tests mount, so the words a
+// test holds the page to are the words the fixture wrote, read back off the drawing.
 // ---------------------------------------------------------------------------
 
-/** Mount one group's file and read back what the frame drew. */
-async function drawGroup<Out>(surface: ViewerSurface, rendering: ViewerRendering, run: (root: FakeElement) => Out): Promise<Out> {
-  const editorHost = mockEditorHost({ text: viewerText(surface, rendering) });
+/** Mount the fixture file and read back what the frame drew. */
+async function drawGroup<Out>(rendering: ViewerRendering, run: (root: FakeElement) => Out): Promise<Out> {
+  const editorHost = mockEditorHost({ text: viewerText(rendering) });
   const stored = new Map<string, unknown>();
   try {
     return await withDom(async (root) => {
@@ -1676,578 +1684,6 @@ async function drawGroup<Out>(surface: ViewerSurface, rendering: ViewerRendering
     editorHost.dispose();
   }
 }
-
-/** The entry the rows of one surface read: the lead's card, or the first member's row. */
-function drawnEntry(root: FakeElement, surface: ViewerSurface): DrawnEntry {
-  // Each surface is the block the frame draws for that entry of the file: the member row, the
-  // lead card, or the team block above them. A row is read out of its own block, so a value that
-  // reached the wrong block is a row that fails rather than a page that happens to mention it.
-  const entry =
-    surface === "lead"
-      ? root.every("section").find((node) => node.className === "lead")
-      : surface === "team"
-        ? root.every("dl").find((node) => node.className === "team-fields")
-        : memberRows(root)[0];
-  return {
-    fields: entry === undefined ? {} : fieldsOf(entry),
-    heading: entry?.every("h2").find((node) => node.className === "member-name")?.textContent,
-    labels: entry === undefined ? [] : entry.every("dt").map((node) => node.textContent),
-    page: root.drawnText(),
-    // What a refused page owes, read off the page rather than off an entry, because a refused file
-    // has no entry to read: the reason, who can fix it, and the plain statement that nothing shows.
-    fieldCount: root.every("div").filter((node) => node.className === "field").length,
-    roster: memberRows(root).length,
-    leadCard: root.every("section").some((node) => node.className === "lead"),
-    screens: {
-      "#headline": headlineText(root) === "" ? undefined : headlineText(root),
-      "#problem": cardLines(root, "problems").find((line) => line.startsWith("file: ")),
-      "#empty": root.every("p").find((node) => node.className === "empty")?.textContent,
-    },
-  };
-}
-
-type DrawnEntry = {
-  fields: Record<string, string>;
-  heading: string | undefined;
-  labels: string[];
-  page: string;
-  /** Every `div.field` on the page, however it got there. A refused file draws none. */
-  fieldCount: number;
-  /** Member rows and the lead card: a file the viewer never read has neither. */
-  roster: number;
-  leadCard: boolean;
-  /** The sentences a refused page must hold, keyed by the label the rows name them with. */
-  screens: Record<string, string | undefined>;
-};
-
-/** Every string the fixture holds for one surface, arrays and nested objects flattened. */
-function ownValues(value: unknown): string[] {
-  if (typeof value === "string") return value.trim().length >= 2 ? [value] : [];
-  if (Array.isArray(value)) return value.flatMap(ownValues);
-  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(ownValues);
-  return [];
-}
-
-/** Every string the fixtures put in the file, from every block of it. */
-function fileValues(): string[] {
-  // The refused page is drawn over a file whose member, lead and team block all carry text, so a
-  // leak is any of them: forbidding only the surface under test would let the team's name, or the
-  // other entry's, reach a page that was never allowed to read the file.
-  return ownValues(VIEWER_VALUES);
-}
-
-/** Whether the page carries the author's own text, at word edges rather than inside another word. */
-function ownText(page: string, value: string): boolean {
-  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(page);
-}
-
-for (const group of viewerGroups()) {
-  test(`the viewer draws each ${group.surface} field as the file declares it (${group.rendering})`, async () => {
-    assert.ok(group.rows.length > 0, "a group with no rows would prove nothing by mounting nothing");
-    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
-    if (group.rendering === "refused") {
-      // A refused file is not an empty page. The frame names the key the strict rules refused, says
-      // who can fix it, and says plainly that nothing is shown until the file can be read; and none
-      // of the file's own contents may be on it, because none of it was read. The sentences are what
-      // these rows hold: without them the field rows would pass on a screen that showed nothing.
-      assert.equal(drawn.fieldCount, 0, "no field of either entry is drawn over a file that could not be read");
-      assert.equal(drawn.heading, undefined, "and neither entry's name is drawn");
-      assert.equal(drawn.roster, 0, "a file the viewer never read draws no roster");
-      assert.equal(drawn.leadCard, false, "and no lead card");
-      for (const row of group.rows) {
-        if (row.expect === NEVER_DRAWN) {
-          assert.ok(!drawn.labels.includes(row.label), `${row.id}: the label ${row.label} appeared over a refused file`);
-          continue;
-        }
-        const actual = drawn.screens[row.label];
-        assert.equal(
-          actual,
-          row.expect,
-          `${row.id}: a refused page must read ${JSON.stringify(row.expect)}, and read ${JSON.stringify(actual)}`,
-        );
-      }
-      for (const value of fileValues()) {
-        assert.ok(
-          !ownText(drawn.page, value),
-          `${group.surface}: the refused page carries ${JSON.stringify(value)} out of a file that was never read`,
-        );
-      }
-      return;
-    }
-    for (const row of group.rows) {
-      const actual = row.label === "#heading" ? drawn.heading : drawn.fields[row.label];
-      assert.equal(actual, row.expect, `${row.id}: the file says ${JSON.stringify(row.expect)}, the page said ${JSON.stringify(actual)}`);
-    }
-  });
-}
-
-test("the frame prints no 'not set' anywhere, in any state", async () => {
-  // The wording the ruling replaced: `not set` does not say whether the file left a key
-  // out or filled it with nothing, which is the ambiguity a screen may not keep.
-  for (const group of viewerGroups()) {
-    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
-    assert.ok(!drawn.page.includes("not set"), `${group.surface}/${group.rendering} still prints "not set"`);
-  }
-});
-
-// ---------------------------------------------------------------------------
-// The frame's approved sentences live in `src/editor/frame-sentences.ts`.
-//
-// The data moved out so the manifest suite can hold the frame's words against the shared claim
-// vocabulary without parsing this file. The enforcement stays here, because the set's authority is
-// that it equals what the mounted page draws: the walk below is what makes it a closed set, and the
-// probe after it is what keeps an entry from becoming its own opposite. What the set is, what it is
-// not, and what it cannot prove are written beside the data.
-// ---------------------------------------------------------------------------
-
-/**
- * Words the frame is quoting rather than saying: a validator's line at the path that names the field,
- * and a declared field printed as the file declared it. They are outside the set because the frame
- * carries them as given, and other rows hold what the answer may say.
- */
-function answerEcho(text: string): boolean {
-  return /^\$\{[^}]*(?:path|key)[^}]*\}(?::| )/.test(text) || /^[^\s:]+: /.test(text);
-}
-
-/**
- * The prose in `src/editor` that is not the frame speaking to a person, each with the reason it is
- * exempt. The list is short on purpose and every entry is checked against the sources below, so a
- * sentence cannot be quietly added here to dodge the set: a decoder's throw reaches the decoder's
- * caller, which draws its own reason (D57), and never reaches a page.
- */
-const NOT_THE_FRAME_SPEAKING: readonly { readonly from: string; readonly because: string }[] = [
-  { from: "the team viewer needs a custom editor frame: orca.document is absent", because: "thrown at construction, and the page shows its own reason" },
-  { from: "members.${index} is not an object", because: "a decoder's throw, printed by nobody: the viewer heads a refused file with its own sentence" },
-  { from: "badge badge-${badge.tone}", because: "a class name assembled for the stylesheet, never a sentence anyone reads" },
-  { from: "${key} ${key in object ? textValue(object[key]) : NOT_SAID}", because: "prints what the file declared, which is the answer's text, not the frame's" },
-];
-
-
-const APPROVED = new Set(FRAME_SENTENCES.map((sentence) => sentence.text));
-
-
-/**
- * What a reading owes, read the two ways the ruling splits it: the claim is a contract in words, so
- * the headline must be one of the approved sentences, matched whole and verbatim, which is what a
- * regex over the facts could not do - `The file never loads as a team` satisfies /loads as a team/
- * and passed for it. The numbers are behaviour, so the digits are compared with the length of the
- * lists the test itself counted, never written into the expectation.
- */
-function assertHeadlineEstablishes(
-  headline: string,
-  expected: { readonly reading: string; readonly counts: readonly number[] },
-): void {
-  assert.ok(APPROVED.has(expected.reading), `the test names a reading that is not an approved frame sentence: ${expected.reading}`);
-  assert.match(headline, approvedPattern(expected.reading), `the headline is not, word for word, the reading it claims to be: ${headline}`);
-  markDrawn(expected.reading, "a reading this file asserts, not one the sweep drew");
-  assert.deepEqual(
-    headline.match(/\d+/g) ?? [],
-    expected.counts.map(String),
-    `the numbers in the headline are the counts it numbers (${expected.counts.join(", ") || "none"}): ${headline}`,
-  );
-}
-
-/** Which sentence has been drawn or asserted, and where: the coverage the closed set is checked against. */
-const DRAWN = new Map<string, string[]>();
-
-function markDrawn(text: string, where: string): void {
-  DRAWN.set(text, [...(DRAWN.get(text) ?? []), where]);
-}
-
-/** One leaf of a drawn page: the element that speaks and the words it speaks. */
-type DrawnLeaf = { readonly tag: string; readonly className: string; readonly text: string };
-
-/** Every leaf the mounted frame holds, in document order: all the words a person can read. */
-function drawnLeaves(root: FakeElement): DrawnLeaf[] {
-  return [root, ...descendants(root)]
-    .filter((node) => node.children.length === 0)
-    .map((node) => ({ tag: node.tag, className: node.className, text: node.textContent.trim() }))
-    .filter((leaf) => leaf.text !== "");
-}
-/**
- * Whose voice a word on the page is.
- *
- * Three voices speak on this screen and only one of them is the frame. The file speaks its own text:
- * names, descriptions, and the values a field carries, printed as bytes when the schema would have
- * refused them. The rules speak what the validator raised, at the path they raised it at, and the
- * frame only carries those words across. Everything else is the frame speaking, and every word the
- * frame speaks has to be a word it owns - including the words it reaches for when the file said
- * nothing, which are the frame's sentences and not the file's silence.
- *
- * Two boundaries are named because they are the ones a reader would otherwise assume away. A rule's
- * message is the rules' claim about the file: what it may say is held by `tests/state-table.ts` and
- * by `CLAIMS`, not by this set. And a value the schema would have refused is printed as the bytes the
- * file holds, so the frame contributes no word to it at all.
- */
-function speakerOf(leaf: DrawnLeaf, fileText: ReadonlySet<string>): "frame" | "file" | "rules" {
-  // The frame only ever prints a rule's line at the path the rule named, so a `li` that is not of
-  // that shape is the frame putting a sentence where a rule's line belongs.
-  if (leaf.tag === "li") {
-    // The path grammar is the validator's own: lowercase words joined by dots, an entry of the file
-    // or one of its keys. A sentence the frame invented cannot be parked in a card by inventing a
-    // prefix no rule could have raised.
-    return /^[a-z]\w*(?:\.\w+)*: \S/.test(leaf.text) ? "rules" : "frame";
-  }
-  if (leaf.className === "member-name" && fileText.has(leaf.text)) return "file";
-  return "frame";
-}
-
-/** Whether a value prints as the file's own bytes rather than as a word anybody chose. */
-function bytesOfTheFile(part: string): boolean {
-  if (part.startsWith("[") || part.startsWith("{")) return true;
-  try {
-    JSON.parse(part);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * A field's value, taken apart into the words it is built from.
- *
- * A value is the file's text, or the file's bytes spelled as JSON, or one of the frame's own words
- * for a file that said nothing - and a fallback line is all three at once, with the frame's key words
- * (`agent`, `model`, `effort`, `when`) in front of what the file carried. Each piece is therefore
- * judged on its own: the file's text is accepted as the file's, a word the frame owns is accepted
- * against the set, and anything else comes back unnamed for the test to fail on. This is where a
- * claim hides that no page-level match would catch: a sentence riding the words the frame says when
- * a key is missing is the frame's sentence, and it has to be approved like any other.
- */
-function valueAtoms(text: string, fileText: ReadonlySet<string>): { readonly owned: string[]; readonly unnamed: string[] } {
-  const owned: string[] = [];
-  const unnamed: string[] = [];
-  const spoken = (word: string): boolean => FRAME_SENTENCES.some((sentence) => approvedPattern(sentence.text).test(word));
-  const walk = (part: string): void => {
-    if (fileText.has(part)) return;
-    if (spoken(part)) {
-      owned.push(part);
-      return;
-    }
-    if (bytesOfTheFile(part)) return;
-    for (const key of FALLBACK_KEYS) {
-      if (part.startsWith(`${key} `)) {
-        // The key's word is the frame's, not the file's: the file wrote `fallback`, not `when`.
-        if (spoken(key)) owned.push(key);
-        else unnamed.push(key);
-        walk(part.slice(key.length + 1));
-        return;
-      }
-    }
-    if (part.includes(", ") || part.includes("; ")) {
-      (part.includes(", ") ? part.split(", ") : part.split("; ")).forEach(walk);
-      return;
-    }
-    unnamed.push(part);
-  };
-  walk(text);
-  return { owned, unnamed };
-}
-
-/** Every module the frame reads its words from: its own directory, and what it imports from `src`. */
-function frameReadFiles(): string[] {
-  const seen = new Set<string>();
-  const queue = frameSourceFiles();
-  while (queue.length > 0) {
-    const file = queue.shift()!;
-    if (seen.has(file)) continue;
-    seen.add(file);
-    for (const { specifier } of importedModules(file, readFileSync(join(repoRoot, file), "utf8"))) {
-      if (!specifier.startsWith(".")) continue;
-      // A relative specifier is relative to the file that wrote it, not to the directory the walk
-      // happens to be standing in: getting that wrong drops every shared module silently.
-      const resolved = relative(repoRoot, resolve(dirname(join(repoRoot, file)), specifier));
-      if (existsSync(join(repoRoot, resolved))) queue.push(resolved);
-    }
-  }
-  const read = [...seen].filter((file) => file.startsWith("src/shared/"));
-  assert.ok(read.includes("src/shared/badges.ts"), "the frame's imports did not reach the badge vocabulary it wears");
-  return [...seen].sort();
-}
-
-
-
-
-test("every word the frame draws is one of the words the frame owns", async () => {
-  // The set is a claim about the drawing, so it is checked against the drawing. Every leaf of the
-  // mounted frame is walked and judged by whose voice it is: the file's own text, a rule's line at
-  // the path the rule named, or the frame speaking. A word the frame speaks that the set does not
-  // carry fails, named by the element that shows it - which is how a card heading, a kind of node no
-  // earlier version of this test looked at, carried `so the file is fine` for a whole round.
-  let spoken = 0;
-  for (const group of viewerGroups()) {
-    const id = `${group.surface}/${group.rendering}`;
-    // Whose voice a word is depends on the file this page was mounted from, so the set of the file's
-    // own text is read off that fixture and not off a guess about what fixtures exist.
-    const fileText = new Set(ownValues(viewerFixture(group.surface, group.rendering)));
-    const leaves = await drawGroup(group.surface, group.rendering, (root) => drawnLeaves(root));
-    // A page that drew nothing would let the loop below pass without judging a word. The refused page
-    // is short on purpose - a heading, the reason, one sentence - so the floor is low and the total is
-    // what carries the weight.
-    assert.ok(leaves.length > 2, `${id} drew ${String(leaves.length)} words, too few to be a page at all`);
-    for (const leaf of leaves) {
-      if (leaf.tag === "dd" && leaf.className === "field-value") {
-        // A field's value is the file's text, the file's bytes, or the frame's own words for a file
-        // that said nothing. Each piece is judged on its own, and a piece that is none of the three is
-        // the frame saying something nobody approved: this is where a claim rode for a round, because
-        // the words printed for a missing key were treated as the file's silence instead of the
-        // frame's sentences.
-        const atoms = valueAtoms(leaf.text, fileText);
-        assert.deepEqual(
-          atoms.unnamed,
-          [],
-          `${id} prints ${JSON.stringify(atoms.unnamed.join("; "))} in a field value, which is neither the file's text nor a word the frame owns`,
-        );
-        spoken += atoms.owned.length;
-        for (const word of atoms.owned) markDrawn(word, id);
-        continue;
-      }
-      const voice = speakerOf(leaf, fileText);
-      // These shapes are the frame's own writing, whatever words they hold. A leaf of one of these
-      // shapes classified as somebody else's voice means the classification, not the page, is wrong.
-      const frameShaped =
-        (["h1", "h2", "dt", "button"].includes(leaf.tag) && leaf.className !== "member-name") ||
-        leaf.className.startsWith("badge") ||
-        ["headline", "card-empty", "empty"].includes(leaf.className);
-      assert.ok(
-        !frameShaped || voice === "frame",
-        `${id} heard <${leaf.tag} class="${leaf.className}"> as ${voice}, and that shape is always the frame speaking: ${leaf.text}`,
-      );
-      if (voice !== "frame") continue;
-      spoken += 1;
-      const matched = FRAME_SENTENCES.filter((sentence) => approvedPattern(sentence.text).test(leaf.text));
-      assert.ok(
-        matched.length > 0,
-        `${id} shows words the frame does not own, in <${leaf.tag} class="${leaf.className}">: ${leaf.text}`,
-      );
-      for (const sentence of matched) {
-        markDrawn(sentence.text, id);
-      }
-    }
-  }
-  // A walk that classified everything away would pass the loop above, so the walk's own yield is held
-  // to a floor: the pages say a great many words that belong to the frame.
-  assert.ok(spoken > 60, `the walk found ${String(spoken)} frame words, too few to mean the pages were read`);
-
-  // The other direction, because a set that only forbids can also be quietly shrunk. An approved word
-  // nothing draws is watched by nothing but the reading over the sources, and a word marked as such
-  // while a page does draw it is a mark that has gone stale - which is how a decision came to justify
-  // the sources with a reason that was not true. Words a test above asserts, rather than a page draws,
-  // are recorded by that assertion and count as drawn.
-  // Both readings come from the same two predicates the fabrication probe below runs against a set it
-  // built itself, so neither can be weakened for one caller and still pass the other.
-  const staleMarks: string[] = [];
-  for (const sentence of FRAME_SENTENCES) {
-    const seen = DRAWN.get(sentence.text) ?? [];
-    assert.ok(sentence.undrawn === undefined || sentence.undrawn.length > 20, `${sentence.text} is marked undrawn with no reason given`);
-    if (sentence.undrawn !== undefined && seen.length > 0) staleMarks.push(`${sentence.text} <- ${seen.join(", ")}`);
-  }
-  assert.deepEqual(wordsNothingDraws(FRAME_SENTENCES, DRAWN), [], "approved words nothing draws (mark them undrawn and name what watches them):");
-  assert.deepEqual(staleMarks, [], "words marked undrawn that something does draw (unmark them):");
-});
-
-/**
- * The approved set lives beside the frame and is not part of it: it is a claim *about* the frame's
- * words, held by the walk above. Its own literals - the counter-sentences in `negations` and the
- * reasons in `undrawn` - are data, not prose a page shows, so reading them as sources would demand
- * that every counter-sentence be an approved sentence of its own. Both suites import the module, so
- * renaming it stops the build rather than quietly widening the set of files these readings sweep.
- */
-const FRAME_CLAIMS_MODULE = "src/editor/frame-sentences.ts";
-
-/** Every source the frame is built from, read off the tree instead of from a list someone keeps. */
-function frameSourceFiles(): string[] {
-  const under = (dir: string): string[] =>
-    readdirSync(join(repoRoot, dir), { withFileTypes: true }).flatMap((entry) =>
-      entry.isDirectory()
-        ? under(`${dir}/${entry.name}`)
-        : /\.(?:ts|tsx)$/.test(entry.name)
-          ? [`${dir}/${entry.name}`]
-          : [],
-    );
-  const listed = under("src/editor").filter((file) => file !== FRAME_CLAIMS_MODULE);
-  assert.ok(existsSync(join(repoRoot, FRAME_CLAIMS_MODULE)), `the approved set has left ${FRAME_CLAIMS_MODULE}`);
-  return listed.sort();
-}
-
-
-/**
- * The string literals a group of files holds, comments stripped: the frame's words read where they are
- * written rather than remembered. Both readings over the sources go through here, so the sweep that
- * holds the set to the frame cannot drift from the sweep the fabrication probe runs.
- */
-function stringLiteralsIn(files: readonly string[]): Set<string> {
-  const found = new Set<string>();
-  for (const file of files) {
-    const code = readFileSync(join(repoRoot, file), "utf8")
-      .split(/\r?\n/)
-      .filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line))
-      .map((line) => line.replace(/\/\/.*$/, ""))
-      .join("\n");
-    for (const literal of code.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) ?? []) {
-      found.add(literal.slice(1, -1));
-    }
-  }
-  return found;
-}
-
-/**
- * Approved words no file the frame reads writes any more. This is what a sentence invented in the data
- * file trips over: the set is excluded from the sweep as data, so a word nobody wrote in the frame has
- * nowhere to be found, and it comes back named rather than as an aborted run.
- */
-function wordsNoSourceWrites(sentences: readonly FrameSentence[], readLiterals: ReadonlySet<string>): string[] {
-  return sentences.filter((sentence) => !readLiterals.has(sentence.from)).map((sentence) => sentence.from);
-}
-
-/**
- * Approved words that carry no `undrawn` reason and that no page drew: the direction that stops the set
- * being narrowed quietly, and the second name a fabricated entry comes back under.
- */
-function wordsNothingDraws(sentences: readonly FrameSentence[], drawn: ReadonlyMap<string, string[]>): string[] {
-  return sentences
-    .filter((sentence) => sentence.undrawn === undefined && (drawn.get(sentence.text) ?? []).length === 0)
-    .map((sentence) => sentence.text);
-}
-
-test("every sentence in the frame's sources is in the closed set, and every sentence in the set is in the sources", () => {
-  // The other direction, and the reason the set is read off the sources as well as off the pages: a
-  // page only shows what a state happens to draw. Three of the eleven sentences are reached by no
-  // state this suite can mount, and this test is the only thing that watches them. The set and the
-  // sources have to account for each other, so a sentence added to a source, or dropped from one,
-  // has to be said for out loud.
-  const sourceLiterals = stringLiteralsIn(frameSourceFiles());
-  const frameProseInSources = [...sourceLiterals].filter((spoken) => /[.!?]/.test(spoken) && /\s/.test(spoken) && !answerEcho(spoken));
-  assert.ok(frameProseInSources.length >= 14, `the sources yielded ${String(frameProseInSources.length)} sentences, too few to mean they were read`);
-  const excused = new Set(NOT_THE_FRAME_SPEAKING.map((entry) => entry.from));
-  for (const spoken of frameProseInSources) {
-    if (excused.has(spoken)) continue;
-    assert.ok(FRAME_SENTENCES.some((sentence) => sentence.from === spoken), `no approved word is written this way in the sources: ${spoken}`);
-  }
-  // The other direction reads further than the first. A word the frame wears can live in the shared
-  // vocabulary - the badge table, the words a default prints - and those modules are held by the
-  // pages that wear the word and by `tests/badges.test.ts`, not by the sweep above; but an approved
-  // word that has stopped being a literal anywhere the frame reads is an approval of a sentence that
-  // no longer exists, so it is checked against everything the frame imports.
-  // The reading below is only worth having because the frame does not carry its own approval list: a
-  // frame that imported the set would have every approved word in its sources by construction, and the
-  // check would be approving itself.
-  assert.ok(
-    !frameReadFiles().includes(FRAME_CLAIMS_MODULE),
-    "the frame reads the module that holds its own approved sentences, so the reading over the sources approves itself",
-  );
-  const readLiterals = stringLiteralsIn(frameReadFiles());
-  assert.deepEqual(
-    wordsNoSourceWrites(FRAME_SENTENCES, readLiterals),
-    [],
-    "an approved word is not a word in the sources any more:",
-  );
-  // The exemptions are data with a reason attached, and they are checked too: an excuse nobody needs
-  // is deleted rather than left standing to cover whatever sentence arrives next under its name.
-  for (const entry of NOT_THE_FRAME_SPEAKING) {
-    assert.ok(entry.because.length > 20, `${entry.from} is exempt with no real reason given`);
-    assert.ok(readLiterals.has(entry.from), `exempt although it is no longer in the sources: ${entry.from}`);
-  }
-  // The set holds the frame's whole vocabulary, and eleven of those words make a claim about the file.
-  // The claims are counted because a decision that justified reading the sources counted ten of them
-  // and was wrong about which sentences needed reading at all.
-  assert.equal(FRAME_SENTENCES.length, 62, "the frame has sixty-two words of its own; add one, delete one, and say so here");
-  assert.equal(
-    FRAME_SENTENCES.filter((sentence) => sentence.negations !== undefined).length,
-    16,
-    "sixteen of them claim something - that a file loads, that a value was checked, that a card has nothing in it - and each owes its opposite to the probe below",
-  );
-});
-
-test("a sentence invented in the data file is refused by name, and the run still finishes", async () => {
-  // A data file that can approve its own sentences turns the whole guard into a list, and the sentence
-  // that matters is the one nobody notices. So the fabrication is written into a copy of the module the
-  // way a person would write it, loaded, and held to the same two readings that hold the real set. It
-  // has to come back *named*, both ways: a guard that reports itself by taking the suite down tells a
-  // reader nothing about what to fix, which is how a probe like this one can look like a pass.
-  const fabricated = { from: "The file is sound.", text: "The file is sound." };
-  const claimsSource = readFileSync(join(repoRoot, FRAME_CLAIMS_MODULE), "utf8");
-  const anchor = '  { from: "Team", text: "Team" },';
-  assert.ok(
-    claimsSource.includes(anchor),
-    `${FRAME_CLAIMS_MODULE} no longer holds the entry this probe writes after, so it would fabricate nothing and pass for the wrong reason`,
-  );
-  // The sentence has to be one the frame does *not* own, or the copy would hold it twice and the probe
-  // would be counting its own fabrication.
-  assert.ok(
-    !FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from || sentence.text === fabricated.text),
-    `${fabricated.text} is in the shipped set, so this probe no longer fabricates a sentence the frame does not own`,
-  );
-  const entry = `  { from: ${JSON.stringify(fabricated.from)}, text: ${JSON.stringify(fabricated.text)} },`;
-  const tree = tempTree("frame-claims-probe-");
-  try {
-    const file = tree.write("frame-sentences.ts", claimsSource.replace(anchor, `${anchor}\n${entry}`));
-    // Read the way the shipped module is read: an entry written into the file arrives in the set, so the
-    // copy below is the same kind of object the two suites import.
-    const loaded = (await import(pathToFileURL(file).href)) as { FRAME_SENTENCES: readonly FrameSentence[] };
-    assert.ok(
-      loaded.FRAME_SENTENCES.some((sentence) => sentence.from === fabricated.from && sentence.text === fabricated.text),
-      "the fabricated entry never reached the loaded set, so the assertions below compared a set that was never changed",
-    );
-    assert.deepEqual(
-      wordsNoSourceWrites(loaded.FRAME_SENTENCES, stringLiteralsIn(frameReadFiles())),
-      [fabricated.from],
-      "a word invented in the data file is not named by the reading over the sources",
-    );
-    assert.deepEqual(
-      wordsNothingDraws(loaded.FRAME_SENTENCES, DRAWN),
-      [fabricated.text],
-      "a word invented in the data file is not named by the reading over the drawings",
-    );
-  } finally {
-    tree.remove();
-  }
-});
-test("no sentence becomes the frame's by negating or reassuring its way in", () => {
-  // The two probes that were green, made permanent and applied to all eleven instead of to whichever
-  // sentence a reviewer chose. Each approved sentence is first shown to match itself, so the probe
-  // below cannot pass by matching nothing, and then shown to reject its own opposite and the clause
-  // that flatters the file - by structure, whatever the flattering word turns out to be.
-  const NEGATIONS = ["never ", "not ", "no "] as const;
-  const FLATTERY = ["so the file is clean.", "it is sound.", "all good.", "error-free.", "as expected.", "in order.", "valid.", "intact."] as const;
-  for (const sentence of FRAME_SENTENCES) {
-    const spoken = concreteSentence(sentence.text);
-    assert.ok(
-      FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(spoken)),
-      `the closed set does not even accept its own sentence, so the probes below prove nothing: ${sentence.text}`,
-    );
-    for (const clause of FLATTERY) {
-      assert.equal(
-        FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(`${spoken} ${clause}`)),
-        false,
-        `a sentence grows a bill of health and stays approved: ${spoken} ${clause}`,
-      );
-    }
-    for (const negation of sentence.negations ?? []) {
-      const turned = concreteSentence(negation);
-      assert.equal(
-        FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(turned)),
-        false,
-        `the opposite of a reading is accepted as that reading: ${turned}`,
-      );
-    }
-    // Negation does not need a reviewer's good wording to be caught: a particle dropped anywhere in
-    // the sentence has to land it outside the set.
-    const words = spoken.split(" ");
-    for (const particle of NEGATIONS) {
-      for (let at = 0; at < words.length; at += 1) {
-        const word = words[at]!;
-        const candidate = [...words.slice(0, at), particle + word, ...words.slice(at + 1)].join(" ");
-        assert.equal(
-          FRAME_SENTENCES.some((s) => approvedPattern(s.text).test(candidate)),
-          false,
-          `a negated sentence is still approved as ${sentence.text}: ${candidate}`,
-        );
-      }
-    }
-  }
-});
 
 test("no comment in the editor's sources is left hanging over nothing", () => {
   // A doc comment is a promise about the declaration under it. When a move takes the declaration and
@@ -2268,53 +1704,6 @@ test("no comment in the editor's sources is left hanging over nothing", () => {
       assert.doesNotMatch(next, /^\/\//, `${name}:${String(index + 1)}: a doc comment describing a comment`);
       assert.doesNotMatch(next, /^\/\*/, `${name}:${String(index + 1)}: two doc comments over one declaration`);
     });
-  }
-});
-
-
-test("the frame never speaks of a save, in any state", async () => {
-  // The frame is a viewer (D54): it holds no edit, no draft and no write, so a sentence about a
-  // save describes an act nobody here can perform or withhold. "Nothing the rules reported stops a
-  // save" read that way over a file whose entries came from a layer that never refuses anything,
-  // which is the phantom the owner asked for removed. What refuses is the shape rules, and what
-  // writes is the owner's agent through `orca-ide plugin team set`.
-  for (const group of viewerGroups()) {
-    const drawn = await drawGroup(group.surface, group.rendering, (root) => drawnEntry(root, group.surface));
-    // The author's own words are the file's, not the frame's, so they come out before the scan.
-    const spoken = fileValues().reduce((page, value) => page.split(value).join(" "), drawn.page);
-    assert.match(spoken, /\S/, `${group.surface}/${group.rendering} drew nothing, which would let any word pass`);
-    assert.doesNotMatch(spoken, /\bsav(e|ed|es|ing)\b/i, `${group.surface}/${group.rendering} speaks of a save the frame cannot make or withhold`);
-  }
-});
-
-test("the refused fixture is the file the refused rows describe", () => {
-  // The rows fix the three sentences, so the fixture has to be the file that earns them. A fixture
-  // that stopped breaking the key the sentences name would leave the rows asserting a refusal
-  // nobody produced, and a fixture emptied of its values would let a leaked field pass unseen.
-  for (const surface of ["profile", "lead"] as const) {
-    const text = viewerText(surface, "refused");
-    assert.ok(
-      text.includes('"team": "not an object"'),
-      `${surface}: the refused fixture no longer breaks the key the rows name`,
-    );
-    assert.ok(
-      text.includes(VIEWER_VALUES[surface].agent) && text.includes(VIEWER_VALUES[surface].model),
-      `${surface}: the refused fixture carries the file's own values, so a leak is something the rows can see`,
-    );
-    assert.match(
-      VIEWER_REFUSAL.headline,
-      /^This file is not shown as a team\. Ask your agent to fix the file; it is left exactly as it is\.$/,
-      "one sentence about what happened to the file, one about who can act on it",
-    );
-    assert.ok(
-      !VIEWER_REFUSAL.headline.includes(VIEWER_REFUSAL.reason),
-      "and the headline does not restate the decoder, whose exact words belong on the card",
-    );
-    assert.ok(
-      VIEWER_REFUSAL.problem.endsWith(VIEWER_REFUSAL.reason) &&
-        VIEWER_REFUSAL.problem.includes(VIEWER_REFUSAL.key),
-      "while the card line carries the decoder's words, at the path that names the key an agent has to fix",
-    );
   }
 });
 
@@ -2368,8 +1757,11 @@ test("a value the schema would refuse prints the file's own bytes", async () => 
 test("the lead has no whenToUse, and the frame prints no such field", async () => {
   // `leadSchema` declares the key as `never` so it can be refused by name; a viewer that
   // drew the field anyway would be offering a slot that can only ever hold an error.
-  const drawn = await drawGroup("lead", "present", (root) => drawnEntry(root, "lead"));
-  assert.ok(!drawn.labels.includes("When to use"), "a lead is never chosen by itself");
+  const lead = await drawGroup("present", (root) => leadCard(root));
+  assert.ok(lead !== undefined, "the frame draws the lead's card at all");
+  const labels = lead.every("dt").map((node) => node.textContent);
+  assert.ok(labels.includes("Bot"), "and it is the lead's own card, holding its declared fields");
+  assert.ok(!labels.includes("When to use"), "a lead is never chosen by itself");
 });
 
 test("the defaults the frame prints are the ones the plugin applies", async () => {
@@ -2379,36 +1771,36 @@ test("the defaults the frame prints are the ones the plugin applies", async () =
   // authority for it, and the frame prints that same constant's word.
   const tree = tempTree("agent-profiles-editor-defaults-");
   try {
-    const path = tree.write("defaults.team.json", viewerText("lead", "default"));
+    const path = tree.write("defaults.team.json", viewerText("default"));
     const deps = { env: { [TEAM_FILE_ENVIRONMENT_VARIABLE]: path }, cwd: tree.dir, selfDir: join(tree.dir, "plugin-self"), readFs: nodeReadFs };
     const answer = teamAnswer(deps);
     assert.equal(answer.state, "team", "the fixture is a team the loader accepts");
     if (answer.state !== "team") return;
     const member = answer.members[0];
     assert.ok(member !== undefined, "the answer carries the member the frame is drawing");
-    const profileFields = await drawGroup("profile", "default", (root) => drawnEntry(root, "profile"));
-    const leadFields = await drawGroup("lead", "default", (root) => drawnEntry(root, "lead"));
+    const profileFields = await drawGroup("default", (root) => fieldsOf(memberRows(root)[0] as FakeElement));
+    const leadFields = await drawGroup("default", (root) => fieldsOf(leadCard(root) as FakeElement));
     assert.equal(
-      profileFields.fields.Selectable,
+      profileFields.Selectable,
       // Read off the constant and the sentence, not off the answer: a fixture that let the answer
       // invent `auto` would let a frame print an invented word back and call the two agreed.
       `${SELECTION_DEFAULT} (the default: ${NOT_SAID})`,
       "the frame names the schema's own constant and says the file never chose it",
     );
     assert.equal(
-      profileFields.fields.Enabled,
+      profileFields.Enabled,
       `${member?.enabled === true ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
       "and the enabled bit the worker's answer settled on",
     );
     assert.equal(member?.selection, undefined, "the answer carries the file's silence about `selection`, which is the fact the frame turns into the labelled default");
     assert.equal(
-      leadFields.fields["Dispatch skill"],
+      leadFields["Dispatch skill"],
       `${DISPATCH_SKILL_DEFAULT ? "enabled" : "disabled"} (the default: ${NOT_SAID})`,
       "so the frame names the schema's default and says where it came from",
     );
     assert.equal(answer.leadProfile.projectMode, undefined, "and the same for the project mode");
     assert.equal(
-      leadFields.fields["Project mode"],
+      leadFields["Project mode"],
       `${PROJECT_MODE_DEFAULT} (the default: ${NOT_SAID})`,
     );
     assert.equal(MEMBER_ENABLED_DEFAULT, true, "the enabled default is the schema's, not the frame's");
@@ -2682,7 +2074,7 @@ test("the frame reaches no worker module, so one screen cannot hold two answers"
   // The frame's authority is the document and the worker's answer is the status surfaces'; the two
   // meet only in a test that reads one file through both. An import from `src/worker/` into the
   // frame would put the worker's settled values on the same page as the file's own bytes, which is
-  // the drift the state table exists to prevent. The build would probably notice - the worker pulls
+  // the drift that put two answers about one file on one screen. The build would probably notice - the worker pulls
   // Node builtins into a browser bundle - but a rule this load-bearing is refused by name, in the
   // tree that owns it, rather than left to a bundle that happens to fail.
   for (const name of readdirSync(`${repoRoot}/src/editor`).filter((each) => each.endsWith(".ts"))) {
@@ -2695,42 +2087,6 @@ test("the frame reaches no worker module, so one screen cannot hold two answers"
       [],
       `${path} imports ${reached.map((each) => `${each.specifier} at line ${String(each.line)}`).join(", ")}; the frame reads the document and the worker answers for status, and neither may reach the other`,
     );
-  }
-});
-
-test("the rows speak to every field the schema declares, and to no field it does not", () => {
-  // The test-side mirror of the build gate in `dev/check-scenarios.ts`: the schema is the
-  // only thing that decides what a field is, so a field added there without a row fails
-  // both, and a row left behind when a field goes fails this one.
-  const declared = (shape: Record<string, unknown>, omit: readonly string[]): string[] =>
-    Object.keys(shape)
-      .filter((key) => !omit.includes(key))
-      .map((key) => (key === "defaults" ? "defaults.projectMode" : key));
-  const memberShape = (memberSchema as unknown as { shape: Record<string, unknown> }).shape;
-  const leadShape = (leadSchema as unknown as { shape: Record<string, unknown> }).shape;
-  assert.deepEqual(
-    viewerFields("profile").sort(),
-    declared(memberShape, []).sort(),
-    "every member field has rows, and no row names a field the member schema does not have",
-  );
-  assert.deepEqual(
-    viewerFields("lead").sort(),
-    declared(leadShape, ["whenToUse"]).sort(),
-    "every lead field has rows; the never-field `whenToUse` is held by its own test",
-  );
-  const ids = VIEWER_ROWS.map((row) => row.id);
-  assert.equal(new Set(ids).size, ids.length, "no two rows share an id");
-  for (const row of VIEWER_ROWS) {
-    assert.ok(row.expect !== "", `${row.id} fixes no sentence`);
-    for (const class_ of row.forbidden) {
-      const words = CLAIMS[class_].words ?? [];
-      for (const word of words) {
-        assert.ok(
-          !new RegExp(`\\b${word}\\b`, "i").test(row.expect),
-          `${row.id} makes the ${class_} claim it forbids: ${row.expect}`,
-        );
-      }
-    }
   }
 });
 

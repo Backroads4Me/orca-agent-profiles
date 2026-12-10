@@ -881,6 +881,32 @@ test("the current team file is the named one, else the nearest above the working
   }
 });
 
+test("a folder holding two team files is answered as a choice, and neither file is picked", () => {
+  // The walk up from the working directory stops at the first directory that holds a team file,
+  // so two of them in it is a decision the plugin cannot make: picking the first sorted name
+  // would install a team its owner never chose, which is the worse error of the two. The answer
+  // therefore names the directory and both candidates, and carries nothing read off either file.
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    tree.write("alpha.team.json", VALID_TEAM);
+    tree.write("beta.team.json", VALID_TEAM.replace("Test team", "Second team"));
+    const answer = teamAnswer(depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
+    assert.equal(answer.state, "ambiguous", `two candidates in one directory, got the state ${answer.state}`);
+    if (answer.state !== "ambiguous") return;
+    assert.equal(answer.dir, tree.dir, "the answer names the directory the choice belongs to");
+    assert.deepEqual(
+      answer.names,
+      ["alpha.team.json", "beta.team.json"],
+      "and both candidates, so the person can name the one they meant",
+    );
+    assert.equal(Object.hasOwn(answer, "path"), false, "no file was picked, so the answer carries no path");
+    assert.equal(Object.hasOwn(answer, "origin"), false, "and no origin to say how a file was chosen");
+    assert.equal(Object.hasOwn(answer, "team"), false, "and no roster drawn from either file");
+  } finally {
+    tree.remove();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Activation through Orca's own harness, and the rules that outlive one test.
 // ---------------------------------------------------------------------------
