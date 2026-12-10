@@ -207,6 +207,34 @@ export function emptyNameRefusal(roots: PathRoots): string {
 }
 
 /**
+ * Whether typed path text spells one file wherever the plugin happens to be standing.
+ *
+ * A leading `/` is the POSIX spelling, a drive letter and a separator the Windows one, and two
+ * leading backslashes open a network share. Nothing else is absolute: a relative path means a
+ * different file per working directory, and a leading `~` is the shell's spelling of a home that
+ * no shell has expanded for the plugin.
+ */
+function isAbsolutePathText(typed: string): boolean {
+  return typed.startsWith("/") || /^[A-Za-z]:[/\\]/.test(typed) || typed.startsWith("\\\\");
+}
+
+/**
+ * What the plugin says when typed full-path text names no file a create could put a team at.
+ *
+ * A create writes at the very file its path spells, so it accepts only an absolute path: guessing
+ * a folder around a relative path would write into wherever the worker happens to be standing,
+ * and `~` asks it to guess a home no shell expanded. This is the one sentence for both sides of
+ * that rule. The create refuses by it, and the panel's "New team" hint asks it, so the line under
+ * the box never promises a path the press would refuse; a surface quoting its own copy would be a
+ * second rule the other side could drift from.
+ */
+export function fullPathRefusal(typed: string): string | undefined {
+  return isAbsolutePathText(typed)
+    ? undefined
+    : `"${typed}" is not an absolute path, so this request does not name one file to create`;
+}
+
+/**
  * Whether a `folders` entry names a path inside the repository (brief 338).
  *
  * A leading `/`, `~` or `\`, a drive-absolute or drive-relative path, an empty entry and

@@ -30,9 +30,10 @@
 //
 // The line under the box names the file `Create team` puts down, and it is asked of `typedTeamFile`
 // rather than spelled out here: a name is slugged on its way to the disk, so the line carries the
-// slugged file the create writes, and a name with nothing to slug from promises nothing at all. The
-// home is written `~` because a panel is a browser sandbox with no home directory of its own and
-// that is how a person spells theirs.
+// slugged file the create writes; a name with nothing to slug from and a path the create would
+// refuse as not absolute are answered with `emptyNameRefusal` and `fullPathRefusal`, the very
+// sentences the press would be answered with. The home is written `~` because a panel is a browser
+// sandbox with no home directory of its own and that is how a person spells theirs.
 
 import {
   atom,
@@ -58,7 +59,7 @@ import {
   type NewTeamPreview,
   type SetMemberResult,
 } from "../shared/protocol.ts";
-import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, teamsDir, typedTeamFile, type PathRoots } from "../shared/paths.ts";
+import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamsDir, typedTeamFile, type PathRoots } from "../shared/paths.ts";
 
 /**
  * The panel's own request helper, handed down so a failure is named by the request that failed.
@@ -226,19 +227,20 @@ const NAME_RULE_LINE = `A name is saved as ${teamsDir(SHOWN_ROOTS)}/<name>${TEAM
 /**
  * What the line under the box says about the file the next press of `Create team` puts down.
  *
- * It is what `createTeam` will do with the same text, asked of the rule the create writes by, so a
- * person reads the file they are about to get rather than a template: the slugged file under the
- * teams folder behind a name, the text itself behind a path, and no file at all behind a name that
- * holds nothing to slug. The answer for the last of those is the worker's own refusal, which is
- * what the press would be answered with.
+ * It is what `createTeam` will do with the same text, asked of the rules the create writes and
+ * refuses by, so a person reads the file they are about to get rather than a template: the slugged
+ * file under the teams folder behind a name, the text itself behind a path that names one file,
+ * and the worker's own refusal behind a name with nothing to slug or a path that is not absolute.
+ * Both refusals are the sentences the press would be answered with, so the line under the box
+ * never promises a path the create would refuse.
  */
 function savePathLine(typed: string): string {
   const aim = typedTeamFile(SHOWN_ROOTS, typed.trim());
   if (aim.kind === "search") return NAME_RULE_LINE;
   if (aim.kind === "empty") return emptyNameRefusal(SHOWN_ROOTS);
-  return aim.name === undefined
-    ? `A full path is used as it stands: ${aim.path}.`
-    : `Saved as ${aim.path}.`;
+  if (aim.name !== undefined) return `Saved as ${aim.path}.`;
+  const refusal = fullPathRefusal(aim.path);
+  return refusal !== undefined ? refusal : `A full path is used as it stands: ${aim.path}.`;
 }
 
 /** The picker, the preview, the new file's box, and the one press that asks for the create. */
