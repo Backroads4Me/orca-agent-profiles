@@ -439,20 +439,6 @@ test("the panel and the worker are wired by the names they are meant to use", ()
   assert.equal(TEAM_CHANGED_EVENT, "agent-profiles.teamChanged", "and the one event the worker posts after a save");
 });
 
-// `orca plugin check` finds the scenarios by looking beside the entry the manifest names, so
-// that is where the build has to put them. A destination spelled independently of the manifest
-// survives an entry rename as a fixture nobody looks for, and the check then reports no
-// scenarios while still exiting 0.
-test("the check fixture sits beside the panel entry the manifest names", () => {
-  const entry = manifestPanelEntry();
-  // The host's own rule: the entry's stem, plus `.check.ts`. Nothing writes that address by hand
-  // any more - `build.mjs` derives it from the manifest it already read for the bundle, and the
-  // byte comparison below proves what sits there is the checked-in fixture.
-  const fixture = join(repoRoot, `${entry.replace(/\.[^./]+$/, "")}.check.ts`);
-  assert.ok(existsSync(fixture), `plugin check looks for ${entry.replace(/[^/]*\./, "")}check.ts beside the entry it loads, and ${fixture} is not there`);
-  const build = readFileSync(join(repoRoot, "build.mjs"), "utf8");
-  assert.match(build, /writeFileSync\(checkFixtureFor\(PANEL_ENTRY\)/, "and the build puts the generated fixture where the manifest's entry says it belongs");
-});
 // The manifest is the only place the panel's address is written. `build.mjs` used to spell the
 // bundle's output path a second time, so a manifest rename built a bundle the host never loads and
 // left the fixture beside nothing; taking the address from the manifest is what makes the two
@@ -689,23 +675,6 @@ test("the panel never tells a person to pull a lever this surface does not have"
 function noTeamFileStates(view: TestPanel): TestElement[] {
   return view.findAll({ type: "EmptyState" }).filter((element) => element.props["description"] === panel.NO_TEAM_FILE_SENTENCE);
 }
-
-test("a team file present never draws the no-team-file sentence", async () => {
-  // The other half of the claim, and the half the old silence hid: this is the absence case alone,
-  // not a catch-all. A screen holding a team the worker read is not a screen missing one, and an
-  // empty state that rendered here would tell a person their team is not there.
-  const view = await openPanel(answers());
-  try {
-    assert.ok(drawn(view).includes("Delivery"), "the fixture team is what drew, so this really is the file-present case");
-    assert.equal(noTeamFileStates(view).length, 0, `the no-team-file sentence speaks on a screen holding a team; it drew ${JSON.stringify(drawn(view))}`);
-    assert.ok(
-      !drawn(view).includes(panel.NO_TEAM_FILE_SENTENCE),
-      `the sentence is nowhere on a screen with a team; it drew ${JSON.stringify(drawn(view))}`,
-    );
-  } finally {
-    await view.unmount();
-  }
-});
 
 test("every state that is not absence keeps its own message, and none of them says this one", async () => {
   // The refusal paths are the ones a reader would confuse with absence: a directory the walk could

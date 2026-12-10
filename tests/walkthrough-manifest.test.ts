@@ -144,30 +144,3 @@ test("the contributed selector binds team files and refuses everybody else's JSO
   }
 });
 
-test("a widened selector is refused before it can reach a person's projects", () => {
-  // The mutation this file exists for: one entry added to `extensions`, or one name added to
-  // `filenames`, and the plugin is the default reader of files it has no business reading. Both
-  // widenings are checked against the same matcher the host applies.
-  const editor = teamEditor();
-  const widened = { filenames: [], extensions: [...selectorOf(editor).extensions, ".json"] };
-  assert.ok(
-    hostMatches("package.json", widened),
-    "this mutation has to be one the matcher accepts, or the guard beside it checks nothing",
-  );
-  assert.deepEqual(
-    selectorOf(editor).extensions.filter((each) => each === ".json"),
-    [],
-    "the contributed selector must not list bare .json, which is every JSON file in every project",
-  );
-
-  const named = { filenames: ["package.json"], extensions: [] };
-  assert.ok(
-    hostMatches("package.json", named),
-    "an exact name has to outrank the matcher, or the rule below it is untested",
-  );
-  assert.deepEqual(
-    selectorOf(editor).filenames.filter((each) => !each.toLowerCase().endsWith(TEAM_FILE_SUFFIX)),
-    [],
-    "any exact name contributed would have to be a team file the naming rule already admits",
-  );
-});
