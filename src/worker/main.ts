@@ -46,9 +46,9 @@ import { hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { OrcaWorkerApi } from "orca/worker";
+import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
-import type { Env } from "../shared/cli.ts";
+import { runCliAsync, type CliResult, type Env, type RunOptions } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
@@ -374,6 +374,7 @@ export type WorkerDeps = {
    * facts, a failed gather carrying its reason, and no facts supplied at all.
    */
   teamHostFacts(): HostFactsAnswer;
+  runHostChecked?<T>(action: (facts: () => HostFactsAnswer) => T): Promise<T>;
   /**
    * The signing key for the save contract's read tokens. Left out in production,
    * where the worker draws one for the process; supplied by a test that wants a
@@ -381,6 +382,61 @@ export type WorkerDeps = {
    */
   tokenKey?: Uint8Array;
 };
+
+class PendingHostCommand extends Error {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly options: RunOptions;
+
+  constructor(command: string, args: readonly string[], options: RunOptions) {
+    super("host command is not yet available");
+    this.command = command;
+    this.args = args;
+    this.options = options;
+  }
+}
+
+/**
+ * The existing validator asks for host facts lazily and synchronously. Suspend the
+ * proposal before it writes whenever a command is needed, run that command
+ * asynchronously, then rebuild from disk with its answer. The cache belongs to
+ * this request, not the worker, so a later save checks the host again.
+ */
+export async function runHostChecked<T>(
+  env: Env,
+  action: (facts: () => HostFactsAnswer) => T,
+  runner: (command: string, args: readonly string[], options: RunOptions) => Promise<CliResult> = runCliAsync,
+  timeoutMs?: number,
+): Promise<T> {
+  const answers = new Map<string, CliResult>();
+  const facts = () => gatherHostFacts({}, {
+    env,
+    timeoutMs,
+    runner(command, args, options) {
+      const key = JSON.stringify([command, args]);
+      const answer = answers.get(key);
+      if (answer !== undefined) return answer;
+      throw new PendingHostCommand(command, args, options);
+    },
+  });
+  for (;;) {
+    try {
+      return action(facts);
+    } catch (error) {
+      if (!(error instanceof PendingHostCommand)) throw error;
+      const answer = await runner(error.command, error.args, error.options);
+      answers.set(JSON.stringify([error.command, error.args]), answer);
+    }
+  }
+}
+
+function withHostChecked<T>(deps: WorkerDeps, action: (deps: WorkerDeps) => T, signal?: AbortSignal): T | Promise<T> {
+  const run = (facts: () => HostFactsAnswer) => {
+    if (signal?.aborted) throw new Error("the panel request was cancelled before the change was written");
+    return action({ ...deps, teamHostFacts: facts });
+  };
+  return deps.runHostChecked === undefined ? run(deps.teamHostFacts) : deps.runHostChecked(run);
+}
 
 /**
  * The three knobs a team-file read needs, named once. Every read-side function takes exactly
@@ -1109,7 +1165,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // rather than being quietly answerable because a handler happens to exist.
   // unless it carries a read token this worker issued for those bytes.
   const answered: string[] = [];
-  const registerRequest = (name: string, handler: (input: never) => unknown): void => {
+  const registerRequest = (name: string, handler: (input: never, context?: PanelRequestContext) => unknown): void => {
     assertAnswerable(name);
     answered.push(name);
     // SAFETY: each handler reads one field set of the request named above, and the
@@ -1130,7 +1186,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
   registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
   registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
-  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
+  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined, context) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
       // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
@@ -1145,28 +1201,47 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     // names a path against that path, and every other surface on this screen does the same; a
     // handler that rebuilt the input without the target would send the one write the panel can
     // make to whatever the worker's own search reached, and then draw that other file's roster.
-    const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
-    // Only a write that landed on a readable file is a change to announce: the answer carries the
-    // path precisely in that state, so the event can never name a file the worker did not read.
-    if (result.status !== "refused" && result.team.state === "team") {
-      // Open panels re-read rather than keeping the answer they were given.
-      orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
-    }
-    return result;
+    const firstTarget = resolveTeamFile(deps, requestedTarget(input));
+    const firstRead = firstTarget === undefined ? undefined : loadTeamFile(firstTarget.path, deps.readFs);
+    return withHostChecked(deps, (checkedDeps) => {
+      if (firstTarget !== undefined && resolveTeamFile(checkedDeps, requestedTarget(input))?.path !== firstTarget.path) {
+        return {
+          status: "refused",
+          reason: `the selected team file changed while checking the host. ${FILE_LEFT_AS_IT_IS}`,
+          team: teamAnswer(checkedDeps, requestedTarget(input)),
+        } satisfies SetMemberResult;
+      }
+      if (firstTarget !== undefined && firstRead?.ok) {
+        const current = loadTeamFile(firstTarget.path, checkedDeps.readFs);
+        if (!current.ok || current.text !== firstRead.text) {
+          return {
+            status: "refused",
+            reason: `the team file changed while checking the host. ${FILE_LEFT_AS_IT_IS}`,
+            team: teamAnswer(checkedDeps, requestedTarget(input)),
+          } satisfies SetMemberResult;
+        }
+      }
+      const result = setMemberEnabled(checkedDeps, { name, enabled: input.enabled, target: input.target });
+      if (result.status !== "refused" && result.team.state === "team") {
+        orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
+      }
+      return result;
+    }, context?.signal);
   });
   // The two write requests of the save contract. They sit beside the switch rather than
   // under it because a surface that edits more than one member's field sends a change the
   // switch cannot express, and both go through the same preview-then-save pair so no
   // surface grows a write path of its own.
-  registerRequest(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined) => previewTeamWrite(saveDeps(deps), input ?? {}));
-  registerRequest(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined) => {
-    const answer = saveTeamWrite(saveDeps(deps), input ?? {});
-    // The same rule as the switch: only a write that landed on a readable file is a change
-    // to announce, so the event can never name a file the worker did not read back.
-    if (answer.wrote && answer.path !== undefined) {
-      orca.panels.post(TEAM_CHANGED_EVENT, { path: answer.path, reason: answer.outcome });
-    }
-    return answer;
+  registerRequest(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined, context) =>
+    withHostChecked(deps, (checkedDeps) => previewTeamWrite(saveDeps(checkedDeps), input ?? {}), context?.signal));
+  registerRequest(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined, context) => {
+    return withHostChecked(deps, (checkedDeps) => {
+      const answer = saveTeamWrite(saveDeps(checkedDeps), input ?? {});
+      if (answer.wrote && answer.path !== undefined) {
+        orca.panels.post(TEAM_CHANGED_EVENT, { path: answer.path, reason: answer.outcome });
+      }
+      return answer;
+    }, context?.signal);
   });
 
   // The other half of the boundary: the list is not allowed to drift from what is
@@ -1220,11 +1295,10 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
       return cliCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
-    // The same supported command the CLI reads (`orca-ide agent installed --json`,
-    // then the agent CLIs per listing) run inside the worker through this dependency.
-    // Under plugin check no child is started (D29), and the answer is the absence of
-    // facts, which leaves every host rule unverified rather than clean.
-    teamHostFacts: () => (underPluginCheck(process.env) ? undefined : gatherHostFacts()),
+    teamHostFacts: () => undefined,
+    runHostChecked: (action) => underPluginCheck(process.env)
+      ? Promise.resolve(action(() => undefined))
+      : runHostChecked(process.env, action),
     hostFacts: readHostFacts,
   };
 }

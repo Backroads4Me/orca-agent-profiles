@@ -18,13 +18,18 @@ deferred.
 
 ## Current state
 
-At baseline `04e49c6`, readiness reporting, the shared schema, the CLI, MCP
-profile reads, the worker preview/save contract, and the activation write
-boundary exist. The write-boundary gaps in the earlier runbook have been
-addressed and independently checked. The panel still writes a changed member
-toggle without preview; the team authoring UI, reviewed legacy roster
-conversion, and lead install/dispatch flow are unfinished. Automated checks
-do not establish live Orca behavior.
+Readiness reporting, the shared schema, the CLI, MCP profile reads, the
+worker preview/save contract, the preset provider and worker-owned host facts
+exist. The CLI uses the provider; the panel does not. Its provider consumer
+test is a stand-in, not panel integration. The panel still writes a changed
+member toggle without preview; team authoring UI, reviewed roster conversion,
+and lead install/dispatch remain unfinished. The six gates pass with 1,021
+tests passed and 2 skipped. Automated checks do not establish live Orca behavior.
+
+Worker proposal host discovery runs asynchronously. Host findings remain
+visible and a failed or absent check stays unverified. A slow host does not
+block unrelated worker requests; the save rechecks the target and approved
+bytes after waiting.
 
 The accepted limits in D75 and `dev-docs/worker-save-contract.md` remain in force:
 read-back attests bytes and permission bits at one moment, not file identity
@@ -89,55 +94,66 @@ one worker task.
 
 ### 1. Presets and host facts
 
-The read-only trace of `src/shared/presets.ts`, `src/cli/team-cli.ts`, the
-worker's storage API and their tests is complete and independently verified.
-The shared-source question is closed: D26's blessed amendment 22 makes the
-preset source the shipped code, read alike by the team CLI and the in-host
-consumers, so neither a second store nor a silent fallback belongs here. What
-remains in this slice is the provider itself and the host-facts dependency,
-each injected, with the acceptance cases below.
+The injected provider and worker-owned host-facts dependency are implemented.
+The CLI uses the provider; the real worker and panel do not yet consume presets.
+The separate `npm run teams` gate checks shipped presets; `npm run build` alone
+does not. Caller-supplied host data cannot manufacture verified facts.
 
-- Put preset listing and lookup behind one injected provider with `list()` and
-  `get(id)`. The preset source is the shipped code, as D26 blesses: the
-  provider reads `src/shared/presets.ts` for the team CLI and for the worker
-  and panel alike, and nothing reads presets from plugin storage. A missing preset
-  has a distinct actionable result at run time, and a provider that cannot answer
-  reports that result rather than handing back a substitute preset. Unreadable,
-  malformed, incompatible and duplicate-id data can only arise in data loaded
-  at run time, so under a code source they are build-time guarantees: a check
-  refuses shipped presets that cannot be read as a preset document, carry a
-  version this build cannot read, or share one id, and each class still names a
-  distinct result. Keep CLI and UI consumers on the same provider. Preserve the
-  starters' provenance, leave every starter model field blank, and let members
-  carry installed agent ids, as the owner ruled on 2026-12-09: the reference
-  team keeps the agent ids it carries in `src/shared/presets.ts`, and the first
-  starter keeps every member's agent field blank.
-- Gather host facts inside the worker through an injected dependency. Remove
-  request-facing `host` input rather than trusting a renderer's claims. Preserve
-  the distinction between absent, failed and verified host answers.
-- Test each provider failure and both consumers, and test that caller-supplied
-  host data cannot manufacture a verified result.
+The worker's proposal previews, saves and changed toggles use bounded,
+asynchronous host commands with the allowlisted environment. Focused fake-host
+tests cover responsiveness, host findings, timeouts, cancellation, stale saves
+and toggles, and successful writes. Plugin checks still start no host command.
+The standalone CLI retains its synchronous command runner.
+
+Brief sections 5 and 6.2 specify shipped-code presets and agent IDs in the
+reference starter, as approved by the owner. The standalone CLI cannot access
+the plugin's private store directly. Do not reopen this as a provider
+hardening project.
 
 ### 2. First-team path and minimal UI
 
-- Add supported CLI discovery for installed agents and models and a
-  whole-team proposal/apply path. The expert asks for goals and constraints,
-  explains a small roster, shows the proposal, waits for approval and reports
-  what validation actually established.
-- Create from preset in the no-team panel. With exactly one suitable installed
-  agent, propose it for unassigned slots; with several, ask the owner to choose
-  and allow one choice for all unassigned slots. With none or an unverified
-  host, leave slots blank and explain. Never invent a model; leave it to the
-  agent's default.
-- Add editing of team name, lead name, bot, agent and instructions, and
-  member name, when-to-use, write intent, agent, model, effort, instructions
-  and enabled state. Route changed toggles through preview and confirmation.
-  Invalidate confirmation on proposal or target changes or a new preview.
-  Preserve the accepted field-level no-op distinction until this flow
-  deliberately replaces it.
-- Test one, several, no and unverified agent choices; no write before
-  confirmation; stale proposals; invalid edits; and failed read-back. Review
-  this slice before starting install.
+Work in this order. Each letter is a separate, bounded assignment; do not
+give the whole slice to one worker. Complete and verify one before giving out
+work that depends on it.
+
+**2A. Read-only worker inputs (next assignment).** Expose the real preset
+provider and the installed-agent result to the panel through worker requests.
+Return serializable data and distinguish an empty list from an unavailable
+host. Use bounded asynchronous host commands; plugin checks start no child.
+Test the registered handlers with the shipped provider and fake host, including
+provider failure and host success, empty and failure. Do not build UI or add
+provider hardening.
+
+**2B. Starter preview.** In the real no-team panel, let the owner select a
+starter and name a target, then request and display the exact proposal and
+target through the existing preview contract. With one installed agent,
+propose it for unassigned slots; with several, let the owner select one and
+optionally apply it to all unassigned slots. With none or an unverified host,
+leave slots blank and explain. Never invent a model. Test the actual panel and
+worker together for these choices and verify preview writes nothing. Do not
+add save or general editing in this assignment.
+
+**2C. Confirm starter save.** Add a separate confirmation that saves only the
+shown target and proposal through the existing save contract. Invalidate it
+when the target or proposal changes or a new preview starts. Test no write
+before confirmation, stale refusal, invalid proposal and failed read-back.
+Review the completed starter flow at a pinned revision.
+
+**2D. Preview changed toggles.** Replace the current direct panel toggle write
+with preview and separate confirmation. Keep an already-satisfied toggle's
+field-level `unchanged` distinction unless deliberately replaced. Test
+confirmation, stale refusal and no write before approval.
+
+**2E. Minimal editing.** In separate small assignments, add team and lead
+fields, then member fields: team name; lead name, bot, agent and instructions;
+member name, when-to-use, write intent, agent, model, effort and instructions.
+Use the same preview and confirmation flow. Test invalid edits and confirmation
+invalidation. Review the completed editing flow before installation.
+
+For each assignment run its focused worker, panel or save-contract tests and
+`npm run typecheck`; rebuild first when a test uses a bundle. Run the six gates
+at the starter and editing milestones. A worker reports its revision, files,
+checks and remaining gap; it does not start the next letter.
 
 ### 3. Install and dispatch
 
@@ -178,6 +194,10 @@ with slices 4 and 5 once the MVP is verified.
 - Add blank creation, duplicate, import, export, validation and the remaining
   team, lead and member fields. Connect the reviewed roster conversion to the
   UI. The renderer never writes files.
+- Add supported CLI discovery for installed agents and models and a
+  whole-team proposal/apply path. The expert asks for goals and constraints,
+  explains a small roster, shows the proposal, waits for approval and reports
+  what validation actually established.
 - Import reports host findings and requires remapping or disabling unresolved
   profiles before install. Export scans for private data and requires the
   owner to remove or explicitly accept each finding. Test unknown-key refusal,

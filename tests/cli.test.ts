@@ -26,6 +26,7 @@ import {
   OrcaCliNotFoundError,
   resolveOrcaCli,
   runCli,
+  runCliAsync,
   runOrcaJson,
   readEnvelope,
 } from "../src/shared/cli.ts";
@@ -63,6 +64,20 @@ function nodeResolve(env: Record<string, string | undefined>): string {
   const command = resolveOrcaCli(env);
   return runCli(command, [], { env }).stdout.trim();
 }
+
+test("the asynchronous runner preserves argv and the child environment boundary", async () => {
+  const tree = tempTree("aps-cli-async-");
+  try {
+    const command = tree.write("fake", "#!/bin/sh\nprintf '%s|%s|%s' \"$1\" \"$HOME\" \"${ORCA_SESSION_ID-unset}\"\n", 0o755);
+    const env = { HOME: tree.dir, PATH: tree.dir, ORCA_SESSION_ID: "not-for-child" };
+    const result = await runCliAsync(command, ["two words"], { env, timeoutMs: 1000 });
+    assert.equal(result.exit, 0);
+    assert.equal(result.stdout, `two words|${tree.dir}|unset`);
+    assert.throws(() => runCliAsync("/bin/sh", [], { env }), LiveHostRefusedError);
+  } finally {
+    tree.remove();
+  }
+});
 
 // ---------------------------------------------------------------- resolution order
 

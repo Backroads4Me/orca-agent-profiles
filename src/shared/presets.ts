@@ -1,8 +1,7 @@
 // The two teams that ship with the plugin (brief 196-202, amendments 19 to 22).
 //
-// Presets are code, not plugin storage (amendment 22, a deviation from brief 126 that is
-// on the owner's list): a shipped team is then reviewable and versioned with the plugin,
-// and a test can hold it to both starters' member lists.
+// Presets are code, not plugin storage (brief section 5): a shipped team is
+// reviewable and versioned with the plugin, and a test can hold it to both starters' member lists.
 //
 // Nothing here names a bot, a person, a machine or a model. Agent ids are the exception
 // the owner accepted (amendment 19): `pi`, `antigravity` and `claude` say which runtime a

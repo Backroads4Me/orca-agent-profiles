@@ -29,7 +29,7 @@
 // env at its stand-ins stops at the mistake instead of running the real `orca-ide`,
 // `pi`, `agy` or `claude`.
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -317,6 +317,45 @@ export function runCli(command: string, args: readonly string[], opts: RunOption
       spawnError: reason,
     };
   }
+}
+
+/** Run a host command without blocking the worker's event loop. */
+export function runCliAsync(command: string, args: readonly string[], opts: RunOptions = {}): Promise<CliResult> {
+  const program = isTestMode() ? vettedProgram(command, opts.env ?? process.env) : command;
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const child = execFile(program, [...args], {
+      env: childEnv(opts.env ?? process.env) as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      maxBuffer: CLI_MAX_BUFFER_BYTES,
+      shell: false,
+      killSignal: "SIGKILL",
+    }, (error, stdout, stderr) => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (error === null) {
+        resolve({ exit: 0, stdout, stderr });
+      } else if (typeof error.code === "number") {
+        resolve({ exit: error.code, stdout, stderr });
+      } else if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        resolve({ exit: null, stdout, stderr, spawnError: "ENOBUFS" });
+      } else if (error.killed) {
+        resolve({ exit: null, stdout, stderr, spawnError: "ETIMEDOUT" });
+      } else if (error.signal !== null && error.signal !== undefined) {
+        resolve({ exit: null, stdout, stderr, signal: error.signal });
+      } else {
+        resolve({ exit: null, stdout, stderr, spawnError: String(error.code ?? error.message) });
+      }
+    });
+    child.stdin?.end(opts.input);
+    if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve({ exit: null, stdout: "", stderr: "", spawnError: "ETIMEDOUT" });
+      }, opts.timeoutMs);
+    }
+  });
 }
 
 /** Run the resolved Orca CLI with these arguments. */

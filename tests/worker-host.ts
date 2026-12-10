@@ -7,7 +7,7 @@
 // is how an aimed write whose handler dropped the aim stayed green. So every driver of a row's
 // write goes through here, and the handler is in the path.
 
-import type { OrcaWorkerApi } from "orca/worker";
+import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 
@@ -19,7 +19,7 @@ export type MockOrca = {
   calls: Recorded[];
   logs: string[];
   commands: Map<string, (args: unknown) => unknown>;
-  requests: Map<string, (input: unknown) => unknown>;
+  requests: Map<string, (input: unknown, context?: PanelRequestContext) => unknown>;
   /** What the worker sent with `orca.panels.post`, in order: the only way a panel is told to re-read. */
   posts: { event: string; payload?: unknown }[];
   /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
@@ -48,7 +48,7 @@ export function mockOrca(): MockOrca {
       },
     },
     panels: {
-      handle: (name: string, handler: (input: unknown) => unknown) => {
+      handle: (name: string, handler: (input: unknown, context?: PanelRequestContext) => unknown) => {
         mock.requests.set(name, handler);
         return { dispose: () => mock.requests.delete(name) };
       },

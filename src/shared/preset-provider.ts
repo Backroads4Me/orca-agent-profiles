@@ -1,21 +1,15 @@
 // The one way any surface of the plugin reaches the teams that ship with it.
 //
-// Presets are shipped code, not plugin storage: `dev-docs/decisions.md` D26 with blessed
-// amendment 22 is the operative rule, and its reason is the one a reader needs, namely that
-// a preset held in the plugin's own source is reviewable and versioned with the plugin. The
-// owner's brief still describes presets as kept in plugin storage (brief section 5, "Team file
-// and import/export", the starter-teams line); that line is the deviation the owner blessed, and
-// it is the only reason a detached process can be served at all: the team CLI is a separate Node
-// program with no host object (`src/cli/team-cli.ts:7-9`), and the plugin's private store is
-// reachable only from the worker, the panel and the editor.
+// Presets are shipped code, not plugin storage (brief section 5), so they are reviewable and
+// versioned with the plugin. The team CLI is a separate Node program with no host object
+// (`src/cli/team-cli.ts:7-9`); it cannot directly access the plugin's private store.
 //
 // A consumer takes a `PresetProvider` and asks it for what it needs; it never imports the
 // preset data. This module is the only file under `src/` that reads `src/shared/presets.ts` as
 // data; the one other import of it is the `copyPreset` transform, which turns a preset the provider
 // already handed over into a new team file. `tests/preset-provider.test.ts` holds that by walking
-// the import graph. The team
-// CLI is the detached consumer, and the panel's create-from-preset flow takes the same
-// interface, so the two cannot end up reading different lists.
+// the import graph. The team CLI consumes this provider; the panel's create-from-preset flow
+// is not implemented yet.
 //
 // A failed read is handled here too, in one place: `listPresets`, `selectPreset` and
 // `presetRefusal` turn a provider's answer into what a surface says and does next. A state
