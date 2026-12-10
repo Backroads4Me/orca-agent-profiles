@@ -482,3 +482,100 @@ test("a key no field is offered for draws no control", async () => {
     await view.unmount();
   }
 });
+
+/** The most the panel can put on screen: a longer string is cut short before it is drawn. */
+const SHOWN_AT_MOST = 1_024;
+
+/** The lines on screen that tell a person about edits being dropped. */
+function droppedEditLines(view: TestPanel): string[] {
+  return drawn(view).filter((line) => /edit/i.test(line) && /drop/i.test(line));
+}
+
+/**
+ * Type one edit into a freshly opened panel and close it with nothing saved, which is how a
+ * person leaves the screen when they go and come back. The bytes behind the file are untouched:
+ * a test moves them afterwards if the reopened panel is to read other ones.
+ */
+async function closeAPanelWithOneEdit(files: Map<string, FileOnDisk>): Promise<void> {
+  const { requests } = editorRequests(files);
+  const typed = "Typed in the closed panel";
+  const first = await openPanel(requests);
+  try {
+    await first.type(controlFor(first, "Team name"), typed, { replace: true });
+    assert.equal(valueOf(first, "Team name"), typed, "the edit is on screen while the panel that made it is open");
+  } finally {
+    await first.unmount();
+  }
+}
+
+test("every control a person types into stops them at the length the panel can show", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    // A value longer than this comes back cut short and its control is disabled, so a person who
+    // types past it is left holding an edit the screen cannot show them whole. The control has to
+    // stop the typing at the length the panel stops the display at, not one character later.
+    const typed = [...view.findAll({ type: "Input" }), ...view.findAll({ type: "Textarea" })];
+    assert.ok(typed.length > 0, "the panel draws controls a person types into");
+    const labels = typed.map((control) => String(control.props["label"]));
+    for (const [label] of TEXT_FIELDS) {
+      assert.ok(labels.includes(label), `the file's field "${label}" is drawn as a control that is typed into`);
+    }
+    assert.ok(labels.includes("Team file"), "the box that aims the screen at a file is typed into too");
+    for (const control of typed) {
+      const label = String(control.props["label"]);
+      assert.equal(
+        control.props["maxLength"],
+        SHOWN_AT_MOST,
+        `typing into "${label}" stops at ${String(SHOWN_AT_MOST)} characters, the most the panel can show`,
+      );
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a panel that opens after another closed holds no edits of its own", async () => {
+  // Edits belong to the panel that made them. A panel that opens has been shown nothing and
+  // typed into nothing, so its fields hold the file's values and it has no lost work to report,
+  // whether the file still stands where the closed panel read it or was rewritten meanwhile.
+  const sameBytes = filesAsMounted();
+  await closeAPanelWithOneEdit(sameBytes);
+  const overSameBytes = await openPanel(editorRequests(sameBytes).requests);
+  try {
+    assert.deepEqual(overSameBytes.errors, [], "the reopened panel drew the file without throwing");
+    assert.equal(
+      valueOf(overSameBytes, "Team name"),
+      TEAM_A.name,
+      "the field shows the value the file carries, not what the closed panel was typing",
+    );
+    assert.deepEqual(
+      droppedEditLines(overSameBytes),
+      [],
+      `a panel that opens holds no edits, so it says nothing about dropping any; the lines were ${droppedEditLines(overSameBytes).join(" | ")}`,
+    );
+  } finally {
+    await overSameBytes.unmount();
+  }
+
+  // The file is rewritten while no panel is open, so this panel is the first to read other bytes.
+  const otherBytes = filesAsMounted();
+  await closeAPanelWithOneEdit(otherBytes);
+  otherBytes.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
+  const overOtherBytes = await openPanel(editorRequests(otherBytes).requests);
+  try {
+    assert.deepEqual(overOtherBytes.errors, [], "the reopened panel drew the new bytes without throwing");
+    assert.equal(
+      valueOf(overOtherBytes, "Team name"),
+      "Delivery, rewritten",
+      "the field shows the value the file carries now",
+    );
+    assert.deepEqual(
+      droppedEditLines(overOtherBytes),
+      [],
+      `a panel that never held an edit reports no dropped edits of its own; the lines were ${droppedEditLines(overOtherBytes).join(" | ")}`,
+    );
+  } finally {
+    await overOtherBytes.unmount();
+  }
+});
