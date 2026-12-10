@@ -55,7 +55,7 @@ import {
   type WorkerStatus,
 } from "../src/worker/main.ts";
 import { BAR_ONLY, CLAIMS, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
-import { heldCount, reportedCount } from "../src/shared/protocol.ts";
+import { FILE_LEFT_AS_IT_IS, heldCount, reportedCount } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
@@ -1004,9 +1004,49 @@ test("the member toggle edits the member it names, and writes the file back whol
     assert.match(handler, /saveTeam\(/, "the toggle no longer saves the file through the worker's one save path");
     assert.doesNotMatch(
       handler,
-      /buildProposal\(|writeProposal\(|saveTeamFile\(|writeFileIfChanged\(|createTeamFile\(/,
+      /saveTeamFile\(|createTeamFile\(|writeFileIfChanged\(|writeObservedFile\(|createFileIfAbsent\(/,
       "the toggle writes the file itself instead of going through `saveTeam`, which is how a save came to mean an unvalidated file",
     );
+  } finally {
+    tree.remove();
+  }
+});
+
+// A save whose bytes never arrived is the one refusal that cannot speak about the file: the
+// write may have reached the disk and come back different, or never reached it at all, so the
+// worker says the save could not be confirmed and promises nothing about the bytes standing
+// there. The fault goes into the writer's one atomic step, because a rename that reports
+// success and puts nothing at the name is what a full disk or a failing filesystem does.
+test("a member toggle whose bytes never land is refused without promising the file is untouched", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const path = teamFile(tree, VALID_TEAM);
+    const original = readFileSync(path, "utf8");
+    const writer = recordingWriteFs();
+    const lostRename: RecordingWriteFs = {
+      ...writer,
+      rename(from, to) {
+        // Only the team file loses its rename, so every other write of the run stays real.
+        if (to !== path) return writer.rename(from, to);
+        writer.records.push({ op: "rename", path: to });
+      },
+    };
+    const orca = mockOrca();
+    const handle = activateWorker(orca.api, depsFor(tree, { writeFs: lostRename }));
+    await handle.refresh();
+    const toggle = orca.requests.get(SET_MEMBER_REQUEST);
+    assert.ok(toggle !== undefined, "the worker registers the panel's one mutation");
+
+    const result = toggle({ name: "Verifier", enabled: false }) as SetMemberResult;
+    assert.equal(result.status, "refused", `a save nobody could confirm was reported as a write: ${JSON.stringify(result)}`);
+    const reason = result.reason ?? "";
+    assert.match(reason, /could not be confirmed/, `the refusal did not say the save went unconfirmed: ${reason}`);
+    assert.ok(
+      !reason.includes(FILE_LEFT_AS_IT_IS),
+      `a save that may have reached the disk promised the file was untouched: ${reason}`,
+    );
+    assert.equal(readFileSync(path, "utf8"), original, "the bytes that stood there before the press still stand there");
+    assert.deepEqual(orca.posts, [], "a change that never landed tells no panel to re-read a file that did not change");
   } finally {
     tree.remove();
   }

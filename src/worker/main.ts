@@ -817,8 +817,11 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   /**
    * A refusal is the plugin declining to touch a file, and whoever read it has just been told
    * their team file is unusable. Whether anything was done to it is their next question, and only
-   * the worker can answer it: the write path is this module's, and every return below runs before
-   * it. The sentence is therefore the worker's, not a screen's reassurance.
+   * the worker can answer it: the write path is this module's, and every refusal built here
+   * returns before the write runs, so the bytes still stand where the person left them. The
+   * sentence is therefore the worker's, not a screen's reassurance. The refusal that comes back
+   * from a save that could not be confirmed is not built here and says nothing of the kind,
+   * because a write that failed may still have reached the disk.
    */
   const refused = (reason: string): SetMemberResult => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: teamAnswer(deps, target) });
   /** The refusals that resolved to no file at all, which have no file to say anything about. */
@@ -881,7 +884,14 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
     const lines = saved.issues.map((issue) => `${issue.path}: ${issue.message}`);
     return refused(`${loaded.path} would not be a valid team: ${lines.join("; ")}`);
   }
-  return refused(`${loaded.path} was not written: ${saved.message}`);
+  // A save that could not be confirmed says nothing about what the disk holds now: the bytes
+  // may never have arrived, or arrived and come back different. So this refusal carries the
+  // save's own words and no promise that the file still stands as the person left it.
+  return {
+    status: "refused",
+    reason: `the change to ${loaded.path} could not be confirmed as saved: ${saved.message}`,
+    team: teamAnswer(deps, target),
+  };
 }
 
 /**
@@ -892,8 +902,6 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
  * list from becoming a description of the worker that drifts from the worker. A new
  * request is added to the list first and given a handler second; the reverse order
  * throws here rather than shipping a reachable write the contract never named.
- *
- * Exported so a test can strike it rather than only observe that it passes.
  */
 export function assertAnswerable(name: string): void {
   if (!(WORKER_REQUESTS as readonly string[]).includes(name)) {
@@ -1062,9 +1070,9 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // not by a test that compares a list nobody consults. A name outside the list gets
   // no handler, so it cannot be asked; a name inside the list with no handler is an
   // activation error rather than a screen that silently never gets an answer.
-  // `assertAnswerable` is the check, exported so a test can strike it: a name the
-  // protocol does not list is refused here, at the moment someone tries to reach it,
-  // rather than being quietly answerable because a handler happens to exist.
+  // `assertAnswerable` is the check: a name the protocol does not list is refused here, at
+  // the moment someone tries to reach it, rather than being quietly answerable because a
+  // handler happens to exist.
   const answered: string[] = [];
   const registerRequest = (name: string, handler: (input: never, context?: PanelRequestContext) => unknown): void => {
     assertAnswerable(name);
