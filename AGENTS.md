@@ -5,7 +5,9 @@ Workspace rules: `../AGENTS.md`.
 - The specification is the owner's plugin brief, kept outside this repository
   among the Orca operations notes. Read it before any change; where this
   repository and the brief disagree, the brief wins
-  until Ted changes it.
+  until Ted changes it. Ted approved a rescoped MVP on 2026-12-09:
+  `dev-docs/plan.md` sets scope and order, and the brief's deferred parts wait
+  until the MVP passes the owner's live checks.
 - This plugin is meant for publication. No plugin code, skill, prompt, test
   fixture or bundled team may contain `rusty`, Ted's paths, host names or
   model ids. Ted's own team file is generated into `local/`, which is

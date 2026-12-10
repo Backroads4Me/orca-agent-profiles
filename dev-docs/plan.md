@@ -1,0 +1,60 @@
+# Agent Profiles build plan
+
+This page is the only plan and the only status record. Update the status
+line of a slice when it passes. The previous plan, decision record and review
+notes are archived outside git in `local/archive/`, and the full pre-overhaul
+tree is the `pre-overhaul` tag.
+
+## Goal: the MVP
+
+The owner starts a team from a shipped preset in the panel, edits the lead and
+members, saves the team file, binds the lead to it, and the lead dispatches a
+member through the existing MCP server and dispatch skill. Nothing else is in
+scope until the owner has checked that path live.
+
+Deferred until after the MVP, in this order: model picker from installed
+agents, import and export with the privacy scrubber, legacy roster conversion,
+installed-copy drift reporting, the rest of the CLI.
+
+## Rules
+
+- One slice at a time. Each slice touches one area, changes about 300 lines or
+  fewer, and has one focused test file. Split a slice that does not fit.
+- Fix a finding only when it breaks the current slice's done check. Write
+  anything else on the "Later" list below and move on.
+- No tests that check the wording of docs, skills or status text. A test must
+  fail when behavior breaks.
+- When a slice replaces code, delete the old code and its tests in the same
+  slice.
+- A worker that fails twice escalates to the Builder, then the Senior Dev.
+  Independent review only at S2 and S5.
+- Hard rules that do not change: never write a team file that fails schema
+  validation; no personal paths, host names or model ids in committed files;
+  never load, install, enable or approve the plugin (the owner does live
+  checks).
+
+## Checks
+
+`npm run build`, `npx tsc -p .`, `npm test`, `npm run validate`,
+`npm run teams`. Report real output.
+
+## Slices
+
+| Slice | Outcome | Done when | Status |
+| --- | --- | --- | --- |
+| S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
+| S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
+| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | next |
+| S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | |
+| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
+| S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
+| S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
+
+## Later
+
+- Remove now-unused modules once S3 lands: scrubber, secret rules, model
+  sources, host facts, preset provider indirection, if nothing on the MVP
+  path imports them.
+- Eight tests fail in a sandbox whose home and host name differ from the
+  owner's machine (privacy and child-environment checks). Confirm they pass on
+  the owner's machine; they failed identically before the overhaul.

@@ -87,7 +87,6 @@ test("the gate reads every shipped text file, not the ones with a known extensio
     "src/editor/team-editor.ts",
     "LICENSE",
     "README.md",
-    "dev-docs/decisions.md",
     "orca-plugin.json",
     "package-lock.json",
     ".gitignore",

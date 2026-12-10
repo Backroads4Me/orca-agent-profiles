@@ -639,85 +639,6 @@ function textFilesUnder(root: string): string[] {
   return found;
 }
 
-test("the guarantee the surfaces print is the one the owner approved", () => {
-  // The sentence is a constant so a screen cannot paraphrase it into a stronger claim. The
-  // records a reviewer reads have to carry the identical words, so each is read back out of its
-  // file rather than trusted: the plan's Phase 3 acceptance, the contract document a caller
-  // builds against, and the acceptance list the next lead works from.
-  assert.equal(
-    SAVE_GUARANTEE,
-    "Agent Profiles refuses a save when bytes of the approved file differ at its final pre-write check; an external write after that check and before rename can still be overwritten without detection.",
-  );
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const records: readonly (readonly [string, string])[] = [
-    ["dev-docs/recovery-build-plan.md", "the Phase 3 acceptance line"],
-    ["dev-docs/worker-save-contract.md", "the guarantee a caller prints"],
-    ["dev-docs/lead-agent-prompt.md", "the acceptance line for the shared worker path"],
-  ];
-  for (const [file, what] of records) {
-    assert.ok(
-      readFileSync(join(root, file), "utf8").includes(SAVE_GUARANTEE),
-      `${file} no longer carries the owner's sentence, ${what}, character for character`,
-    );
-  }
-
-  // And nothing else carries it. Read out of the tree rather than taken on trust, so the number
-  // of records is something this suite knows instead of something the documentation hopes.
-  const carriers = textFilesUnder(root)
-    .filter((file) => readFileSync(join(root, file), "utf8").includes(SAVE_GUARANTEE))
-    .sort();
-  assert.deepEqual(
-    carriers,
-    [...GUARANTEE_CARRIERS],
-    "the files carrying the owner's sentence are no longer the set this suite names, so the count in the prose is wrong",
-  );
-});
-
-test("the register states what the stale read refuses and the window it cannot close", () => {
-  // The command line's stale read is a real, unconditional refusal at the final pre-write check,
-  // and the register says so in the present tense. It also names the window a check cannot close:
-  // the refusal string prints only where the command wrote nothing, so it is true of that refusal
-  // and is not a claim about every byte that reaches the file. The quoted refusal has to stay the
-  // text the command actually prints, or the record quotes a sentence nobody says.
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const register = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
-  const cli = readFileSync(join(root, "src/cli/team-cli.ts"), "utf8");
-
-  assert.match(register, /\*\*D55 - the owner's agent edits a team file through the team CLI/, "D55 lost its heading");
-  // The citations themselves are checked against the code by the test below, which pins the
-  // whole list and reads each range. A pin that only quotes them here would keep passing while
-  // the register and the pin went stale together, which is how `teams.ts:84` survived.
-  assert.match(register, /- `changed since it was read\. Nothing was overwritten` -/, "D55 no longer quotes the refusal");
-  assert.ok(
-    cli.includes("changed since it was read. Nothing was overwritten; run again to edit the current file."),
-    "the command line no longer prints the refusal the register quotes",
-  );
-  assert.doesNotMatch(register, /is never overwritten/, "the register claims a stale file is never overwritten");
-  assert.match(
-    register,
-    /between the check and the rename is overwritten without detection/,
-    "the register omits what an external write inside the check-to-rename window can still do",
-  );
-
-  // The command line states the same boundary about its own writes, in the present tense
-  // and without the absolute claim the code cannot support: the check is real, and the
-  // window past it is named. Comment prose is read with its markers folded away, so the
-  // claim is about the sentence and not about where a line happened to wrap.
-  const cliProse = cli.replace(/\/\/\s*/g, " ").replace(/\s+/g, " ");
-  assert.match(cliProse, /The stale read is the last moment at which this command can refuse a write/, "the command line no longer says where its refusal stops");
-  assert.match(cliProse, /rename is overwritten without detection/, "the command line omits the window its check cannot close");
-  assert.doesNotMatch(cliProse, /is never overwritten/, "the command line claims a stale file is never overwritten");
-
-  // One implementation of the proposal rules, read off the source rather than taken from
-  // a comment: the command line shares the member locator, the field rule and the field
-  // lists. A second copy of any of them is what lets two surfaces disagree about what a
-  // member name meant, which is the drift the plan's one-validator rule prevents.
-  assert.match(cli, /from "\.\.\/shared\/proposal\.ts"/, "the command line no longer shares the proposal rules with the worker");
-  assert.ok(!/const MEMBER_KEY_ORDER = \[/.test(cli), "the command line keeps its own copy of the member key order");
-  assert.ok(!cli.includes("hits.push(at)"), "the command line matches members by name a second time");
-  assert.ok(!/const REQUIRED_MEMBER_FIELDS = \[/.test(cli), "the command line keeps its own copy of the required member fields");
-});
-
 /**
  * Every citation in D55 and D53, each bound to the sentence in the register that leans on it.
  *
@@ -797,78 +718,6 @@ function definitionBody(source: string, symbol: string): string | undefined {
   while (to + 1 < lines.length && !/^\}(?:;)?$/.test(lines[to + 1] ?? "")) to += 1;
   return lines.slice(from, to + 1).join("\n");
 }
-
-test("every citation in D55 and D53 points at the code its own claim describes", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const register = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
-
-  for (const [marker, claims] of [
-    ["**D55 - ", D55_CITED_CLAIMS],
-    ["**D53 - ", D53_CITED_CLAIMS],
-  ] as const) {
-    const entry = registerBlock(register, marker);
-    // Line wrapping is layout, not meaning: the claims are matched against the entry with its
-    // wrapping folded away, while the citations are still read as the entry prints them.
-    const prose = entry.replace(/\s+/g, " ");
-
-    // A citation can be re-typed, added or dropped only by failing here first, so an unchecked
-    // number cannot join the set that the loop below verifies.
-    const printed = entry.match(new RegExp(CITATION_PATTERN, "g")) ?? [];
-    assert.deepEqual(
-      printed,
-      claims.map((cite) => cite.citation),
-      `${marker.trim()}'s citations are no longer the set this test checks against the code`,
-    );
-
-    for (const cite of claims) {
-      const at = prose.indexOf(cite.claim);
-      assert.ok(at >= 0, `${marker.trim()} no longer makes the claim ${JSON.stringify(cite.claim)}, which is what ${cite.citation} is cited for`);
-      const after = prose.slice(at + cite.claim.length, at + cite.claim.length + 220);
-      assert.equal(
-        after.match(CITATION_PATTERN)?.[0],
-        cite.citation,
-        `${cite.citation} is not the citation the register prints for ${JSON.stringify(cite.claim)}`,
-      );
-
-      const source = readFileSync(join(root, cite.file), "utf8");
-      assert.equal(
-        cite.citation,
-        `\`${cite.file}:${cite.symbol}\``,
-        `${cite.citation} is not the path-and-definition shape this register cites by`,
-      );
-      const body = definitionBody(source, cite.symbol);
-      assert.ok(body !== undefined, `${cite.file} defines no ${cite.symbol}, which is what ${cite.citation} points at`);
-      assert.ok(
-        (body ?? "").includes(cite.holds),
-        `${cite.file}:${cite.symbol} does not hold ${JSON.stringify(cite.holds)}. The citation points elsewhere, so the register was copied rather than read.`,
-      );
-    }
-  }
-});
-
-test("the contract document states the credential a save is bound to", () => {
-  // The document is what the UI slice builds against, so the credential has to appear in
-  // it under the names the code uses. A document that still described `base` as an
-  // optional digest would teach a caller the exact shape the worker now refuses.
-  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "dev-docs/worker-save-contract.md"), "utf8");
-  for (const phrase of [
-    "readToken",
-    "`no read token`",
-    "`unknown read token`",
-    "`assertAnswerable`",
-    "`incompleteFindings`",
-    '{ kind: "absent"; token: string }',
-    "A save carries it back as `base.token`",
-    "`base` therefore has no optional form on a save",
-  ]) {
-    assert.ok(doc.includes(phrase), `the contract document does not name ${phrase}`);
-  }
-  assert.doesNotMatch(
-    doc,
-    /is never overwritten|without losing data/,
-    "the contract document claims more than the guarantee the owner approved",
-  );
-});
 
 test("the two write requests are named once, apart from the reads", () => {
   // The reads are in `PANEL_REQUESTS`, whose exact list the panel's own tests pin. The
@@ -1557,37 +1406,6 @@ test("a save whose file comes back at other bits is not reported as saved", asyn
   assert.equal(readFileSync(path, "utf8"), intended, "the bytes the person asked for are there, which is why this is not a refusal");
 });
 
-test("the contract document says whose answer `wrote` and `reobserved` are", () => {
-  // A caller branches on these two fields without reading the writer, so the document a caller builds
-  // against has to say they are the writer's own words rather than something the door worked out from
-  // the proposal it was handed.
-  const doc = readFileSync(join(fileURLToPath(new URL("..", import.meta.url)), "dev-docs/worker-save-contract.md"), "utf8");
-  const fold = (text: string) => text.replace(/\s+/g, " ");
-  for (const phrase of [
-    "`wrote` and `reobserved` are the writer's words, kept rather than reconstructed.",
-    "`wrote` is the writer's own answer, not a constant",
-    "decides `saved` against `unchanged`",
-  ]) {
-    assert.ok(fold(doc).includes(fold(phrase)), `the contract document no longer states ${JSON.stringify(phrase)}`);
-  }
-  // The outcomes table is what a caller reads when it branches, so the row is pinned as well as the
-  // paragraph beside it. A row that puts a constant in the `wrote` column is the claim the paragraph
-  // denies, and a caller that reads the table never reaches the paragraph to be told otherwise.
-  const row = doc.split("\n").find((line) => line.startsWith("| `written-but-readback-failed` |"));
-  assert.ok(row !== undefined, "the outcomes table no longer holds a `written-but-readback-failed` row at all");
-  const cells = (row ?? "").split("|").map((cell) => cell.trim()).filter((cell) => cell !== "");
-  assert.equal(
-    cells[1],
-    "the writer's",
-    `the row's \`wrote\` column says ${JSON.stringify(cells[1])}, where the writer's own answer belongs`,
-  );
-  assert.match(
-    cells[2] ?? "",
-    /`wrote` is the writer's own answer, not a constant: `true` when this run renamed its bytes into place, `false` when the writer's look found the intended bytes already there and renamed nothing\./,
-    "the row no longer states which of the writer's two answers its `wrote` reports, which is the half a caller branches on",
-  );
-});
-
 test("a plugin check answers a byte-equal save with the writer's no-op, and writes nothing", async () => {
   const h = await harness();
   const path = h.file("team.team.json", validTeamText());
@@ -1696,34 +1514,6 @@ test("the member toggle for a value the file already holds is answered before th
   assert.deepEqual(inner.records, [], "the door was never entered: no write call of any kind was asked");
   assert.equal(readFileSync(path, "utf8"), before, "the file keeps the bytes it had");
   assert.equal(statSync(path).mode & 0o777, 0o666, "and the bits nobody asked it about");
-});
-
-test("the contract document says a success word means bytes and bits at either door", () => {
-  // The table is what a caller branches on and the record is what a later reader trusts, so both have
-  // to carry the rule the code now enforces at both doors: `saved` and `unchanged` attest the bytes the
-  // read-back matched and the bits the writer settled on, and neither is available without both.
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const doc = readFileSync(join(root, "dev-docs/worker-save-contract.md"), "utf8");
-  const record = readFileSync(join(root, "dev-docs/decisions.md"), "utf8");
-  const fold = (text: string) => text.replace(/\s+/g, " ");
-  for (const phrase of [
-    "A proposal whose bytes already match the file is written by the writer too, not compared against the preview's copy of the file",
-    "`saved` and `unchanged` are the two words that attest, and they attest the same two things",
-    "The member switch answers a press that asks for the value the member already has before the save contract is entered",
-  ]) {
-    assert.ok(fold(doc).includes(fold(phrase)), `the contract document no longer states ${JSON.stringify(phrase)}`);
-  }
-  for (const outcome of ["saved", "unchanged"]) {
-    const row = doc.split("\n").find((line) => line.startsWith(`| \`${outcome}\` |`));
-    assert.ok(row !== undefined, `the outcomes table no longer holds a \`${outcome}\` row at all`);
-    const gloss = (row ?? "").split("|").map((cell) => cell.trim()).filter((cell) => cell !== "")[2] ?? "";
-    assert.match(gloss, /the permission bits this run settled on/, `the \`${outcome}\` row no longer says the answer attests the bits beside the bytes`);
-  }
-  assert.match(
-    fold(record),
-    /a success word means bytes and bits together on either door: `installed` and `unchanged` from the install side, `saved` and `unchanged` from the save door/,
-    "D75 no longer names both doors, so the rule can be read as an install-side one again",
-  );
 });
 
 test("a plugin check whose file changes bytes between the door's read and the writer's look refuses, and makes no folder and no rename", async () => {
