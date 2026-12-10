@@ -99,7 +99,7 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
-import { applyEdit, fieldsFor, type FieldKind, type TeamField } from "./team-form.ts";
+import { applyEdit, fieldsFor, sectionsFor, type TeamField } from "./team-form.ts";
 import {
   acceptFinding,
   acceptPossible,
@@ -971,9 +971,9 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
         <Text muted>{clip(team.path)}</Text>
         {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
       </Stack>
+      <EditorCard />
       <LeadCard team={team} />
       <MembersCard team={team} enabled={enabled} />
-      <EditorCard />
       <ProblemCard entries={team.issues} />
       <HeldCard held={held} />
       <PrivacyCard />
@@ -1017,7 +1017,7 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
     <Card title="Members" description={`${String(enabled)} of ${String(team.members.length)} shown to the lead`}>
       {/* Each member gets one line under the table, opening with the validator's own word for its
           slot when it has one. The roster writes nothing: turning a member on or off is the
-          "Member n enabled" switch in the form below, which is held until that form's Save is
+          "Member n enabled" switch in the form above, which is held until that form's Save is
           pressed. */}
       <Table
         label="Team members"
@@ -1044,17 +1044,18 @@ function MembersCard({ team, enabled }: { team: TeamView; enabled: number }): Or
 }
 
 /**
- * The file's own text, drawn as one control per editable field.
+ * The file's own text, drawn as one control per editable field, gathered into one block per
+ * team, lead and member so a person reads one member's fields together.
  *
- * The document the worker handed over is the only source: the controls are filled
- * from the file's text, the members are numbered in the file's order (which is not
- * the order the roster above sorts them into), and what the person types is held
- * beside it as a path and a value rather than written back into a copy of the
- * document. What the person changed is listed by label with the value each holds, and one
- * press of "Save" hands the whole set to the worker as one document: putting bytes on disk
- * is the worker's work, and nothing goes there before that press. With nothing held there
- * is no list, and the button cannot be pressed. A field whose value is longer than a
- * control may carry is shown cut short and disabled, because a save of half a value would
+ * The document the worker handed over is the only source: the controls are filled from the file's
+ * text, the members come in the file's order (which is not the order the roster sorts them into),
+ * and what the person types is held beside it as a path and a value rather than written back into
+ * a copy of the document. The card opens with its Save button, so the way to write the file sits
+ * above the fields rather than past the end of them: what the person changed is listed by label
+ * with the value each holds, and one press hands the whole set to the worker as one document.
+ * Putting bytes on disk is the worker's work, and nothing goes there before that press. With
+ * nothing held there is no list, and the button cannot be pressed. A field whose value is longer
+ * than a control may carry is shown cut short and disabled, because a save of half a value would
  * write a file nobody wrote.
  */
 function EditorCard(): OrcaNode {
@@ -1073,9 +1074,8 @@ function EditorCard(): OrcaNode {
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const doc = parsed as Record<string, unknown>;
+  const sections = sectionsFor(doc);
   const fields = fieldsFor(doc);
-  const drawn: Record<FieldKind, TeamField[]> = { text: [], multiline: [], switch: [] };
-  for (const field of fields) drawn[field.kind].push(field);
   const changes = heldEdits(opened, fields);
   const control = (field: TeamField): OrcaNode => {
     const fileValue = field.read(doc);
@@ -1104,34 +1104,37 @@ function EditorCard(): OrcaNode {
   return (
     <Card title="Team file fields" description={clipProp("one control per field the file holds; nothing is written until Save is pressed")}>
       <Stack gap="sm">
-        {drawn.text.map(control)}
-        {drawn.multiline.map(control)}
-        {drawn.switch.map(control)}
+        <Row gap="sm" align="center" wrap>
+          <Button
+            variant="solid"
+            disabled={changes.length === 0 || read(busy) || saving}
+            onPress={() => void saveEdits(opened, fields)}
+          >
+            Save
+          </Button>
+          <Text muted>
+            {changes.length === 0
+              ? "Nothing is held: the fields show what the file says."
+              : `${String(changes.length)} ${changes.length === 1 ? "field is" : "fields are"} held, and the file is written only when Save is pressed.`}
+          </Text>
+        </Row>
+        {changes.length === 0 ? null : (
+          <Stack gap="xs">
+            <Text muted>What Save would write:</Text>
+            {changes.map((each, index) => (
+              <Row key={positionKey("editor.change", index)} gap="sm" align="start">
+                <Text>{clip(`${each.field.label}: ${describeValue(each.value)}`)}</Text>
+              </Row>
+            ))}
+          </Stack>
+        )}
+        {sections.map((section, index) => (
+          <Stack key={positionKey("editor.section", index)} gap="xs">
+            <Heading level={3}>{clip(section.heading)}</Heading>
+            {section.fields.map((field) => control(field))}
+          </Stack>
+        ))}
       </Stack>
-      {changes.length === 0 ? null : (
-        <Stack gap="xs">
-          <Text muted>What Save would write:</Text>
-          {changes.map((each, index) => (
-            <Row key={positionKey("editor.change", index)} gap="sm" align="start">
-              <Text>{clip(`${each.field.label}: ${describeValue(each.value)}`)}</Text>
-            </Row>
-          ))}
-        </Stack>
-      )}
-      <Row gap="sm" align="center" wrap>
-        <Button
-          variant="outline"
-          disabled={changes.length === 0 || read(busy) || saving}
-          onPress={() => void saveEdits(opened, fields)}
-        >
-          Save
-        </Button>
-        <Text muted>
-          {changes.length === 0
-            ? "Nothing is held: the fields show what the file says."
-            : `${String(changes.length)} ${changes.length === 1 ? "field is" : "fields are"} held, and the file is written only when Save is pressed.`}
-        </Text>
-      </Row>
     </Card>
   );
 }

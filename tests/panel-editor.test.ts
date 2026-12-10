@@ -12,7 +12,14 @@
 // way it would be missing in the sidebar, and a thrown render lands in `view.errors`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
+import {
+  mockHost,
+  mount,
+  type MockRequests,
+  type TestElement,
+  type TestPanel,
+  type TreeSnapshot,
+} from "orca/testing";
 // The harness arms test mode, which this file needs because it loads the worker for its status.
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
@@ -577,5 +584,74 @@ test("a panel that opens after another closed holds no edits of its own", async 
     );
   } finally {
     await overOtherBytes.unmount();
+  }
+});
+
+/** The controls a person fills in, as opposed to the buttons and headings that arrange them. */
+const FILLED_IN: ReadonlySet<string> = new Set(["Input", "Switch", "Textarea"]);
+
+/**
+ * The form read in the order the panel draws it: each section by its heading, each control by
+ * its label, and the Save button by its own word. Order is the claim here, so this walks the
+ * drawn tree itself rather than querying one control at a time.
+ */
+function drawnOrder(view: TestPanel): string[] {
+  const marks: string[] = [];
+  const words = (node: TreeSnapshot | string): string =>
+    typeof node === "string" ? node : (node.children ?? []).map(words).join("");
+  const walk = (node: TreeSnapshot | string): void => {
+    if (typeof node === "string") return;
+    const label = node.props?.["label"];
+    if (node.type === "Button" && words(node).trim() === "Save") {
+      marks.push("Save");
+    } else if (node.type === "Heading") {
+      marks.push(`heading:${words(node).trim()}`);
+    } else if (FILLED_IN.has(node.type) && typeof label === "string") {
+      marks.push(label);
+    }
+    (node.children ?? []).forEach(walk);
+  };
+  const tree = view.tree();
+  if (tree !== null) walk(tree);
+  return marks;
+}
+
+test("Save heads the form, and one member's fields sit together under that member's name", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    const marks = drawnOrder(view);
+    const at = (mark: string): number => {
+      const index = marks.indexOf(mark);
+      assert.ok(index >= 0, `the panel draws "${mark}"; it drew ${marks.join(", ")}`);
+      return index;
+    };
+
+    // The owner's live check could not find a way to save, so Save is the first thing the card
+    // draws: nobody reaches it by scrolling past a roster's worth of fields.
+    assert.ok(
+      at("Save") < at("Team name"),
+      `Save is drawn before the form's first field; it drew ${marks.join(", ")}`,
+    );
+
+    // Each member's own name heads that member's fields, and the fields run to the end of the
+    // member: the instructions box and both switches of member 1 fall before member 2 opens.
+    assert.ok(
+      at("heading:Verifier") < at("Member 1 name"),
+      "member 1's name heads member 1's fields",
+    );
+    const nextMemberName = at("Member 2 name");
+    for (const mark of ["Member 1 instructions", "Member 1 writes", "Member 1 enabled"]) {
+      assert.ok(
+        at(mark) < nextMemberName,
+        `"${mark}" belongs to member 1 and comes before member 2's name; it drew ${marks.join(", ")}`,
+      );
+    }
+    assert.ok(
+      at("Member 1 enabled") < at("heading:Builder"),
+      "member 2's name opens member 2's block, after member 1's fields end",
+    );
+  } finally {
+    await view.unmount();
   }
 });
