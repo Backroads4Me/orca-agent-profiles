@@ -8,7 +8,7 @@
 // own installer, asks the product for the command, splits what it was given the way a shell
 // splits one, and launches exactly the result.
 //
-// Three claims carry the file.
+// Four claims carry the file.
 //
 //   - The copy the installer leaves in a fake home really runs. The ownership header sits
 //     after the shebang rather than in front of it, so a header placed at byte 0 would make
@@ -20,6 +20,10 @@
 //     cut at a space: the server could quietly answer with the `team.json` beside itself or
 //     with a `*.team.json` in the folder it was launched from, and the lead would dispatch
 //     from a team nobody chose.
+//   - A path holding a double quote is refused before it becomes part of the command. The
+//     quote closes the quoting around its own path and the rest of the path arrives as
+//     further arguments, so the lead would run on a file the owner never named. Because the
+//     split is undocumented, there is no escaping to trust in place of the refusal.
 //
 // The home, the working folder and the team file each sit in their own temp tree, so a
 // folder that could be mistaken for the bound one is a folder this test can see. Nothing
@@ -330,4 +334,25 @@ test("a named team file that is missing is refused, with no nearby team file ans
   } finally {
     each.remove();
   }
+});
+
+test("a path holding a double quote is refused instead of registered as another file's name", () => {
+  // A double quote inside a path closes the quoting `botToolCommand` puts around it, and the
+  // rest of the path reaches the server as further arguments: the lead would run against a
+  // file the owner never named. Orca's split of the registered string is not documented
+  // (amendment 45), so there is no escaping to trust in place of the refusal.
+  const plainServer = "/srv/some one/.orca/scripts/agent-profiles/mcp-server.mjs";
+  const quotedTeam = '/srv/some one/the "lead".team.json';
+  assert.throws(
+    () => botToolCommand(plainServer, quotedTeam),
+    (error: unknown) => error instanceof Error && error.message.includes(quotedTeam) && /double quote/i.test(error.message),
+    `a team path holding a double quote is refused, and the refusal names that path: ${quotedTeam}`,
+  );
+
+  const quotedServer = '/srv/some one/the "server".mjs';
+  assert.throws(
+    () => botToolCommand(quotedServer, "/srv/some one/team.team.json"),
+    (error: unknown) => error instanceof Error && error.message.includes(quotedServer) && /double quote/i.test(error.message),
+    `a server path holding a double quote is refused the same way: ${quotedServer}`,
+  );
 });

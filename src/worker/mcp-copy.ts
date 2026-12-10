@@ -496,6 +496,25 @@ export function nodeLaunchArgument(): string {
 export function botToolCommand(serverPath: string, teamFile: string): string {
   // Quoted because the command is one string to `bot tools add` and either path can carry
   // a space, and the split Orca makes of it is not documented (amendment 45).
+  //
+  // A double quote is the case quoting cannot carry: it closes the pair around its own path,
+  // and the rest of the path arrives as further arguments, starting the server on a file the
+  // owner never named. The split is undocumented, so there is no escaping to trust, and the
+  // refusal names the path so the owner knows which name to change.
+  for (const [label, path] of [
+    ["server path", serverPath],
+    ["team file path", teamFile],
+  ] as const) {
+    if (path.includes('"')) {
+      throw new Error(
+        `botToolCommand refuses a ${label} that holds a double quote: ${path}. ` +
+          `The quote closes the quoting around it, and the rest of the path reaches the ` +
+          `server as other arguments, so the lead would run on a file the owner never named. ` +
+          `Orca's split of the registered command is not documented (amendment 45), so the ` +
+          `quote is refused rather than escaped: use a path with no double quote in it.`,
+      );
+    }
+  }
   return `${nodeLaunchArgument()} "${serverPath}" --team "${teamFile}"`;
 }
 
