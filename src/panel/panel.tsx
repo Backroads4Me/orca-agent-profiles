@@ -113,8 +113,8 @@ import {
 import { DISPATCH_SKILL_DEFAULT, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT, defaultedText } from "../shared/defaults.ts";
 
 // ---------------------------------------------------------------------------
-// State. Nothing here reaches plugin storage: the screen is rebuilt from the worker's
-// answers, and `accepted` lives in memory alone (amendment 70).
+// State. The screen is rebuilt from the worker's answers, and `accepted` lives in memory alone
+// (amendment 70). The one value here that outlives the panel is the path of the last Open.
 // ---------------------------------------------------------------------------
 /**
  * A line the panel has to say about a request, and which of the two things happened. A worker
@@ -168,12 +168,18 @@ const busy = atom(false);
 // after the draft would answer a question half-typed, and a person editing the box would watch
 // the roster change under their cursor with no way to tell which file the lines described.
 //
-// Neither is persisted, and that is a rule rather than an omission. `load()` runs at startup on
-// whatever was last typed, so a remembered aim means a panel opening weeks later is reading a
-// file nobody chose today, and one that has since moved or gone is reported as a problem in
-// somebody's team. A remembered aim is an act repeated without anyone doing it.
+// The path the last Open settled on is kept, so leaving the plugin screen and coming back finds
+// the same team rather than an empty panel. `openedTeamFile` is the one value in this panel that
+// outlives it, and a panel that opens reads the path back into the box and asks about that file.
+// Only a press of Open is a choice of a file, so half-typed text is never kept. What the
+// remembered file turns out to hold is said exactly as for a path typed now: the worker's answer
+// names a file that has moved or gone, and an empty key leaves the plugin's own search in force,
+// which is what an Open with an empty box restores.
 const targetDraft = atom("");
 const target = atom<TeamRequestTarget | undefined>(undefined);
+/** The key the path of the last Open is kept under. The next panel of this plugin opens on it. */
+export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
+const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
 
 /** Aborts the panel's outstanding requests when Orca closes it. */
 let signal: AbortSignal | undefined;
@@ -544,6 +550,14 @@ export function setup(ctx: PanelContext): () => void {
   // A run starts with no edits and ends with no edits, so the panel that opens next is never
   // the panel that was closed still holding what somebody typed into it.
   forgetHeldEdits();
+  // The file the last Open settled on is the file this panel reads, so coming back to the plugin
+  // screen shows that team again. The worker answers a remembered file that has moved or gone the
+  // same way it answers a path typed now, and an empty key leaves its own search in force.
+  const remembered = read(openedTeamFile).trim();
+  if (remembered !== "") {
+    set(targetDraft, remembered);
+    set(target, { path: remembered });
+  }
   // The worker writes a team file and posts this; the panel re-reads rather than keeping the
   // answer it already had, so two panels and the MCP server all see one file.
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => void load()));
@@ -574,9 +588,12 @@ export default function Panel(): OrcaNode {
           disabled={read(busy)}
           onPress={() => {
             // The box decides what is in force, in both directions: typed text becomes the
-            // aim, and clearing the box and pressing is how a person gets the search back.
+            // aim, and clearing the box and pressing is how a person gets the search back. The
+            // path a press settles on is the one the next panel opens on, and an empty box is
+            // what forgets it.
             const typed = read(targetDraft).trim();
             set(target, typed === "" ? undefined : { path: typed });
+            set(openedTeamFile, typed);
             void load();
           }}
         >

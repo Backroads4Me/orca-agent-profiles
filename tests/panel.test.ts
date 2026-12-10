@@ -723,9 +723,15 @@ test("the path in the Team file box travels with every request the screen makes"
     const first = (seen.get(TEAM_STATUS_REQUEST) ?? [])[0] as { target?: unknown } | undefined;
     assert.equal(first?.target, undefined, "and a panel that has aimed nothing asks the unaimed question");
 
-    // An aim is a question asked now, not a preference. A remembered one would have this panel
-    // reading, on its next opening, a file nobody chose today.
-    assert.deepEqual(Object.keys(view.persisted.storage), [], "and the panel writes no storage key, so the next opening remembers nothing about the aim");
+    // The one thing a panel keeps for the next one is the path of the last Open, and it is kept
+    // in the plugin's own persisted state. Plugin storage is where no team fact goes at all, and
+    // a remembered path is a path only: no bytes of the file travel with it.
+    assert.deepEqual(Object.keys(view.persisted.storage), [], "and nothing about the aim reaches the plugin's storage");
+    assert.deepEqual(
+      view.persisted.plugin,
+      { [panel.OPENED_TEAM_FILE_KEY]: path },
+      "the last Open is kept for the next panel, by path alone",
+    );
   } finally {
     await view.unmount();
   }
