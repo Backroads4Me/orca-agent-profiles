@@ -27,8 +27,9 @@
 // state: absence may be claimed only in `none`, cleanliness only in a `team` with nothing
 // counted, the problem count only from `WorkerStatus.problems` - the lines this panel lists and
 // the bar numbers - and installation by no state at all, because nothing here installs anything.
-// `dev/panel.check.ts` draws each of these states once, by hand, so a state that begins to claim
-// more than it owns turns up as a line on the screen that nobody wrote.
+// `src/shared/protocol.ts` states them beside the union they belong to. `dev/panel.check.ts`
+// draws each of these states once, by hand, so a state that begins to claim more than it owns
+// turns up as a line on the screen that nobody wrote.
 //
 // The panel keeps no record of how it drew itself. It holds no sort of its own, no word about
 // which card was open, and no copy of the team: a panel that opens has been shown nothing.
