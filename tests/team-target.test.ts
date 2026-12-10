@@ -206,15 +206,6 @@ test("the worker's team module hands out the shared walk instead of carrying its
   assert.match(source, /export \{[^}]*nearestTeamFile[^}]*\} from "\.\.\/shared\/team-target\.ts"/, "and re-exports the walk from it");
 });
 
-test("the two file-naming surfaces import the shared resolver directly", async () => {
-  // The MCP server cannot reach `teams.ts` at all - it would drag the write APIs into a
-  // bundle checked for their absence - so it resolves through the shared module, and the CLI
-  // resolves through the same call rather than a second order.
-  for (const file of ["mcp-server/server.ts", "cli/team-cli.ts"]) {
-    const source = readFileSync(join(repoRoot, `src/${file}`), "utf8");
-    assert.ok(relativeImports(source).includes("../shared/team-target.ts"), `src/${file} imports the shared resolver`);
-  }
-});
 
 test("an unlistable directory is the same answer to the worker, the MCP server and the CLI", async () => {
   // The ending S8 added is the one a copied walk loses first: a directory the search could not

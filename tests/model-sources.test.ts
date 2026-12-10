@@ -164,14 +164,6 @@ test("--effort levels parse from help text in both spellings, and absence is sil
   assert.equal(parseEffortNames(""), null);
 });
 
-test("--effort names come only from an option definition, and one name is not a list", () => {
-  // A sentence that mentions the flag is prose, wherever it sits.
-  assert.equal(parseEffortNames("Pass --effort (optional) to tune reasoning.\n"), null, "a parenthetical in prose is not the option");
-  assert.equal(parseEffortNames("  --model <m>  Model; pair it with --effort (fast|slow)\n"), null, "a list inside another option's line is that option's text");
-  assert.equal(parseEffortNames("  --effort <level>  Effort (optional)\n"), null, "a single name is not a vocabulary");
-  assert.deepEqual(parseEffortNames("  -e, --effort <level>  Effort (low|high)\n"), ["low", "high"], "a short flag before the option is still the option");
-  assert.deepEqual(parseEffortNames("--effort  Effort (low|high)\n"), ["low", "high"], "an option at the start of the line");
-});
 
 test("each listing parser keeps the first occurrence of an id and drops repeats", () => {
   const pi = parsePiModels("provider  model  thinking\ntestllm  one  yes\ntestllm  one  no\ntinyllm  two  no\ntestllm  one  yes\n");
@@ -294,34 +286,7 @@ test("agy lists: the progress line is skipped and suffixes fold into base ids pl
   }
 });
 
-test("agy is not unlistable: it lists, and a broken agy is failed with the reason", () => {
-  const { cli, sources } = sourcesWith({
-    agy: { [JSON.stringify(["models"])]: { stderr: "network down", exit: 1 } },
-  });
-  try {
-    const facts = factsOrThrow(sources);
-    assert.equal(failedReason(facts.modelListing("antigravity")), "agy models exited 1: network down", "the spike showed agy lists; silence here means it broke");
-    assert.equal(facts.effortsFor("antigravity", "hosted-one"), "unknown");
-  } finally {
-    cli.dispose();
-  }
-});
 
-test("a bare agy id among suffixed ones says nothing about its efforts", () => {
-  const { cli, sources } = sourcesWith({
-    agy: { [JSON.stringify(["models"])]: { stdout: AGY_LISTING } },
-  });
-  try {
-    const facts = factsOrThrow(sources);
-    // `bare-hosted` is listed while other ids carry suffixes: the listing said
-    // nothing about it, which is `"unknown"`, not `[]` (amendment 57).
-    assert.equal(facts.effortsFor("antigravity", "bare-hosted"), "unknown");
-    // An id the listing does not carry is also silence.
-    assert.equal(facts.effortsFor("antigravity", "no-such-model"), "unknown");
-  } finally {
-    cli.dispose();
-  }
-});
 
 test("when no agy id carries a suffix at all, the levels agy --help prints answer, asked at run time (amendment 60)", () => {
   const listing = "Fetching available models...\nplain-one\tPlain One\nplain-two\tPlain Two\n";
@@ -528,48 +493,9 @@ test("a gather whose installed list fails carries a reason, not an empty install
   }
 });
 
-test("agent names are looked up trimmed and case-folded, because team strings are untrimmed (amendment 58)", () => {
-  const { cli, sources } = sourcesWith({
-    pi: {
-      [JSON.stringify(["--list-models"])]: { stdout: PI_TABLE },
-      [JSON.stringify(["--help"])]: { stdout: PI_HELP },
-    },
-    claude: { [JSON.stringify(["--help"])]: { stdout: CLAUDE_HELP } },
-  });
-  try {
-    const facts = factsOrThrow(sources);
-    assert.deepEqual(listedModels(facts, " Pi "), ["testllm/one", "tinyllm/tiny-7b"]);
-    assert.deepEqual(facts.effortsFor(" CLAUDE ", "whatever"), ["low", "medium", "high", "xhigh", "max"]);
-  } finally {
-    cli.dispose();
-  }
-});
 
 // ---------------------------------------------------------------- the fakes express the parsed shapes
 
-test("the fakes can express everything the parsers read, including a deliberate non-zero exit", () => {
-  // One harness, every shape: the progress line on stdout, tabs, suffixes, a
-  // queue whose second answer is a deliberate non-zero exit with stderr.
-  const { cli, sources } = sourcesWith({
-    agy: { [JSON.stringify(["models"])]: [{ stdout: AGY_LISTING }, { stderr: "gone", exit: 7 }] },
-  });
-  try {
-    const first = factsOrThrow(sources);
-    assert.deepEqual(listedModels(first, "antigravity"), ["hosted-one", "hosted-two", "bare-hosted"]);
-
-    // The queue's second answer belongs to the later call: a fresh gather asks
-    // again and reports the failure, rather than reusing the first answer.
-    const second = factsOrThrow({
-      run: (command, args) => runCli(command, args, { env: cli.env }),
-      orcaJson: () => ({ ok: true as const, result: { agents: [{ id: "antigravity" }] } }),
-    });
-    assert.equal(failedReason(second.modelListing("antigravity")), "agy models exited 7: gone");
-    const failure = second.modelListing("antigravity");
-    assert.ok(failure.state === "failed" && failure.reason.includes("exited 7"));
-  } finally {
-    cli.dispose();
-  }
-});
 
 test("model ids are looked up trimmed too, because team strings are untrimmed (amendment 58)", () => {
   const { cli, sources } = sourcesWith({

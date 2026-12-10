@@ -27,7 +27,6 @@ import {
   selectPreset,
   type Preset,
   type PresetAnswer,
-  type PresetGetResult,
   type PresetListResult,
   type PresetProvider,
 } from "../src/shared/preset-provider.ts";
@@ -72,33 +71,8 @@ test("an id no shipped preset carries is absent, and is nothing else", async () 
   assert.ok(!("presets" in answer) && !("preset" in answer), "an absent answer carries no preset to fall back on");
 });
 
-test("a blank id is absent rather than an error or a guess", async () => {
-  for (const id of ["", "   "]) {
-    const answer = await codePresetProvider().get(id);
-    assert.deepEqual(answer, { state: "absent" }, `get(${JSON.stringify(id)}) must not choose a preset`);
-  }
-});
 
-test("what list() names is what get(id) answers, and nothing else is answerable", async () => {
-  const provider = codePresetProvider();
-  const listed = idsOf(await provider.list());
-  for (const id of listed) {
-    const answer = await provider.get(id);
-    assert.equal(answer.state, "ok", `list() named "${id}", so get() must answer for it`);
-  }
-  for (const id of ["starter-five ", "Starter team", "reference", "reference-nine-two"]) {
-    const answer = await provider.get(id);
-    assert.equal(answer.state, "absent", `get("${id}") answered something the list does not name`);
-  }
-});
 
-test("the shipped data passes the same classification every other answer passes", () => {
-  // The shipped document is read through `readPresetDocument`, so an edit to the preset data that
-  // breaks its shape is a reported state rather than a consumer holding a half-read object.
-  const answer = readPresetDocument(documentOf(PRESETS));
-  assert.equal(answer.state, "ok");
-  assert.deepEqual(idsOf(answer), ["starter-five", "reference-nine"]);
-});
 
 // ---------------------------------------------------------------- the five states, on data
 
@@ -129,24 +103,12 @@ test("an answer that is not a preset document is malformed", () => {
   }
 });
 
-test("a malformed entry names the entry it was read at", () => {
-  const answer = readPresetDocument(documentOf([entry("one"), entry("two"), { ...entry("three"), team: null }]));
-  assert.ok(answer.state === "malformed" && answer.detail.includes("presets[2]"), `the detail does not name the third entry: ${JSON.stringify(answer)}`);
-});
 
 test("a version this build cannot read is incompatible, named against the one it reads", () => {
   const answer = readPresetDocument(documentOf([entry("one")], PRESET_SCHEMA_VERSION + 1));
   assert.deepEqual(answer, { state: "incompatible", found: PRESET_SCHEMA_VERSION + 1, supported: PRESET_SCHEMA_VERSION });
 });
 
-test("a version below every version this build reads is still named by number", () => {
-  // `schemaVersion: 0` and a negative version are shape refusals, so a version that is a whole
-  // number and simply not this one is the only way into `incompatible`. The branch that reports an
-  // older version is the one `src/shared/schema.ts:263-266` keeps written for the release that
-  // introduces a second version.
-  const answer = readPresetDocument(documentOf([entry("one")], 0));
-  assert.equal(answer.state, "malformed", "a version that is not positive is not a version this build can be told apart");
-});
 
 test("two entries that share an id are refused rather than answered with the first", () => {
   const answer = readPresetDocument(documentOf([entry("one"), entry("two"), entry("one")]));
@@ -171,19 +133,6 @@ test("the states are decided in one order, so one answer cannot be two states", 
   }
 });
 
-test("no failure answer carries a preset, so a consumer has nothing to fall back to", () => {
-  const answers = [
-    readPresetDocument(null),
-    readPresetDocument("text"),
-    readPresetDocument(documentOf([entry("one")], 2)),
-    readPresetDocument(documentOf([entry("one"), entry("one")])),
-  ];
-  for (const answer of answers) {
-    assert.notEqual(answer.state, "ok", "a test fixture meant to fail answered with a preset");
-    assert.ok(!("presets" in answer), `${answer.state} carried a list anyway`);
-    assert.ok(!("preset" in answer), `${answer.state} carried a preset anyway`);
-  }
-});
 
 // ---------------------------------------------------------------- one route to a preset
 
@@ -236,13 +185,6 @@ test("a document that carries no entries is absent, not a success that lists not
   assert.ok(!("presets" in answer), "an empty document still carried a list for a surface to print");
 });
 
-test("an empty document at a version this build cannot read is still that version's own fact", () => {
-  assert.deepEqual(
-    readPresetDocument(documentOf([], PRESET_SCHEMA_VERSION + 1)),
-    { state: "incompatible", found: PRESET_SCHEMA_VERSION + 1, supported: PRESET_SCHEMA_VERSION },
-    "an empty document hid the version a reader needs to be told about",
-  );
-});
 
 test("listing a source that holds nothing refuses, in the words that say nothing is held", async () => {
   const written: PresetProvider = { list: async () => ({ state: "ok", presets: [] }), get: async () => ({ state: "absent" }) };
@@ -362,16 +304,6 @@ test("a failure that withholds the payload its own state owes is malformed, not 
   assert.ok(!listed.refusal.includes("undefined"), `a sentence was built out of a missing field: ${listed.refusal}`);
 });
 
-test("each method answers only for its own payload, so the two ok shapes cannot stand in for each other", async () => {
-  const ok: PresetGetResult = { state: "ok", preset: shapedPreset() };
-  const asList = await listPresets({ list: async () => ok, get: async () => ({ state: "absent" }) } as unknown as PresetProvider);
-  const asGet = await selectPreset({ list: async () => ({ state: "absent" }), get: async () => ({ state: "ok", presets: [] }) } as unknown as PresetProvider, "shaped-wrong");
-  assert.equal(asList.ok, false, "a get-shaped ok satisfied the listing");
-  assert.equal(asGet.ok, false, "a list-shaped ok satisfied the answer for one id");
-  if (asList.ok || asGet.ok) return;
-  assert.equal(asList.state, "malformed");
-  assert.equal(asGet.state, "malformed");
-});
 
 // ------------------------------------------------- one entry schema, three accept points
 

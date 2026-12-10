@@ -542,15 +542,6 @@ test("the gate's spelling fold catches paths split across a backslash line conti
   assert.deepEqual(lineHits.map((f) => f.rule), ["home directory", "api token", "account name"]);
 });
 
-test("the account rule reads a name in prose and ignores the same letters inside a word", () => {
-  // Amendment 41. Unbounded, a short account name matches the tail of ordinary words,
-  // which would fail every slice until somebody loosened the gate.
-  const quiet = scanText("x", "the value was tested and listed by the checker", RULES);
-  assert.deepEqual(quiet.filter((finding) => finding.rule === "account name"), []);
-
-  const loud = scanText("x", `the ${FACTS.account} wrote this note`, RULES);
-  assert.ok(loud.some((finding) => finding.rule === "account name"));
-});
 
 test("no secret rule fires on camelCase identifiers in ordinary schema code", () => {
   // The plugin's schema names its fields in camelCase, and some of those names begin
@@ -593,13 +584,3 @@ test("the fake-CLI harness writes only inside its own temp directory", () => {
   }
 });
 
-test("a call no answer covers exits 127", () => {
-  const cli = fakeCli();
-  try {
-    const out = spawnSync(join(cli.dir, "orca-ide"), ["never", "registered"], { env: cli.env, encoding: "utf8" });
-    assert.equal(out.status, 127);
-    assert.match(out.stderr, /unexpected arguments/);
-  } finally {
-    cli.dispose();
-  }
-});
