@@ -48,7 +48,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | save works in the panel; cleanup and live check to come |
-| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
+| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | built; owner to try |
 | S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
 
