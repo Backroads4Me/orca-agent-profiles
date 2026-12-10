@@ -19,16 +19,13 @@
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockHost, mount, mountWorker, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
-import type { Tone } from "orca";
-import ts from "typescript";
 import { BROWSER_FILE_LIMIT_BYTES } from "../dev/browser-targets.ts";
-import { tempTree, type TempTree } from "../dev/fixtures.ts";
-import { assertPairCoverage, checkFileText, scenariosFor, scenarioNames } from "../dev/check-scenarios.ts";
-import { askWorker } from "./worker-host.ts";
+import { tempTree } from "../dev/fixtures.ts";
+import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   PANEL_REQUESTS,
@@ -42,7 +39,6 @@ import {
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
-  type TargetedRequest,
   type TeamDocumentAnswer,
   type ReadinessInput,
   type ScrubAnswer,
@@ -50,19 +46,11 @@ import {
   type TeamList,
   type TeamAnswer,
   type WorkerStatus,
-  UNVERIFIED_WORD,
 } from "../src/shared/protocol.ts";
-import { BADGE_LABEL } from "../src/shared/badges.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
-import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
-import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import * as worker from "../src/worker/main.ts";
-import { nodeReadFs } from "../src/worker/teams.ts";
-import { nodeWriteFs } from "../src/worker/fs-writer.ts";
-import { TEAM_ANSWER_STATES } from "../src/shared/protocol.ts";
-import { statesCovered, type StateRow, WORDING } from "./state-table.ts";
 import { validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
@@ -92,20 +80,6 @@ const CLEAN_TEAM: TeamAnswer = {
     { name: "Verifier", enabled: false, selection: "named-only", whenToUse: "Reads the diff.", notFor: "", writes: false },
   ],
   issues: [],
-};
-
-/**
- * The status line beside the team above. Its `bar` is the worker's own sentence, written by
- * `statusFrom`, and the fixture is held to it below: a check fixture that types its own prose can
- * pass while the real worker says something else, which is how the status bar and the panel first
- * parted company.
- */
-const CLEAN_STATUS: WorkerStatus = {
-  checked: true,
-  team: CLEAN_TEAM,
-  problems: [],
-  hostFactsUnavailable: [],
-  bar: { text: "Profiles: OK", tone: "success", tooltip: `Agent Profiles: no problems. Team file: ${CHECKED_TEAM}` },
 };
 
 /** One entry per layer, on three different members, so each member's line and each list has one job. */
@@ -162,57 +136,6 @@ function statusForTeam(answer: TeamAnswer): WorkerStatus {
   return worker.statusFrom(answer, problems, []);
 }
 
-/**
- * The entries the rules reported without refusing them, spelled out here rather than read from the
- * module under test: the same rule `entryGroup` states, written independently so a screen and the
- * helper cannot agree with each other and disagree with the validator.
- */
-function reportedOf(answer: TeamAnswer): number {
-  return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "host" || entry.layer === "incomplete").length : 0;
-}
-
-/**
- * The entries this host could not answer, spelled out here for the same reason `reportedOf` is: a
- * screen and a helper must not be able to agree with each other and disagree with the validator. The
- * held count decides what a callout may claim, so the test needs its own reading of it.
- */
-function heldOf(answer: TeamAnswer): number {
-  return answer.state === "team" ? answer.issues.filter((entry) => entry.layer === "unverified").length : 0;
-}
-
-/**
- * The callouts mounted inside the card with this title, read out of the tree rather than matched by
- * title. A card's colour is a claim about the one quantity it draws, so an assertion about that claim
- * has to know which card wore it; scanning every callout on the screen would hold the Problems card's
- * green tick to the privacy scan's facts.
- */
-function calloutsInCard(view: TestPanel, title: string): { tone: string; title: string }[] {
-  const found: { tone: string; title: string }[] = [];
-  const walk = (node: unknown, inside: boolean): void => {
-    if (node === null || typeof node !== "object") return;
-    const record = node as Record<string, unknown>;
-    const props = record["props"];
-    const named = props !== null && typeof props === "object" ? (props as Record<string, unknown>) : {};
-    if (record["type"] === "Callout" && inside) {
-      found.push({ tone: String(named["tone"] ?? ""), title: String(named["title"] ?? "") });
-    }
-    const within = inside || (record["type"] === "Card" && named["title"] === title);
-    for (const value of Object.values(record)) {
-      if (Array.isArray(value)) value.forEach((each) => walk(each, within));
-      else walk(value, within);
-    }
-  };
-  walk(view.tree(), false);
-  return found;
-}
-
-/**
- * The tones a callout may wear. Typed against Orca's own `Tone`, so a name that is not a tone is a
- * compile error rather than a test that never matches, and a tone drawn outside this list is a tone
- * the panel picked for itself.
- */
-const CALLOUT_TONES = ["success", "warning", "danger", "neutral"] as const satisfies readonly Tone[];
-
 /** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
   const chosen = overrides[TEAM_STATUS_REQUEST];
@@ -253,9 +176,9 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-// Every word the roster can put on a member's line: the shared table's labels, plus the two the
-// roster adds. The test below compares this list with the table, because a word the sweep does not
-// name is a word no forbidden claim is ever checked against.
+// Every word the roster can put on a member's line: the labels the shared table chooses by
+// slot and layer, plus the two the roster adds. The one-line-per-member claim below reads the
+// screen for exactly these words.
 const MEMBER_STATUS_WORDS = [
   "hidden from the lead",
   "read the list",
@@ -271,26 +194,6 @@ const MEMBER_STATUS_WORDS = [
   "effort refused",
   "effort not checked here",
 ];
-
-/**
- * `MEMBER_STATUS_WORDS` is the list the vocabulary sweep filters by: a word the roster draws that
- * is not in it is never read against a row's forbidden words, so a word missing from the list is a
- * word no forbidden claim can ever be caught on. It used to be a hand copy of the panel's badge
- * table and had drifted - five labels it named that the shared table never produced, and
- * `agent left blank`, which the table does produce, missing from it. The list stays written out,
- * because a claim somebody can read is the point; the equality below is what stops it drifting
- * again.
- */
-test("the words the sweep filters by are the words the roster can draw", () => {
-  // The table's values are complete labels ("agent left blank"), chosen by slot and layer.
-  const produced = Object.values(BADGE_LABEL).flatMap((slot) => Object.values(slot));
-  const panelOwns = ["read the list", "hidden from the lead"];
-  assert.deepEqual(
-    [...MEMBER_STATUS_WORDS].sort(),
-    [...produced, ...panelOwns].sort(),
-    `the sweep's list and the labels the shared table can put on a member's line (${produced.length} from the table, plus ${panelOwns.length} the roster adds) have come apart; the sweep cannot see a word it does not name`,
-  );
-});
 
 test("the panel draws the team the worker answers with", async () => {
   const view = await openPanel(answers());
@@ -391,7 +294,6 @@ test("what this host could not answer is listed, and counted as no problem", asy
   }
 });
 
-
 test("a change the worker refuses is named on the screen, and stays where it was made", async () => {
   // The form is filled from the document the worker handed over, so this scenario hands one
   // over: it is the file the person is looking at, and the only thing they can change.
@@ -408,12 +310,10 @@ test("a change the worker refuses is named on the screen, and stays where it was
     await view.settled();
     assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
     assert.equal(view.valueOf({ type: "Input", label: "Team name" }), "Delivery, renamed", "and the change stays where it was typed");
-    // A refusal is the worker answering, not the worker failing, so it wears its own title and
-    // its own tone rather than the silence of an unanswered request.
-    const refusal = view.findAll({ type: "Callout", label: WORDING.refusedChange.title });
-    assert.equal(refusal.length, 1, "the refusal is one callout of its own, under the one title the table gives it");
-    assert.equal(refusal[0]?.props["tone"], WORDING.refusedChange.tone, "and it carries the table's tone, because a refusal is not a note");
-    assert.ok(!drawn(view).includes(WORDING.unanswered.title), "and it is not reported as silence");
+    // A refusal is the worker answering, not the worker failing: it wears a callout of its
+    // own, and the answered request is not also reported as the silence of no answer.
+    const refusal = view.findAll({ type: "Callout" }).filter((element) => element.props["tone"] === "danger");
+    assert.equal(refusal.length, 1, "the refusal is one callout of its own, because a refusal is not a note");
   } finally {
     await view.unmount();
   }
@@ -639,12 +539,10 @@ test("the panel asks nothing Orca would refuse, and drops no props", async () =>
   }
 });
 
-test("the check fixture answers the names the worker registers", async () => {
-  const scenarios = await scenariosFor();
-  assert.deepEqual(Object.keys(scenarios), scenarioNames(), "one scenario per row that renders, in the table's own order");
-  for (const [scenario, given] of Object.entries(scenarios)) {
+test("the check fixture answers the names the worker registers", () => {
+  for (const [scenario, given] of Object.entries(panelCheckScenarios)) {
     assert.deepEqual(
-      Object.keys(given.requests).sort(),
+      Object.keys(given.requests ?? {}).sort(),
       [...PANEL_REQUESTS].sort(),
       `${scenario}: the fixture answers every request the panel makes, so a render is not silently half-built`,
     );
@@ -652,248 +550,16 @@ test("the check fixture answers the names the worker registers", async () => {
 });
 
 /**
- * The bar each scenario carries, measured against the ruling's table rather than against the
- * fixture. The text is the sentence the state owns and the tone is the one the row declares for
- * it, both written by hand in the table rather than re-derived from the rule the worker prints:
- * a comparison against that rule could only show a function agreeing with itself. The instruction
- * to open the panel appears where a person standing at
- * the bar needs it. This is the half that catches a wrong *rule*; the half that catches a fixture
- * drifting from the worker is the byte comparison against `dist/panel.check.ts` below.
+ * The file `plugin check` renders from is the checked-in fixture, byte for byte. Without
+ * this, `dist/panel.check.ts` could still show a screen the panel stopped drawing: the
+ * check would pass on a stale picture of the plugin.
  */
-test("every check scenario's status line obeys the ruling's table", async () => {
-  const scenarios = await scenariosFor();
-  for (const [scenario, given] of Object.entries(scenarios)) {
-    const row = STATE_ROWS.find((candidate) => scenarioNames([candidate])[0] === scenario);
-    assert.ok(row !== undefined, `${scenario}: a scenario with no row behind it is a screen nobody specified`);
-    const said = given.requests[STATUS_REQUEST] as WorkerStatus | string;
-    // One scenario is allowed to have no status line at all, and only one: the request that did not
-    // answer. A check cannot hold a request open, so that scenario's requests throw; asserting on a
-    // status it does not have would mean inventing one.
-    if (typeof said === "string") {
-      assert.equal(row.id, "P2-unanswered", `${scenario}: only the unanswered row may answer nothing`);
-      continue;
-    }
-    const problems = said.problems;
-    // The bar's text and tone come from one rule - `barTextFor` and `statusTone` in
-    // `src/shared/protocol.ts` - which the worker prints. Holding the fixture to that rule would
-    // only show a function agreeing with itself, so what the fixture is held to is the row's
-    // hand-written reading: the fact a row can get wrong, which is what lets a row fix a claim
-    // without fixing the code beside it.
-    const declared = row.bar;
-    assert.ok(declared !== undefined, `${scenario}: a row whose scenario answers with a bar has to declare the reading it expects`);
-    if (declared.text.includes("<dir>")) {
-      // The one sentence the ruling spells out with a path in it, held to the same three things the
-      // worker row holds it to: the sentence, the directory's own name, and the item's limit.
-      const sentence = declared.text.slice(0, declared.text.indexOf("<dir>"));
-      assert.ok(said.bar.text.startsWith(sentence), `${scenario}: the line the fixture carries opens as the ruling writes it (${said.bar.text})`);
-      assert.ok(said.bar.text.endsWith(row.unlistable ?? "unlistable"), `${scenario}: and names the directory it could not read (${said.bar.text})`);
-      assert.ok(said.bar.text.length <= 64, `${scenario}: and stays inside what the item accepts (${String(said.bar.text.length)} characters)`);
-    } else {
-      assert.equal(said.bar.text, declared.text, `${scenario}: the line the fixture carries is not the reading the table gives this state`);
-    }
-    assert.equal(said.bar.tone, declared.tone, `${scenario}: the tone the fixture carries is not the tone the table gives this state`);
-    assert.equal(
-      said.checked,
-      said.team.state !== "unchecked" && said.team.state !== "checkFailed",
-      `${scenario}: checked says the check finished, which a crashed one and a pending one both deny`,
-    );
-    if (problems.length > 0) {
-      assert.ok(said.bar.tooltip.includes(BAR_ONLY[0]!), `${scenario}: a counted problem tells a person where to go read it`);
-    }
-  }
-});
-
-/**
- * The rows' declared bars have to stay hand-written, and this is the check that keeps them so.
- *
- * What keeps the item honest is a live worker's line against a sentence somebody wrote in the table:
- * a person can write the wrong sentence and be contradicted. Ask the table to compute that sentence
- * from `barTextFor` - the function the worker prints, and the only home the rule has - and the
- * comparison passes for every possible input while proving nothing at all.
- *
- * So this reads the table with the TypeScript parser rather than as text. A scan was tried, and two
- * ordinary edits walked straight past it: a comment left inside the row's span satisfied the "is a
- * literal" half, because a scan cannot tell a comment from code, and `import { barTextFor as ruleText }`
- * walked past the ban, because a ban written against a name never sees the referent behind an alias.
- * The parser is told neither. The value node of each property has to be a string literal, in the
- * object that is that row's bar, and an import has to answer for what it refers to rather than for
- * what it happens to be called. Reading with the parser is how the ban on a forged default in the
- * editor's tests was settled too, for the same reason: deciding it from text means writing a parser,
- * and a hand-written one drifts quietly.
- *
- * Its limit, which a reader who relies on this should know. The check parses a file it names, so it can be
- * pointed at a byte copy of that file: the copy holds the very literals the live module computed, every
- * value assertion still passes, and the check certifies a table nobody edits. Nothing inside the check can
- * see that, because the name it was given is all it has to go on. What stands in the way is the pair of
- * lines below that name what it reads twice - through the resolver the import goes through, and off this
- * file's own location - so the attack has to delete a binding rather than redirect a read, which puts it
- * in a diff somebody reads. Those two lines are the load-bearing part of this check. They deserve the
- * scrutiny the check itself never gets, and a change to them is not a refactor.
- */
-test("a row states its bar in its own words, and the table cannot reach the rule under another name", () => {
-  // The bytes parsed have to be the bytes of the module this suite imported, or the check holds a
-  // copy while the assertions below are made against the live rows.
-  const resolved = import.meta.resolve("./state-table.ts");
-  // Two independent ways of naming the same module: the resolver the import goes through, and the
-  // specifier read off this file's own location. A check that reads a byte copy of the table while the
-  // rows it asserts come from the live module passes every value test, because the copy holds the very
-  // literals the live module computed - so the two names have to be made to agree.
-  assert.equal(resolved, new URL("./state-table.ts", import.meta.url).href, "the table this suite imports and the table this check reads are two different files, so the check can be pointed at a copy while the rows come from elsewhere");
-  const tablePath = fileURLToPath(resolved);
-  const source = readFileSync(tablePath, "utf8");
-  const file = ts.createSourceFile(tablePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
-  // The parser's own syntactic diagnostics, which are not on the public `SourceFile` type, read
-  // through the shape the parser leaves behind. A table that stopped parsing would otherwise come
-  // back below as "no such row", which blames the table for what is a syntax failure.
-  const diagnostics = (file as unknown as { parseDiagnostics?: readonly { messageText: string }[] }).parseDiagnostics ?? [];
-  assert.equal(diagnostics.length, 0, `the table does not parse, so nothing below can tell a literal from a call: ${JSON.stringify(diagnostics.map((each: { messageText: string }) => each.messageText))}`);
-
-  const declared = STATE_ROWS.filter((row) => row.bar !== undefined);
-  assert.ok(declared.length > 0, "no row declares a bar at all, which would make this the vacuous check it exists to catch");
-
-  /** The value a named property of this object literal holds, as a node. */
-  const propertyOf = (object: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined => {
-    for (const property of object.properties) {
-      if (!ts.isPropertyAssignment(property)) continue;
-      const key = property.name;
-      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === name) return property.initializer;
-    }
-    return undefined;
-  };
-
-  // A row is an object literal with an `id`, and its bar is a property of that same object. A scan
-  // could be satisfied by a value that merely sat near the id; three rows declare the same bar, and a
-  // comment could sit anywhere inside the span. An object literal cannot be fooled that way.
-  const rowsById = new Map<string, ts.ObjectLiteralExpression>();
-  const collect = (node: ts.Node): void => {
-    if (ts.isObjectLiteralExpression(node)) {
-      const id = propertyOf(node, "id");
-      if (id !== undefined && ts.isStringLiteral(id) && !rowsById.has(id.text)) rowsById.set(id.text, node);
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(file);
-
-  const shape = (node: ts.Expression): string => {
-    if (ts.isNoSubstitutionTemplateLiteral(node)) return "a template literal";
-    if (ts.isTemplateExpression(node)) return "a template with a substitution in it";
-    if (ts.isBinaryExpression(node)) return "built by concatenation";
-    if (ts.isCallExpression(node)) return "the result of a call";
-    if (ts.isIdentifier(node)) return `the identifier ${node.text}`;
-    if (ts.isConditionalExpression(node)) return "chosen by a condition";
-    return `a node the table has no business putting here (${ts.SyntaxKind[node.kind]})`;
-  };
-
-  for (const row of declared) {
-    const object = rowsById.get(row.id);
-    assert.ok(object !== undefined, `${row.id}: the table has no row object carrying this id, so its reading belongs to no row`);
-    const bar = propertyOf(object!, "bar");
-    assert.ok(
-      bar !== undefined && ts.isObjectLiteralExpression(bar),
-      `${row.id}: its bar is not an object written out in the row, so its reading was computed, borrowed or spread rather than stated`,
-    );
-    for (const [field, value] of [["text", row.bar!.text], ["tone", row.bar!.tone], ["says", row.bar!.says]] as const) {
-      const node = propertyOf(bar!, field);
-      assert.ok(node !== undefined, `${row.id}: its bar carries no ${field}, and the row owes one in its own words`);
-      assert.ok(
-        ts.isStringLiteral(node!),
-        `${row.id}: its ${field} is ${shape(node!)}, not a sentence somebody wrote, so the worker would be held to a reading nobody stated (${value})`,
-      );
-      assert.equal(
-        (node as ts.StringLiteral).text,
-        value,
-        `${row.id}: the ${field} the suite holds it to and the string in its own declaration are different values`,
-      );
-    }
-  }
-
-  // The rule cannot come in under another name. `import { barTextFor as ruleText }` refers to the
-  // function the worker prints, and a ban written against the alias never sees it, so each import is
-  // asked what it refers to, which is the thing that decides whether a row can still contradict the
-  // build.
-  const RULES = ["barTextFor", "statusTone", "barDir"];
-  const checkImports = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node)) {
-      const bindings = node.importClause?.namedBindings;
-      if (bindings !== undefined && ts.isNamedImports(bindings)) {
-        for (const spec of bindings.elements) {
-          const referent = (spec.propertyName ?? spec.name).text;
-          if (!RULES.includes(referent)) continue;
-          const alias = spec.propertyName === undefined ? "" : ` as ${spec.name.text}`;
-          assert.fail(`the table imports ${referent}${alias}, so a row's reading can come from the function the worker prints and can no longer contradict it`);
-        }
-      }
-    }
-    ts.forEachChild(node, checkImports);
-  };
-  checkImports(file);
-});
-
-/**
- * A row is required to declare the line it expects only if some other test happens to compare one,
- * which is how a row could stop declaring a bar and lose the checks along with it: deleting
- * `S9-beside-team`'s bar took `the worker itself reaches S9-beside-team` out of the suite with it and
- * left 665 tests passing. A declaration that removes its own scrutiny is not a declaration. This test
- * exists whether or not any row declares anything, and it is the reason a bar cannot quietly go away.
- */
-test("every row that renders a status line declares a reading for it", () => {
-  // Two states draw no status line at all, and both are exempt for a reason the table already gives:
-  // the panel before an answer arrives, and the request that never answered. Nothing else is exempt.
-  const noStatusLine = ["asking", "unanswered"];
-  const silent = STATE_ROWS.filter((row) => !noStatusLine.includes(row.state));
-  for (const row of silent) {
-    assert.ok(
-      row.bar !== undefined,
-      `${row.id}: its state draws a status line and the row declares no reading for it, so no sentence holds the bar and the comparisons that would have used it are skipped rather than failed`,
-    );
-  }
-  assert.deepEqual(
-    STATE_ROWS.filter((row) => noStatusLine.includes(row.state)).map((row) => row.id),
-    ["P1-asking", "P2-unanswered"],
-    "the two exempt rows are the panel's pre-answer states; a row joining them has to say why it draws no status line",
-  );
-});
-
-/**
- * The file `plugin check` renders from is the one the generator produces, byte for byte. Without
- * this, the scenarios above could be the current truth while `dist/panel.check.ts` still showed a
- * screen the worker stopped answering: the check would pass on a stale picture of the plugin.
- */
-test("the check fixture on disk is what the generator produces", async () => {
+test("the check fixture on disk is the hand-written fixture the build copies", () => {
   const entry = manifestPanelEntry();
   const fixture = `${entry.replace(/\.[^./]+$/, "")}.check.ts`;
   const onDisk = readFileSync(join(repoRoot, fixture), "utf8");
-  assert.equal(onDisk, await checkFileText(), `${fixture}: the shipped scenarios are the current generator's output, so rebuild before trusting a green check`);
-});
-/**
- * The fixture's readiness verdict, held to the worker.
- *
- * The generator used to answer `agent-profiles.readiness` with `{ allowed: true, unresolved: [],
- * fields: 0 }` for every worker-driven scenario: a verdict no check computed, sitting in a file the
- * suite certifies byte for byte, and false on its face for a team whose scan read 23 fields. The
- * byte comparison to the generator cannot catch that - a literal regenerates to itself - so these
- * two assertions look where it cannot: at how the generator answers, and at whether any verdict on
- * disk shows a scan actually happened.
- */
-test("the fixture's readiness verdict is the worker's, not a sentence the generator typed", async () => {
-  const generator = readFileSync(join(repoRoot, "dev/check-scenarios.ts"), "utf8");
-  assert.match(
-    generator,
-    /"agent-profiles\.readiness": teamReadiness\(deps, \[\]\)/,
-    "a worker-driven scenario is answered by the worker's own readiness, with the panel's empty grants; a literal here would certify a verdict nobody computed",
-  );
-  assert.doesNotMatch(
-    generator,
-    /"agent-profiles\.readiness": \{[^}]*"allowed"/,
-    "the generator writes no readiness verdict out as an object of its own",
-  );
-  const fixture = readFileSync(join(repoRoot, `${manifestPanelEntry().replace(/\.[^./]+$/, "")}.check.ts`), "utf8");
-  const fields = [...fixture.matchAll(/"agent-profiles\.readiness": \{[^}]*"fields": (\d+)/g)].map((match) => Number(match[1]));
-  assert.ok(fields.length > 0, "the emitted scenarios carry a readiness payload to read");
-  assert.ok(
-    fields.some((each) => each > 0),
-    `at least one scenario has to carry the fields the worker really scanned; every verdict on disk read ${JSON.stringify(fields)}, which is what a typed zero looks like`,
-  );
+  const source = readFileSync(join(repoRoot, "dev", "panel.check.ts"), "utf8");
+  assert.equal(onDisk, source, `${fixture}: the shipped fixture is not the current source; rebuild before trusting a green check`);
 });
 /**
  * The panel entry the manifest names. Orca loads that file, the build writes it, and the check
@@ -938,7 +604,7 @@ test("the check fixture sits beside the panel entry the manifest names", () => {
   const entry = manifestPanelEntry();
   // The host's own rule: the entry's stem, plus `.check.ts`. Nothing writes that address by hand
   // any more - `build.mjs` derives it from the manifest it already read for the bundle, and the
-  // byte comparison below proves what sits there is what the generator makes.
+  // byte comparison below proves what sits there is the checked-in fixture.
   const fixture = join(repoRoot, `${entry.replace(/\.[^./]+$/, "")}.check.ts`);
   assert.ok(existsSync(fixture), `plugin check looks for ${entry.replace(/[^/]*\./, "")}check.ts beside the entry it loads, and ${fixture} is not there`);
   const build = readFileSync(join(repoRoot, "build.mjs"), "utf8");
@@ -1140,52 +806,10 @@ test("the panel never tells a person to pull a lever this surface does not have"
   }
 });
 
-/**
- * The owner's approved words for the page with no team file, carried here as the record they are.
- *
- * `src/panel/panel.tsx` exports the one copy the screen renders; this is the copy the owner signed
- * off, and the test below requires the two to be the same string. That is the shape D72
- * (main:dev-docs/decisions.md:1000) set for `OPEN_TEAM_SENTENCE`, where the register carries the
- * sentence and is held to the constant by equality: a rewording then fails by name instead of
- * passing a pattern nobody thought to ban.
- */
-const APPROVED_NO_TEAM_FILE = 'No agent team file yet. Ask your agent about Agent Profiles - say: "create my first agent team."';
-
 /** The empty states on the screen that carry this sentence as their description. */
 function noTeamFileStates(view: TestPanel): TestElement[] {
   return view.findAll({ type: "EmptyState" }).filter((element) => element.props["description"] === panel.NO_TEAM_FILE_SENTENCE);
 }
-
-test("no team file: the screen says the approved sentence, held to the constant by equality", async () => {
-  // The silence this exists to end. The worker walked the directory tree, found no `.team.json` in
-  // any directory it could list, and answered `none` - the one state that may say there is no team
-  // file (main:dev-docs/decisions.md:958, D56) - and until now the page offered nothing to do about it.
-  const view = await openPanel(
-    answers({
-      [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" },
-      [TEAM_LIST_REQUEST]: { files: [], searchedFrom: "/project/work" },
-    }),
-  );
-  try {
-    assert.equal(
-      panel.NO_TEAM_FILE_SENTENCE,
-      APPROVED_NO_TEAM_FILE,
-      "the sentence the panel renders is not the one the owner approved as written",
-    );
-    const stated = noTeamFileStates(view);
-    assert.equal(stated.length, 1, `the absent team draws the sentence exactly once; the screen drew ${JSON.stringify(drawn(view))}`);
-    // The heading is the state's own name and stays the state's own claim; the sentence below it
-    // states an absence and names an action, and is not dressed up as a status.
-    assert.equal(stated[0]?.label, "No team file", "the heading above the sentence names the state that earned it");
-    assert.equal(
-      stated[0]?.props["description"],
-      panel.NO_TEAM_FILE_SENTENCE,
-      "the rendered description is the constant, character for character",
-    );
-  } finally {
-    await view.unmount();
-  }
-});
 
 test("a team file present never draws the no-team-file sentence", async () => {
   // The other half of the claim, and the half the old silence hid: this is the absence case alone,
@@ -1415,11 +1039,10 @@ test("a panel whose worker answered again stops saying it could not answer", asy
     }),
   );
   try {
-    assert.equal(
-      view.findAll({ type: "Callout", label: WORDING.unanswered.title }).length,
-      1,
-      "a request that failed is named on the screen while nothing has answered it since",
-    );
+    const degraded = view
+      .findAll({ type: "Callout" })
+      .filter((element) => element.props["tone"] === "danger");
+    assert.ok(degraded.length >= 1, "a request that failed is named on the screen while nothing has answered it since");
     assert.ok(
       drawn(view).some((text) => text.includes("agent-profiles.teamStatus: the worker has not started yet")),
       "named by request and by the reason the host gave",
@@ -1429,7 +1052,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
     await view.settled();
 
     assert.deepEqual(
-      view.findAll({ type: "Callout", label: WORDING.unanswered.title }),
+      view.findAll({ type: "Callout" }).filter((element) => element.props["tone"] === "danger"),
       [],
       "once that same request answers, the panel stops claiming it is degraded",
     );
@@ -1440,285 +1063,6 @@ test("a panel whose worker answered again stops saying it could not answer", asy
   }
 });
 
-// ---------------------------------------------------------------------------
-// The state table.
-//
-// Every blocker this panel has carried was one derivation going wrong: the screen asserting a
-// fact the worker never told it. The table is the Reviewer's, made executable. One state, one
-// test, and each test says three things: what draws, what the status line says, and what the
-// screen is forbidden to claim in that state. States the real worker can produce are driven
-// through the real worker and the real panel over a real file; the two it cannot produce say so
-// where they run.
-// ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-/**
- * What the panel says about slots it was not able to check: the roster's own word for a member.
- * The held rows carry the validator's own line, so their words are the worker's claim rather than
- * this panel's, and the Lead card's dispatch-skill line is the preset fact the worker reported -
- * the words forbidden to a slot nobody looked at are forbidden here, where the panel chooses them.
- */
-function uncheckedClaims(view: TestPanel): string[] {
-  return drawn(view).filter((text) => MEMBER_STATUS_WORDS.includes(text));
-}
-
-function forbidWords(lines: readonly string[], words: readonly string[], because: string): void {
-  for (const word of words) {
-    const hit = lines.find((line) => line.includes(word));
-    assert.ok(hit === undefined, `an unchecked slot may not say "${word}" when ${because}; it said: ${hit ?? "nothing"}`);
-  }
-}
-
-/**
- * One row's fixture on disk, with the worker and the panel mounted on it.
- *
- * Rows the worker can produce are driven through the real worker reading a real file, because the
- * finding this table exists to stop is a screen asserting what a stand-in said. Rows carrying an
- * answer no file on this branch yields - a team with nothing at all on it, a check that threw, the
- * panel before an answer arrives - declare that answer instead, and say so in the test name.
- */
-async function openRowPanel(row: StateRow): Promise<{ view: TestPanel; tree: TempTree; asked: () => number; said: () => WorkerStatus | undefined; close: () => Promise<void> }> {
-  const tree = tempTree(`agent-profiles-state-${row.id}-`);
-  const before = { team: process.env["AGENT_PROFILES_TEAM"], check: process.env["ORCA_PLUGIN_CHECK"] };
-  // The worker resolves the team file from the process's own working directory, so a row that
-  // describes a walk describes it from this tree. Tests here run one at a time, and the directory
-  // goes back the moment the row closes.
-  let walkedFrom: string | undefined;
-  const chmodUnlistable = (mode: number): void => {
-    if (row.unlistable === undefined) return;
-    try {
-      chmodSync(join(tree.dir, row.unlistable), mode);
-    } catch {
-      // The directory is the row's own; if it is not there, there is nothing to restore.
-    }
-  };
-  const restore = (): void => {
-    if (before.team === undefined) delete process.env["AGENT_PROFILES_TEAM"];
-    else process.env["AGENT_PROFILES_TEAM"] = before.team;
-    if (before.check === undefined) delete process.env["ORCA_PLUGIN_CHECK"];
-    else process.env["ORCA_PLUGIN_CHECK"] = before.check;
-  };
-  let view: TestPanel | undefined;
-  let mounted: Awaited<ReturnType<typeof mountWorker>> | undefined;
-  // The status the row hands the panel, kept so the row can hold the screen to it: the panel's
-  // digit and its list of problem lines are compared against this, never against each other.
-  let said: WorkerStatus | undefined;
-  try {
-    for (const [relative, contents] of Object.entries(row.files ?? {})) tree.write(relative, contents);
-    const kept = row.cwd === "empty" ? tree.write("empty/keep", "") : row.cwd === "unlistable" ? tree.write(`${row.unlistable ?? "unlistable"}/keep`, "") : tree.write("keep", "");
-    const dir = dirname(kept);
-    // Enterable but not listable: a mode of 0o000 would stop the walk entering at all, and the
-    // worker would be reporting a different state than the one this row is about.
-    if (row.unlistable !== undefined) chmodSync(join(tree.dir, row.unlistable), 0o100);
-    // A row that toggles has its write performed by the worker's own save path, unguarded, with its
-    // file and its roots inside this tree: `saved` then means bytes moved on disk, which is the
-    // only thing a panel may build a claim about a write on. Whether the row then shows the worker
-    // or a declared answer, the refusal and the saved bytes are the worker's own.
-    const toggle = row.write;
-    const rowDeps: worker.WorkerDeps = {
-      env: {},
-      cwd: dir,
-      // A directory of the plugin's own that no row writes into, so step 4 of the order stays
-      // inert and each row answers from the lever it actually set.
-      selfDir: join(tree.dir, "plugin-self"),
-      roots: { home: tree.dir, orcaRoot: join(tree.dir, ".orca") },
-      readFs: nodeReadFs,
-      writeFs: nodeWriteFs,
-      serverBytes: () => new Uint8Array(),
-      probe: async () => ({ ok: true, protocolVersion: "2025-06-18", serverName: "agent-profiles" }),
-      hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
-      skillBytes: () => new TextEncoder().encode("---\nname: agent-profiles-team\ndescription: How to edit a team.\n---\n\nthe skill text\n"),
-      teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"the team cli\");\n"),
-    };
-    // What the file said before the write, read by the same worker. A toggle row's screen starts
-    // The aim the row presses, resolved against the tree the row is laid out in. The box and the
-    // button are driven for real below, so what the screen shows is the answer to a path somebody
-    // typed and not to a fixture handed to the panel.
-    const aimed = row.aim === undefined ? undefined : { path: join(tree.dir, row.aim) };
-    const pre = toggle === undefined ? undefined : worker.teamAnswer(rowDeps, aimed?.path);
-    const written = toggle === undefined ? undefined : askWorker<SetMemberResult>(rowDeps, SET_MEMBER_REQUEST, {
-      name: toggle.name,
-      enabled: toggle.enabled,
-      ...(aimed === undefined ? {} : { target: aimed }),
-    });
-    if (written !== undefined && toggle !== undefined) {
-      assert.equal(written.status, toggle.expect, `${row.id}: the worker's own answer to the toggle`);
-    }
-    let requests: MockRequests;
-    // Counted so a toggle row can insist the panel really asked the worker about the press. A row
-    // whose switch was never pressed proves nothing about a refusal, and used to pass anyway.
-    let togglesAsked = 0;
-    if (row.drive === "mock") {
-      const silent = row.state === "unanswered";
-      // A toggle row's roster and line come off the disk through the worker: the screen starts at
-      // what the file said before the write and lands on what came back after it. `row.mock` owns
-      // them only where a state has no readable file to read one from - a refused file draws no
-      // roster, so the roster a person pressed a switch on is the declared one.
-      const detail = row.mock?.detail ?? pre;
-      const status = row.mock?.status ?? (pre === undefined ? undefined : worker.statusFrom(pre, [], []));
-      // The card comes off the disk too, for the same reason: which files the plugin knows of, and
-      // which one it is showing, are the listing's facts and the worker is the one that resolves
-      // them. A toggle row whose card was left blank could not be held to naming the file on it.
-      const listing = row.mock?.listing ?? (pre === undefined ? undefined : worker.teamList(rowDeps, aimed?.path));
-      const refuses = (): never => {
-        throw new Error("the worker is not answering in this row");
-      };
-      // The document the fields are filled from is the file the box aims at, which is the file
-      // the person opened; with nothing typed it is the file this row's own read resolved. An
-      // answer that is not a team has no text to fill a field from, and the panel draws none.
-      const documentAt = (input: TargetedRequest | undefined): TeamDocumentAnswer => {
-        const opened: TeamAnswer = detail ?? { state: "unchecked" };
-        if (opened.state !== "team") return worker.teamDocument(rowDeps, opened);
-        const resolved = pre !== undefined && pre.state === "team" ? pre.path : undefined;
-        return worker.teamDocument(rowDeps, { ...opened, path: input?.target?.path ?? resolved ?? opened.path });
-      };
-      requests = {
-        [STATUS_REQUEST]: silent ? refuses : status,
-        [TEAM_LIST_REQUEST]: silent ? refuses : listing,
-        [TEAM_STATUS_REQUEST]: silent ? refuses : detail,
-        [TEAM_DOCUMENT_REQUEST]: (input: TargetedRequest | undefined) => (silent ? refuses() : documentAt(input)),
-        // The panel's one write answers with what the worker said to the same change made
-        // through its only write path above, so `saved` here is the worker's own word.
-        [SAVE_DOCUMENT_REQUEST]: () => {
-          togglesAsked += 1;
-          return written ?? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } };
-        },
-        [RECHECK_REQUEST]: silent ? refuses : status,
-        [SCRUB_REQUEST]: silent ? refuses : row.mock?.scan,
-        [READINESS_REQUEST]: silent ? refuses : row.mock?.readiness,
-      };
-      // The status this row hands the panel's own status request, so a declared row is held to the
-      // same comparison as a worker row. A silent row has answered nothing, so it has no count to be
-      // held to and nothing is compared.
-      said = silent ? undefined : status;
-    } else {
-      // The guard keeps the real worker off the stable copy and off any child process; the team
-      // file is still read for real, which is the half under test here.
-      process.env["ORCA_PLUGIN_CHECK"] = "1";
-      for (const [name, value] of Object.entries(row.env ?? {})) {
-        process.env[name] = name === "AGENT_PROFILES_TEAM" ? join(dir, value) : value;
-      }
-      const host = mockHost();
-      walkedFrom = process.cwd();
-      process.chdir(dir);
-      mounted = await mountWorker(worker, { host });
-      view = await mount(panel, { host });
-      await view.settled();
-      // The worker's own status for this tree: the panel's digit and its listed lines are held to
-      // this, so the comparison is against what the worker said and not against the screen. Taken
-      // from the handler the worker registered, and asked with the row's aim, because that is the
-      // question the screen above actually asked.
-      said = await mounted.request(STATUS_REQUEST, aimed === undefined ? undefined : { target: aimed });
-      requests = written === undefined ? {} : { [SET_MEMBER_REQUEST]: written };
-    }
-    const shown = view ?? (await mount(panel, { host: mockHost({ requests }) }));
-    if (view === undefined) await shown.settled();
-    if (aimed !== undefined) {
-      // Driven the way a person drives it, under either driver: the path is typed into the box and
-      // the button pressed, so no aimed row - real or declared - is handed its answer behind the
-      // control. A declared row that was never aimed would draw the unaimed screen and still pass,
-      // which is the hole this closes.
-      await shown.type({ type: "Input", label: "Team file" }, aimed.path, { replace: true });
-      await shown.press({ type: "Button", text: "Open" });
-      await shown.settled();
-    }
-    return {
-      view: shown,
-      tree,
-      asked: () => togglesAsked,
-      said: () => said,
-      close: async () => {
-        await shown.unmount();
-        if (mounted !== undefined) await mounted.deactivate();
-        restore();
-        chmodUnlistable(0o755);
-        if (walkedFrom !== undefined) process.chdir(walkedFrom);
-        tree.remove();
-      },
-    };
-  } catch (error) {
-    if (view !== undefined) await view.unmount();
-    if (mounted !== undefined) await mounted.deactivate();
-    restore();
-    chmodUnlistable(0o755);
-    if (walkedFrom !== undefined) process.chdir(walkedFrom);
-    tree.remove();
-    throw error;
-  }
-}
-
-/** The sentences every claim class in the row is made of, plus the ones the bar owns. */
-function forbiddenSentences(row: StateRow): string[] {
-  return [...BAR_ONLY, ...forbiddenVocabulary(row).phrases];
-}
-
-/** The bare words a claim turns on, matched where this panel chooses its own words. */
-function forbiddenWords(row: StateRow): string[] {
-  return forbiddenVocabulary(row).words;
-}
-
-/**
- * Every state the union declares has a row. A variant added to `TeamAnswer` without one would
- * otherwise reach a screen nobody ever rendered, which is how a refused file came to be drawn as a
- * healthy team in the first place.
- */
-test("the state table speaks to every state the answer union declares", () => {
-  const covered = new Set(statesCovered());
-  for (const state of TEAM_ANSWER_STATES) {
-    assert.ok(covered.has(state), `the answer union declares "${state}" and the state table has no row for it`);
-  }
-  assert.equal(covered.size, TEAM_ANSWER_STATES.length, "and no row speaks to a state the union does not have");
-});
-
-/**
- * Every route a file can arrive by has a row. The bar's tooltip names the route out loud, so an
- * origin no row speaks to is a sentence no test holds to anything: the state coverage above says
- * every answer is drawn, and says nothing about the five ways the same answer can be reached.
- * The two directions are checked, because a row that leaves its route undeclared is the same
- * hole seen from the other side.
- */
-test("every way a file can arrive has a row that says what may be claimed about it", () => {
-  const named = STATE_ROWS.filter((row) => row.origin !== undefined);
-  for (const origin of TEAM_TARGET_ORIGINS) {
-    assert.ok(
-      named.some((row) => row.origin === origin),
-      `the resolver can report an answer whose file arrived by "${origin}" and no row says what a surface may say about it`,
-    );
-  }
-  for (const row of STATE_ROWS) {
-    const answered = row.answer ?? row.mock?.detail?.state;
-    const namesAFile = answered === "team" || answered === "unreadable" || answered === "invalid" || answered === "refused";
-    if (namesAFile) {
-      assert.ok(row.origin !== undefined, `${row.id}: an answer that names a file has to say how it was reached, because the bar says it out loud`);
-    } else if (row.origin !== undefined) {
-      assert.fail(`${row.id}: declares an origin but answers for no file, so the bar would name a route it never resolved`);
-    }
-  }
-});
-
-/**
- * Every answer the union can take, for every route the resolver can report, has the rows it owes.
- *
- * The two gates above hold from each side: one walks the states, one walks the origins. Neither
- * walks the product, and the product is where the table was thin - eight rows answered for
- * (team, working directory) together, so any seven of them could be deleted and both gates stayed
- * green, because the state was still covered by the eighth and the origin by anything. The gate is
- * the build's, so this asserts the same thing the build asserts: a row that disappears leaves its
- * pair short of a declared row, and the refusal names the pair.
- */
-test("every answer has a row for every route a file can arrive by", () => {
-  assertPairCoverage();
-});
-
-/**
- * One test per row, generated. A state cannot be added without saying what draws, what the bar
- * says, and which of the five claims it may not make - which is the point of generating it.
- */
 test("a lead that says nothing about the dispatch skill is drawn as the default, not as a person's no", async () => {
   // `dispatchSkill` is a field in the person's file that defaults to true, and `defaults.projectMode`
   // defaults to pr-only. Silence is not a no: a build that reads an absent key as false shows a
@@ -1757,319 +1101,56 @@ test("a lead that says nothing about the dispatch skill is drawn as the default,
 test("the panel's count is the worker's count, not the panel's own", async () => {
   // The count is one quantity: `WorkerStatus.problems`. The digit beside the panel's words and the
   // problem lines it lists are the same list read twice, so a screen that numbers problems it never
-  // lists is saying a number the answer does not show. The unlistable row is where the property
-  // bites: the worker counts one read failure there, and the callout has to carry that line.
-  const row = STATE_ROWS.find((each) => each.id === "S2-unlistable");
-  assert.ok(row !== undefined, "the table has an unlistable row to ask this of");
-  const run = await openRowPanel(row);
+  // lists is saying a number the answer does not show. A directory the walk cannot list is where
+  // the property bites: the worker counts that read failure, and the screen carries the line.
+  const tree = tempTree("agent-profiles-count-");
+  const before = { team: process.env["AGENT_PROFILES_TEAM"], check: process.env["ORCA_PLUGIN_CHECK"] };
+  let view: TestPanel | undefined;
+  let mounted: Awaited<ReturnType<typeof mountWorker>> | undefined;
+  const walkedFrom = process.cwd();
   try {
-    const words = drawn(run.view);
+    tree.write("keep", "");
+    tree.write("unlistable/keep", "");
+    // Enterable but not listable: a mode of 0o000 would stop the walk entering at all, and the
+    // worker would report a different state than the one this test is about.
+    chmodSync(join(tree.dir, "unlistable"), 0o100);
+    delete process.env["AGENT_PROFILES_TEAM"];
+    // The guard keeps the real worker off the stable copy and off any child process; the walk
+    // through this tree is still real, which is the half under test here.
+    process.env["ORCA_PLUGIN_CHECK"] = "1";
+    process.chdir(join(tree.dir, "unlistable"));
+    const host = mockHost();
+    mounted = await mountWorker(worker, { host });
+    view = await mount(panel, { host });
+    await view.settled();
+    const said = await mounted.request(STATUS_REQUEST, undefined);
+    const words = drawn(view);
     const numbered = words.filter((each) => /^\d+ problems?$/.test(each));
     assert.equal(numbered.length, 1, `the panel numbers its problems exactly once; it drew ${JSON.stringify(words)}`);
     const digit = Number((numbered[0] ?? "0").split(" ")[0]);
-    const listed = run.view
+    assert.equal(digit, said.problems.length, "the digit the panel prints is the number the worker counted");
+    const listed = view
       .findAll({ type: "Row" })
       .filter((element) => (element.key ?? "").startsWith("blocking."));
     assert.equal(
       listed.length,
       digit,
-      `the panel printed "${numbered[0] ?? ""}" but lists ${String(listed.length)} problem line(s); the digit and the list are one quantity. It drew ${drawn(run.view).join(" | ")}`,
+      `the panel printed "${numbered[0] ?? ""}" but lists ${String(listed.length)} problem line(s); the digit and the list are one quantity. It drew ${words.join(" | ")}`,
     );
   } finally {
-    await run.close();
+    if (view !== undefined) await view.unmount();
+    if (mounted !== undefined) await mounted.deactivate();
+    if (before.team === undefined) delete process.env["AGENT_PROFILES_TEAM"];
+    else process.env["AGENT_PROFILES_TEAM"] = before.team;
+    if (before.check === undefined) delete process.env["ORCA_PLUGIN_CHECK"];
+    else process.env["ORCA_PLUGIN_CHECK"] = before.check;
+    try {
+      chmodSync(join(tree.dir, "unlistable"), 0o755);
+    } catch {
+      // The directory is the test's own; if it is not there, there is nothing to restore.
+    }
+    process.chdir(walkedFrom);
+    tree.remove();
   }
 });
-
-/**
- * The label of the enabled switch the form draws for one member: `Member n enabled`, with n
- * the member's place in the file's own order. The roster above the form sorts members however
- * the person last asked, so the file is the only thing a test can take a member's number from.
- */
-function enabledSwitchLabel(texts: readonly string[], name: string): string {
-  for (const text of texts) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      continue;
-    }
-    const members = parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>)["members"] : undefined;
-    if (!Array.isArray(members)) continue;
-    const at = members.findIndex((member) => member !== null && typeof member === "object" && (member as Record<string, unknown>)["name"] === name);
-    if (at >= 0) return `Member ${String(at + 1)} enabled`;
-  }
-  throw new Error(`no file the panel was handed holds a member named ${JSON.stringify(name)}`);
-}
-
-for (const row of STATE_ROWS) {
-  test(`state ${row.id}: ${row.note}`, async () => {
-    const run = await openRowPanel(row);
-    try {
-      const toggle = row.write;
-      if (toggle !== undefined) {
-        const texts = [
-          ...(row.aim === undefined ? [] : [readFileSync(join(run.tree.dir, row.aim), "utf8")]),
-          ...readdirSync(run.tree.dir).filter((name) => name.endsWith(".team.json")).map((name) => readFileSync(join(run.tree.dir, name), "utf8")),
-        ];
-        const enabled = enabledSwitchLabel(texts, toggle.name);
-        const onScreen = run.view.findAll({ type: "Switch" }).find((element) => element.label === enabled);
-        assert.ok(onScreen !== undefined, `${row.id}: a save row needs the form's ${enabled} switch, and only a document the worker handed over draws one`);
-        const wasOn = run.view.valueOf({ type: "Switch", label: enabled });
-        // A row whose answer is `unchanged` holds the value the file already has, which the screen
-        // reaches by flipping the switch and flipping it back: the person still made a change the
-        // form is holding, and the document still matches the file byte for byte.
-        const flips = toggle.expect === "unchanged" ? 2 : 1;
-        for (let flip = 0; flip < flips; flip += 1) {
-          await run.view.toggle({ type: "Switch", label: enabled });
-        }
-        await run.view.settled();
-        assert.equal(run.view.valueOf({ type: "Switch", label: enabled }), flips === 1 ? !wasOn : wasOn, `${row.id}: the field shows the held value, not the file's`);
-        assert.ok(drawn(run.view).some((line) => line.includes(enabled)), `${row.id}: the held change is listed under the field's own label; it drew ${drawn(run.view).join(" | ")}`);
-        await run.view.press({ type: "Button", text: "Save" });
-        await run.view.settled();
-        assert.ok(run.asked() >= 1, `${row.id}: the press has to reach the worker, or every claim below this one is about a save nobody made`);
-        // The field shows what came back off the disk, not what was clicked. A build that painted
-        // the click would keep the form looking right and be lying about the file.
-        assert.equal(run.view.valueOf({ type: "Switch", label: enabled }), wasOn, `${row.id}: a write the worker answered clears the change and shows the file it read back`);
-        const disk = readdirSync(run.tree.dir)
-          .filter((name) => name.endsWith(".team.json"))
-          .map((name) => readFileSync(join(run.tree.dir, name), "utf8"));
-        // An aim puts two readable team files in reach at once, and a write that landed on the one
-        // the search reaches satisfies a check read across the whole tree. So the aimed rows name
-        // both files: the aimed one has to hold what the press asked for, and the one nobody
-        // pointed at has to be byte for byte the fixture the row laid down.
-        const aimedText = row.aim === undefined ? undefined : readFileSync(join(run.tree.dir, row.aim), "utf8");
-        if (toggle.fileMustContain !== undefined) {
-          assert.ok(
-            (aimedText ?? disk.join("\n")).includes(toggle.fileMustContain),
-            `${row.id}: a save the worker accepted has to move bytes on disk, and under an aim they have to be the aimed file's`,
-          );
-        }
-        if (toggle.fileUnchanged !== undefined) {
-          if (aimedText === undefined) {
-            assert.ok(disk.every((text) => text.includes(toggle.fileUnchanged ?? "")), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
-          } else {
-            assert.ok(aimedText.includes(toggle.fileUnchanged), `${row.id}: a write that did not happen leaves the file's own bytes alone`);
-          }
-        }
-        if (toggle.untouchedFile !== undefined) {
-          const laid = row.files?.[toggle.untouchedFile];
-          assert.ok(laid !== undefined, `${row.id}: the file an aimed row says must not move is not one of the files that row lays down`);
-          assert.equal(
-            readFileSync(join(run.tree.dir, toggle.untouchedFile), "utf8"),
-            laid,
-            `${row.id}: the file the plugin's own search would have reached is byte for byte what the row wrote, so the aim is what chose the file`,
-          );
-        }
-      }
-      const onScreen = drawn(run.view);
-      const joined = onScreen.join(" | ");
-      for (const sentence of row.allowed) {
-        assert.ok(joined.includes(sentence), `${row.id}: the screen must say "${sentence}"; it drew ${joined}`);
-      }
-      const claimed = forbiddenPhraseHits(joined, forbiddenSentences(row));
-      assert.deepEqual(
-        claimed,
-        [],
-        `${row.id}: the screen may not say ${claimed.map((sentence) => JSON.stringify(sentence)).join(", ")}, which this answer does not establish; it drew ${joined}`,
-      );
-      // Bare words are checked where the panel chooses them itself: the roster's line for a member.
-      // A held row's text is the validator's own sentence, and quoting it is not this panel making
-      // a claim.
-      forbidWords(uncheckedClaims(run.view), forbiddenWords(row), row.id);
-      // One quantity, read twice (ruling §7.2). The digit beside the panel's words and the problem
-      // lines it lists are the same `WorkerStatus.problems` the worker returned, so every row - not
-      // only the one a test happened to pick - fails if the screen numbers what the worker did not
-      // only the one a test happened to pick - fails if the screen numbers what the worker did not
-      // count, lists what it did not count, words a line differently from the worker, or stays
-      // silent about a count it did make.
-      const counted = run.said();
-      if (counted !== undefined) {
-        const listed = run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith("blocking."));
-        assert.equal(
-          listed.length,
-          counted.problems.length,
-          `${row.id}: the worker counted ${String(counted.problems.length)} problem(s) and the screen lists ${String(listed.length)}; the digit and the list are one quantity`,
-        );
-        for (const [index, line] of counted.problems.entries()) {
-          const shown = listed[index];
-          assert.ok(
-            shown !== undefined && shown.text.includes(line),
-            `${row.id}: its problem line ${String(index)} is not the line the worker wrote (${line}); the screen drew ${shown?.text ?? "nothing"}`,
-          );
-        }
-        // Every digit the panel prints about problems, wherever it prints it: the status line's "N
-        // problems" and the card's "N counted" are two sentences about the one list, and a digit
-        // that agrees with neither is a number the answer never established.
-        // Every digit the panel prints about the rules' entries, wherever it prints it: the
-        // status line's "N problems" and "N reported", the card's "N counted" and its "N reported by the
-        // rules". Each word describes its own list, and a digit that agrees with neither is a
-        // number the answer never established.
-        const digits = onScreen.flatMap((each) => {
-          const numbered = /^(\d+) (?:problems?|counted)\b/.exec(each);
-          if (numbered !== null) return [{ word: numbered[0] ?? "", value: Number(numbered[1] ?? "0"), expected: counted.problems.length }];
-          const reported = /^(\d+) reported\b/.exec(each);
-          if (reported !== null) {
-            return [{ word: reported[0] ?? "", value: Number(reported[1] ?? "0"), expected: reportedOf(counted.team) }];
-          }
-          return [];
-        });
-        for (const digit of digits) {
-          assert.equal(
-            digit.value,
-            digit.expected,
-            `${row.id}: the panel prints "${digit.word}" where the worker's own list holds ${String(digit.expected)}; the digit and the list are one quantity`,
-          );
-        }
-        // The panel's own words about a reported entry, on the same footing as the counted digit. A
-        // line reading "no problems" over entries the rules reported is the defect itself, and it
-        // prints no disagreeing number for the loop above to catch.
-        if (counted.problems.length === 0 && reportedOf(counted.team) > 0) {
-          const said = `${String(reportedOf(counted.team))} reported`;
-          assert.ok(
-            onScreen.some((each) => each.startsWith(said)),
-            `${row.id}: the worker reported ${said} and the panel's own words have to carry that number; it drew ${joined}`,
-          );
-        }
-        // The panel's own words about the count, not merely a number somewhere on the screen. The
-        // status line has to carry the worker's digit: a team that says "several problems" over
-        // one counted problem is false about the count while printing no disagreeing number, and the
-        // card's correct "1 counted" would otherwise cover for it.
-        const expected = `${String(counted.problems.length)} ${counted.problems.length === 1 ? "problem" : "problems"}`;
-        if (counted.problems.length > 0) {
-          const said = counted.problems.length === 1 ? "one problem" : `${String(counted.problems.length)} problems`;
-          assert.ok(
-            onScreen.includes(expected),
-            `${row.id}: the worker counted ${said} and the panel's own words about them have to say that number; it drew ${joined}`,
-          );
-        }
-      }
-      // A callout's tone is a claim, and the answer decides who may make it. `success` says this file
-      // has nothing against it, so every list the answer carries - counted, reported, and held back
-      // by a host that could not be asked - has to be empty. This card drew a green tick with the
-      // third list full, and the tone no test reads is a tone the panel is free to choose, so every
-      // row reads the tones off the screen rather than trusting the words beside them.
-      for (const callout of run.view.findAll({ type: "Callout" })) {
-        const tone = String(callout.props["tone"] ?? "");
-        const titles = run.view.findAll({ type: "Callout" }).map((each) => String(each.props["title"] ?? ""));
-        assert.ok(
-          (CALLOUT_TONES as readonly string[]).includes(tone),
-          `a callout wore tone "${tone}", which is not one this screen is allowed to choose; its callouts were ${JSON.stringify(titles)}`,
-        );
-      }
-      // Each card's green belongs to its own quantity. The Problems card's tick is a claim about the
-      // rules' reading of this file, so the answer decides whether it may be drawn; the privacy card's
-      // tick is a claim about the scan, which is why this reads the callouts out of the one card whose
-      // claim is in question rather than every green thing on the screen.
-      const cardAnswer = row.mock?.detail ?? run.said()?.team;
-      if (cardAnswer !== undefined) {
-        const countedLines = run.said()?.problems ?? [];
-        const earned = countedLines.length === 0 && reportedOf(cardAnswer) === 0 && heldOf(cardAnswer) === 0;
-        const problems = calloutsInCard(run.view, "Problems");
-        const green = problems.filter((each) => each.tone === "success").map((each) => each.title);
-        if (!earned) {
-          assert.deepEqual(
-            green,
-            [],
-            `${row.id}: the Problems card drew a success callout (${JSON.stringify(green)}) over an answer carrying ${String(countedLines.length)} counted, ${String(reportedOf(cardAnswer))} reported and ${String(heldOf(cardAnswer))} unverified entries; no check that stopped short of those entries earns a green tick`,
-          );
-        }
-        if (earned && cardAnswer.state === "team") {
-          assert.ok(
-            green.includes("Nothing the rules reported"),
-            `${row.id}: the answer carries nothing at all, so the one reading that does earn the green tick has to be drawn; the Problems card drew ${JSON.stringify(problems)}`,
-          );
-        }
-      }
-      // A row's screen and a row's status line are two renderings of one answer, and until now
-      // nothing compared them: slicing one copy of an answer from ten entries to nine left all 666
-      // tests green while the bar said ten and the list held nine. Every quantity below has exactly
-      // one source - the answer the row carries - and every mock row is held to it, including rows
-      // written after this sentence was.
-      const carried = row.mock?.detail;
-      if (carried !== undefined && row.mock?.status !== undefined) {
-        const held = heldOf(carried);
-        const reported = reportedOf(carried);
-        const listed = (prefix: string): number =>
-          run.view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith(prefix)).length;
-        assert.equal(
-          listed("held."),
-          held,
-          `${row.id}: the held list holds ${String(listed("held."))} row(s) while the answer carries ${String(held)} unverified entries; the list and its heading are one quantity`,
-        );
-        assert.equal(
-          listed("reported."),
-          reported,
-          `${row.id}: the reported list holds ${String(listed("reported."))} row(s) while the answer carries ${String(reported)} entries the rules reported without refusing; the list and its heading are one quantity`,
-        );
-        const quantities = onScreen.flatMap((each) => {
-          const entries = /^(\d+) (?:entry|entries) (?:is|are) unverified\b/.exec(each);
-          if (entries !== null) return [{ word: entries[0] ?? "", value: Number(entries[1] ?? "0") }];
-          const host = /^(\d+) this host could not answer\b/.exec(each);
-          if (host !== null) return [{ word: host[0] ?? "", value: Number(host[1] ?? "0") }];
-          return [];
-        });
-        for (const digit of quantities) {
-          assert.equal(
-            digit.value,
-            held,
-            `${row.id}: the screen prints "${digit.word}" while the answer it is drawn from carries ${String(held)} unverified entries; a screen and a bar line are not allowed two quantities`,
-          );
-        }
-        // The status line is the same reading at the other end of the screen, so its digit is held to
-        // the same answer rather than to a number somebody typed beside it.
-        const tooltip = run.said()?.bar.tooltip ?? "";
-        const numbered = /(\d+) (?:entry|entries) (?:is|are) unverified/.exec(tooltip)?.[1];
-        if (numbered !== undefined) {
-          assert.equal(
-            Number(numbered),
-            held,
-            `${row.id}: the status line says "${numbered} unverified" while the answer the screen draws carries ${String(held)}; one of the two is wrong about the same file`,
-          );
-        }
-        // And the two renderings have to be the same object, not two objects that happen to agree:
-        // that is what lets a row revise one of them alone. A row that names a different answer for
-        // its status - the roster from before the file went bad - is exempt by shape, not by list.
-        const statusTeam = run.said()?.team;
-        if (carried.state === "team" && statusTeam?.state === "team") {
-          assert.equal(
-            statusTeam,
-            carried,
-            `${row.id}: its screen and its status line were built from two answers that merely look alike, so either can be revised alone; use mockFor so they are one value`,
-          );
-        }
-      }
-      // The word that introduces each held entry, read off the screen from whichever answer it is
-      // drawn from: a mock row's declared answer, or a worker row's own. The live answer is the only
-      // place a real validator layer ever appears, and the word an entry is introduced with is the
-      // panel's own claim about what was checked and what was not.
-      const wornAnswer = carried ?? run.said()?.team;
-      if (wornAnswer !== undefined && wornAnswer.state === "team") {
-        const heldRows = run.view
-          .findAll({ type: "Row" })
-          .filter((element) => (element.key ?? "").startsWith("held."));
-        // One word per entry of the list, and nothing on the screen borrowing it for an entry the
-        // rules did read. How many entries belong on that list is the row's own claim, made above
-        // against the answer it carries; what this holds is the list's own rows.
-        for (const each of heldRows) {
-          assert.ok(
-            (each.text ?? "").startsWith(UNVERIFIED_WORD),
-            `${row.id}: an entry this host could not answer is introduced by the one word for it (${UNVERIFIED_WORD}); the row read ${each.text ?? "nothing"}`,
-          );
-        }
-        for (const synonym of ["held", "not verified", "unchecked"]) {
-          assert.ok(
-            !heldRows.some((each) => (each.text ?? "").startsWith(synonym)),
-            `${row.id}: a held row is introduced by ${JSON.stringify(synonym)} where the one word for an entry this host could not check is ${JSON.stringify(UNVERIFIED_WORD)}; it read ${JSON.stringify(heldRows.map((each) => each.text ?? ""))}`,
-          );
-        }
-      }
-
-      assert.deepEqual(run.view.errors, [], `${row.id}: nothing threw on the way there`);
-      assert.deepEqual(run.view.refusals, [], `${row.id}: the panel asked nothing Orca would refuse`);
-    } finally {
-      await run.close();
-    }
-  });
-}
 

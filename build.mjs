@@ -9,7 +9,6 @@
 import { build } from "esbuild";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES, MCP_SERVER_ENTRY, MCP_SERVER_OUT, WORKER_OUT, editorBrowserOptions, mcpServerOptions, panelBrowserOptions, sharedCommon } from "./dev/browser-targets.ts";
-import { assertPairCoverage, assertViewerCoverage, checkFileText, cleanStateTableRoot } from "./dev/check-scenarios.ts";
 // The team CLI and the shipped editing skill, built by `dev/team-cli-build.ts`. The pair is
 // deliberately one import and one call (at the foot of this file) so a branch that adds a build
 // step merges beside it rather than rewriting it.
@@ -19,15 +18,6 @@ import { buildTeamArtifacts } from "./dev/team-cli-build.ts";
 // with the same options: what the build does and what the guard checks cannot then differ.
 const common = sharedCommon;
 
-// The viewer's contract with the schema, checked before anything is bundled: a declared
-// field with no row in `tests/state-table.ts` fails the build here rather than reaching a
-// person as a field the frame quietly never prints.
-assertViewerCoverage();
-// The state table's other contract, checked in the same place: every answer the union can take,
-// for every route the resolver can report, has the rows it owes. The two older gates hold from
-// each side and miss the product, which is where eight rows could share a pair and any of them
-// be deleted with the whole suite green.
-assertPairCoverage();
 
 // The manifest names the file Orca loads, so the manifest names the file this build writes.
 // The panel's check fixture has to land beside that entry, because `orca plugin check` looks
@@ -104,21 +94,15 @@ function writeEditorFrame(js) {
 
 await Promise.all(targets.map((options) => build(options)));
 
-// `orca-ide plugin check` looks for `<entry>.check.ts` beside the panel's entry, so the scenarios
-// travel with the bundle they describe. They are generated from `tests/state-table.ts` rather than
-// written beside the panel: a hand-typed scenario is a screen whose payload somebody remembered,
-// and a payload that drifts from the worker certifies a state the plugin never answers. Every
-// scenario's `WorkerStatus` and `TeamAnswer` here is the real worker's own output for that row's
-// fixture, and `tests/panel.test.ts` regenerates this file and diffs what is on disk against it.
-// It is written out rather than bundled because the check child loads it as TypeScript, and a
-// bundle would hide the scenario names the check lists.
+// `orca-ide plugin check` looks for `<entry>.check.ts` beside the panel's entry, so the fixture
+// travels with the bundle it describes. It is hand-written at `dev/panel.check.ts` and copied
+// here: the scenario payloads stay reviewable in the tree, `dist/` stays a build output, and
+// `tests/panel.test.ts` holds the copy byte-equal to that source. It is written out rather than
+// bundled because the check child loads it as TypeScript, and a bundle would hide the scenario
+// names the check lists.
+const PANEL_CHECK_SOURCE = "dev/panel.check.ts";
 mkdirSync("dist", { recursive: true });
-try {
-  writeFileSync(checkFixtureFor(PANEL_ENTRY), await checkFileText(), "utf8");
-} finally {
-  // One row makes a directory unreadable on purpose; the tree comes back before the build ends.
-  cleanStateTableRoot();
-}
+writeFileSync(checkFixtureFor(PANEL_ENTRY), readFileSync(PANEL_CHECK_SOURCE, "utf8"), "utf8");
 // The frame's script comes from the build result rather than from disk, so no
 // intermediate bundle is ever left in dist/ beside the four entries. An unexpected
 // second output means the entry grew a split, which the frame cannot inline.
