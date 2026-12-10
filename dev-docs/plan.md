@@ -47,9 +47,9 @@ installed-copy drift reporting, the rest of the CLI.
 | S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
-| S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | save works in the panel; cleanup and live check to come |
-| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
-| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; review pending |
+| S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | done; the owner's live check of open, edit, save and reopen passed on 2026-12-10 |
+| S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | in progress |
+| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; owner's live check pending |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
 
 ## Later
@@ -142,3 +142,16 @@ installed-copy drift reporting, the rest of the CLI.
 - A skill folder the owner symlinked is written through: the install asks the entry question
   about the `SKILL.md` at the shared path, and that look follows a linked folder above the name,
   so the bytes land inside whatever the folder points at.
+
+- A create makes the folders its path is missing: `createFileIfAbsent` runs `fs.mkdir` on the parent
+  before the exclusive open, so a mistyped folder name is created on the way to a file nobody meant.
+- Two creates that wrote nothing answer `unconfirmed`: a `not-created` outcome proves the path is
+  empty and a read-back that finds no file says the same, and both come back as `write-failed`.
+- A create refused for a symlink does not say it is one: `standingAt` answers with a `ReadCause`,
+  and `READ_CAUSES` has no symlink member, so the owner reads `not readable`.
+- A create refusal can say the file is left exactly as it is where no file stands: every
+  `writeRefusals` refusal carries `FILE_LEFT_AS_IT_IS`, including those raised before a create wrote.
+- Three behaviors lost their test with the state table and have none now: the layer word beside a
+  problem line, the `unverified` word the bar counts, and the claims of an unlistable folder.
+- `dev/panel.check.ts` draws the panel from hand-written mock answers that no longer match what the
+  worker answers for the same file, so the check can pass a screen the worker never produces.
