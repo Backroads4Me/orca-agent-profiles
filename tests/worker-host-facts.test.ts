@@ -12,17 +12,19 @@
 // the wire the panel uses is the wire under test, not a helper that skips it.
 
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { fakeCli } from "../dev/fake-cli.ts";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { gatherHostFacts } from "../src/shared/model-sources.ts";
-import { PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, type ProposalBase, type SaveAnswer, type WriteAnswer } from "../src/shared/protocol.ts";
-import type { HostFacts, ModelListing } from "../src/shared/schema.ts";
+import { PROPOSAL_PREVIEW_REQUEST, PROPOSAL_SAVE_REQUEST, SET_MEMBER_REQUEST, TEAM_STATUS_REQUEST, type ProposalBase, type SaveAnswer, type SetMemberResult, type WriteAnswer } from "../src/shared/protocol.ts";
+import type { HostFacts, HostFactsAnswer, ModelListing } from "../src/shared/schema.ts";
 import { newTokenKey } from "../src/worker/save-contract.ts";
-import type { WorkerDeps } from "../src/worker/main.ts";
+import { activateWorker, runHostChecked, type WorkerDeps } from "../src/worker/main.ts";
 import { realReadFs, recordingWriteFs, validTeamText } from "./team-fixtures.ts";
-import { askWorker } from "./worker-host.ts";
+import { askWorker, mockOrca } from "./worker-host.ts";
 
 /** The agent ids the fixture team names: every member runs one of these. */
 const FIXTURE_AGENTS = ["pi", "antigravity", "claude"];
@@ -255,4 +257,192 @@ test("the worker's verified answer comes from the supported installed-agent comm
     (answer.hostFindings ?? []).some((finding) => finding.message === 'agent "pi" is not installed on this host'),
     `the installed list the command answered with did not reach the check: ${JSON.stringify(answer.hostFindings)}`,
   );
+});
+
+test("a slow fake host does not block another worker request", async () => {
+  const fake = fakeCli();
+  try {
+    fake.responder("orca-ide", `/bin/sleep 0.3\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
+    const h = await harness();
+    const path = h.file("team.team.json", piOnlyTeamText());
+    const deps = h.deps({ runHostChecked: (action) => runHostChecked(fake.env, action) });
+    const orca = mockOrca();
+    activateWorker(orca.api, deps);
+    const previewHandler = orca.requests.get(PROPOSAL_PREVIEW_REQUEST)!;
+    const statusHandler = orca.requests.get(TEAM_STATUS_REQUEST)!;
+    let finished = false;
+    const pending = Promise.resolve(previewHandler({ target: { path }, change: CHANGE }) as WriteAnswer).then((answer) => {
+      finished = true;
+      return answer;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(finished, false);
+    assert.equal((statusHandler({ target: { path } }) as { state: string }).state, "team");
+    const answer = await pending;
+    assert.equal(answer.outcome, "previewed");
+    assert.ok(answer.hostFindings?.some((finding) => finding.message.includes("not installed")));
+  } finally {
+    fake.dispose();
+  }
+});
+
+test("an asynchronous host timeout leaves host rules unverified", async () => {
+  const tree = tempTree("agent-profiles-slow-host-");
+  try {
+    const executable = tree.write("orca-ide", "#!/bin/sh\nexec /bin/sleep 5\n", 0o755);
+    const h = await harness();
+    const path = h.file("team.team.json", piOnlyTeamText());
+    const env = { HOME: tree.dir, PATH: tree.dir, ORCA_CLI_COMMAND: executable };
+    const deps = h.deps({ runHostChecked: (action) => runHostChecked(env, action, undefined, 100) });
+    const answer = await askWorker<Promise<WriteAnswer>>(deps, PROPOSAL_PREVIEW_REQUEST, { target: { path }, change: CHANGE });
+    assert.equal(answer.outcome, "previewed");
+    assert.ok(unverifiedReasons(answer).some((reason) => reason.includes("timed out")));
+    assert.deepEqual(answer.hostFindings ?? [], []);
+  } finally {
+    tree.remove();
+  }
+});
+
+test("a file changed while asynchronous host discovery waits is not overwritten", async () => {
+  const fake = fakeCli();
+  try {
+    fake.responder("orca-ide", `/bin/sleep 0.3\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
+    const h = await harness();
+    const path = h.file("team.team.json", piOnlyTeamText());
+    const deps = h.deps({});
+    const shown = preview(deps, path);
+    assert.equal(shown.outcome, "previewed");
+    const asyncDeps = { ...deps, runHostChecked: <T>(action: (facts: () => HostFactsAnswer) => T) => runHostChecked(fake.env, action) };
+    const pending = askWorker<Promise<SaveAnswer>>(asyncDeps, PROPOSAL_SAVE_REQUEST, {
+      target: { path },
+      change: CHANGE,
+      base: { kind: "bytes", token: shown.readToken },
+      approved: { path, digest: shown.intended!.token },
+    });
+    const changed = piOnlyTeamText().replace("Test team", "Edited elsewhere");
+    writeFileSync(path, changed);
+    const answer = await pending;
+    assert.equal(answer.outcome, "stale");
+    assert.equal(answer.wrote, false);
+    assert.equal(readFileSync(path, "utf8"), changed);
+  } finally {
+    fake.dispose();
+  }
+});
+
+test("asynchronous discovery preserves model and effort findings", async () => {
+  const fake = fakeCli({
+    "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: JSON.stringify({ ok: true, result: { agents: [{ id: "pi" }] } }) } },
+    pi: {
+      [JSON.stringify(["--list-models"])]: { stdout: "provider model thinking\nexample chosen yes\n" },
+      [JSON.stringify(["--help"])]: { stdout: "--thinking: low, high\n" },
+    },
+  });
+  try {
+    const h = await harness();
+    const path = h.file("team.team.json", validTeamText({
+      members: [{ name: "Engineer", whenToUse: "Writes the change and runs the tests.", agent: "pi", model: "example/chosen", effort: "medium", writes: true }],
+    }));
+    const deps = h.deps({ runHostChecked: (action) => runHostChecked(fake.env, action) });
+    const answer = await askWorker<Promise<WriteAnswer>>(deps, PROPOSAL_PREVIEW_REQUEST, { target: { path }, change: CHANGE });
+    assert.equal(answer.outcome, "previewed");
+    assert.ok(answer.hostFindings?.some((finding) => finding.message.includes("effort") && finding.message.includes("not one")));
+    assert.deepEqual(answer.unverified ?? [], []);
+    assert.deepEqual(fake.calls().map((call) => call.args), [
+      ["agent", "installed", "--json"], ["--list-models"], ["--help"],
+    ]);
+  } finally {
+    fake.dispose();
+  }
+});
+
+test("asynchronous save and changed toggle write once and announce their changes", async () => {
+  const fake = fakeCli({
+    "orca-ide": { [JSON.stringify(["agent", "installed", "--json"])]: { stdout: JSON.stringify({ ok: true, result: { agents: [] } }) } },
+  });
+  try {
+    const h = await harness();
+    const path = h.file("team.team.json", validTeamText());
+    const deps = h.deps({ runHostChecked: (action) => runHostChecked(fake.env, action) });
+    const orca = mockOrca();
+    activateWorker(orca.api, deps);
+    const previewHandler = orca.requests.get(PROPOSAL_PREVIEW_REQUEST)!;
+    const saveHandler = orca.requests.get(PROPOSAL_SAVE_REQUEST)!;
+    const toggleHandler = orca.requests.get(SET_MEMBER_REQUEST)!;
+    const shown = await previewHandler({ target: { path }, change: CHANGE }) as WriteAnswer;
+    assert.equal(shown.outcome, "previewed");
+    const saved = await saveHandler({
+      target: { path },
+      change: CHANGE,
+      base: { kind: "bytes", token: shown.readToken },
+      approved: { path, digest: shown.intended!.token },
+    }) as SaveAnswer;
+    assert.equal(saved.outcome, "saved");
+    const toggled = await toggleHandler({ target: { path }, name: "Reviewer", enabled: false }) as SetMemberResult;
+    assert.equal(toggled.status, "saved");
+    const team = JSON.parse(readFileSync(path, "utf8"));
+    assert.equal(team.members[0].instructions, "Run the focused tests before pushing the branch.");
+    assert.equal(team.members[1].enabled, false);
+    assert.equal(orca.posts.length, 2);
+  } finally {
+    fake.dispose();
+  }
+});
+
+test("a cancelled save or toggle does not write after host discovery finishes", async () => {
+  const fake = fakeCli();
+  try {
+    fake.responder("orca-ide", `/bin/sleep 0.2\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
+    const h = await harness();
+    const original = validTeamText();
+    const path = h.file("team.team.json", original);
+    const deps = h.deps({});
+    const shown = preview(deps, path);
+    const orca = mockOrca();
+    activateWorker(orca.api, { ...deps, runHostChecked: (action) => runHostChecked(fake.env, action) });
+    const requests: [string, unknown][] = [
+      [PROPOSAL_SAVE_REQUEST, {
+        target: { path },
+        change: CHANGE,
+        base: { kind: "bytes", token: shown.readToken },
+        approved: { path, digest: shown.intended!.token },
+      }],
+      [SET_MEMBER_REQUEST, { target: { path }, name: "Reviewer", enabled: false }],
+    ];
+    for (const [name, input] of requests) {
+      const controller = new AbortController();
+      const pending = orca.requests.get(name)!(input, {
+        panel: { id: "panel", surface: "panel", contributionId: "profiles" },
+        signal: controller.signal,
+      }) as Promise<unknown>;
+      controller.abort();
+      await assert.rejects(pending, /cancelled/);
+      assert.equal(readFileSync(path, "utf8"), original);
+    }
+    assert.deepEqual(orca.posts, []);
+  } finally {
+    fake.dispose();
+  }
+});
+
+test("a toggle refuses a file changed while host discovery waits", async () => {
+  const fake = fakeCli();
+  try {
+    fake.responder("orca-ide", `/bin/sleep 0.2\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
+    const h = await harness();
+    const original = validTeamText();
+    const path = h.file("team.team.json", original);
+    const deps = h.deps({ runHostChecked: (action) => runHostChecked(fake.env, action) });
+    const pending = askWorker<Promise<SetMemberResult>>(deps, SET_MEMBER_REQUEST, {
+      target: { path }, name: "Reviewer", enabled: false,
+    });
+    const changed = original.replace("Test team", "Edited elsewhere");
+    writeFileSync(path, changed);
+    const answer = await pending;
+    assert.equal(answer.status, "refused");
+    assert.match(answer.reason ?? "", /changed while checking/);
+    assert.equal(readFileSync(path, "utf8"), changed);
+  } finally {
+    fake.dispose();
+  }
 });

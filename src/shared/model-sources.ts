@@ -22,7 +22,8 @@
 // asserts that the model accepts no effort levels at all (amendment 57, D39).
 //
 // Every command runs through the CLI layer: argv arrays, `shell: false`, the D18
-// child env, and a timeout, so a hung `agy models` cannot stall the plugin worker. A
+// child env, and a timeout. The CLI uses synchronous commands; worker proposal
+// handlers run those commands asynchronously. A
 // failed answer carries the command's own stderr, because "not signed in" is the line
 // an owner can act on and an exit code is not. A test that reached a real `pi`, `agy`
 // or `claude` would be a defect; the commands are injected so tests run the fakes.
