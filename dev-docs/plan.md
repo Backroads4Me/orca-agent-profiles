@@ -48,9 +48,9 @@ installed-copy drift reporting, the rest of the CLI.
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | done; the owner's live check of open, edit, save and reopen passed on 2026-12-10 |
-| S4 | "New team" from a shipped preset: pick a preset and name the team, show it, save. A name is enough: it stands for `~/.agents/teams/<slug>.team.json`, and a full path still works | The new file passes `npm run teams` validation | built; owner to try |
-| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; owner's live check pending |
-| S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
+| S4 | "New team" from a shipped preset: pick a preset and name the team, show it, save. A name is enough: it stands for `~/.agents/teams/<slug>.team.json`, and a full path still works | The new file passes `npm run teams` validation | done; the owner created a team from a preset in the panel on 2026-12-10 |
+| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | done; the owner bound the lead with the bot tool command the plugin handed over and the server answered from that file on 2026-12-10 |
+| S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | done; the lead dispatched the Engineer from the panel-made team and it reported back on 2026-12-10, so the MVP path works; the Consultant's approval of the MVP is still to come |
 
 ## Later
 
@@ -166,3 +166,11 @@ installed-copy drift reporting, the rest of the CLI.
   `src/editor/frame-sentences.ts`; S3 removed the table the sentences were read off.
 - The team editor's claim wording and its team block have no test: no case asks what `src/editor/team-editor.ts`
   says a save claims, or draws the two `TEAM_FIELDS` entries (`Name` and `Description`) it renders.
+
+- The dispatch skill is installed under `~/.agents/skills`, which a lead running on claude does not read: claude loads only `~/.claude/skills`, so that lead has the team file and no skill telling it how to dispatch a member.
+- A typed team name with only non-Latin letters is refused: `slugSegment` in `src/shared/paths.ts` turns every character outside `a-z0-9` into a hyphen, so a name in Chinese characters builds no file name and the schema refuses the file.
+- `team.name` keeps the text as typed while only the file name is slugged, so the name inside the file can read differently from the name of the file that holds it.
+- A `~/.agents/teams` folder the owner symlinked is written through: the writer asks the entry question about the team file's own name alone, and that look follows a linked folder above it, so the bytes land inside whatever the folder points at.
+- The New team hint in `src/panel/new-team.tsx` shows `~/.agents/teams/<name>.team.json` where the file on disk carries the slug, so a name typed as `My Team` is promised one path and saved to another.
+- `src/shared/paths.ts` has the doc comment of `teamFileName` written twice, one line above the other.
+- The key order of a team written from a preset has no test of its own.
