@@ -74,8 +74,9 @@ not be there either: it exists only where someone has created or installed a tea
 is there before you read it, and treat its absence as an answer rather than a surprise. Read it as
 the two stages, with the same rules: first the members' `name`, `whenToUse`, `notFor`, `writes` and
 `selection` for everyone enabled, then `agent`, `model`, `effort` and `instructions` for the one you
-chose. The team command prints the file it chose and why, which is the honest way to find the path,
-and `AGENT_PROFILES_TEAM` points at the one the host was told to use.
+chose. The team command prints the file it chose and why, which is the honest way to find the
+path. The file to read is the one the owner bound this lead to: `--team` names it in the lead's
+bot tool command, and `AGENT_PROFILES_TEAM` names it where that flag is absent.
 
 Never invent a setting the file does not hold, and never read a member's launch fields to help you
 choose between members. If the file is missing, say it is missing and ask the owner where the team

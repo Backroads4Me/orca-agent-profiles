@@ -186,16 +186,21 @@ only: it never starts a worker and never writes a team file, and nothing in this
 
 The lead's own steps (list the enabled profiles first, read the launch fields for the one it chose,
 then call the host's worker-start itself) are written up in the plugin's dispatch skill, at
-`skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. That file is **not installed**:
-the plugin's installer carries one skill into the shared skills root, the one you are reading, along
-with the team command and the server it runs from, and it copies nothing from the dispatch skill's
-folder. So a lead has no dispatch guidance waiting for it and no folder to find one in.
+`skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. The plugin's installer carries
+that file into the shared skills root beside the one you are reading, along with the team command
+and the server it runs from: `~/.agents/skills/agent-profiles-team/` and
+`~/.agents/skills/agent-profiles-dispatch/`, one `SKILL.md` in each. An agent loads that guidance
+only where it reads the shared root. pi reads `~/.agents/skills` after its own
+`~/.pi/agent/skills`, and an Orca agent session reads the same root, so a lead running on pi or on
+an Orca agent loads the dispatch skill. claude reads only `~/.claude/skills` and antigravity only
+`~/.gemini/config/skills`, so a lead on either one never sees the copy this install writes, and
+the plugin creates nothing in those two folders.
 
 Say that in the report, next to what is configured: name the order the lead has to follow (list the
-enabled profiles, then read the launch fields for the one it chose, then launch), say that the
-plugin does not yet put that anywhere a lead loads, and say which route the person's lead actually
-has. Never tell a person their lead has guidance nobody installed: a promised file that is not there
-costs them a hunt, and the rest of your report along with it.
+enabled profiles, then read the launch fields for the one it chose, then launch), and name the
+skill that carries that guidance. An install leaves a file it cannot prove it wrote exactly as it
+found it, so when a lead cannot find its guidance, say what stands at that path rather than sending
+the person to look for a file this install never wrote.
 
 ## When the command refuses
 

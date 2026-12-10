@@ -41,7 +41,7 @@ export const TEAM_CLI_FILE = "team-cli.mjs";
 /** The stable copy of the team CLI, as segments under the home directory. */
 export const TEAM_CLI_SEGMENTS = [...STABLE_COPY_DIR_SEGMENTS, TEAM_CLI_FILE] as const;
 
-/** The skills root every agent on the host reads, under the home directory. */
+/** The one skills root the plugin installs into, under the home directory. */
 export const SHARED_SKILLS_DIR_NAME = ".agents";
 
 /**
@@ -52,26 +52,28 @@ export const SHARED_SKILLS_DIR_NAME = ".agents";
  */
 export const SKILL_NAME = "agent-profiles-team";
 
+/**
+ * The folder the dispatch skill is installed under, beside the editing skill.
+ *
+ * An owner's agent reads the editing skill to repair a team file and a lead reads this one to
+ * choose and launch a member, so the two are installed together, in folders named alike.
+ */
+export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
+
+/**
+ * Every skill folder the plugin's install owns, in the order it installs them.
+ *
+ * One list means one install: the same ownership rules and the same pi-shadow guard are asked of
+ * each name, and a build or an install that forgets one leaves an agent reading guidance whose
+ * next step points at a file nobody wrote.
+ */
+export const SHIPPED_SKILL_NAMES: readonly string[] = [SKILL_NAME, DISPATCH_SKILL_NAME];
+
 /** The one file a skill folder's guidance lives in. */
 export const SKILL_FILE = "SKILL.md";
 
 /** The skill's path segments under the home directory. */
 export const SKILL_SEGMENTS = [SHARED_SKILLS_DIR_NAME, "skills", SKILL_NAME, SKILL_FILE] as const;
-
-/**
- * The skills root each other harness reads, under the home directory.
- *
- * pi reads the shared root above directly. claude reads its own folder and antigravity reads
- * `~/.gemini/config/skills`, and neither looks under `~/.agents`, so a skill that lands only in
- * the shared root is invisible to the harness the owner actually instructs. What those folders
- * hold for every skill the owner shares between harnesses is a symlink into
- * `~/.agents/skills/<name>`, not a copy, so that is what the installer creates: a second copy is
- * how drifted duplicates appear.
- */
-export const HARNESS_SKILL_ROOT_SEGMENTS: readonly (readonly string[])[] = [
-  [".claude", "skills"],
-  [".gemini", "config", "skills"],
-];
 
 /**
  * pi's own skills root, under the home directory.
@@ -171,31 +173,23 @@ export function teamCliPath(roots: PathRoots): string {
 /**
  * The shared skills root: `<home>/.agents/skills`.
  *
- * This is the root Orca's own installer writes to and the one pi reads directly, so it is the
- * single source of truth for the plugin's skill.
+ * pi reads this root directly, after its own `~/.pi/agent/skills`, and Orca's own skill installer
+ * writes to it, so it is the single source of truth for the plugin's skill. claude reads only
+ * `~/.claude/skills` and antigravity only `~/.gemini/config/skills`, and neither looks under
+ * `~/.agents`, so neither reaches this install and the plugin creates no entry in either folder.
  */
 export function sharedSkillsDir(roots: PathRoots): string {
   return append(roots.home, [SHARED_SKILLS_DIR_NAME, "skills"]);
 }
 
-/** The skill's own folder, which is what a harness root links to: `<shared>/<name>`. */
-export function sharedSkillDir(roots: PathRoots): string {
-  return append(sharedSkillsDir(roots), [SKILL_NAME]);
+/** One shipped skill's folder under the shared root: `<shared>/<name>`. */
+export function sharedSkillDir(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(sharedSkillsDir(roots), [name]);
 }
 
-/** The skill's installed file: `<home>/.agents/skills/agent-profiles-team/SKILL.md`. */
-export function skillPath(roots: PathRoots): string {
-  return append(sharedSkillDir(roots), [SKILL_FILE]);
-}
-
-/** One harness's skills root, `<home>/.claude/skills` or `<home>/.gemini/config/skills`. */
-export function harnessSkillsDir(roots: PathRoots, harness: readonly string[]): string {
-  return append(roots.home, harness);
-}
-
-/** Where a harness looks for this skill: its own root, plus the plugin's folder name. */
-export function harnessSkillDir(roots: PathRoots, harness: readonly string[]): string {
-  return append(harnessSkillsDir(roots, harness), [SKILL_NAME]);
+/** One shipped skill's installed file: `<home>/.agents/skills/<name>/SKILL.md`. */
+export function skillPath(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(sharedSkillDir(roots, name), [SKILL_FILE]);
 }
 
 /** pi's own skills root, which pi discovers before the shared one. */
@@ -203,7 +197,7 @@ export function piSkillsDir(roots: PathRoots): string {
   return append(roots.home, PI_SKILL_ROOT_SEGMENTS);
 }
 
-/** The path that would shadow the installed skill in pi: `<home>/.pi/agent/skills/<name>`. */
-export function piSkillDir(roots: PathRoots): string {
-  return append(piSkillsDir(roots), [SKILL_NAME]);
+/** The path whose occupant would shadow one installed skill in pi: `<home>/.pi/agent/skills/<name>`. */
+export function piSkillDir(roots: PathRoots, name: string = SKILL_NAME): string {
+  return append(piSkillsDir(roots), [name]);
 }

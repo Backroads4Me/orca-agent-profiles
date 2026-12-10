@@ -21,7 +21,7 @@
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 import { childEnv, type Env } from "../shared/cli.ts";
 import { MCP_SERVER_FILE, stableServerPath, type PathRoots } from "../shared/paths.ts";
@@ -492,10 +492,74 @@ export function nodeLaunchArgument(): string {
   return "node";
 }
 
+/**
+ * The characters that survive the quoting in `botToolCommand` and still change the file the
+ * server is started on, so a path holding any of them is refused.
+ */
+const SHELL_ACTIVE_CHARACTERS = [
+  {
+    character: '"',
+    name: "double quote",
+    effect: "The double quote closes the quoting around its own path, and the rest of the path reaches the server as other arguments",
+  },
+  {
+    character: "$",
+    name: "dollar sign",
+    effect: "A shell expands what follows a dollar sign inside the quoting pair, and the expansion can name another file",
+  },
+  {
+    character: "`",
+    name: "backtick",
+    effect: "A shell runs what sits between backticks inside the quoting pair, and the answer can name another file",
+  },
+  {
+    character: "\\",
+    name: "backslash",
+    effect: "A split that honours escapes reads a backslash as escaping the next character, and a trailing one swallows the closing quote",
+  },
+] as const;
+
 /** The registered command for one bot's tool: `node <stable copy> --team <team file>`. */
 export function botToolCommand(serverPath: string, teamFile: string): string {
   // Quoted because the command is one string to `bot tools add` and either path can carry
   // a space, and the split Orca makes of it is not documented (amendment 45).
+  //
+  // The quoting carries a space and nothing else that is safe to leave in: a double quote
+  // ends the pair around its own path, a dollar sign or a backtick opens an expansion the
+  // shell carries out inside the pair, and a backslash escapes the character after it in a
+  // split that honours escapes, the closing quote included. Any of the four can start the
+  // server on a file the owner never named, and while the split is undocumented there is no
+  // escaping to trust in place of the refusal, which names the path so the owner knows what
+  // to change.
+  //
+  // Both paths must be absolute. A relative name reaches the server as written and is
+  // resolved against the folder the lead's session runs in, so the lead would run on a file
+  // other than the one the owner bound.
+  for (const [label, path] of [
+    ["server path", serverPath],
+    ["team file path", teamFile],
+  ] as const) {
+    if (!isAbsolute(path)) {
+      throw new Error(
+        `botToolCommand refuses a ${label} that is not an absolute path: ${path}. A ` +
+          `relative path is resolved against the working folder of the session that runs the ` +
+          `command, which for a registered bot tool is the lead's own folder, so the lead ` +
+          `would run on a file the owner never named. Register the command with the full path ` +
+          `to the file.`,
+      );
+    }
+
+    for (const { character, name, effect } of SHELL_ACTIVE_CHARACTERS) {
+      if (!path.includes(character)) continue;
+      throw new Error(
+        `botToolCommand refuses a ${label} that holds a ${name}: ${path}. ` +
+          `${effect}, so the lead would run on a file the owner never named. ` +
+          `Orca's split of the registered command is not documented (amendment 45), so a ` +
+          `path holding a character the split could act on is refused rather than escaped: ` +
+          `use a path with none of them in it.`,
+      );
+    }
+  }
   return `${nodeLaunchArgument()} "${serverPath}" --team "${teamFile}"`;
 }
 

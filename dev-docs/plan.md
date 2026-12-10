@@ -49,7 +49,7 @@ installed-copy drift reporting, the rest of the CLI.
 | S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | done |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | save works in the panel; cleanup and live check to come |
 | S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
-| S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
+| S5 | Install: copy the MCP server and both shipped skills to their stable paths (one location, no symlink farm) and record which team file the lead uses. The owner binds the lead to a team file by registering a bot tool with `orca-ide bot tools add` for the command `botToolCommand` returns; the plugin hands that command over and never runs it | `list_profiles` returns the new team in a test with fake home | built; review pending |
 | S6 | Lead dispatches one member from the panel-made team | Owner's second live check. This is the MVP | |
 
 ## Later
@@ -117,3 +117,28 @@ installed-copy drift reporting, the rest of the CLI.
   so a save in one window decides which file the next panel in another window opens.
 - A path that Open refused is remembered like one that worked, so a mistyped path stays in the
   box until it is typed over or the box is cleared and Open is pressed again.
+
+- `WriteFs.symlink` has no caller: the install makes no links anywhere, so the writer's
+  one link-making step is code nothing runs.
+- A team file the lead's `--team` names that is not there is reported as unreadable: the
+  answer says it could not be read and quotes `ENOENT`, though `isAbsenceError` in
+  `src/shared/team-target.ts` already knows that code says the name is absent.
+- An upgrade leaves the links an older install made under `~/.claude/skills` and
+  `~/.gemini/config/skills` in place: the current install writes only the shared root and
+  says nothing about those two folders. Each link points into the shared skills folder the
+  current install refreshes, so it serves the current files; what is left behind is two
+  names that nothing removes and nothing reports.
+- A foreign file at the stable server's path stops the whole install: `runCheck` returns
+  before the skills loop and the team CLI step, so the dispatch skill, the team skill and
+  the team CLI go uninstalled as well, each without a problem line of its own.
+- No screen shows the owner the bind command: `botToolCommand` returns it and neither the
+  panel nor the team command prints it, so the owner has to know to ask for it.
+- The dispatch skill's fallback tells the lead to read the team file its owner bound and leaves
+  it no way to learn that path: nothing prints the `--team` of the lead's own bot tool command,
+  and `AGENT_PROFILES_TEAM` names a file only where someone set it.
+- The check's install report carries the stable server copy's status alone, so a run that wrote
+  a shipped skill or the team CLI and found the server's bytes already in place answers
+  `unchanged`, which reads as though nothing at all was written.
+- A skill folder the owner symlinked is written through: the install asks the entry question
+  about the `SKILL.md` at the shared path, and that look follows a linked folder above the name,
+  so the bytes land inside whatever the folder points at.
