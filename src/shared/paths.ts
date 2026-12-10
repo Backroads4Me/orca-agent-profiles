@@ -206,32 +206,70 @@ export function emptyNameRefusal(roots: PathRoots): string {
   return `the name typed holds nothing a team file can be named from: a team file is named <name>${TEAM_FILE_SUFFIX} inside ${dir}`;
 }
 
+/** A host's own answer to "does this text name a file from the root of its file system". */
+export type HostIsAbsolute = (typed: string) => boolean;
+
 /**
  * Whether typed path text spells one file wherever the plugin happens to be standing.
  *
- * A leading `/` is the POSIX spelling, a drive letter and a separator the Windows one, and two
- * leading backslashes open a network share. Nothing else is absolute: a relative path means a
- * different file per working directory, and a leading `~` is the shell's spelling of a home that
- * no shell has expanded for the plugin.
+ * A leading `/` is the one spelling that does, because it names the same file on every host the
+ * plugin runs on. A drive letter and a separator (`C:\teams`) and two leading backslashes
+ * (`\\server\share`) name a file only on a host whose file system has drives; on any other host
+ * such a text is one ordinary file name, and a resolution anchors it at the working directory.
+ * Nothing else is absolute either: a relative path means a different file per working directory,
+ * and a leading `~` is the shell's spelling of a home that no shell has expanded for the plugin.
  */
 function isAbsolutePathText(typed: string): boolean {
-  return typed.startsWith("/") || /^[A-Za-z]:[/\\]/.test(typed) || typed.startsWith("\\\\");
+  return typed.startsWith("/");
 }
 
 /**
  * What the plugin says when typed full-path text names no file a create could put a team at.
  *
  * A create writes at the very file its path spells, so it accepts only an absolute path: guessing
- * a folder around a relative path would write into wherever the worker happens to be standing,
- * and `~` asks it to guess a home no shell expanded. This is the one sentence for both sides of
- * that rule. The create refuses by it, and the panel's "New team" hint asks it, so the line under
- * the box never promises a path the press would refuse; a surface quoting its own copy would be a
- * second rule the other side could drift from.
+ * a folder around a relative path would write into wherever the worker happens to be standing, and
+ * `~` asks it to guess a home no shell expanded. Whether a text is absolute belongs to the host the
+ * bytes land on, which is why the rule takes the host's own answer. A worker passes `isAbsolute`
+ * from `node:path`, the same module its `resolve` writes by, so the half that refuses a path and
+ * the half that puts bytes down cannot disagree about where they land. A panel is a browser sandbox
+ * with no host to ask and passes nothing, which leaves it the host-blind half: the subset every
+ * host accepts, so a screen never promises a path a worker would refuse.
+ *
+ * This is the one sentence for both sides of that rule. The create refuses by it, and the panel's
+ * "New team" hint asks it, so the line under the box never promises a path the press would refuse;
+ * a surface quoting its own copy would be a second rule the other side could drift from.
  */
-export function fullPathRefusal(typed: string): string | undefined {
-  return isAbsolutePathText(typed)
+export function fullPathRefusal(typed: string, isAbsoluteOnHost: HostIsAbsolute = isAbsolutePathText): string | undefined {
+  return isAbsoluteOnHost(typed)
     ? undefined
     : `"${typed}" is not an absolute path, so this request does not name one file to create`;
+}
+
+/**
+ * Whether a path names a team file the way the plugin names them: `<name>.team.json` (brief 122).
+ *
+ * The rule sits beside the suffix it reads, in the module both sides of the screen can load: a
+ * screen that asks whether a name is a team file's must not pull `node:fs` into its bundle to learn
+ * it. The surfaces that filter a listing of team files and the surfaces that refuse to *write* one
+ * are answering the same question, and two spellings of it drift.
+ */
+export function isTeamFileName(path: string): boolean {
+  return path.endsWith(TEAM_FILE_SUFFIX);
+}
+
+/**
+ * What the plugin says when a create's path does not carry the team file suffix.
+ *
+ * A team written under any other name is a team no team tool will ever open, so the suffix is a
+ * write gate and not a convention. This is the one sentence for both sides of that gate: the create
+ * refuses by it, and the panel's "New team" hint asks it, so the line under the box never promises
+ * a file the press would turn down for its name. A surface that worded it its own way would leave a
+ * person with two descriptions of one refusal.
+ */
+export function teamFileSuffixRefusal(target: string): string | undefined {
+  return isTeamFileName(target)
+    ? undefined
+    : `${target} is not a team file name: a team is created only at a name ending in ${TEAM_FILE_SUFFIX}`;
 }
 
 /**

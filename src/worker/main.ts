@@ -43,14 +43,14 @@
 // and the create in `createTeamFromPreset` each consult it before they touch the disk.
 
 import { hostname, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -1217,12 +1217,18 @@ export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamIn
   if (presetId === "") return noFile("the request names no preset to create a team from");
   if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   if (target === undefined) return noFile("the request names no file to create the team at");
-  const pathRefusal = fullPathRefusal(target);
+  // Whether a text names a file from the root of the file system belongs to the host these bytes
+  // land on, so the create asks the same authority its `resolve` below writes by: a text that host
+  // does not read as absolute is anchored at `cwd`, and the team would come to stand in whichever
+  // folder this worker happens to be in. The panel has no host to ask and asks the rule's
+  // host-blind half, which is the half every host accepts.
+  const pathRefusal = fullPathRefusal(target, isAbsolute);
   if (pathRefusal !== undefined) return noFile(pathRefusal);
   if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
-  if (!isTeamFileName(target)) {
-    return refused(`${target} is not a team file name: a team is created only at a name ending in ${TEAM_FILE_SUFFIX}`);
-  }
+  // A team written under a name no team tool will ever open is a team the owner is left holding, so
+  // the suffix is a write gate here, and the line under the screen's box asks the same sentence.
+  const suffixRefusal = teamFileSuffixRefusal(target);
+  if (suffixRefusal !== undefined) return refused(suffixRefusal);
   // The one resolution every other surface uses, so the file this write aims at and the file the
   // answer re-reads cannot come to be two files.
   const path = resolve(deps.cwd, target);

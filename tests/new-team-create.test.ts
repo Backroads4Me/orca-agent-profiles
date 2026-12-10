@@ -327,3 +327,27 @@ test("a create refuses a path the shared rule turns down, in the rule's own sent
     tree.remove();
   }
 });
+
+// A path that is absolute only on another host names no file here: the create resolves its target
+// with the host's own `node:path`, so on a POSIX box `C:\teams\alpha.team.json` is one file whose
+// name is full of backslashes, and the resolution puts it inside `cwd`, the folder the worker
+// stands in. What the screen promises therefore has to be a subset of what the worker's host
+// accepts, and the worker decides with the same authority it writes by.
+test("a create refuses a path that is absolute only on another host and writes nothing", async () => {
+  const tree = tempTree("agent-profiles-new-team-create-");
+  try {
+    const preset = PRESETS[0]!;
+    for (const path of ["C:\\teams\\alpha.team.json", "\\\\server\\share\\alpha.team.json"]) {
+      const writer = recordingWriteFs();
+      const { answer, posts } = await pressCreate(depsFor(tree, { writeFs: writer }), { presetId: preset.id, target: { path } });
+      assert.equal(answer.status, "refused", `"${path}" is not an absolute path on this host, yet it was answered as a create: ${JSON.stringify(answer)}`);
+      assert.equal(answer.reason, fullPathRefusal(path), `the create did not answer "${path}" with the sentence the hint quotes`);
+      assert.deepEqual(teamFileWrites(writer), [], `"${path}": the refused create asked for a team file anywhere`);
+      assert.deepEqual(posts, [], `"${path}": a refusal tells no panel to re-read a file that did not appear`);
+      assert.equal(existsSync(join(tree.dir, path)), false, `"${path}": no file stands under the working directory by that name`);
+    }
+    assert.deepEqual(teamFilesIn(tree), [], "no case wrote a team file, in the tree or into the working directory");
+  } finally {
+    tree.remove();
+  }
+});
