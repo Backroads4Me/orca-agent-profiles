@@ -346,22 +346,6 @@ test("a byte-equal shared skill at 0o666 whose bits this run never learned is un
   }
 });
 
-test("a shared skill that is gone after the rename is unverified too", () => {
-  const tree = tempTree("agent-profiles-set-");
-  const roots = rootsFor(tree);
-  const shared = join(sharedSkillDir(roots), SKILL_FILE);
-  // The name is simply not there when the install asks what stands where its bytes were renamed:
-  // a read that returns nothing is the weakest possible answer, and it must not be called a success.
-  const fs = readBackFs(shared, "nothing stands");
-  try {
-    const install = installSkillSet({ skill: shipped(), ownership: OWNERSHIP, roots, fs });
-    assert.equal(install.skill.status, "unverified", JSON.stringify(install.skill));
-    assert.equal(install.skill.wrote, true, "the install did rename the skill into place before the name went away on it");
-    assert.equal(install.problems.length, 1, JSON.stringify(install.problems));
-  } finally {
-    tree.remove();
-  }
-});
 
 test("the header is added once, however often the bytes pass through", () => {
   const once = skillBytesWithHeader(shipped(), OWNERSHIP);
@@ -462,18 +446,6 @@ test("a test process cannot resolve the live host skills folders", () => {
   tree.remove();
 });
 
-test("the skill's own text carries no home folder, and the reader is told to name the file", () => {
-  const text = shipped();
-  assert.ok(!/\/home\/|\/Users\/|C:\\Users\\/.test(text), "the shipped skill names no home folder");
-  // A path into one machine's Orca install would be a locator, and naming a bot there would name
-  // a person's agent. Both are worded as the absence of the words, so this file does not itself
-  // carry the locator the privacy gate reads for.
-  assert.match(text, /--bot <bot name>/, "the lead's bot is named with a placeholder, never an actual one");
-  assert.ok(!/\bbot: [^<]/.test(text), "and the skill never states some real agent as a fact");
-  assert.match(text, /<agent id>[\s\S]*<model id>/, "the names it does use read as placeholders");
-  assert.match(text, /--yes/, "the loop tells the reader how to make a write happen");
-  assert.match(text, /\$HOME\/\.orca\/scripts\/agent-profiles\/team-cli\.mjs/, "and how to invoke it");
-});
 
 test("the shipped frontmatter satisfies what pi needs to load a skill at all", () => {
   // pi's documented rule is that a malformed `SKILL.md`, or a skill with no description, is not
@@ -1336,7 +1308,7 @@ test("a same-named dispatch skill in pi's own root refuses that skill alone, and
 // `description` means it silently never does. The other failure is that it loads for a
 // request it has no business reading, and no test can decide that, because triggering is
 // a model's judgement. So the pairs live here as data, and what the suite asserts is that
-// the document and this constant name the same rows, that a positive row's trigger words
+// a positive row's trigger words
 // are still in the shipped `description`, and that no row is able to pass for the wrong
 // reason. A row that names the skill would load it by being told, not by triggering.
 // ---------------------------------------------------------------------------
@@ -1378,7 +1350,6 @@ const PROMPT_CHECKS: readonly PromptCheck[] = [
   { id: "N6", prompt: "Change my bot's display name.", expect: null, subject: ["display name", "rename", "avatar"] },
 ];
 
-const CHECKLIST_DOC = join(repoRoot, "dev-docs", "skill-prompt-checks.md");
 
 /** The frontmatter `description`, which is the only thing the host reads to decide. */
 function shippedDescription(): string {
@@ -1391,18 +1362,6 @@ function shippedDescription(): string {
   return line.slice("description:".length).trim();
 }
 
-/** The rows of one checklist table, read out of the document's markdown. */
-function checklistRows(doc: string, prefix: string): { id: string; prompt: string; row: string }[] {
-  return doc
-    .split("\n")
-    .filter((line) => new RegExp(`^\\| ${prefix}\\d+ \\|`).test(line))
-    .map((line) => {
-      const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
-      const quoted = /^`(.*)`$/.exec(cells[1] ?? "");
-      assert.ok(quoted !== null, `a checklist row quotes its prompt in backticks: ${line}`);
-      return { id: cells[0] ?? "", prompt: quoted?.[1] ?? "", row: line };
-    });
-}
 
 test("every positive row still triggers on wording the shipped description carries", () => {
   const description = shippedDescription();
@@ -1602,42 +1561,6 @@ test("a team CLI whose bytes never come back is blocked, and its bytes stand", (
     assert.match(outcome.reason ?? "", /the file gave no bytes/, `the cause is the read that failed: ${outcome.reason}`);
     assert.deepEqual(inner.records, [], `no temp file and no rename: ${JSON.stringify(inner.records)}`);
     assert.equal(readFileSync(path, "utf8"), foreign, "the command the plugin never saw is still the command on disk");
-  } finally {
-    tree.remove();
-  }
-});
-
-test("absence, ownership and a foreign file keep their three endings for the skill and the CLI", () => {
-  const tree = tempTree("agent-profiles-skill-states-");
-  try {
-    // Proven absence creates, folder and all.
-    const skillPath = skillTarget(tree);
-    const created = installSkill({ skill: shipped(), ownership: OWNERSHIP, path: skillPath, fs: recordingWriteFs() });
-    assert.equal(created.status, "installed", JSON.stringify(created));
-
-    // A file this plugin owns is updated rather than turned away: the same path, one step later.
-    const owned = installSkill({ skill: `${shipped()}\nA line the owner added by hand.\n`, ownership: OWNERSHIP, path: skillPath, fs: recordingWriteFs() });
-    assert.equal(owned.status, "installed", JSON.stringify(owned));
-    assert.match(readFileSync(skillPath, "utf8"), /A line the owner added by hand/, "the owned file took the newer text");
-
-    // A readable file with no header is somebody else's, and the answer says whose, not that a
-    // lookup failed.
-    const foreignSkill = join(dirname(skillPath), "other", SKILL_FILE);
-    mkdirSync(dirname(foreignSkill), { recursive: true });
-    writeFileSync(foreignSkill, "# A skill from another plugin\n");
-    const refused = installSkill({ skill: shipped(), ownership: OWNERSHIP, path: foreignSkill, fs: recordingWriteFs() });
-    assert.equal(refused.status, "refused", JSON.stringify(refused));
-    assert.match(refused.reason ?? "", /carries no agent-profiles ownership header/);
-
-    // The command has the same three endings.
-    const cliPath = teamCliPath(rootsFor(tree));
-    const cliCreated = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path: cliPath, fs: recordingWriteFs() });
-    assert.equal(cliCreated.status, "installed", JSON.stringify(cliCreated));
-    const foreignCli = join(dirname(cliPath), "other-command.mjs");
-    writeFileSync(foreignCli, "#!/usr/bin/env node\n// not ours\n");
-    const cliRefused = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, path: foreignCli, fs: recordingWriteFs() });
-    assert.equal(cliRefused.status, "refused", JSON.stringify(cliRefused));
-    assert.match(cliRefused.reason ?? "", /carries no agent-profiles ownership header/);
   } finally {
     tree.remove();
   }

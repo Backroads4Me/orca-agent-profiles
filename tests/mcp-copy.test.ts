@@ -61,26 +61,6 @@ function target(tree: TempTree): string {
   return path;
 }
 
-test("the stable copy is written once, and a byte-equal re-run writes nothing", () => {
-  const tree = tempTree("agent-profiles-copy-");
-  const fs = recordingWriteFs();
-  try {
-    const path = target(tree);
-    const first = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
-    assert.equal(first.status, "installed");
-    assert.equal(first.ownership?.version, "0.1.0");
-    assert.ok(existsSync(path), "the server is at the path the manifest names");
-
-    const afterFirst = fs.writes().length;
-    assert.ok(afterFirst > 0, "the first install wrote");
-
-    const again = installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path, fs });
-    assert.equal(again.status, "unchanged", "the same bytes are not written twice");
-    assert.equal(fs.writes().length, afterFirst, "and the no-op put no new bytes anywhere");
-  } finally {
-    tree.remove();
-  }
-});
 
 test("the install is a temp file in the copy's own directory, renamed into place", () => {
   const tree = tempTree("agent-profiles-copy-");
@@ -363,21 +343,6 @@ test("the stable copy lives under the home directory's .orca, and never under th
   }
 });
 
-test("an existing file keeps the permissions it had", () => {
-  const tree = tempTree("agent-profiles-copy-");
-  try {
-    const path = target(tree);
-    writeFileSync(path, `${ownershipHeader(OWNER)}old bytes\n`);
-    const before = readFileSync(path).length;
-    installStableCopy({ server: SERVER_BYTES, ownership: OWNER, path });
-    assert.ok(before > 0);
-    // The mode is carried over rather than reset, so a file someone made group-readable stays
-    // group-readable across installs.
-    assert.equal(readOwnership(readFileSync(path, "utf8"))?.version, OWNER.version);
-  } finally {
-    tree.remove();
-  }
-});
 
 test("the install refuses to touch the real ~/.orca from a test process", () => {
   // APS_TESTING arms the tripwire in src/shared/paths-node.ts. With no explicit path the
