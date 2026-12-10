@@ -492,26 +492,50 @@ export function nodeLaunchArgument(): string {
   return "node";
 }
 
+/**
+ * The characters that survive the quoting in `botToolCommand` and still change the file the
+ * server is started on, so a path holding any of them is refused.
+ */
+const SHELL_ACTIVE_CHARACTERS = [
+  {
+    character: '"',
+    name: "double quote",
+    effect: "The double quote closes the quoting around its own path, and the rest of the path reaches the server as other arguments",
+  },
+  {
+    character: "$",
+    name: "dollar sign",
+    effect: "A shell expands what follows a dollar sign inside the quoting pair, and the expansion can name another file",
+  },
+  {
+    character: "`",
+    name: "backtick",
+    effect: "A shell runs what sits between backticks inside the quoting pair, and the answer can name another file",
+  },
+] as const;
+
 /** The registered command for one bot's tool: `node <stable copy> --team <team file>`. */
 export function botToolCommand(serverPath: string, teamFile: string): string {
   // Quoted because the command is one string to `bot tools add` and either path can carry
   // a space, and the split Orca makes of it is not documented (amendment 45).
   //
-  // A double quote is the case quoting cannot carry: it closes the pair around its own path,
-  // and the rest of the path arrives as further arguments, starting the server on a file the
-  // owner never named. The split is undocumented, so there is no escaping to trust, and the
-  // refusal names the path so the owner knows which name to change.
+  // The quoting carries a space and nothing else that is safe to leave in: a double quote
+  // ends the pair around its own path, and a dollar sign or a backtick opens an expansion
+  // the shell carries out inside the pair. Any of the three can start the server on a file
+  // the owner never named, and while the split is undocumented there is no escaping to
+  // trust in place of the refusal, which names the path so the owner knows what to change.
   for (const [label, path] of [
     ["server path", serverPath],
     ["team file path", teamFile],
   ] as const) {
-    if (path.includes('"')) {
+    for (const { character, name, effect } of SHELL_ACTIVE_CHARACTERS) {
+      if (!path.includes(character)) continue;
       throw new Error(
-        `botToolCommand refuses a ${label} that holds a double quote: ${path}. ` +
-          `The quote closes the quoting around it, and the rest of the path reaches the ` +
-          `server as other arguments, so the lead would run on a file the owner never named. ` +
-          `Orca's split of the registered command is not documented (amendment 45), so the ` +
-          `quote is refused rather than escaped: use a path with no double quote in it.`,
+        `botToolCommand refuses a ${label} that holds a ${name}: ${path}. ` +
+          `${effect}, so the lead would run on a file the owner never named. ` +
+          `Orca's split of the registered command is not documented (amendment 45), so a ` +
+          `path holding a double quote, a dollar sign or a backtick is refused rather than ` +
+          `escaped: use a path with none of them in it.`,
       );
     }
   }

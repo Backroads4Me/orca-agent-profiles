@@ -100,7 +100,9 @@ installed-copy drift reporting, the rest of the CLI.
   `src/shared/team-target.ts` already knows that code says the name is absent.
 - An upgrade leaves the links an older install made under `~/.claude/skills` and
   `~/.gemini/config/skills` in place: the current install writes only the shared root and
-  says nothing about those two folders, so a stale copy stays readable there.
+  says nothing about those two folders. Each link points into the shared skills folder the
+  current install refreshes, so it serves the current files; what is left behind is two
+  names that nothing removes and nothing reports.
 - A foreign file at the stable server's path stops the whole install: `runCheck` returns
   before the skills loop and the team CLI step, so the dispatch skill, the team skill and
   the team CLI go uninstalled as well, each without a problem line of its own.
