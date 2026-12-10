@@ -83,13 +83,14 @@ import {
   type TeamList,
   type TargetedRequest,
   type WorkerStatus,
-  type WriteAnswer,
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
+import { REQUIRED_MEMBER_FIELDS, asRecord, setField } from "../shared/proposal.ts";
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
-import { buildProposal, newTokenKey, saveTeamWrite, previewTeamWrite, writeProposal, type SaveContractDeps } from "./save-contract.ts";
+import { newTokenKey, saveTeamWrite, previewTeamWrite, type SaveContractDeps } from "./save-contract.ts";
+import { fileHash, saveTeam } from "./save-team.ts";
 import {
   loadTeamFile,
   listTeamFiles,
@@ -869,12 +870,12 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * Four things, and together they are the whole of what a save confirms. The value written is the
  * one that was asked for, edited into the file as its own text rather than as the validator's
  * normalised team, so the keys the person wrote and the order they wrote them in come back out and
- * no default the validator invented is written in. The write landed: the change goes through the
- * save contract's write stage (`writeProposal`), which validates the whole document and hands the
- * bytes to `src/worker/fs-writer.ts`, and reports `unchanged` when the file already held exactly
- * those bytes, so a repeated press is a no-op rather than a rewrite. The file still parses: the
- * team this returns is the file re-read and re-validated from disk, so a write whose bytes did not
- * a roster. And what each surface may claim stops there: the panel may show the roster that came
+ * no default the validator invented is written in. The write landed: the change is saved by
+ * `saveTeam`, the worker's one save path, which validates the whole document at the save gate
+ * before any byte is written and hands the bytes to `src/worker/fs-writer.ts`, and a press that
+ * asks for what the file already holds is answered `unchanged` with the disk left alone. The
+ * file still parses: the team this returns is the file re-read and re-validated from disk, so a
+ * write whose bytes did not come back as a team is never reported as a saved roster.
  * back and the switch its value, and nothing about what the lead will now see or whether a bot
  * folder exists, which is `WORDING.writeSays` in `tests/state-table.ts` and `CLAIMS.write` in
  * `tests/panel.test.ts`.
@@ -926,47 +927,35 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   // could drift into disagreeing about what the key means.
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
 
-  // The write itself is the save contract's, and so is every check that precedes it: the
-  // change is applied to the file's own document, the whole proposed file is validated at
-  // the save gate, and the bytes are read back after the rename. This used to mutate the
-  // document and save it without ever asking whether the result was a team, which let the
-  // switch switch off the last member the lead can send work to and call it a save.
-  const built = buildProposal(saveDeps(deps), { path: loaded.path, origin: located.origin, current: loaded.text, creating: false }, {
-    change: [{ kind: "member enabled", member: { index }, enabled: input.enabled }],
-  });
-  if (!built.ok) {
-    // Which refusal it was decides whose sentence is shown. A member the file does not hold
-    // is the worker's own words about this file; anything else the contract refused on is
-    // reported in the contract's words, because that is the check that fired.
-    const named = built.answer.refusal === "no member of that name" || built.answer.refusal === "member index out of range";
-    return refused(named ? `${input.name} is not a member of ${loaded.path}` : contractReason(built.answer));
-  }
+  // Under `orca-ide plugin check` the worker writes nothing at all (D29), so the switch is
+  // refused here and the guard is asserted again inside the writer: a check has to be runnable
+  // on a box with no Orca data at all, and a press that reached the disk would be a side effect
+  // of checking the plugin.
+  if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
 
-  const answer = writeProposal(saveDeps(deps), built.proposal);
-  if (answer.outcome === "saved" || answer.outcome === "unchanged") {
-    return { status: answer.outcome, team: teamAnswer(deps, target) };
+  // The change is edited into the file's own parsed text, which is what keeps the keys the
+  // person wrote and the order they wrote them in, and leaves out every default the validator
+  // fills in.
+  const doc = JSON.parse(loaded.text) as Record<string, unknown>;
+  const rawMembers = doc["members"];
+  if (!Array.isArray(rawMembers) || rawMembers.length !== loaded.team.members.length) {
+    return refused(`${loaded.path} does not hold the members this screen is showing, so nothing was changed`);
   }
-  // A write that landed and could not be read back is not a refusal, and saying it left the
-  // file as it is would be false; it is reported under its own name, which is the one thing
-  // a surface must not smooth over into `saved`.
-  if (answer.outcome === "written-but-readback-failed") {
-    return { status: answer.outcome, ...(answer.reason === undefined ? {} : { reason: answer.reason }), team: teamAnswer(deps, target) };
-  }
-  return refused(contractReason(answer));
-}
+  setField(asRecord(rawMembers[index]), "enabled", input.enabled, REQUIRED_MEMBER_FIELDS);
 
-/**
- * A save contract refusal in the switch's words, with the rule that fired.
- *
- * The contract's own reason already carries the closing clause the worker owes a person
- * who has just been told their file is unusable, so it is taken back off before `refused`
- * adds it; saying it twice reads as a bug in the screen. The validator's lines come along
- * because "would not be a valid team" names no rule, and a person cannot act on that.
- */
-function contractReason(answer: WriteAnswer): string {
-  const head = (answer.reason ?? "the change was refused").replace(`. ${FILE_LEFT_AS_IT_IS}`, "");
-  const lines = (answer.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`);
-  return lines.length === 0 ? head : `${head}: ${lines.join("; ")}`;
+  // The hash of the bytes that were just read is what makes the save safe against a file that
+  // moved in the meantime: `saveTeam` compares it with the disk before it writes, so a save
+  // built from text somebody else has since replaced is refused rather than won.
+  const saved = saveTeam(loaded.path, fileHash(loaded.text), doc, deps.writeFs);
+  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
+  if (saved.reason === "stale") {
+    return refused(`${loaded.path} changed after this screen read it, so the change was not written; reload the file and make the change again`);
+  }
+  if (saved.reason === "invalid") {
+    const lines = saved.issues.map((issue) => `${issue.path}: ${issue.message}`);
+    return refused(`${loaded.path} would not be a valid team: ${lines.join("; ")}`);
+  }
+  return refused(`${loaded.path} was not written: ${saved.message}`);
 }
 
 /**
@@ -1186,7 +1175,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
   registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
   registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));
-  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined, context) => {
+  registerRequest(SET_MEMBER_REQUEST, (input: SetMemberInput | undefined) => {
     const name = typeof input?.name === "string" ? input.name : "";
     if (name === "" || typeof input?.enabled !== "boolean") {
       // The answer that travels with a refusal is drawn on the same screen as the refusal, so it
@@ -1201,32 +1190,11 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     // names a path against that path, and every other surface on this screen does the same; a
     // handler that rebuilt the input without the target would send the one write the panel can
     // make to whatever the worker's own search reached, and then draw that other file's roster.
-    const firstTarget = resolveTeamFile(deps, requestedTarget(input));
-    const firstRead = firstTarget === undefined ? undefined : loadTeamFile(firstTarget.path, deps.readFs);
-    return withHostChecked(deps, (checkedDeps) => {
-      if (firstTarget !== undefined && resolveTeamFile(checkedDeps, requestedTarget(input))?.path !== firstTarget.path) {
-        return {
-          status: "refused",
-          reason: `the selected team file changed while checking the host. ${FILE_LEFT_AS_IT_IS}`,
-          team: teamAnswer(checkedDeps, requestedTarget(input)),
-        } satisfies SetMemberResult;
-      }
-      if (firstTarget !== undefined && firstRead?.ok) {
-        const current = loadTeamFile(firstTarget.path, checkedDeps.readFs);
-        if (!current.ok || current.text !== firstRead.text) {
-          return {
-            status: "refused",
-            reason: `the team file changed while checking the host. ${FILE_LEFT_AS_IT_IS}`,
-            team: teamAnswer(checkedDeps, requestedTarget(input)),
-          } satisfies SetMemberResult;
-        }
-      }
-      const result = setMemberEnabled(checkedDeps, { name, enabled: input.enabled, target: input.target });
-      if (result.status !== "refused" && result.team.state === "team") {
-        orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
-      }
-      return result;
-    }, context?.signal);
+    const result = setMemberEnabled(deps, { name, enabled: input.enabled, target: input.target });
+    if (result.status !== "refused" && result.team.state === "team") {
+      orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
+    }
+    return result;
   });
   // The two write requests of the save contract. They sit beside the switch rather than
   // under it because a surface that edits more than one member's field sends a change the

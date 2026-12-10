@@ -389,7 +389,7 @@ test("asynchronous save and changed toggle write once and announce their changes
   }
 });
 
-test("a cancelled save or toggle does not write after host discovery finishes", async () => {
+test("a cancelled save does not write after host discovery finishes", async () => {
   const fake = fakeCli();
   try {
     fake.responder("orca-ide", `/bin/sleep 0.2\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
@@ -400,48 +400,23 @@ test("a cancelled save or toggle does not write after host discovery finishes", 
     const shown = preview(deps, path);
     const orca = mockOrca();
     activateWorker(orca.api, { ...deps, runHostChecked: (action) => runHostChecked(fake.env, action) });
-    const requests: [string, unknown][] = [
-      [PROPOSAL_SAVE_REQUEST, {
-        target: { path },
-        change: CHANGE,
-        base: { kind: "bytes", token: shown.readToken },
-        approved: { path, digest: shown.intended!.token },
-      }],
-      [SET_MEMBER_REQUEST, { target: { path }, name: "Reviewer", enabled: false }],
-    ];
-    for (const [name, input] of requests) {
-      const controller = new AbortController();
-      const pending = orca.requests.get(name)!(input, {
-        panel: { id: "panel", surface: "panel", contributionId: "profiles" },
-        signal: controller.signal,
-      }) as Promise<unknown>;
-      controller.abort();
-      await assert.rejects(pending, /cancelled/);
-      assert.equal(readFileSync(path, "utf8"), original);
-    }
+    // The switch no longer waits on host discovery, so the save is the one request that can be
+    // cancelled between a read and a write; the switch's own protection against a file that
+    // moved under it is the hash `saveTeam` compares before it writes.
+    const controller = new AbortController();
+    const pending = orca.requests.get(PROPOSAL_SAVE_REQUEST)!({
+      target: { path },
+      change: CHANGE,
+      base: { kind: "bytes", token: shown.readToken },
+      approved: { path, digest: shown.intended!.token },
+    }, {
+      panel: { id: "panel", surface: "panel", contributionId: "profiles" },
+      signal: controller.signal,
+    }) as Promise<unknown>;
+    controller.abort();
+    await assert.rejects(pending, /cancelled/);
+    assert.equal(readFileSync(path, "utf8"), original);
     assert.deepEqual(orca.posts, []);
-  } finally {
-    fake.dispose();
-  }
-});
-
-test("a toggle refuses a file changed while host discovery waits", async () => {
-  const fake = fakeCli();
-  try {
-    fake.responder("orca-ide", `/bin/sleep 0.2\nprintf '%s' '{"ok":true,"result":{"agents":[]}}'`);
-    const h = await harness();
-    const original = validTeamText();
-    const path = h.file("team.team.json", original);
-    const deps = h.deps({ runHostChecked: (action) => runHostChecked(fake.env, action) });
-    const pending = askWorker<Promise<SetMemberResult>>(deps, SET_MEMBER_REQUEST, {
-      target: { path }, name: "Reviewer", enabled: false,
-    });
-    const changed = original.replace("Test team", "Edited elsewhere");
-    writeFileSync(path, changed);
-    const answer = await pending;
-    assert.equal(answer.status, "refused");
-    assert.match(answer.reason ?? "", /changed while checking/);
-    assert.equal(readFileSync(path, "utf8"), changed);
   } finally {
     fake.dispose();
   }

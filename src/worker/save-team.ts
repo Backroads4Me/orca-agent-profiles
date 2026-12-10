@@ -1,16 +1,17 @@
 // The one door a team file is written through.
 
-// The panel's save button, the panel's toggles and the team CLI all hand a document to
-// `saveTeam`, so the three promises a person can feel about saving live in this one
-// function: a document the validator refuses never reaches the disk, a file that changed
-// since the caller read it is refused rather than won, and a replacement arrives in one
-// step so a crash leaves the old team whole and a stray temp file behind.
+// The panel's member toggle is the caller: a person presses the switch, the worker hands
+// the file's own document to `saveTeam`, and the three promises a person can feel about
+// saving are answered in this one function. A document the validator refuses never reaches
+// the disk, a file that changed since the caller read it is refused rather than won, and a
+// replacement arrives in one step so a crash leaves the old team whole and a stray temp
+// file behind.
 //
 // The bytes themselves are somebody else's business. `fs-writer.ts` is the only module
 // under `src/**` allowed the fs write APIs (amendment 50), so this module asks that module
 // for a create or a replacement and imports nothing from `node:fs` of its own. Keeping
-// this file small is the point of it: the machinery it replaces carried tokens, previews
-// and retries, and none of those changed what lands on the disk.
+// this file small is the point of it: the rules every save must honour sit in one place,
+// where a caller cannot reach for a weaker door.
 
 import { createHash } from "node:crypto";
 
