@@ -64,6 +64,7 @@ import { gateIssues, type ValidationIssue } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal, type ReadCause } from "../shared/team-target.ts";
 import {
   CREATE_TEAM_REQUEST,
+  BIND_COMMAND_REQUEST,
   FILE_LEFT_AS_IT_IS,
   NEW_TEAM_PREVIEW_REQUEST,
   READINESS_REQUEST,
@@ -82,6 +83,7 @@ import {
   reportedCount,
   statusTone,
   UNVERIFIED_WORD,
+  type BindCommandAnswer,
   type CreateTeamInput,
   type NewTeamPreview,
   type NewTeamPreviewInput,
@@ -99,7 +101,7 @@ import {
 } from "../shared/protocol.ts";
 import { scrubFields, scrubFieldsOf, unresolved, type ScrubAcceptance } from "../shared/scrubber.ts";
 import { REQUIRED_MEMBER_FIELDS, asRecord, setField } from "../shared/proposal.ts";
-import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
+import { botToolLines, bundledServerBytes, installStableCopy, probeStableServer, readOwnership, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
@@ -131,6 +133,7 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 // The panel request and event names are the shared contract in `src/shared/protocol.ts`;
 // they are re-exported here because the worker is the side that registers them.
 export {
+  BIND_COMMAND_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   READINESS_REQUEST,
@@ -825,6 +828,61 @@ export function teamDocument(deps: Pick<WorkerDeps, "readFs" | "writeFs">, team:
 }
 
 /**
+ * The command that binds the lead's bot to the team file a screen is showing.
+ *
+ * Three questions, in the order the owner would ask them: is the file on this screen a team file
+ * the plugin read from disk, does the stable path hold the server this plugin installed, and will
+ * a shell hand `orca-ide` the arguments the line reads. Any "no" answers with its reason and no
+ * command at all, because a pasted half-line is worse than none: a command naming a file the
+ * owner never chose starts their lead on the wrong team, and one naming a file nobody installed
+ * registers a tool that dies on the first dispatch.
+ *
+ * Nothing here writes, so the request is answered under `plugin check` as well (D29). The guard
+ * stops the install that puts the server at the stable path; this request only reads what such an
+ * install left there, and it runs nothing of what it hands over.
+ */
+export function bindCommand(deps: WorkerDeps, team: TeamAnswer): BindCommandAnswer {
+  if (team.state !== "team") {
+    return { state: "noTeamFile", reason: `there is no saved team file to bind: ${refusalFor(team)}` };
+  }
+  // The path the check's own install writes to. The tripwire that refuses a live host folder is
+  // asked there, before any byte is put down, so the path named here is one such a run made.
+  const serverPath = stableCopyPath(deps.roots);
+  const bytes = deps.readFs.read(serverPath);
+  if (bytes === undefined) {
+    return {
+      state: "noServer",
+      serverPath,
+      reason: `no MCP server this plugin installed stands at ${serverPath}, so a bot tool would have nothing to start. Open the Agent Profiles panel and press Refresh to install it.`,
+    };
+  }
+  if (readOwnership(bytes) === undefined) {
+    return {
+      state: "noServer",
+      serverPath,
+      reason: `${serverPath} holds a file that carries no ownership header, so it is not a server this plugin installed and a bot tool would be pointed at somebody else's program.`,
+    };
+  }
+  const bot = team.leadProfile.bot;
+  try {
+    const lines = botToolLines({ serverPath, teamFile: team.path, toolName: PLUGIN_OWNERSHIP.plugin, bot });
+    return {
+      state: "ready",
+      path: team.path,
+      bot,
+      serverPath,
+      addCommand: lines.addCommand,
+      removeCommand: lines.removeCommand,
+    };
+  } catch (error) {
+    // `botToolCommand` refuses a path a shell could act on, and its own words are the answer: the
+    // owner has to know which path to change, and a refusal written here would be a second,
+    // vaguer sentence about the same fact.
+    return { state: "refused", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
  * Whether `bytes` are the UTF-8 encoding of some text, asked strictly: a decoder that repairs
  * what it cannot read returns replacement characters, which are text the owner never wrote.
  */
@@ -1484,6 +1542,11 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   };
   registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => teamAnswerForRequest(input));
   registerRequest(TEAM_DOCUMENT_REQUEST, (input: TargetedRequest | undefined) => teamDocument(deps, teamAnswerForRequest(input)));
+  // The bind command is built from the very reading of the file the status request gives this
+  // screen, so the line names the file the owner is looking at and the lead bot that file holds.
+  // The request reads and writes nothing: handing the two lines over is the whole of what it does,
+  // and nothing here runs what it hands over.
+  registerRequest(BIND_COMMAND_REQUEST, (input: TargetedRequest | undefined) => bindCommand(deps, teamAnswerForRequest(input)));
   registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(deps, input)));
   registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(deps, input)));
   registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(deps, input)));

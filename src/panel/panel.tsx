@@ -61,6 +61,7 @@ import {
 } from "orca";
 import type { OrcaNode, PanelContext } from "orca";
 import {
+  BIND_COMMAND_REQUEST,
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
   UNVERIFIED_WORD,
@@ -82,6 +83,7 @@ import {
   type TargetedRequest,
   type TeamRequestTarget,
   type TeamStatusIssue,
+  type BindCommandAnswer,
   type TeamDocumentAnswer,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -104,6 +106,14 @@ type Notice = { kind: "unanswered" | "refused" | "dropped"; line: string };
 const status = atom<WorkerStatus | null>(null);
 const listing = atom<TeamList | null>(null);
 const detail = atom<TeamAnswer | null>(null);
+/**
+ * The bind command for the file on screen, as the worker composed it. The panel draws these
+ * strings and composes none of them: the paths, the bot and the server the line starts are facts
+ * about the owner's disk that only the worker reads. It travels with the file, so an edit nobody
+ * saved leaves it alone and a save, which is when the bytes change, is when it is asked again.
+ * An unanswered request keeps the atom null, and a state with no command draws no command.
+ */
+const bind = atom<BindCommandAnswer | null>(null);
 /**
  * The document the worker handed over for the file on screen, kept as it came:
  * read from, and the form's controls are filled from that text. `unavailable` is the worker
@@ -322,6 +332,9 @@ async function load(): Promise<void> {
       ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
       ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
       ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), keepDocument),
+      // The command the owner pastes to bind the lead is asked of the same file as everything else
+      // on this screen, so the line and the fields above it cannot end up describing two files.
+      ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, aimed, options()), (next) => set(bind, next)),
     ]);
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
@@ -441,6 +454,10 @@ async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fie
     if (result !== undefined && result.status !== "refused") {
       stash = null;
       await ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, requested(), options()), keepDocument);
+      // Those bytes are what the bind command describes, so the line the owner would paste is a
+      // different line now: it names the lead bot the file holds after the write, not the one the
+      // person typed at the screen. A refusal wrote nothing, and is not re-asked.
+      await ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, requested(), options()), (next) => set(bind, next));
     }
   } finally {
     saving = false;
@@ -903,6 +920,7 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
       </Stack>
       <EditorCard />
       {missingDocument()}
+      <BindCommandCard />
       <ProblemCard entries={team.issues} />
       <HeldCard held={held} />
     </Stack>
@@ -1019,6 +1037,49 @@ function missingDocument(): OrcaNode {
     <Callout tone="warning" title="The form has no document to fill" icon="warning">
       <Text muted>{clip(opened.reason)}</Text>
     </Callout>
+  );
+}
+
+/**
+ * The one instruction that binds the lead's bot to the file on screen.
+ *
+ * Both lines are the worker's, drawn whole. The paths, the bot and the server the command starts
+ * are facts about the owner's disk that only the worker reads, so a screen that rebuilt a line
+ * would be free to name a file the worker never confirmed. Neither line is handed over as a prop:
+ * a prop over 1,024 characters does not merely clip, it discards the rows drawn beside it, and a
+ * command cut short registers a server nobody chose. Each is therefore drawn as a text child,
+ * where the host's limit is the far larger one a text node may carry. Nothing here is a control:
+ * the panel hands the lines over and runs none of them.
+ *
+ * A state that carries no command says so in the worker's own words and draws no line, which is
+ * what keeps a refusal from surviving on the screen as half a command.
+ */
+function BindCommandCard(): OrcaNode {
+  const answer = read(bind);
+  if (answer === null) return null;
+  if (answer.state !== "ready") {
+    return (
+      <Callout tone="warning" title="No bind command to hand over" icon="warning">
+        <Text muted>{clip(answer.reason)}</Text>
+      </Callout>
+    );
+  }
+  return (
+    <Card
+      title="Bind the lead to this file"
+      description={clipProp("Paste these in a terminal, in this order. The panel hands the lines over and runs none of them.")}
+    >
+      <Stack gap="sm">
+        <Stack gap="xs">
+          <Text muted>A bot that already carries this plugin's tool needs it taken off first:</Text>
+          <Text>{clip(answer.removeCommand)}</Text>
+        </Stack>
+        <Stack gap="xs">
+          <Text muted>Then this registers the tool on the lead bot the saved file names:</Text>
+          <Text>{clip(answer.addCommand)}</Text>
+        </Stack>
+      </Stack>
+    </Card>
   );
 }
 

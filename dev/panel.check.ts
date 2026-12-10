@@ -15,6 +15,7 @@
 // files are held by the suites in `tests/`.
 import { defineCheck } from "orca/testing";
 import type {
+  BindCommandAnswer,
   NewTeamPreview,
   Readiness,
   ScrubAnswer,
@@ -97,6 +98,21 @@ function scanned(path: string, fields: number): ScrubAnswer {
 
 const READY: Readiness = { allowed: true, unresolved: [], fields: 0 };
 
+/** Where the stable copy of the MCP server stands, which is what a bind command starts. */
+const STABLE_SERVER = "/srv/owner/.orca/scripts/agent-profiles/mcp-server.mjs";
+
+/** The two lines the worker hands over for one file: the server, the file, and the lead's bot. */
+function bindLines(path: string, bot: string): BindCommandAnswer {
+  return {
+    state: "ready",
+    path,
+    bot,
+    serverPath: STABLE_SERVER,
+    addCommand: `orca-ide bot tools add 'node "${STABLE_SERVER}" --team "${path}"' --name agent-profiles --bot ${bot}`,
+    removeCommand: `orca-ide bot tools rm agent-profiles --bot ${bot}`,
+  };
+}
+
 const READABLE_LIST: TeamList = { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM], origin: "working directory" };
 const REFUSED_LIST: TeamList = { current: REFUSED_TEAM, dir: "/project/work", files: [REFUSED_TEAM], origin: "working directory" };
 /**
@@ -125,6 +141,7 @@ const SCENARIOS = {
       "agent-profiles.readiness": READY,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(NONE),
+      "agent-profiles.bindCommand": { state: "noTeamFile", reason: "there is no saved team file to bind: no team file was found" } satisfies BindCommandAnswer,
     },
   },
   /** A file that reads: the fields the form draws from the document, and the two lists beside them. */
@@ -141,6 +158,7 @@ const SCENARIOS = {
       "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(READABLE),
+      "agent-profiles.bindCommand": bindLines(CHECKED_TEAM, "lead-bot"),
     },
   },
   /** The same team with no document beside it: no field is drawn, and the worker's reason is. */
@@ -157,6 +175,7 @@ const SCENARIOS = {
       "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(READABLE),
+      "agent-profiles.bindCommand": bindLines(CHECKED_TEAM, "lead-bot"),
     },
   },
   /** A file the shape rules refused: the refusal in the worker's words, and no healthy line. */
@@ -173,6 +192,7 @@ const SCENARIOS = {
       "agent-profiles.readiness": READY,
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": refusesToWrite(REFUSED),
+      "agent-profiles.bindCommand": { state: "noTeamFile", reason: `there is no saved team file to bind: ${REFUSED.failure}` } satisfies BindCommandAnswer,
     },
   },
 };

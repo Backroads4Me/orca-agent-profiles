@@ -563,6 +563,47 @@ export function botToolCommand(serverPath: string, teamFile: string): string {
   return `${nodeLaunchArgument()} "${serverPath}" --team "${teamFile}"`;
 }
 
+/** The Orca CLI as the owner types it: the bind command is pasted into the owner's own terminal. */
+const ORCA_CLI = "orca-ide";
+
+/**
+ * `text` inside one POSIX single-quote pair, with any quote inside it leaving the pair and
+ * returning as `'\''`. The command `botToolCommand` builds is one argument to `bot tools add`
+ * and it carries two paths, so the pair is what keeps a space in a folder one argument. A single
+ * quote is not refused the way the other four shell-active characters are: it cannot start an
+ * expansion, and leaving the pair and returning is the one spelling that survives it.
+ */
+function singleQuoted(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The two lines the owner pastes to put this plugin's tool on a bot: the one that adds it, and
+ * the one that takes an existing tool off first.
+ *
+ * The worker composes both, the quoting included, because the paths, the bot and the server the
+ * command starts are all facts about the owner's disk that only the worker reads. A screen that
+ * rebuilt either line would be free to name a file the worker never confirmed. `botToolCommand`
+ * throws for a path a shell could act on, and that refusal is the answer: no half line, and no
+ * escaping invented here to stand in for the refusal.
+ */
+export function botToolLines(options: {
+  /** The stable copy the command starts. */
+  serverPath: string;
+  /** The team file the command binds. */
+  teamFile: string;
+  /** The name the tool is registered under, which is the plugin's own id. */
+  toolName: string;
+  /** The lead bot the saved file names. */
+  bot: string;
+}): { addCommand: string; removeCommand: string } {
+  const { serverPath, teamFile, toolName, bot } = options;
+  return {
+    addCommand: `${ORCA_CLI} bot tools add ${singleQuoted(botToolCommand(serverPath, teamFile))} --name ${toolName} --bot ${bot}`,
+    removeCommand: `${ORCA_CLI} bot tools rm ${toolName} --bot ${bot}`,
+  };
+}
+
 /** Where the PATH step would find `node`, or `undefined` when nothing does. */
 export function findNode(env: Env = process.env): string | undefined {
   for (const directory of (env["PATH"] ?? "").split(delimiter)) {
