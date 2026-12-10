@@ -1001,7 +1001,7 @@ test("the member toggle edits the member it names, and writes the file back whol
     // does to a file is held by the tests that drive the request and read the bytes back; this one
     // holds the route, which is where an unvalidated save once came from.
     const handler = workerSource.slice(handlerStart, workerSource.indexOf("\n}", handlerStart));
-    assert.match(handler, /saveTeam\(/, "the toggle no longer saves the file through the worker's one save path");
+    assert.match(handler, /saveTeam\(/, "the toggle's write goes through `saveTeam`, where the save gate and the stale check live");
     assert.doesNotMatch(
       handler,
       /saveTeamFile\(|createTeamFile\(|writeFileIfChanged\(|writeObservedFile\(|createFileIfAbsent\(/,
