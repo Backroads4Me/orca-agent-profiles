@@ -228,6 +228,69 @@ export function refusedTeamText(): string {
   return `${JSON.stringify(document, null, 2)}\n`;
 }
 
+/**
+ * How the file holds the optional keys of the entry a frame test is drawing.
+ *
+ * `present` carries every key the entry may carry; `default` leaves out the ones the schema
+ * settles, so the frame has to print the plugin's own default for them.
+ */
+export type ViewerRendering = "present" | "default";
+
+/**
+ * The team file the editor frame's tests mount: the team block, the lead under it, and one
+ * member under the lead.
+ *
+ * A plain object rather than a `TeamFile`: the viewer prints the bytes the file holds, and a
+ * fixture typed as `TeamFile` could not leave a required key out without a cast. The values
+ * are the fixture's own words, so a test can name the text it expects the page to draw.
+ */
+export function viewerFixture(rendering: ViewerRendering): Record<string, unknown> {
+  const profile: Record<string, unknown> = {
+    name: "Reviewer",
+    whenToUse: "Reads the whole diff line by line and reports what it finds.",
+    notFor: "Writing the change it is reading.",
+    agent: "pi",
+    model: "provider/model",
+    effort: "high",
+    instructions: "Read every line before saying anything about it.",
+    writes: true,
+    folders: ["docs/", "src/"],
+    selection: "named-only",
+    fallback: { agent: "codex", model: "provider/alt", effort: "low", when: "When the first agent is not offered" },
+    enabled: true,
+    icon: "magnifier",
+    color: "#123456",
+  };
+  const lead: Record<string, unknown> = {
+    name: "Lead",
+    bot: "lead-bot",
+    agent: "pi",
+    model: "provider/model",
+    instructions: "Plans the work, chooses the members and reports to the owner.",
+    dispatchSkill: true,
+    defaults: { projectMode: "local-merge" },
+    icon: "compass",
+    color: "#abcdef",
+  };
+  if (rendering === "default") {
+    delete profile.selection;
+    delete profile.enabled;
+    delete lead.dispatchSkill;
+    delete lead.defaults;
+  }
+  return {
+    schemaVersion: 1,
+    team: { name: "Viewer team", description: "The team the frame's tests are drawn from." },
+    lead,
+    members: [profile],
+  };
+}
+
+/** The document bytes the editor frame's tests hand the viewer. */
+export function viewerText(rendering: ViewerRendering): string {
+  return `${JSON.stringify(viewerFixture(rendering), null, 2)}\n`;
+}
+
 /** A JSON-RPC request line the MCP server answers. */
 export function rpc(id: number, method: string, params: unknown = {}): string {
   return `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;

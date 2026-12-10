@@ -310,8 +310,8 @@ export { AIMED_PATH_REFUSALS, isAimedPathRefusal, type AimedPathRefusal } from "
  * because "the command named this file" and "the person named this file on a screen" are
  * different facts and the surface answering for the file has to be able to tell them apart.
  *
- * The list is written once and the type is read off it: an origin no state-table row speaks to
- * is an origin no test says what may be claimed about it, and the build gate refuses that.
+ * The list is written once and the type is read off it, so a way a file can arrive is either
+ * named here and answered for by every surface, or the build does not compile.
  */
 export const TEAM_TARGET_ORIGINS = ["argument", "panel", "environment", "beside", "working directory"] as const;
 /** Every way a file can arrive, as a type. */

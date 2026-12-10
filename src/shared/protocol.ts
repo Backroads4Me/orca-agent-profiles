@@ -12,7 +12,7 @@
 // belongs to the bar: a panel that printed it would tell a person standing inside the panel to
 // open the panel. Agreement therefore comes from both surfaces consuming one answer, not from
 // both printing one string - two surfaces that share a sentence can still disagree about where
-// a person is standing, and this one did. `tests/state-table.ts` is what holds them to it.
+// a person is standing, and this one did. The suites under `tests/` hold them to it.
 import type { ProjectMode, Selection, ValidationLayer } from "./schema.ts";
 // `TeamTargetOrigin` is a type-only import: the panel bundles this module, and the resolver it
 // names reads the disk through `node:fs`, which has no business in a renderer's bundle.
