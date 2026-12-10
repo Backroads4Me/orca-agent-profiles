@@ -1,4 +1,4 @@
-// The card, the box and the roster, when the file a person named is not a team file.
+// The card and the box, when the file a person named is not a team file.
 //
 // A screen is allowed to say only what it was handed. That rule is easy to write and hard to keep,
 // because the friendly sentence is always the one that is not true: a directory the person pointed
@@ -269,57 +269,6 @@ test("the box's button is Open, and nothing on the screen is called Aim", async 
     assert.ok(!onScreen.includes("Aim"), "a control or a help line still says Aim");
     await view.press({ type: "Button", text: "Open" });
     await view.settled();
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("an unfilled slot is named one way on the roster", async () => {
-  const blank: TeamAnswer = {
-    ...TEAM,
-    members: [{ ...TEAM.members[0]!, whenToUse: "" }],
-    issues: [{ path: "members.0.agent", message: "no agent is set, so this profile cannot run until one is chosen", layer: "incomplete" }],
-  };
-  const view = await screen(blank, aimedListing([AIMED], undefined));
-  try {
-    const onScreen = drawn(view).join("\n");
-    // The badge's word is the shared table's (`src/shared/badges.ts`), which the viewer's frame reads
-    // too, so one validator entry cannot be named one thing here and another thing there. The
-    // roster's own unfilled fields say `not chosen`.
-    assert.match(onScreen, /agent left blank/, "the badge did not wear the shared table's word for an unfilled slot");
-    assert.match(onScreen, /not chosen/, "the roster's own unfilled fields lost their one phrase");
-    assert.ok(!/missing/i.test(onScreen), `the roster called something missing: ${onScreen.slice(0, 400)}`);
-    // The validator's own sentence is quoted, not rewritten by the screen beside it.
-    assert.match(onScreen, /no agent is set, so this profile cannot run until one is chosen/);
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("what a column can show and what a line can show are decided once, in the widths", async () => {
-  const view = await screen(TEAM, aimedListing([AIMED], undefined));
-  try {
-    const tables = propsBags(view).filter((bag) => Array.isArray(bag["columns"]));
-    assert.ok(tables.length > 0, "the roster drew no table to measure");
-    const columns = tables[0]!["columns"] as { key: string; width?: string; minWidth?: string }[];
-    const byKey = new Map(columns.map((each) => [each.key, each]));
-    // A four-rem column cannot hold the word it is labelled with, which is what turned the headers
-    // into `WRI...` and `SEL...`.
-    assert.equal(byKey.get("writes")?.width, "sm", "the Writes header is back in a column too narrow to read");
-    assert.equal(byKey.get("selection")?.width, "md", "the Selection header is back in a column too narrow to read");
-    assert.ok(byKey.get("member")?.minWidth !== undefined, "the member column lost the floor that keeps its name readable");
-
-    // The member's own line under the switch is where a long whenToUse is read; the column above it
-    // can only ever ellipsise, so this one must not truncate.
-    const truncated = propsBags(view).filter((bag) => bag["truncate"] === true);
-    assert.ok(
-      !truncated.some((bag) => JSON.stringify(bag["children"] ?? "").includes(WHEN_TO_USE)),
-      "the member's whenToUse was truncated where it is meant to be read",
-    );
-
-    // A problem row that wraps puts its layer badge on a line of its own, away from what it grades.
-    const rows = propsBags(view).filter((bag) => bag["align"] === "start" && bag["gap"] === "sm");
-    assert.ok(rows.every((bag) => bag["wrap"] === undefined), "a badge row was set to wrap away from its message");
   } finally {
     await view.unmount();
   }

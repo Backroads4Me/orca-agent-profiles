@@ -9,9 +9,10 @@
 // `src/shared/protocol.ts` (type-only imports, erased at load: the copy under `dist/` resolves
 // nothing outside itself and imports nothing but the host's own check harness).
 //
-// The three scenarios are the three screens worth drawing: no team file at all, a file that
-// reads, and a file the shape rules refused. They hand-write what the panel should show for
-// each answer; the real worker's claims over real files are held by the suites in `tests/`.
+// The four scenarios are the four screens worth drawing: no team file at all, a file that
+// reads, the same team with no document beside it, and a file the shape rules refused. They
+// hand-write what the panel should show for each answer; the real worker's claims over real
+// files are held by the suites in `tests/`.
 import { defineCheck } from "orca/testing";
 import type {
   Readiness,
@@ -113,13 +114,27 @@ const SCENARIOS = {
       "agent-profiles.readiness": READY,
     },
   },
-  /** A file that reads: the roster, the lead card, and the fields the form draws from the document. */
+  /** A file that reads: the fields the form draws from the document, and the two lists beside them. */
   "readable-team": {
     requests: {
       "agent-profiles.status": statusFor(READABLE, [], CHECKED_TEAM),
       "agent-profiles.teamList": READABLE_LIST,
       "agent-profiles.teamStatus": READABLE,
       "agent-profiles.teamDocument": { state: "document", path: CHECKED_TEAM, text: READABLE_TEXT, hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
+      "agent-profiles.saveDocument": refusesToWrite(READABLE),
+      "agent-profiles.setMember": refusesToWrite(READABLE),
+      "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),
+      "agent-profiles.scrub": scanned(CHECKED_TEAM, 7),
+      "agent-profiles.readiness": { allowed: true, unresolved: [], fields: 7 } satisfies Readiness,
+    },
+  },
+  /** The same team with no document beside it: no field is drawn, and the worker's reason is. */
+  "team-without-document": {
+    requests: {
+      "agent-profiles.status": statusFor(READABLE, [], CHECKED_TEAM),
+      "agent-profiles.teamList": READABLE_LIST,
+      "agent-profiles.teamStatus": READABLE,
+      "agent-profiles.teamDocument": { state: "unavailable", reason: "the file could not be read as text", team: READABLE } satisfies TeamDocumentAnswer,
       "agent-profiles.saveDocument": refusesToWrite(READABLE),
       "agent-profiles.setMember": refusesToWrite(READABLE),
       "agent-profiles.recheck": statusFor(READABLE, [], CHECKED_TEAM),

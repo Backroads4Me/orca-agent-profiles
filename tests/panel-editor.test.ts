@@ -197,7 +197,7 @@ type FileOnDisk = { text: string; hash: string };
  *
  * `files` is what the worker reads from, so a test moves a file under the panel by writing this
  * map. The document and the team answer for one path are both read out of the same bytes, so the
- * roster and the fields can never describe two different files.
+ * fields and the two lists beside them can never describe two different files.
  */
 function editorRequests(
   files: Map<string, FileOnDisk>,
@@ -336,7 +336,7 @@ test("the document's text fills one control per editable field, under the label 
     for (const [label, on] of SWITCH_FIELDS) {
       assert.equal(valueOf(view, label), on, `the switch labelled "${label}" is where the file has it`);
     }
-    // Members are numbered in the file's order, which is not the order a sorted roster shows.
+    // Members are numbered in the file's own order.
     assert.equal(valueOf(view, "Member 1 name"), "Verifier", "member 1 is the file's first member");
     assert.equal(valueOf(view, "Member 2 name"), "Builder", "member 2 is the file's second");
   } finally {
@@ -450,7 +450,7 @@ test("a value past the limit does not stop the panel drawing the file", async ()
   }
 });
 
-test("when the worker cannot hand over the document, none of these controls is drawn", async () => {
+test("when the worker cannot hand over the document, no control is drawn and its reason is said", async () => {
   const { requests } = editorRequests(filesAsMounted(), { unavailable: true });
   const view = await openPanel(requests);
   try {
@@ -458,6 +458,14 @@ test("when the worker cannot hand over the document, none of these controls is d
     for (const label of [...TEXT_FIELDS.map(([label]) => label), ...SWITCH_FIELDS.map(([label]) => label)]) {
       assert.equal(view.find({ label }), null, `no control is labelled "${label}" when no document came`);
     }
+    assert.ok(
+      drawn(view).some((text) => text.includes("the file could not be read")),
+      `the screen says in the worker's own words why the fields are missing; it drew ${drawn(view).join(" | ")}`,
+    );
+    assert.ok(
+      drawn(view).some((text) => text.includes("The form has no document to fill")),
+      "and it names what is missing, so an empty form is not read as an empty file",
+    );
   } finally {
     await view.unmount();
   }
@@ -475,7 +483,7 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
     assert.deepEqual(saved, [], "neither typing nor a switch press asks the worker to write the file");
     assert.deepEqual(view.persisted, stored, "and nothing an edit touches is stored by the panel either");
     const cards = view.findAll({ type: "Card" }).map((card) => card.label);
-    for (const card of ["Team files", "Lead", "Members"]) {
+    for (const card of ["Team files", "Team file fields", "Problems"]) {
       assert.ok(cards.includes(card), `the ${card} card is still drawn beside the fields; the cards are ${cards.join(", ")}`);
     }
   } finally {
