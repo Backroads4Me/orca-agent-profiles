@@ -540,40 +540,6 @@ export class WriteStalePairing extends Error {
   }
 }
 
-/**
- * A caller's standing rule that this call put no byte anywhere, asked once the writer has decided it must.
- *
- * It is heard late, not early, and that is the point. A caller that has promised to write nothing cannot
- * keep that promise by looking once, before the decision, at a file that may move afterwards; the rule has
- * to be asked after the writer's own observation settled whether a write is needed, and before the folder,
- * the temp file, the exclusive create or the rename. A file that moved in between then fails closed.
- */
-export type WriteVeto = () => boolean;
-
-/**
- * A write the caller's own rule stopped, after this call had decided it must write and before anything was
- * mutated: no folder made, no temp file opened, nothing renamed, no file created.
- *
- * Thrown rather than returned as `wrote: false` for the reason `WriteBlocked` is thrown: a caller that reads
- * "did not write" as "nothing needed writing" would report an unchanged file it never touched. `found` is
- * what this call's own look held, which is why the rule was still in force: the name carried bytes other
- * than the ones this call was handed, or no file stood there at all.
- */
-export class WriteForbidden extends Error {
-  /** The path this call was asked to write, which it left as it found it. */
-  readonly target: string;
-  /** What the writer's own answer held, which is the reason the caller's rule still bound. */
-  readonly found: "other-bytes" | "absent";
-
-  constructor(target: string, found: "other-bytes" | "absent") {
-    super(
-      `${target} was not written: ${found === "absent" ? "no file stands at the path" : "the path holds other bytes"}, and this call is not allowed to write one`,
-    );
-    this.name = "WriteForbidden";
-    this.target = target;
-    this.found = found;
-  }
-}
 
 let tempCounter = 0;
 
@@ -611,10 +577,8 @@ export function writeFileIfChanged(
    * call has used. A value of the same shape is not an observation and buys nothing, a handle carries
    * no bytes of its own to argue from, and a spent handle sends the writer back to the question. */
   observed?: PreWriteState,
-  /** A rule this call must honour before it mutates anything, asked after the answer above decided a write is needed. */
-  forbid?: WriteVeto,
 ): WriteOutcome {
-  return runWrite(path, bytes, fs, desiredMode, observed === undefined ? { kind: "unpaired" } : { kind: "lenient", state: observed }, forbid);
+  return runWrite(path, bytes, fs, desiredMode, observed === undefined ? { kind: "unpaired" } : { kind: "lenient", state: observed });
 }
 
 /**
@@ -645,17 +609,15 @@ export function writeObservedFile(options: {
   desiredMode?: number;
   /** The answer this write rests on, as `preWriteState` handed it out and unused since. */
   observed: PreWriteState;
-  /** A rule this call must honour before it mutates anything, asked after the answer above decided a write is needed. */
-  forbid?: WriteVeto;
 }): WriteOutcome {
-  return runWrite(options.path, options.bytes, options.fs, options.desiredMode, { kind: "policy", state: options.observed }, options.forbid);
+  return runWrite(options.path, options.bytes, options.fs, options.desiredMode, { kind: "policy", state: options.observed });
 }
 
 /** How a write came by its answer: nobody's, a lenient hand-down, or a pairing a policy caller stakes on. */
 type Pairing = { kind: "unpaired" } | { kind: "lenient"; state: PreWriteState } | { kind: "policy"; state: PreWriteState };
 
 /** The write itself, once the door it came through has decided which answer it may lean on. */
-function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desiredMode: number | undefined, pairing: Pairing, forbid?: WriteVeto): WriteOutcome {
+function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desiredMode: number | undefined, pairing: Pairing): WriteOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   const dir = dirname(path);
   // Nobody's file is replaced on an unanswered question, and no policy is honoured on a stale one. The
@@ -700,14 +662,6 @@ function runWrite(path: string, bytes: Uint8Array | string, fs: WriteFs, desired
     // Nothing is written and nothing is made either: the folder exists on the way to a temp file, and a
     // run that decided to leave the file alone has no business creating a folder beside it.
     return { path, wrote: false, reason: "the file already holds these bytes", reobserved, mode: desiredMode ?? bits };
-  }
-  // A caller that has promised to write nothing is heard at this line and nowhere earlier: the answer
-  // above has just decided a write is needed, and the folder, the temp file and the rename are all
-  // still ahead. Asked before the answer was taken, the rule would rest on a look this call never made,
-  // and a file that moved since the caller looked would turn a run that promised no writes into a writer.
-  // Nothing has been mutated when this throws, so the caller's "wrote nothing" stays true.
-  if (forbid !== undefined && forbid()) {
-    throw new WriteForbidden(path, state.kind === "absent" ? "absent" : "other-bytes");
   }
   // A write has to leave bits behind. Proven absence takes the mode a new file gets, a file brings its
   // own in the record, and a name whose bits are only reachable by following a link brings neither, so
@@ -814,13 +768,8 @@ function describeError(error: unknown): string {
  * call wrote them, and an inode number does not either. Leaving a file and saying so plainly costs
  * a person one `rm`; deleting the wrong one costs them the file.
  */
-export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs, forbid?: WriteVeto): CreateOutcome {
+export function createFileIfAbsent(path: string, bytes: Uint8Array | string, fs: WriteFs = nodeWriteFs): CreateOutcome {
   const data = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
-  // The folder is a mutation, so a caller that has promised to write nothing is heard before it, for the
-  // same reason the writer hears it before the rename: nothing this call does afterwards can be undone by
-  // an answer it took earlier. A create has no observation to wait on, because the exclusive open is what
-  // proves the name free, so this is the earliest point that is still later than the caller's own look.
-  if (forbid !== undefined && forbid()) throw new WriteForbidden(path, "absent");
   fs.mkdir(dirname(path));
   try {
     // One call, one descriptor. The mode is the one an ordinary write gives a new file, and it

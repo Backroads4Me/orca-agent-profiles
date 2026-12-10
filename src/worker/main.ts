@@ -38,9 +38,9 @@
 // worker into a mock host to check the plugin, and a worker that installed its MCP server or
 // ran a probe at that moment would be changing the host during a check - and a check has to
 // be runnable anywhere, including a CI box with no Orca data and no `~/.orca` at all. The
-// guard reads the environment variables Orca and the dev harness set; the same refusal is
-// asserted again inside the write path, so "the worker skipped it" and "the writer would
-// have refused it" are two independent facts.
+// guard reads the environment variables Orca and the dev harness set, and it is the only
+// guard a team-file write meets: each of the worker's two write paths, the install in
+// `runCheck` and the switch in `setMemberEnabled`, consults it before it touches the disk.
 
 import { hostname, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -48,17 +48,14 @@ import { fileURLToPath } from "node:url";
 
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
-import { runCliAsync, type CliResult, type Env, type RunOptions } from "../shared/cli.ts";
+import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
-import { gateIssues, type HostFactsAnswer } from "../shared/schema.ts";
-import { gatherHostFacts } from "../shared/model-sources.ts";
+import { gateIssues } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal } from "../shared/team-target.ts";
 import {
   FILE_LEFT_AS_IT_IS,
-  PROPOSAL_PREVIEW_REQUEST,
-  PROPOSAL_SAVE_REQUEST,
   READINESS_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -71,7 +68,6 @@ import {
   barTextFor,
   heldCount,
   reportedCount,
-  type ProposalRequest,
   statusTone,
   UNVERIFIED_WORD,
   type Readiness,
@@ -89,7 +85,6 @@ import { REQUIRED_MEMBER_FIELDS, asRecord, setField } from "../shared/proposal.t
 import { bundledServerBytes, installStableCopy, probeStableServer, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
-import { newTokenKey, saveTeamWrite, previewTeamWrite, type SaveContractDeps } from "./save-contract.ts";
 import { fileHash, saveTeam } from "./save-team.ts";
 import {
   loadTeamFile,
@@ -368,76 +363,7 @@ export type WorkerDeps = {
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): ScrubHostFacts;
-  /**
-   * The host facts a proposal's host rules are checked against, gathered inside this
-   * worker through the supported `orca-ide agent installed --json` command and the
-   * agent CLIs, never handed in by a caller. The three answers stay three: verified
-   * facts, a failed gather carrying its reason, and no facts supplied at all.
-   */
-  teamHostFacts(): HostFactsAnswer;
-  runHostChecked?<T>(action: (facts: () => HostFactsAnswer) => T): Promise<T>;
-  /**
-   * The signing key for the save contract's read tokens. Left out in production,
-   * where the worker draws one for the process; supplied by a test that wants a
-   * preview and a save to be issued by the same instance.
-   */
-  tokenKey?: Uint8Array;
 };
-
-class PendingHostCommand extends Error {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly options: RunOptions;
-
-  constructor(command: string, args: readonly string[], options: RunOptions) {
-    super("host command is not yet available");
-    this.command = command;
-    this.args = args;
-    this.options = options;
-  }
-}
-
-/**
- * The existing validator asks for host facts lazily and synchronously. Suspend the
- * proposal before it writes whenever a command is needed, run that command
- * asynchronously, then rebuild from disk with its answer. The cache belongs to
- * this request, not the worker, so a later save checks the host again.
- */
-export async function runHostChecked<T>(
-  env: Env,
-  action: (facts: () => HostFactsAnswer) => T,
-  runner: (command: string, args: readonly string[], options: RunOptions) => Promise<CliResult> = runCliAsync,
-  timeoutMs?: number,
-): Promise<T> {
-  const answers = new Map<string, CliResult>();
-  const facts = () => gatherHostFacts({}, {
-    env,
-    timeoutMs,
-    runner(command, args, options) {
-      const key = JSON.stringify([command, args]);
-      const answer = answers.get(key);
-      if (answer !== undefined) return answer;
-      throw new PendingHostCommand(command, args, options);
-    },
-  });
-  for (;;) {
-    try {
-      return action(facts);
-    } catch (error) {
-      if (!(error instanceof PendingHostCommand)) throw error;
-      const answer = await runner(error.command, error.args, error.options);
-      answers.set(JSON.stringify([error.command, error.args]), answer);
-    }
-  }
-}
-
-function withHostChecked<T>(deps: WorkerDeps, action: (deps: WorkerDeps) => T, signal?: AbortSignal): T | Promise<T> {
-  const run = (facts: () => HostFactsAnswer) => {
-    if (signal?.aborted) throw new Error("the panel request was cancelled before the change was written");
-    return action({ ...deps, teamHostFacts: facts });
-  };
-  return deps.runHostChecked === undefined ? run(deps.teamHostFacts) : deps.runHostChecked(run);
-}
 
 /**
  * The three knobs a team-file read needs, named once. Every read-side function takes exactly
@@ -876,9 +802,9 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * asks for what the file already holds is answered `unchanged` with the disk left alone. The
  * file still parses: the team this returns is the file re-read and re-validated from disk, so a
  * write whose bytes did not come back as a team is never reported as a saved roster.
- * back and the switch its value, and nothing about what the lead will now see or whether a bot
- * folder exists, which is `WORDING.writeSays` in `tests/state-table.ts` and `CLAIMS.write` in
- * `tests/panel.test.ts`.
+ * The sentence a surface says about it names the change and the switch its value, and
+ * nothing about what the lead will now see or whether a bot folder exists, which is
+ * `WORDING.writeSays` and `CLAIMS.write` in `tests/state-table.ts`.
  *
  * The schema being strict is what makes a refusal cost nothing: every object is `.strict()`, the
  * way Orca refuses an unknown manifest key, so a file carrying a key this version does not know is
@@ -928,9 +854,9 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
   if ((loaded.team.members[index]?.enabled !== false) === input.enabled) return { status: "unchanged", team: teamAnswer(deps, target) };
 
   // Under `orca-ide plugin check` the worker writes nothing at all (D29), so the switch is
-  // refused here and the guard is asserted again inside the writer: a check has to be runnable
-  // on a box with no Orca data at all, and a press that reached the disk would be a side effect
-  // of checking the plugin.
+  // refused here. This check is the only guard a team-file write gets: a check has to be
+  // runnable on a box with no Orca data at all, and a press that reached the disk would be a
+  // side effect of checking the plugin.
   if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
 
   // The change is edited into the file's own parsed text, which is what keeps the keys the
@@ -959,16 +885,9 @@ export function setMemberEnabled(deps: WorkerDeps, input: SetMemberInput): SetMe
 }
 
 /**
- * The read-token key for this worker process. Drawn once, at module load: a restart
- * draws another, which retires every token issued before it rather than honouring
- * them again, and a caller cannot derive one from anything it can send.
- */
-const workerTokenKey = newTokenKey();
-
-/**
  * The request names this worker answers, enforced where a name is registered.
  *
- * `WORKER_REQUESTS` is the whole vocabulary: the panel reads and the two team writes.
+ * `WORKER_REQUESTS` is the whole vocabulary: the panel reads, and nothing else.
  * A name outside it gets no handler, so it cannot be asked, which is what keeps the
  * list from becoming a description of the worker that drifts from the worker. A new
  * request is added to the list first and given a handler second; the reverse order
@@ -980,11 +899,6 @@ export function assertAnswerable(name: string): void {
   if (!(WORKER_REQUESTS as readonly string[]).includes(name)) {
     throw new Error(`${name} is not a request the worker answers`);
   }
-}
-
-/** The worker's deps as the save contract asks for them, guard included. */
-function saveDeps(deps: WorkerDeps): SaveContractDeps {
-  return { ...deps, tokenKey: deps.tokenKey ?? workerTokenKey, writesForbidden: underPluginCheck };
 }
 
 /**
@@ -1147,12 +1061,10 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // What this worker answers is decided by the protocol's list, here, at runtime -
   // not by a test that compares a list nobody consults. A name outside the list gets
   // no handler, so it cannot be asked; a name inside the list with no handler is an
-  // activation error rather than a screen that silently never gets an answer. Both
-  // write requests are in the list, so a save is reachable by name and then refused
+  // activation error rather than a screen that silently never gets an answer.
   // `assertAnswerable` is the check, exported so a test can strike it: a name the
   // protocol does not list is refused here, at the moment someone tries to reach it,
   // rather than being quietly answerable because a handler happens to exist.
-  // unless it carries a read token this worker issued for those bytes.
   const answered: string[] = [];
   const registerRequest = (name: string, handler: (input: never, context?: PanelRequestContext) => unknown): void => {
     assertAnswerable(name);
@@ -1195,21 +1107,6 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       orca.panels.post(TEAM_CHANGED_EVENT, { path: result.team.path, reason: result.status });
     }
     return result;
-  });
-  // The two write requests of the save contract. They sit beside the switch rather than
-  // under it because a surface that edits more than one member's field sends a change the
-  // switch cannot express, and both go through the same preview-then-save pair so no
-  // surface grows a write path of its own.
-  registerRequest(PROPOSAL_PREVIEW_REQUEST, (input: ProposalRequest | undefined, context) =>
-    withHostChecked(deps, (checkedDeps) => previewTeamWrite(saveDeps(checkedDeps), input ?? {}), context?.signal));
-  registerRequest(PROPOSAL_SAVE_REQUEST, (input: ProposalRequest | undefined, context) => {
-    return withHostChecked(deps, (checkedDeps) => {
-      const answer = saveTeamWrite(saveDeps(checkedDeps), input ?? {});
-      if (answer.wrote && answer.path !== undefined) {
-        orca.panels.post(TEAM_CHANGED_EVENT, { path: answer.path, reason: answer.outcome });
-      }
-      return answer;
-    }, context?.signal);
   });
 
   // The other half of the boundary: the list is not allowed to drift from what is
@@ -1263,10 +1160,6 @@ export function productionDeps(moduleUrl: string = import.meta.url): WorkerDeps 
       return cliCached;
     },
     probe: (path, env) => probeStableServer(path, { env, cwd: process.cwd() }),
-    teamHostFacts: () => undefined,
-    runHostChecked: (action) => underPluginCheck(process.env)
-      ? Promise.resolve(action(() => undefined))
-      : runHostChecked(process.env, action),
     hostFacts: readHostFacts,
   };
 }

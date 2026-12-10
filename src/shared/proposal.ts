@@ -9,7 +9,7 @@
 // that changes one field leaves every other key and its order exactly as the person wrote it.
 //
 // Nothing here touches the filesystem or the validator: this module says what the next
-// document would be, and `src/worker/save-contract.ts` decides whether it may be written.
+// document would be, and `src/worker/save-team.ts` refuses it or writes it.
 // The names and the refusals are shared with the command line, whose write verbs apply the
 // same rules through `locateMember` and `setField`.
 

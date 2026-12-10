@@ -22,8 +22,8 @@
 //     the start of the run are compared with the bytes on disk immediately before the write, so a
 //     save from the panel that landed in between stops this run rather than being lost under it.
 //     Past that check the write is a rename, so a write by another process between the check and the
-//     rename is overwritten without detection: the boundary `SAVE_GUARANTEE` in
-//     `src/worker/save-contract.ts` states for every team-file write, this command's included.
+//     rename is overwritten without detection. The worker's `saveTeam` in
+//     `src/worker/save-team.ts` carries the same limit.
 //   - A directory holding two team files is a refusal, not a pick. Resolution comes from
 //     `resolveTeamTarget`, which the MCP server and the worker resolve with the same five steps.
 //     One walk means one folder cannot be answered differently by two surfaces.

@@ -46,7 +46,7 @@ installed-copy drift reporting, the rest of the CLI.
 | --- | --- | --- | --- |
 | S0 | Tag `pre-overhaul`, branch `overhaul`, archive old docs, this plan | Branch exists, plan replaces the old one | done |
 | S1 | Delete tests that check doc wording | Build, typecheck and tests show no new failures | done |
-| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | next |
+| S2 | One `saveTeam(path, baseHash, doc)` in the worker: validate, refuse on hash mismatch, temp file then rename. Panel toggles use it. Delete preview tokens, `save-contract.ts`, the extra `fs-writer.ts` paths and their tests | Six cases pass: new file, edit, stale hash refused, invalid doc refused, unknown key refused, write is temp then rename | in review |
 | S3 | Panel editor: open the bound team file; edit team, lead and member fields (name, whenToUse, notFor, agent, model, effort, instructions, writes, enabled); Save shows the change, then writes through S2. Replace the state-table, badge and display-state machinery with plain status text and delete their tests | Panel test passes, then the owner's first live check | |
 | S4 | "New team" from a shipped preset: pick a preset and a target path, show it, save | The new file passes `npm run teams` validation | |
 | S5 | Install: copy the MCP server and dispatch skill to their stable paths (one location, no symlink farm) and record which team file the lead uses | `list_profiles` returns the new team in a test with fake home | |
@@ -57,3 +57,14 @@ installed-copy drift reporting, the rest of the CLI.
 - Remove now-unused modules once S3 lands: scrubber, secret rules, model
   sources, host facts, preset provider indirection, if nothing on the MVP
   path imports them.
+- A folder passed as a team file is reported as unreadable, not as a directory.
+- A write into a read-only folder names a temp file that was never created.
+- A file that appears during a create is reported as `write-failed`, not as
+  stale, so the owner is told to look at the path rather than to re-read.
+- A team file that is a symlink cannot be edited: the writer refuses to follow
+  it, and no verb offers the owner a way to edit through it.
+- `src/shared/proposal.ts` still exports the types only the deleted save
+  contract used. Delete the ones nothing imports once S3 settles the editor.
+- Every new save path in the worker needs the plugin-check guard itself. The
+  guard lives in the caller, so a path that forgets it writes during
+  `plugin check`.

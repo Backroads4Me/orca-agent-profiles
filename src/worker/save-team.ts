@@ -94,6 +94,8 @@ function createFailure(outcome: Exclude<CreateOutcome, { status: "created" }>): 
  * file there. It is checked against the bytes standing at the path now, which is what makes
  * two people editing one team safe from each other: whoever read first is the only one whose
  * save lands, and the other is told the file moved under them and keeps their work on screen.
+ * The check and the rename are two steps, so a write by someone else after the hash
+ * check and before the rename is overwritten without notice.
  *
  * The order is the order of what a person needs to hear. The document is judged first, so a
  * team the validator refuses never causes a read of a file it could have gone to; then the

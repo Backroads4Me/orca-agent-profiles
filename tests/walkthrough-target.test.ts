@@ -104,7 +104,6 @@ async function aimTree(): Promise<AimTree> {
       teamCliBytes: () => new TextEncoder().encode("#!/usr/bin/env node\n"),
       probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
       hostFacts: () => ({ home: tree.dir, hostName: "testbox", userName: "tester", unavailable: [] }),
-      teamHostFacts: () => undefined,
       ...overrides,
     }),
     paths: { sealed, nolook, absent, notAFile, wrongName, good, broken },
