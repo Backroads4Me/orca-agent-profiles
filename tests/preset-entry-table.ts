@@ -31,7 +31,7 @@ function teamWithoutHeader(header: unknown): Record<string, unknown> {
 }
 
 /** One violation of the entry schema, and what a refusal has to say about it. */
-export type EntryRow = {
+type EntryRow = {
   /** What the row is, for the assertion message. */
   label: string;
   /** The entry as a source would hand it over. */
@@ -41,7 +41,7 @@ export type EntryRow = {
 };
 
 /** The headline row: the entry that used to reach `preset.team.team.description` and throw there. */
-export const HEADERLESS_ENTRY: Record<string, unknown> = { id: "a", name: "A", team: {} };
+const HEADERLESS_ENTRY: Record<string, unknown> = { id: "a", name: "A", team: {} };
 
 export const ENTRY_ROWS: readonly EntryRow[] = [
   { label: "no entry at all", entry: undefined, says: /is missing, or is not an object/ },

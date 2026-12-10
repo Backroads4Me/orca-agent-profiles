@@ -14,7 +14,7 @@ import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 type Recorded = { method: string; params: unknown };
 
 /** A worker wired to a stand-in host, with everything it said to the host kept for the test to read. */
-export type MockOrca = {
+type MockOrca = {
   api: OrcaWorkerApi;
   calls: Recorded[];
   logs: string[];
