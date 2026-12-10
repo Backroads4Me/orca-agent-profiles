@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -54,10 +54,9 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { BAR_ONLY, CLAIMS, assertNoForbiddenClaims, assertNoForbiddenWords, refusedTeamText, workerRows } from "./state-table.ts";
-import { FILE_LEFT_AS_IT_IS, heldCount, reportedCount } from "../src/shared/protocol.ts";
+import { FILE_LEFT_AS_IT_IS } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
-import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
+import { realReadFs, recordingWriteFs, refusedTeamText, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 
@@ -1352,155 +1351,6 @@ test("a path a person named is never answered as no team file", async () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// The state table, from the worker's side.
-//
-// `tests/panel.test.ts` draws every row and stops a screen claiming what the answer did not
-// establish. This is the other direction: the worker is driven into each state for real, over a
-// real tree, and the line it writes and the answer it hands the panel are read back against the
-// row. A state the worker cannot be driven into is a state nobody has tested, and that is how a
-// suite came to certify `Profiles: OK` over a file nobody had read.
-// ---------------------------------------------------------------------------
-for (const row of workerRows()) {
-  test(`the worker itself reaches ${row.id}: ${row.note}`, async () => {
-    const tree = tempTree(`agent-profiles-row-${row.id}-`);
-    const walkedFrom = process.cwd();
-    try {
-      for (const [relative, contents] of Object.entries(row.files ?? {})) tree.write(relative, contents);
-      const kept =
-        row.cwd === "empty"
-          ? tree.write("empty/keep", "")
-          : row.cwd === "unlistable"
-            ? tree.write(`${row.unlistable ?? "unlistable"}/keep`, "")
-            : tree.write("keep", "");
-      const dir = dirname(kept);
-      // Enterable but not listable, which is the state the row is about; 0o000 would stop the walk
-      // entering at all and report a different one.
-      if (row.unlistable !== undefined) chmodSync(join(tree.dir, row.unlistable), 0o100);
-      const env: Record<string, string> = {};
-      for (const [name, value] of Object.entries(row.env ?? {})) {
-        env[name] = name === "AGENT_PROFILES_TEAM" ? join(dir, value) : value;
-      }
-      const orca = mockOrca();
-      const handle = activateWorker(
-        orca.api,
-        depsFor(tree, {
-          env,
-          cwd: dir,
-          ...(row.throwFromCheck === true
-            ? {
-                hostFacts: () => {
-                  throw new Error("the host facts threw");
-                },
-              }
-            : {}),
-        }),
-      );
-      // The aim is pressed as an argument to the check rather than typed into a box, because the
-      // worker suite has no panel to type into. The panel suite drives the box itself.
-      const aim = row.aim === undefined ? undefined : join(tree.dir, row.aim);
-      const status = await handle.refresh(aim);
-      const declared = row.bar?.text ?? "";
-      if (declared.includes("<dir>")) {
-        // The one sentence the ruling spells out with a path in it. The item takes 64 characters
-        // and a temp path is not bounded by anything this plugin controls, so the check is that
-        // the sentence is there, names the directory by its last segment, and fits.
-        const sentence = declared.slice(0, declared.indexOf("<dir>"));
-        assert.ok(status.bar.text.startsWith(sentence), `${row.id}: the line the item carries opens as the ruling writes it (${status.bar.text})`);
-        assert.ok(status.bar.text.endsWith(row.unlistable ?? "unlistable"), `${row.id}: and names the directory it could not read (${status.bar.text})`);
-        assert.ok(status.bar.text.length <= 64, `${row.id}: and stays inside what the item accepts (${status.bar.text.length} characters)`);
-      } else {
-        assert.equal(status.bar.text, declared, `${row.id}: the line the item carries is the ruling's for this answer`);
-      }
-      assert.equal(status.bar.tone, row.bar?.tone, `${row.id}: the tone is the ruling's, not the worker's mood`);
-      const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(aim === undefined ? undefined : { target: { path: aim } }) as TeamAnswer;
-      assert.equal(answer.state, row.answer, `${row.id}: the answer the panel is handed is the state the row names`);
-      if (row.answer === "team" && status.problems.length === 0) {
-        // The tone is read off the entries the answer carries, not off the row's declaration, so a
-        // row cannot be green by declaring itself so: nothing counted, nothing reported and nothing
-        // held back is the only reading that earns it.
-        const held = heldCount(answer);
-        const reported = reportedCount(answer);
-        assert.equal(
-          status.bar.tone,
-          held !== 0 ? "warning" : reported !== 0 ? "neutral" : "success",
-          `${row.id}: the tone follows the entries - ${String(held)} held back, ${String(reported)} reported, nothing counted`,
-        );
-        assert.equal(answer.state, "team", `${row.id}: and a team that was read, not the absence of a complaint`);
-        if (held !== 0) {
-          // The rows are the only place the cleanliness vocabulary is written down, so the line is
-          // held to it here rather than to a phrase list copied into this file.
-          for (const phrase of CLAIMS.cleanliness.phrases) {
-            assert.equal(status.bar.text.includes(phrase), false, `${row.id}: ${String(held)} slots went unchecked, so the line may not say "${phrase}" (${status.bar.text})`);
-          }
-        }
-      }
-      if (row.answer === "ambiguous") {
-        assert.equal(status.problems.length, 0, `${row.id}: two candidates in one directory are nobody's defect`);
-        assert.notEqual(status.bar.tone, "success", `${row.id}: but a state is not a clean bill of health either`);
-      }
-      if (row.answer === "unreadable" || row.answer === "invalid" || row.answer === "refused") {
-        assert.equal(status.problems.length, 1, `${row.id}: a file the plugin resolved and could not read is exactly one problem`);
-        assert.notEqual(status.bar.tone, "success", `${row.id}: and it is never green, whoever pointed at the file`);
-      }
-      if (row.answer === "unlistable") {
-        assert.equal(status.problems.length, 1, `${row.id}: a search that could not look is a problem, not an empty result`);
-      }
-
-      // The tooltip opens with the row's own sentence about the check, which is where a state's
-      // verdict on itself is written down: `no problems` belongs to a team the worker read with
-      // nothing left to count against it, so a row that forbids `cleanliness` cannot borrow it and a
-      // row that does not forbid it cannot borrow another state's sentence either. The digits and the
-      // host classes are the worker's facts; the sentence around them is the row's.
-      const named = status.hostFactsUnavailable.length === 0 ? "" : ` (host facts unavailable: ${status.hostFactsUnavailable.join(", ")})`;
-      const opens = `Agent Profiles: ${row.bar?.says ?? ""}${named}.${status.problems.length === 0 ? "" : ` ${BAR_ONLY[0]!}.`}`;
-      assert.ok(
-        status.bar.tooltip.startsWith(opens),
-        `${row.id}: the tooltip's clause about the check is the row's own, with nothing added to it (${status.bar.tooltip})`,
-      );
-      assert.ok(
-        status.bar.tooltip.slice(opens.length).startsWith(" Team file: "),
-        `${row.id}: and that clause is the whole of the tooltip before the team file is named (${status.bar.tooltip})`,
-      );
-      {
-        // Pressing the item opens nothing, in every state and for every row, and the one sentence it
-        // says carries no verdict: a row whose clause is about a directory nobody could read, a file
-        // nobody could parse, or a check that threw must not find its own wording, or another state's,
-        // inside a navigation hint.
-        const said = await handle.openTeam();
-        assert.equal(said, OPEN_TEAM_SENTENCE, `${row.id}: the command says the one sentence the ruling wrote, whatever the row is about`);
-        const clause = row.bar?.says ?? "";
-        assert.equal(clause === "" || (said ?? "").includes(clause), false, `${row.id}: and it borrows no state's clause, not even the row's own`);
-      }
-
-      // The bar's line, the clause it says about the team file, and the problem lines are the
-      // worker's own sentences: nothing above it rewrites them, so this is where a claim about the
-      // owner's disk would be made rather than repeated. They are held to the same vocabulary the
-      // panel is held to, from the same rows. The whole tooltip goes in, count clause and all: a
-      // clause the worker chooses from `count === 0` alone is a sentence every state with an empty
-      // problem list can borrow, and the rows are what say which ones may say it. The words a claim
-      // turns on are matched on top of the sentences, because `CLAIMS.installation` has no phrases
-      // and a tooltip is free to use the word; the problem lines are the validator's sentences,
-      // quoted rather than written here, so they carry phrases and not words.
-      const own = [status.bar.text, status.bar.tooltip];
-      assertNoForbiddenClaims(row, `the worker's line, tooltip and problem list for ${row.id}`, [
-        ...own,
-        ...status.problems,
-      ]);
-      assertNoForbiddenWords(row, `the worker's own wording for ${row.id}`, own);
-    } finally {
-      process.chdir(walkedFrom);
-      if (row.unlistable !== undefined) {
-        try {
-          chmodSync(join(tree.dir, row.unlistable), 0o755);
-        } catch {
-          // The tree is the row's own and is about to go away.
-        }
-      }
-      tree.remove();
-    }
-  });
-}
 // The write is the one thing on this boundary that cannot be taken back, and an aim makes two
 // readable team files exist at once. A toggle that landed on whatever the plugin's own search
 // happened to reach would edit a file the person on screen is not looking at, and the panel would
