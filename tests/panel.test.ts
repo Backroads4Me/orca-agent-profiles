@@ -12,8 +12,9 @@
 //     from the file and answers that, and an acceptance carried across the boundary as plain
 //     data still resolves there (amendments 63, 70, 74);
 //   - the panel's own display state is the only thing it stores, and its bundle stays a panel's
-//     bundle - the schema and its zod stay on the worker's side (amendment 53).
-//
+//   - the panel stores nothing about itself - not an acceptance, not a sort, not which cards
+//     were open - and its bundle stays a panel's bundle, with the schema and its zod on the
+//     worker's side (amendment 53).
 // `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
@@ -54,11 +55,6 @@ import {
 import { BADGE_LABEL, BADGE_TONE, type BadgeTone, type BadgeLayer } from "../src/shared/badges.ts";
 import { DISPATCH_SKILL_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
 import { BAR_ONLY, forbiddenPhraseHits, forbiddenVocabulary, STATE_ROWS } from "./state-table.ts";
-import {
-  MEMBER_SORT_KEY,
-  type MemberSort,
-  SECTIONS_KEY,
-} from "../src/panel/display-state.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import { unresolved } from "../src/shared/scrubber.ts";
 import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
@@ -480,31 +476,6 @@ test("a request that fails is reported instead of leaving a blank panel", async 
   }
 });
 
-test("the member sort is display state, and it comes back next time", async () => {
-  const host = mockHost({ requests: answers() });
-  const view = await mount(panel, { host });
-  try {
-    await view.settled();
-    assert.deepEqual(view.rowsOf({ type: "Table" }), ["members.0", "members.1"], "the file's order first");
-    await view.sort({ type: "Table" }, "writes");
-    const sorted = view.rowsOf({ type: "Table" });
-    assert.deepEqual(sorted, ["members.1", "members.0"], "the member that writes nothing sorts first by writes");
-    assert.deepEqual(host.data().storage[MEMBER_SORT_KEY], { column: "writes", direction: "asc" }, "the choice is the panel's own, in its own key");
-    await view.unmount();
-
-    const kept = host.data().storage[MEMBER_SORT_KEY] as MemberSort;
-    const again = await mount(panel, { host: mockHost({ requests: answers(), storage: { [MEMBER_SORT_KEY]: kept } }) });
-    try {
-      await again.settled();
-      assert.deepEqual(again.rowsOf({ type: "Table" }), sorted, "and the next opening sorts the same way");
-    } finally {
-      await again.unmount();
-    }
-  } finally {
-    await view.unmount();
-  }
-});
-
 test("acceptances are memory only, and the worker answers whether an export may go ahead", async () => {
   const sent: ReadinessInput[] = [];
   const view = await openPanel(
@@ -540,8 +511,7 @@ test("acceptances are memory only, and the worker answers whether an export may 
     assert.ok(drawn(view).includes("accepted"), "its own rows say which ones it has accepted");
 
     assert.ok(!JSON.stringify(view.host.data()).includes("a".repeat(64)), "no acceptance is persisted, in storage, settings or secrets (amendment 70)");
-    const persisted = Object.keys(view.persisted.storage).filter((key) => key !== MEMBER_SORT_KEY && key !== SECTIONS_KEY);
-    assert.deepEqual(persisted, [], "whatever the panel persists, it is not an acceptance or a team (amendment 70)");
+    assert.deepEqual(Object.keys(view.persisted.storage), [], "the panel writes no storage key, so no acceptance and no team is persisted (amendment 70)");
   } finally {
     await view.unmount();
   }
@@ -1121,8 +1091,7 @@ test("the path in the Team file box travels with every request the screen makes"
 
     // An aim is a question asked now, not a preference. A remembered one would have this panel
     // reading, on its next opening, a file nobody chose today.
-    const persisted = Object.keys(view.persisted.storage).filter((key) => key !== MEMBER_SORT_KEY && key !== SECTIONS_KEY);
-    assert.deepEqual(persisted, [], "and nothing about the aim is kept for the next time the panel opens");
+    assert.deepEqual(Object.keys(view.persisted.storage), [], "and the panel writes no storage key, so the next opening remembers nothing about the aim");
   } finally {
     await view.unmount();
   }
