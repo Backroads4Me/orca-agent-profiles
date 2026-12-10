@@ -7,12 +7,12 @@ tree is the `pre-overhaul` tag.
 
 ## Needs you
 
-The state of `trim`, and the calls that are the owner's alone.
+The shape of the suite on `main`, and the calls that are the owner's alone.
 
-- `trim` holds 816 tests, all passing, down from 898, and it carries `dev-docs/ui-plan.md`. The 82 tests that came out were 39 on schema, presets, privacy and paths, 19 on the team CLI and the CLI, 15 on the panel, editor, worker and save, and 9 on install and dispatch.
+- `main` holds the trimmed suite: 816 tests, all passing, down from 898, and it carries `dev-docs/ui-plan.md`. The 82 tests that came out were 39 on schema, presets, privacy and paths, 19 on the team CLI and the CLI, 15 on the panel, editor, worker and save, and 9 on install and dispatch.
 - A mutation run broke the code in 65 ways, and both the old suite and the trimmed one caught every one of them. 33 of those breaks are now caught by fewer tests than before, and one, near `src/shared/presets.ts:220`, went from 2 tests to 1.
 - Only 198 of the 816 tests sit in files that hold no save, safety, install or dispatch behavior, so most of the suite guards behavior. Cutting further means giving up tests that are not about wording, not duplicates, and not about code that is already gone.
-- Three calls are the owner's: whether to merge `trim` into `main`; whether to cut further, and where; and which UI problems to fix first, including whether the lead gets an effort field, which is entry 8 of `dev-docs/ui-plan.md` and a decision before it is a control.
+- Two calls are the owner's: whether to cut the suite further, and where; and which UI problems in `dev-docs/ui-plan.md` to fix first. The owner is reading that plan and has chosen no fix yet, including whether the lead gets an effort field, which is entry 8 and a decision before it is a control.
 
 The four deletion passes left these questions open, each checked against the code:
 
