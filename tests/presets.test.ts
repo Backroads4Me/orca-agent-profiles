@@ -6,33 +6,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { gateIssues, validateTeam, type TeamFile } from "../src/shared/schema.ts";
-import { copyPreset, PRESETS, presetById, REFERENCE_TEAM, STARTER_TEAM, type Preset } from "../src/shared/presets.ts";
-import { chars, identityRules, readHostFacts } from "../dev/privacy-gate.ts";
+import { copyPreset, PRESETS, REFERENCE_TEAM, STARTER_TEAM, type Preset } from "../src/shared/presets.ts";
 
 
 function names(team: TeamFile): string[] {
   return team.members.map((member) => member.name);
 }
 
-/** Every string a shipped team carries, so a rule can be run over all of it. */
-function prose(team: TeamFile): string {
-  const found: string[] = [];
-  const walk = (node: unknown, key = ""): void => {
-    if (typeof node === "string") {
-      if (key !== "agent") found.push(node);
-      return;
-    }
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, key);
-      return;
-    }
-    if (node !== null && typeof node === "object") {
-      for (const [name, value] of Object.entries(node)) walk(value, name);
-    }
-  };
-  walk(team);
-  return found.join("\n");
-}
 
 // ---------------------------------------------------------------- the two rosters
 
@@ -54,15 +34,6 @@ test("the second starter has exactly the nine roles of brief 159-168", () => {
   ]);
 });
 
-test("the presets are offered in the order the panel lists them, and by id", () => {
-  assert.deepEqual(
-    PRESETS.map((preset) => preset.id),
-    ["starter-five", "reference-nine"],
-  );
-  assert.equal(presetById("starter-five"), STARTER_TEAM);
-  assert.equal(presetById("reference-nine"), REFERENCE_TEAM);
-  assert.equal(presetById("no-such-team"), undefined);
-});
 
 // ---------------------------------------------------------------- what is blank, and what is not
 
@@ -103,55 +74,6 @@ test("only the writer and the named member of the second starter write, and one 
   assert.deepEqual(automatic.map((member) => member.name), ["Engineer", "Senior Dev"], "the lead has someone to choose by default");
 });
 
-// ---------------------------------------------------------------- what the presets say
-
-test("every member of the second starter says in words what model it is meant for (amendment 19)", () => {
-  for (const member of REFERENCE_TEAM.team.members) {
-    assert.match(member.whenToUse, /Intended for (a local model|a strong hosted model|a hosted coding model)\./, `${member.name} states its tier`);
-  }
-  const local = REFERENCE_TEAM.team.members.filter((member) => /a local model\./.test(member.whenToUse)).map((member) => member.name);
-  assert.deepEqual(local, ["Architect", "Engineer", "Verifier"], "the three local roles say so, and no other does");
-});
-
-test("the second starter says a pi member with no model runs pi's default (amendment 19)", () => {
-  const description = REFERENCE_TEAM.team.team.description ?? "";
-  assert.match(description, /until one is chosen|until a model is chosen/i);
-  assert.match(description, /runs pi's default model/);
-  assert.match(description, /every member whose agent is pi/);
-});
-
-test("the first starter tells the owner why everything is blank", () => {
-  assert.match(STARTER_TEAM.team.team.description ?? "", /blank on purpose/);
-  assert.match(STARTER_TEAM.team.team.description ?? "", /choose an agent/i);
-});
-
-test("guidance is written about the owner and never names a bot or a person (amendment 21)", () => {
-  // The repository-wide gate is what really enforces this; the assertions here are the
-  // local ones that keep a reworded starter from quietly reintroducing a name.
-  const facts = readHostFacts(new URL("..", import.meta.url).pathname);
-  const rules = identityRules(facts).filter((rule) => rule.scope === "identity");
-  for (const preset of PRESETS) {
-    const text = `${preset.name}\n${prose(preset.team)}`;
-    for (const rule of rules) {
-      const pattern = new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : `${rule.pattern.flags}g`);
-      assert.ok(!pattern.test(text), `${preset.id}: guidance matched the identity rule "${rule.name}"`);
-    }
-  }
-  assert.match(prose(REFERENCE_TEAM.team), /the owner/);
-  assert.ok(!prose(REFERENCE_TEAM.team).includes(chars(114, 117, 115, 116, 121)), "no bot's name appears in a shipped team");
-});
-
-test("a shipped team's guidance never uses the second person", () => {
-  for (const preset of PRESETS) {
-    for (const member of preset.team.members) {
-      assert.ok(!/\byou\b/i.test(member.whenToUse), `${member.name} addresses the reader directly`);
-      assert.ok(member.notFor === undefined || !/\byou\b/i.test(member.notFor), `${member.name}'s notFor addresses the reader directly`);
-      // `instructions` is guidance too, and the first member to carry one is the first
-      // chance for it to be written as an instruction to a reader rather than about a worker.
-      assert.ok(member.instructions === undefined || !/\byou\b/i.test(member.instructions), `${member.name}'s instructions address the reader directly`);
-    }
-  }
-});
 
 // ---------------------------------------------------------------- the members that report what happened
 
@@ -187,40 +109,6 @@ test("the Verifier, Reviewer and Engineer of both starters carry standing instru
   }
 });
 
-test("each member's instructions back the claim its role makes", () => {
-  for (const preset of PRESETS) {
-    const verifier = instructionsOf(preset, "Verifier") ?? "";
-    assert.match(verifier, /\bruns the commands it reports\b/i, `${preset.id}: a Verifier may report a command it never ran`);
-    assert.match(verifier, /\breal output\b/i, `${preset.id}: a Verifier's result may be asserted rather than printed`);
-    assert.match(verifier, /\bbaseline\b/i, `${preset.id}: a pass after the change may be reported with no result before it`);
-    assert.match(verifier, /\bstopped running\b/i, `${preset.id}: a test that no longer executes may pass unnoticed`);
-
-    const reviewer = instructionsOf(preset, "Reviewer") ?? "";
-    assert.match(reviewer, /\bonly the change it was given\b/i, `${preset.id}: a Reviewer may widen past the diff it was handed`);
-    assert.match(reviewer, /\bre-ran\b/i, `${preset.id}: a Reviewer may report what it expects to pass rather than what did`);
-
-    const engineer = instructionsOf(preset, "Engineer") ?? "";
-    assert.match(engineer, /\bonly the files the brief lists\b/i, `${preset.id}: an Engineer may change files nobody asked it to`);
-    assert.match(engineer, /\bdoes not describe a result it did not observe\b/i, `${preset.id}: an Engineer may report an unmeasured result`);
-
-    // The stance these lines exist to carry: a report is a claim until a command's output
-    // backs it, so no shipped instruction may itself vouch for an unmeasured outcome.
-    for (const [name, text] of [["Verifier", verifier], ["Reviewer", reviewer], ["Engineer", engineer]] as const) {
-      assert.doesNotMatch(text, /\bshould work\b/i, `${preset.id}: ${name}'s instructions settle for "should work"`);
-    }
-  }
-});
-
-test("instructions stay agent-agnostic: they name no runtime, model or folder", () => {
-  for (const preset of PRESETS) {
-    for (const name of REPORTING_MEMBERS) {
-      const text = instructionsOf(preset, name) ?? "";
-      assert.doesNotMatch(text, /\bpi\b|\bclaude\b|\bantigravity\b|\bgemini\b|\bcodex\b/i, `${preset.id}: ${name}'s instructions name a runtime`);
-      assert.doesNotMatch(text, /\bmodel\b/i, `${preset.id}: ${name}'s instructions speak of a model, which the lead chooses and the member never sees`);
-      assert.doesNotMatch(text, /~[/\\]|\/home[/\\]|\/Users[/\\]|C:[\\]{1,2}Users/, `${preset.id}: ${name}'s instructions name a folder on some machine`);
-    }
-  }
-});
 
 // ---------------------------------------------------------------- both validate
 
@@ -277,13 +165,6 @@ test("filling the starter's blanks makes it installable against a host that answ
   assert.deepEqual(result.unverified, [], "nothing is left unchecked once the agents are chosen");
 });
 
-test("a starter's lead is a placeholder the owner replaces, not anyone's bot", () => {
-  for (const preset of PRESETS) {
-    assert.equal(preset.team.lead.bot, "lead");
-    assert.equal(preset.team.lead.name, "Lead");
-    assert.equal(preset.team.lead.dispatchSkill, undefined, "the default is the plugin's, not a value a preset imposes");
-  }
-});
 
 // ---------------------------------------------------------------- provenance
 

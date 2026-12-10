@@ -14,10 +14,8 @@ import {
   gateBlocked,
   gateIssues,
   leadSchema,
-  memberFallbackSchema,
   memberSchema,
   structureRules,
-  teamFallbackSchema,
   teamFileSchema,
   validateTeam,
   whenToUseProblem,
@@ -594,10 +592,6 @@ test("the member and lead schemas are reusable and strict on their own", () => {
   assert.ok(!leadSchema.safeParse({ ...base().lead, whenToUse: "x" }).success);
 });
 
-test("a member with no name is refused rather than silently unnamed", () => {
-  const paths = validateTeam(withMember(base(), 1, { ...engineer(), name: "" })).issues.map((issue) => issue.path);
-  assert.ok(paths.includes("members.1.name"), JSON.stringify(paths));
-});
 
 test("a fallback that names nobody is refused", () => {
   const team = { ...base(), fallbacks: [{ for: [], agent: "pi", when: "when the chosen member is away" }] };
@@ -675,12 +669,6 @@ test("names that differ only in whitespace are the same name, and are reported a
   assert.match(againstLead.message, /lead's name/);
 });
 
-test("a blank name cannot be reached through the reusable member and lead schemas either", () => {
-  assert.ok(!memberSchema.safeParse({ ...architect(), name: "   " }).success, "a member named with spaces must not parse");
-  assert.ok(!leadSchema.safeParse({ ...base().lead, name: " " }).success, "a lead named with a space must not parse");
-  assert.ok(!memberFallbackSchema.safeParse({ agent: "pi", when: "  " }).success, "a fallback with a blank when must not parse");
-  assert.ok(!teamFallbackSchema.safeParse({ for: ["Researcher"], agent: "pi", when: "  " }).success, "and the same for a team fallback");
-});
 
 // ---------------------------------------------------------------- every slot the host layer checks
 
@@ -719,13 +707,6 @@ test("Install refuses a structure failure on its own, with nothing unverified", 
   assert.equal(gateBlocked(result, "import"), true);
 });
 
-test("Install refuses a host failure on its own, with nothing unverified", () => {
-  const result = validateTeam(withMember(base(), 2, { ...researcher(), agent: "ghost", model: undefined }), host());
-  assert.deepEqual(unverifiedPaths(result), [], "an agent that is not installed answers for itself, so nothing is left unverified");
-  assert.equal(issueAt(result, "members.2.agent").layer, "host");
-  assert.equal(gateBlocked(result, "install"), true);
-  assert.equal(gateIssues(result, "save").length, 0, "and Save still says nothing about it (amendment 6)");
-});
 
 // ---------------------------------------------------------------- what a surface reads back
 

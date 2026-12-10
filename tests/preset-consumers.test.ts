@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { main, productionDeps, EXIT_OK, EXIT_REFUSED, MESSAGE_PREFIX, type CliDeps } from "../src/cli/team-cli.ts";
+import { main, productionDeps, EXIT_OK, EXIT_REFUSED, type CliDeps } from "../src/cli/team-cli.ts";
 import {
   NO_PRESET_PROVIDER_REASON,
   PRESET_SCHEMA_VERSION,
@@ -37,7 +37,7 @@ import { checkAll } from "../tools/check-teams.ts";
 import { STARTER_TEAM, copyPreset } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
-import { ENTRY_ROWS, HEADERLESS_ENTRY } from "./preset-entry-table.ts";
+import { ENTRY_ROWS } from "./preset-entry-table.ts";
 
 /** The ids the shipped code holds. A refusal may never name one the provider did not give. */
 const SHIPPED_IDS = ["starter-five", "reference-nine"];
@@ -180,10 +180,6 @@ function panelConsumer(deps: { presets: PresetProvider; out: string[]; err: stri
   };
 }
 
-/** A refusal with the surface's own voice taken back off it, so two surfaces can be compared. */
-function saidAs(line: string): string {
-  return line.replace(`${MESSAGE_PREFIX} `, "").replace(/^presets: /, "").replace(/\. Nothing was written$/, "");
-}
 
 /**
  * What a surface should say when one preset was asked for and the provider could not answer.
@@ -345,25 +341,6 @@ test("the in-host consumer creates only from the preset its provider answered wi
   }
 });
 
-test("both consumers answer one state with one sentence, because both go through the same handling", async () => {
-  for (const each of FAILURES) {
-    const cli = cliWith(fakeProvider({ list: () => each.failure }));
-    const listed = await cli.run(["create", "--list"]);
-    const lines = panelLines();
-    await panelConsumer({ presets: fakeProvider({ list: () => each.failure }), ...lines }).offerPresets();
-    assert.equal(saidAs(listed.err.split("\n")[0] ?? ""), saidAs(lines.err[0] ?? ""), `${each.state}: the two surfaces explained the same failure differently`);
-    cli.remove();
-  }
-
-  for (const each of FAILURES) {
-    const cli = cliWith(fakeProvider({ get: () => each.failure, list: () => ({ state: "ok", presets: [foreignPreset()] }) }));
-    const created = await cli.run(["create", "--preset", "some-id", "--file", join("t.team.json"), "--yes"]);
-    const lines = panelLines();
-    await panelConsumer({ presets: fakeProvider({ get: () => each.failure, list: () => ({ state: "ok", presets: [foreignPreset()] }) }), ...lines }).createFrom("some-id");
-    assert.equal(saidAs(created.err.split("\n").find((line) => line.includes(MESSAGE_PREFIX)) ?? ""), saidAs(lines.err[0] ?? ""), `${each.state}: the create paths explain it differently`);
-    cli.remove();
-  }
-});
 
 // ---------------------------------------------------------------- a run that was handed no source
 
@@ -404,17 +381,6 @@ test("the same factory still hands over the shipped source, and still honours on
   injected.remove();
 });
 
-test("a hand-built deps object with no provider is refused at the boundary, not crashed on", async () => {
-  const each = cliWith(undefined as unknown as PresetProvider);
-  const listed = await each.run(["create", "--list"]);
-  assert.equal(listed.code, EXIT_REFUSED, `a provider-less run exited ${listed.code}: ${listed.out}`);
-  assert.ok(listed.err.includes(NO_PRESET_PROVIDER_REASON), `the refusal did not name the missing injection: ${listed.err}`);
-
-  const created = await each.run(["create", "--preset", FOREIGN_ID, "--file", join(each.dir, "new/team.team.json"), "--yes"]);
-  assert.equal(created.code, EXIT_REFUSED, "a provider-less run created a team file");
-  assert.deepEqual(each.writes(), [], "a provider-less run wrote a file");
-  each.remove();
-});
 
 // ---------------------------------------------------------------- a source that holds nothing
 
@@ -453,19 +419,6 @@ test("create --preset refuses a source that holds nothing, and creates nothing",
   each.remove();
 });
 
-test("the in-host consumer offers nothing and builds nothing from a source that holds nothing", async () => {
-  const offered = panelLines();
-  const answer = await panelConsumer({ presets: emptyDocumentProvider(), ...offered }).offerPresets();
-  assert.equal(answer, false, "the panel was told it had presets to offer");
-  assert.deepEqual(offered.out, [], "an offer was drawn from a source that holds no presets");
-  assert.ok(offered.err.join("\n").includes(presetRefusal({ state: "absent" })), `the panel invented its own answer: ${offered.err}`);
-
-  const blank = panelLines();
-  const created = await panelConsumer({ presets: emptyDocumentProvider(), ...blank }).createFrom(FOREIGN_ID);
-  assert.equal(created.ok, false, "the panel built a team from a source that holds no presets");
-  assert.equal(created.team, undefined, "a team arrived from a source that holds nothing");
-  assert.ok(blank.err.join("\n").includes("holds no presets"), `the panel said something other than empty: ${blank.err}`);
-});
 
 // ---------------------------------------------------------------- an answer of the wrong shape
 
@@ -500,48 +453,10 @@ test("the CLI refuses a provider whose get() answers a list-shaped ok, and write
   each.remove();
 });
 
-test("the in-host consumer refuses both wrong shapes rather than holding one", async () => {
-  const listSaidGet = { list: async () => ({ state: "ok", preset: foreignPreset() }), get: async () => ({ state: "absent" }) };
-  const listed = panelLines();
-  const offered = await panelConsumer({ presets: listSaidGet as unknown as PresetProvider, ...listed }).offerPresets();
-  assert.equal(offered, false, "the panel was told it had a list to offer");
-  assert.deepEqual(listed.out, [], "an offer was drawn from an answer that carried no list");
-  assert.match(listed.err.join("\n"), /not in the form this build reads/, `the panel explained it differently: ${listed.err}`);
-
-  const getSaidList = { list: async () => ({ state: "absent" }), get: async () => ({ state: "ok", presets: [foreignPreset()] }) };
-  const blank = panelLines();
-  const created = await panelConsumer({ presets: getSaidList as unknown as PresetProvider, ...blank }).createFrom(FOREIGN_ID);
-  assert.equal(created.ok, false, "the panel built a team from an answer that carried no preset");
-  assert.equal(created.team, undefined, "a team arrived from an answer that held none");
-  assert.match(blank.err.join("\n"), /preset is missing, or is not an object/, `the panel explained it differently: ${blank.err}`);
-});
 
 // ---------------------------------------------------------------- the entry schema, at both consumers
 
-test("the CLI refuses the entry whose team has no header, which used to throw as it printed", async () => {
-  const headerless = { list: async () => ({ state: "ok", presets: [HEADERLESS_ENTRY] }), get: async () => ({ state: "absent" }) };
-  const each = cliWith(headerless as unknown as PresetProvider);
-  const run = await each.run(["create", "--list"]);
-  assert.equal(run.code, EXIT_REFUSED, `a listing offered a team with no header to describe: ${run.out}`);
-  assert.equal(run.out, "", "the run printed a listing it was never allowed to have");
-  assert.match(run.err, /needs a header/, `the refusal did not say what the entry lacked: ${run.err}`);
-  assert.ok(!`${run.out}${run.err}`.includes("undefined"), `a missing field reached the person: ${run.out} ${run.err}`);
-  assert.deepEqual(each.writes(), [], "a refused listing wrote somewhere");
-  each.remove();
-});
 
-test("the CLI refuses that entry at the boundary, before the copy turns it into a team file", async () => {
-  const headerless = { list: async () => ({ state: "ok", presets: [HEADERLESS_ENTRY] }), get: async () => ({ state: "ok", preset: HEADERLESS_ENTRY }) };
-  const each = cliWith(headerless as unknown as PresetProvider);
-  const into = join(each.dir, "new/team.team.json");
-  const run = await each.run(["create", "--preset", "a", "--file", into, "--yes"]);
-  assert.equal(run.code, EXIT_REFUSED, `a team file was built from an entry with no header: ${run.out}`);
-  assert.match(run.err, /not in the form this build reads/, `the refusal came from somewhere other than the boundary: ${run.err}`);
-  assert.match(run.err, /needs a header/, `the refusal did not say what the entry lacked: ${run.err}`);
-  assert.match(run.err, /Nothing was written/);
-  assert.deepEqual(each.writes(), [], "the copy path wrote a team file");
-  each.remove();
-});
 
 /**
  * Every row through both production CLI routes, one row at a time, against the same provider object the

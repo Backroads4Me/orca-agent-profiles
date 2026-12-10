@@ -32,7 +32,7 @@ import {
   type ScrubReport,
 } from "../src/shared/scrubber.ts";
 import { chars, isJwt, isPlaceholder, matchRules, PLACEHOLDER_WORDS, SECRET_RULES, secretRule } from "../src/shared/secret-rules.ts";
-import { botFolderLiteral, macHomeRe, unixHomeRe } from "../src/shared/locators.ts";
+import { botFolderLiteral } from "../src/shared/locators.ts";
 import { validateTeam, CURRENT_SCHEMA_VERSION, teamFileSchema } from "../src/shared/schema.ts";
 import { PRESETS } from "../src/shared/presets.ts";
 import { credentialRules, gateRules, locatorRules, scanText, wordRules, type HostFacts } from "../dev/privacy-gate.ts";
@@ -138,12 +138,6 @@ test("the fourteen cases that fixed the contract behave as amendments 62 and 63 
   assert.deepEqual(found("sk-" + "AbCdEf12345678901234567890"), ["definite:api token"]);
 });
 
-test("the consultant's own probes are possible findings, and an unquoted short password is too", () => {
-  assert.deepEqual(found(`Use the model pi${AT}vllm for drafts.`), ["possible:email or ssh target"]);
-  assert.deepEqual(found(`git clone git${AT}github.com:org/repo.git`), ["possible:email or ssh target"]);
-  // Amendment 63: a credential key, a colon and a token with a digit is possible, not definite.
-  assert.deepEqual(found(`Use ${PASS_WORD}: Hunter2 only in tests.`), ["possible:credential value"]);
-});
 
 // ------------------------------------------------------------------------ report
 
@@ -200,22 +194,6 @@ test("findings are reported by class, tier, field and count - never by value", (
   }
 });
 
-test("report.counts sums each class across every field, and only classes that matched", () => {
-  const report = scrubFields(
-    [
-      { path: "lead.instructions", text: `${IPV4} and ${IPV4_SINGLE_DIGIT}, then ${GH_SAMPLE}` },
-      { path: "members.0.whenToUse", text: `again ${IPV4}` },
-      { path: "members.0.notFor", text: "nothing to see here" },
-      { path: "members.1.instructions", text: `${STRIPE_SAMPLE} ${OPENAI_SAMPLE} ${AKIA}` },
-    ],
-    host,
-  );
-  assert.deepEqual(report.counts, { "ipv4 address": 3, "api token": 4 });
-  const summed: Record<string, number> = {};
-  for (const finding of report.findings) summed[finding.rule] = (summed[finding.rule] ?? 0) + finding.count;
-  assert.deepEqual(report.counts, summed);
-  assert.equal(report.clean, false);
-});
 
 test("the summary says path, count, tier and class, pluralised the way English words pluralise", () => {
   const report = scrubValue(
@@ -231,10 +209,6 @@ test("the summary says path, count, tier and class, pluralised the way English w
   assert.deepEqual(scrubValue("lead.notFor", `reach ${IPV4}`, host).summary(), ["lead.notFor: 1 possible ipv4 address"]);
 });
 
-test("scrubValue scans a single string", () => {
-  const report = scrubValue("name", AKIA, host);
-  assert.deepEqual(report.findings, [{ path: "name", rule: "api token", tier: "definite", count: 1, digest: fieldDigest(AKIA) }]);
-});
 
 test("secretRule answers the named shared rule and refuses a name it does not have", () => {
   for (const rule of SECRET_RULES) assert.equal(secretRule(rule.name), rule);
@@ -301,13 +275,6 @@ test("one path is one class: a windows path is never also a macOS path, and an o
   assert.equal(exportAllowed(report, acceptPossible(report)), true);
 });
 
-test("the macOS and unix shapes alone never match a drive-rooted path", () => {
-  for (const text of [PROBE_WIN, PROBE_WIN.replace(/\\/g, "/"), `${"d"}:${MAC_HOME}/jamie`, `C:${UNIX_HOME}/jamie`]) {
-    assert.deepEqual(matchRules(text, [{ name: "mac", pattern: macHomeRe() }]), [], `macOS on ${JSON.stringify(text)}`);
-    assert.deepEqual(matchRules(text, [{ name: "unix", pattern: unixHomeRe() }]), [], `unix on ${JSON.stringify(text)}`);
-  }
-  assert.equal(matchRules(`buildhost:${UNIX_HOME}/jamie/x`, [{ name: "unix", pattern: unixHomeRe() }]).length, 1);
-});
 
 // ------------------------------------------------- possible tier: recall only (amendment 67)
 

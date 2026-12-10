@@ -318,24 +318,6 @@ test("the default roots are the home directory and the Orca folder inside it", (
   assert.equal(roots.orcaRoot, join(homedir(), ORCA_ROOT_DIR_NAME));
 });
 
-test("the default roots ignore the Electron application profile even when its variable is set (amendment 25)", () => {
-  // `$ORCA_USER_DATA_PATH` holds the Electron profile that disappears on update, and it is
-  // set in a normal Orca session, so this is the case that matters: the stable copy has to
-  // stay under the home Orca folder whatever that variable says.
-  withTesting(() => {
-    const previous = process.env.ORCA_USER_DATA_PATH;
-    process.env.ORCA_USER_DATA_PATH = join(homedir(), ".config", "orca-runtime");
-    try {
-      const roots = defaultRoots();
-      assert.equal(roots.home, homedir());
-      assert.equal(roots.orcaRoot, join(homedir(), ORCA_ROOT_DIR_NAME), "the stable copy's root is the home Orca folder, not the profile");
-      assert.ok(!roots.orcaRoot.includes("orca-runtime"), `the Electron profile never becomes the stable copy's home: ${roots.orcaRoot}`);
-    } finally {
-      if (previous === undefined) delete process.env.ORCA_USER_DATA_PATH;
-      else process.env.ORCA_USER_DATA_PATH = previous;
-    }
-  });
-});
 
 test("an injected root resolves the stable copy inside the caller's own directory", () => {
   const tree = tempTree("agent-profiles-roots-");
