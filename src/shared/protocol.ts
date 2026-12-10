@@ -59,6 +59,7 @@ export function isAimedPathRefusal(value: unknown): value is AimedPathRefusal {
 export const STATUS_REQUEST = "agent-profiles.status" as const;
 export const TEAM_LIST_REQUEST = "agent-profiles.teamList" as const;
 export const TEAM_STATUS_REQUEST = "agent-profiles.teamStatus" as const;
+export const TEAM_DOCUMENT_REQUEST = "agent-profiles.teamDocument" as const;
 export const SET_MEMBER_REQUEST = "agent-profiles.setMember" as const;
 export const RECHECK_REQUEST = "agent-profiles.recheck" as const;
 export const SCRUB_REQUEST = "agent-profiles.scrub" as const;
@@ -71,6 +72,7 @@ export type PanelRequestName =
   | typeof STATUS_REQUEST
   | typeof TEAM_LIST_REQUEST
   | typeof TEAM_STATUS_REQUEST
+  | typeof TEAM_DOCUMENT_REQUEST
   | typeof SET_MEMBER_REQUEST
   | typeof RECHECK_REQUEST
   | typeof SCRUB_REQUEST
@@ -81,6 +83,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   STATUS_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  TEAM_DOCUMENT_REQUEST,
   SET_MEMBER_REQUEST,
   RECHECK_REQUEST,
   SCRUB_REQUEST,
@@ -356,6 +359,22 @@ export const TEAM_ANSWER_STATES = [
 export type TeamAnswerState = (typeof TEAM_ANSWER_STATES)[number];
 
 /**
+ * The team file as the editor's document: the owner's own bytes, or the reason there are none.
+ *
+ * The editor edits what the owner wrote, so `text` is the file exactly as it stands, key order
+ * and spacing included, and `hash` is the digest of those bytes - the same one the save path
+ * compares against when it decides a save is stale. A worker that handed the editor a rendering
+ * of the team it had read would be handing it a file nobody wrote, and the first save would
+ * rewrite every line the owner never touched.
+ *
+ * Everything that is not a document carries the status answer for the same input, so a screen
+ * refusing to open a file says what that answer established rather than re-reading the file and
+ * deciding twice.
+ */
+export type TeamDocumentAnswer =
+  | { state: "document"; path: string; text: string; hash: string }
+  | { state: "unavailable"; reason: string; team: TeamAnswer };
+/**
  * The tone an answer earns, read by both surfaces so one answer cannot be coloured two ways.
  *
  * Success means exactly one thing: the check finished, the answer is a team, and the rules had
@@ -520,6 +539,7 @@ declare module "orca" {
     [STATUS_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
     [TEAM_LIST_REQUEST]: { input: TargetedRequest | undefined; output: TeamList };
     [TEAM_STATUS_REQUEST]: { input: TargetedRequest | undefined; output: TeamAnswer };
+    [TEAM_DOCUMENT_REQUEST]: { input: TargetedRequest | undefined; output: TeamDocumentAnswer };
     [SET_MEMBER_REQUEST]: { input: SetMemberInput; output: SetMemberResult };
     [RECHECK_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
     [SCRUB_REQUEST]: { input: TargetedRequest | undefined; output: ScrubAnswer };

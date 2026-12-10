@@ -62,6 +62,7 @@ import {
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
+  TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
   WORKER_REQUESTS,
@@ -76,6 +77,7 @@ import {
   type SetMemberInput,
   type SetMemberResult,
   type TeamAnswer,
+  type TeamDocumentAnswer,
   type TeamList,
   type TargetedRequest,
   type WorkerStatus,
@@ -118,6 +120,7 @@ export {
   SET_MEMBER_REQUEST,
   STATUS_REQUEST,
   TEAM_CHANGED_EVENT,
+  TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
 } from "../shared/protocol.ts";
@@ -718,6 +721,50 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
   };
 }
 
+/**
+ * The team file as a document for the editor: the owner's own bytes, or the reason there are none.
+ *
+ * The status answer decides, and nothing here re-reads the file to form a second opinion about
+ * it. Where that answer names a file whose shape parsed, the same path is read for its text and
+ * hashed with `fileHash`, the digest the save path compares a save against, so the editor's
+ * buffer and the save's stale check speak of one set of bytes. Where it names anything else, the
+ * answer travels with the refusal unchanged, which is what keeps the two requests from ever
+ * giving two readings of one file.
+ *
+ * Nothing here writes, so the panel can open a file under `plugin check` too (D29).
+ */
+export function teamDocument(deps: Pick<WorkerDeps, "readFs">, team: TeamAnswer): TeamDocumentAnswer {
+  if (team.state !== "team") return { state: "unavailable", reason: documentRefusal(team), team };
+  const loaded = loadTeamFile(team.path, deps.readFs);
+  if (!loaded.ok) return { state: "unavailable", reason: loaded.failure, team };
+  return { state: "document", path: loaded.path, text: loaded.text, hash: fileHash(loaded.text) };
+}
+
+/**
+ * Why a team answer that is not a team cannot be opened as a document, in that state's own terms.
+ * The three states that reached the file quote what the read established; the others say what the
+ * search could not settle. No state borrows another's sentence, because each is a different fact
+ * about the owner's disk and a different next step for the person reading it.
+ */
+function documentRefusal(answer: Exclude<TeamAnswer, { state: "team" }>): string {
+  switch (answer.state) {
+    case "unchecked":
+      return "no team file is open, because the first check has not answered yet";
+    case "none":
+      return `the search found no team file at or above ${answer.searchedFrom}`;
+    case "unlistable":
+      return `the search could not read ${answer.dir}, so no team file was chosen`;
+    case "unreadable":
+    case "invalid":
+    case "refused":
+      return answer.failure;
+    case "ambiguous":
+      return `${answer.dir} holds more than one team file (${answer.names.join(", ")}), and none is chosen`;
+    case "checkFailed":
+      return `the check did not finish: ${answer.failure}`;
+  }
+}
+
 /** Sorted, de-duplicated paths, so a named file listed once does not appear twice. */
 function sortedPaths(paths: readonly string[]): string[] {
   return [...new Set(paths)].sort((left, right) => left.localeCompare(right));
@@ -1088,10 +1135,16 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     return target === undefined ? handle.refresh() : checked(target);
   });
   registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(input)));
-  registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  // The reading both requests about the current file take. `teamStatus` answers with it, and the
+  // document request carries that very value whenever a file is not a document, so a screen
+  // turned away from a file is shown what the status request established about it rather than a
+  // second reading the document side formed for itself.
+  const teamAnswerForRequest = (input: TargetedRequest | undefined): TeamAnswer => {
     const target = requestedTarget(input);
     return target === undefined ? answerForPanels() : teamAnswer(deps, target);
-  });
+  };
+  registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => teamAnswerForRequest(input));
+  registerRequest(TEAM_DOCUMENT_REQUEST, (input: TargetedRequest | undefined) => teamDocument(deps, teamAnswerForRequest(input)));
   registerRequest(SCRUB_REQUEST, (input: TargetedRequest | undefined) => scrubTeam(deps, requestedTarget(input)));
   registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(input)));
   registerRequest(READINESS_REQUEST, (input: ReadinessInput | undefined) => teamReadiness(deps, acceptances(input), requestedTarget(input)));

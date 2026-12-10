@@ -23,7 +23,7 @@ import { PANEL_REQUESTS, SET_MEMBER_REQUEST, TEAM_ANSWER_STATES } from "../src/s
 import { TEAM_TARGET_ORIGINS } from "../src/shared/team-target.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { nodeReadFs } from "../src/worker/teams.ts";
-import { runCheck, scrubTeam, statusFrom, teamAnswer, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
+import { runCheck, scrubTeam, statusFrom, teamAnswer, teamDocument, teamList, teamReadiness, type WorkerDeps } from "../src/worker/main.ts";
 import { askWorker } from "../tests/worker-host.ts";
 import {
   answeredState,
@@ -67,7 +67,7 @@ function scenarioBody(scenarios: Record<string, Scenario>): string {
   );
 }
 
-/** The seven answers one scenario must give, keyed by the wire names the worker registers. */
+/** Every answer one scenario must give, keyed by the wire names the worker registers. */
 export type ScenarioAnswers = Record<string, unknown>;
 
 export type Scenario = { requests: ScenarioAnswers };
@@ -164,7 +164,7 @@ function writeFor(row: StateRow, deps: WorkerDeps): { answer: SetMemberResult; a
   return { answer, after: undefined };
 }
 
-/** One row's seven answers, exactly as the worker gives them. */
+/** One row's answers, exactly as the worker gives them. */
 async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
   const { dir, cwd } = layOut(row);
   const deps = rowDeps(row, dir, cwd, true);
@@ -185,6 +185,7 @@ async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
       "agent-profiles.status": answer(status),
       "agent-profiles.teamList": answer(listing),
       "agent-profiles.teamStatus": answer(detail),
+      "agent-profiles.teamDocument": answer(detail === undefined ? undefined : teamDocument(deps, detail)),
       "agent-profiles.setMember":
         row.write === undefined
           ? { status: "refused", reason: "this row asks for no change", team: detail ?? { state: "unchecked" } }
@@ -203,6 +204,8 @@ async function answersFor(row: StateRow): Promise<ScenarioAnswers> {
     "agent-profiles.status": status,
     "agent-profiles.teamList": listing,
     "agent-profiles.teamStatus": detail,
+    // The editor's own view of that file: the worker's bytes and their digest, never a rendering.
+    "agent-profiles.teamDocument": teamDocument(deps, detail),
     "agent-profiles.setMember": written.answer,
     "agent-profiles.recheck": after,
     "agent-profiles.scrub": scrubTeam(deps),
