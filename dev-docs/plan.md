@@ -14,7 +14,7 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 - [x] U0 Delete import/export. Suite: 704 tests, all passing.
 - [x] U1 Truthful panel check. Suite: 709 tests, all passing.
 - [x] U2 Draft document. Suite: 719 tests, all passing.
-- [ ] U3 Shell: header, callouts, the three tabs
+- [x] U3 Shell: header, callouts, the three tabs. Suite: 725 tests, all passing.
 - [ ] U4 Team tab and Members tab. U1's check prints the roster of two; U4 adds the Members tab scenario with the second member selected, which needs the tabs to exist.
 - [ ] Your live check 1 (Members tab)
 - [ ] U5 Effort everywhere
@@ -99,11 +99,12 @@ the CLI.
 - The team command asks no host, so `validate` can no longer reach `is clean`:
   a chosen agent leaves its host rules unanswered, which reads `is not
   verified`. `dispatch.runnable` keeps the same three answers, and the panel's
-  "Held back from Import and Install" card is where those entries are listed.
-- The status line still names the identity classes a check could not read
-  (`home directory`, `host name`, `user name`) in `hostFactsUnavailable`, and
-  the panel turns them into "these could not be checked here". Nothing checks
-  those classes now; U3 owns that part of the shell and can drop the clause.
+  "Not checked on this computer" list on File & setup is where those entries are listed.
+- The bar's text still names the identity classes a check could not read
+  (`home directory`, `host name`, `user name`) in `hostFactsUnavailable`, from
+  `barSays` in `src/shared/protocol.ts`. Nothing checks those classes now, and
+  the panel no longer repeats them: its header badge says only what the check
+  counted, so the clause is the bar's to drop.
 - A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
   the save still answers `ok`, because the check and the rename are two steps. The save
   `saveTeam` replaced had the same limit.
@@ -140,6 +141,13 @@ the CLI.
   so a save in one window decides which file the next panel in another window opens.
 - A path that Open refused is remembered like one that worked, so a mistyped path stays in the
   box until it is typed over or the box is cleared and Open is pressed again.
+
+- A team-changed event that arrives while a save is still out can make the panel say edits were
+  dropped when they were written. `plugin.on(TEAM_CHANGED_EVENT)` re-reads the file, and a
+  `teamDocument` answer bearing a new hash drops the draft whose `against` no longer matches it,
+  so the screen announces lost work above the bytes its own press put on disk. The save's answer
+  arrives afterwards, and nothing connects the two: the event is not held behind the request it
+  describes, so the order the two answers land in decides which of them the person reads last.
 
 - `WriteFs.symlink` has no caller: the install makes no links anywhere, so the writer's
   one link-making step is code nothing runs.
