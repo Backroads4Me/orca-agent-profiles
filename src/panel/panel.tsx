@@ -1658,7 +1658,10 @@ function choiceSpec(field: TeamField, holder: Record<string, unknown>): ChoiceSp
       note: `${agent} should list its models, and this computer could not read them: ${record.models.failure}`,
     };
   }
-  return { list: record?.efforts ?? UNKNOWN_EFFORTS, allowDefault: true, allowOther: false };
+  // The model the holder names narrows the list to what that model accepts, as validation does.
+  const model = typeof holder["model"] === "string" ? holder["model"].trim() : "";
+  const forModel = model === "" ? undefined : record?.modelEfforts?.[model];
+  return { list: forModel ?? record?.efforts ?? UNKNOWN_EFFORTS, allowDefault: true, allowOther: false };
 }
 
 /**

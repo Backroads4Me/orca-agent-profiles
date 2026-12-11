@@ -335,6 +335,37 @@ test("a member's effort picker offers its agent's levels, and Agent default take
   }
 });
 
+test("a member's effort picker offers only what its model accepts, and Agent default alone for a model with none", async () => {
+  const choices: AgentChoices = {
+    state: "ready",
+    agents: [
+      {
+        agent: "pi",
+        models: ["local-model", "plain-model"],
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        modelEfforts: { "local-model": ["low", "medium", "xhigh"], "plain-model": [] },
+      },
+    ],
+  };
+  const { view } = await openPanel(fileText([VERIFIER]), choices);
+  try {
+    await chooseMember(view, "Verifier");
+    assert.deepEqual(
+      optionsOf(view, "Effort").map((option) => option.label),
+      ["low", "medium", "xhigh", "Agent default"],
+      "the levels the member's model accepts, not every level its agent names",
+    );
+    await choose(view, "Model", "plain-model");
+    assert.deepEqual(
+      optionsOf(view, "Effort").map((option) => option.label).filter((label) => label !== "low"),
+      ["Agent default"],
+      "a model that takes no level offers only the choice that removes the key, beside the file's own value",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("when the host could not say what the agent takes, the effort picker offers the five known levels", async () => {
   const choices: AgentChoices = { state: "ready", agents: [{ agent: "pi", models: ["local-model"], efforts: null }] };
   const { view } = await openPanel(fileText([VERIFIER]), choices);
