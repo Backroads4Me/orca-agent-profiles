@@ -13,7 +13,7 @@
 // Writes go to `fs-writer.ts`, the one module with the fs write APIs, so a byte-equal
 // re-save writes nothing and no write is ever visible half-finished.
 
-import { validateTeam } from "../shared/schema.ts";
+import { validateTeam, type HostFactsAnswer } from "../shared/schema.ts";
 import { nodeReadFs, readCause, type LoadedTeamFile, type ReadCause, type ReadFs } from "../shared/team-target.ts";
 import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type WriteFs } from "./fs-writer.ts";
 
@@ -69,7 +69,7 @@ function unreadableFailure(path: string, cause: ReadCause | undefined): string {
  * its four answers this is and the answer travels on the result as `cause`: what a surface may
  * then say about the path is limited to what was measured. Nothing here throws.
  */
-export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamFile {
+export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs, host?: HostFactsAnswer): LoadedTeamFile {
   const text = fs.read(path);
   if (text === undefined) {
     const cause = readCause(path, fs);
@@ -82,7 +82,7 @@ export function loadTeamFile(path: string, fs: ReadFs = nodeReadFs): LoadedTeamF
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, path, kind: "invalid", failure: `${path} is not valid JSON: ${reason}` };
   }
-  const validation = validateTeam(parsed);
+  const validation = validateTeam(parsed, host);
   if (validation.data === undefined) {
     // The shape did not parse, so there is no team to hand out. Every entry the rules raised is
     // kept: one line is what a surface that prints one line shows, and the count a person sees is

@@ -19,7 +19,7 @@
 
 import { createHash } from "node:crypto";
 
-import { gateIssues, validateTeam, type ValidationIssue } from "../shared/schema.ts";
+import { gateIssues, validateTeam, type HostFactsAnswer, type ValidationIssue } from "../shared/schema.ts";
 import { createFileIfAbsent, nodeWriteFs, writeFileIfChanged, type CreateOutcome, type LeftContents, type WriteFs } from "./fs-writer.ts";
 import { teamFileText } from "./teams.ts";
 
@@ -45,8 +45,8 @@ export function fileHash(bytes: Uint8Array | string): string {
  * structure entries and nothing else, because team files travel between hosts through git and a
  * save that refused an agent this machine does not offer would make a shared team uneditable there.
  */
-export function saveGateIssues(doc: unknown): ValidationIssue[] {
-  return gateIssues(validateTeam(doc), "save");
+export function saveGateIssues(doc: unknown, host?: HostFactsAnswer): ValidationIssue[] {
+  return gateIssues(validateTeam(doc, host), "save");
 }
 
 /** What asking a path for its hash came back with. */
@@ -150,8 +150,14 @@ function confirmSave(path: string, wanted: string, fs: WriteFs): string | undefi
  * never replaces one that arrived late, and an edit goes to a temp file beside the target and
  * is renamed over it, the one step the filesystem makes atomic.
  */
-export function saveTeam(path: string, baseHash: string | null, doc: unknown, fs: WriteFs = nodeWriteFs): SaveTeamResult {
-  const issues = saveGateIssues(doc);
+export function saveTeam(
+  path: string,
+  baseHash: string | null,
+  doc: unknown,
+  fs: WriteFs = nodeWriteFs,
+  host?: HostFactsAnswer,
+): SaveTeamResult {
+  const issues = saveGateIssues(doc, host);
   if (issues.length > 0) return { ok: false, reason: "invalid", issues };
 
   const text = teamFileText(doc);
