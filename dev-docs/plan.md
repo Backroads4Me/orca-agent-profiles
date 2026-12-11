@@ -27,11 +27,19 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-The panel's live check, now that U4b has drawn it. Open a team file and try:
+The panel's live check, now that U4b has drawn it. Orca needs no restart: the plugin runs as a dev
+plugin from this folder and reloads its worker after `npm run build`. Close and reopen the panel,
+open a team file and try:
 
-- The Team tab: choose an Effort beside the lead's Agent and save. The level goes into the file, and
-  the dispatch skill does not read it yet: the lead still runs as the bot tool launched it, which is
-  U5's to wire.
+- The Team tab: choose an Effort beside the lead's Agent and save. A lead's effort saves without a
+  model. The level goes into the file, and the dispatch skill does not read it yet: the lead still
+  runs as the bot tool launched it, which is U5's to wire.
+- The header: edit a field and press "Discard changes", which puts every field back to the file.
+  "Reload" is a worded button beside Save that re-reads the file and checks it again.
+- The Model pickers list pi's models. Agent commands are looked up on the worker's PATH and then on
+  the PATH of the account's interactive login shell, where pi's installer adds its folder.
+- File & setup: settings that could not be checked on this computer fold into one line, "Couldn't
+  check N settings on this computer", which opens to one line for each cause.
 - The Members tab: press a member's "Fallback" handle, fill in the agent, model, effort and when, and
   save. The when has to say something, because it is the sentence that tells the lead when the other
   run takes over, and Save refuses a fallback without one. To take the whole fallback back out, choose
