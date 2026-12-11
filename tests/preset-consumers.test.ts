@@ -102,8 +102,6 @@ function outsideTheWorld(cwd: string, fs: WriteRecorder, out: string[], err: str
     writeFs: fs,
     out: (line) => void out.push(line),
     err: (line) => void err.push(line),
-    identity: () => ({ home: "/host/home", hostName: "sandbox-host", userName: "tester-one", unavailable: [] }),
-    hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => new Date("2026-12-09T05:00:00.000Z"),
   };

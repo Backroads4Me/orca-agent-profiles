@@ -5,25 +5,24 @@ line of a slice when it passes. The previous plan, decision record and review
 notes are archived outside git in `local/archive/`, and the full pre-overhaul
 tree is the `pre-overhaul` tag.
 
-## Needs you
+## UI redesign checklist
 
-The shape of the suite on `main`, and the calls that are the owner's alone.
+The owner's list for the panel redesign. `dev-docs/ui-redesign.md` holds each
+slice, what it builds, and when it is done. All of it sits on the local branch
+`ui`; nothing is pushed.
 
-- `main` holds the trimmed suite: 816 tests, all passing, down from 898, and it carries `dev-docs/ui-plan.md`. The 82 tests that came out were 39 on schema, presets, privacy and paths, 19 on the team CLI and the CLI, 15 on the panel, editor, worker and save, and 9 on install and dispatch.
-- A mutation run broke the code in 65 ways, and both the old suite and the trimmed one caught every one of them. 33 of those breaks are now caught by fewer tests than before, and one, near `src/shared/presets.ts:220`, went from 2 tests to 1.
-- Only 198 of the 816 tests sit in files that hold no save, safety, install or dispatch behavior, so most of the suite guards behavior. Cutting further means giving up tests that are not about wording, not duplicates, and not about code that is already gone.
-- Two calls are the owner's: whether to cut the suite further, and where; and which UI problems in `dev-docs/ui-plan.md` to fix first. The owner is reading that plan and has chosen no fix yet, including whether the lead gets an effort field, which is entry 8 and a decision before it is a control.
-
-The four deletion passes left these questions open, each checked against the code:
-
-- Are the deferred CLI features still wanted? In `src/`, `src/shared/scrubber.ts` and `src/shared/model-sources.ts` are reached only from `src/cli/team-cli.ts` and `src/shared/host-facts.ts`, and 51 tests sit in their two files, `tests/scrubber.test.ts` and `tests/model-sources.test.ts`. `src/shared/preset-provider.ts` and `src/shared/presets.ts` are not in that set: the worker reaches them for the panel's new-team flow.
-- If that CLI chain stays, can `src/shared/flags.ts` thin to `launchFlags` alone? Its `launchArgv`, `workerStartArgv`, `flagValue` and its model and effort prefix fields have no caller in `src/`.
-- Does the suite want its doc-comment rule back as a lint step? Nothing now fails when a doc comment stops sitting above the code it describes.
-- Does `productionDeps` want a wiring test of its own? Only `tests/install-skills.test.ts` and `tests/team-cli-artifact.test.ts` reach it today, each for its own reason.
-- Should the build-contract checks stay in `tests/panel.test.ts`? Three of them read `orca-plugin.json`, `build.mjs` and the built bundle as text, which is build behavior rather than panel behavior.
-- Should a test pin that a shipped preset leaves the lead's `dispatchSkill` unset, so the plugin's own default decides it? `src/shared/defaults.ts` makes that default enabled, and nothing now says the presets stay silent about the key.
-- Should the installer get a permission test of its own? `tests/mcp-copy.test.ts` pins the widened-bits and unverified answers and `tests/fs-writer.test.ts` pins the writer's rule, but no test writes over a file standing at unusual bits and reads those bits back at the installer level.
-- Should `tests/mcp-copy.test.ts` keep the test that reads the installer's own source with regular expressions? Its note says swapping the policy door for the writer's own would change no observable outcome, so it guards structure rather than behavior.
+- [x] U0 Delete import/export. Suite: 704 tests, all passing.
+- [ ] U1 Truthful panel check
+- [ ] U2 Draft document
+- [ ] U3 Shell: header, callouts, the three tabs
+- [ ] U4 Team tab and Members tab
+- [ ] Your live check 1 (Members tab)
+- [ ] U5 Effort everywhere
+- [ ] U6 Advanced fields
+- [ ] U7 New team at the top, and empty states
+- [ ] Your live check 2 (New team)
+- [ ] U8 Polish
+- [ ] R: Sonnet review
 
 ## Goal: the MVP
 
@@ -32,9 +31,9 @@ members, saves the team file, binds the lead to it, and the lead dispatches a
 member through the existing MCP server and dispatch skill. Nothing else is in
 scope until the owner has checked that path live.
 
-Deferred until after the MVP, in this order: model picker from installed
-agents, import and export with the privacy scrubber, legacy roster conversion,
-installed-copy drift reporting, the rest of the CLI.
+Deferred until after the MVP, in this order: the model picker from installed
+agents, legacy roster conversion, installed-copy drift reporting, the rest of
+the CLI.
 
 ## Rules
 
@@ -74,9 +73,9 @@ installed-copy drift reporting, the rest of the CLI.
 
 ## Later
 
-- Remove now-unused modules once S3 lands: scrubber, secret rules, model
-  sources, host facts, preset provider indirection, if nothing on the MVP
-  path imports them.
+- `src/shared/preset-provider.ts` is one layer more than the panel and the team
+  CLI need; drop it if reading `src/shared/presets.ts` directly answers the
+  same question.
 - A folder passed as a team file is reported as unreadable, not as a directory.
 - A write into a read-only folder names a temp file that was never created.
 - A file that appears during a create is reported as `write-failed`, not as
@@ -92,9 +91,19 @@ installed-copy drift reporting, the rest of the CLI.
 - A cancelled save request still writes: the worker's `saveDocument` handler never reads the
   request's abort signal, so a save the person abandons after pressing Save has its bytes on
   disk whatever the screen does next.
-- The save runs no secret scan: `saveTeam` judges the document at the save gate alone,
-  which filters structure issues. The scan returns with the privacy scrubber, whose rules
-  it would apply.
+- The save runs no secret scan: `saveTeam` judges the document at the save gate
+  alone, which filters structure issues. Nothing in the plugin reads a team
+  file for a credential or a private path before it is written, so a file
+  holding one is refused by nothing. A scan needs its own rules, its own gate,
+  and its own answer for what a possible match means.
+- The team command asks no host, so `validate` can no longer reach `is clean`:
+  a chosen agent leaves its host rules unanswered, which reads `is not
+  verified`. `dispatch.runnable` keeps the same three answers, and the panel's
+  "Held back from Import and Install" card is where those entries are listed.
+- The status line still names the identity classes a check could not read
+  (`home directory`, `host name`, `user name`) in `hostFactsUnavailable`, and
+  the panel turns them into "these could not be checked here". Nothing checks
+  those classes now; U3 owns that part of the shell and can drop the clause.
 - A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
   the save still answers `ok`, because the check and the rename are two steps. The save
   `saveTeam` replaced had the same limit.
@@ -189,3 +198,18 @@ installed-copy drift reporting, the rest of the CLI.
 - The key order of a team written from a preset has no test of its own.
 
 - The suite keeps its writes out of the real home folder by one test-mode check alone: `APS_TESTING` arms the tripwire in `src/shared/paths-node.ts`. When that check is broken, as in a mutation run, a test installs its stand-in server over the real one under `~/.orca/scripts/agent-profiles/`, so the test runner should also point `HOME` at a temporary folder.
+
+- Nothing fails when a doc comment stops sitting above the code it describes; the suite had that
+  rule and it is not back as a lint step.
+- `productionDeps` has no wiring test of its own. Only `tests/install-skills.test.ts` and
+  `tests/team-cli-artifact.test.ts` reach it today, each for its own reason.
+- Three checks in `tests/panel.test.ts` read `orca-plugin.json`, `build.mjs` and the built bundle
+  as text, which is build behavior rather than panel behavior.
+- No test pins that a shipped preset leaves the lead's `dispatchSkill` unset, so the plugin's own
+  default decides it. `src/shared/defaults.ts` makes that default enabled.
+- The installer has no permission test of its own. `tests/mcp-copy.test.ts` pins the widened-bits
+  and unverified answers and `tests/fs-writer.test.ts` pins the writer's rule, but no test writes
+  over a file standing at unusual bits and reads those bits back at the installer level.
+- `tests/mcp-copy.test.ts` holds a test that reads the installer's own source with regular
+  expressions. Its note says swapping the policy door for the writer's own would change no
+  observable outcome, so it guards structure rather than behavior.
