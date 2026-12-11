@@ -1339,6 +1339,32 @@ test("one press holds the fill on every tab, and it is the write the panel offer
   }
 });
 
+test("no press on any tab is labelled Save, because Install is the panel's one write", async () => {
+  // The screen once drew a Save beside the install, and the owner had to order the two writes
+  // for themselves. Install carries the whole write now, so the word stays off every control:
+  // a second press with a save's name on it would put that choice back in the owner's way.
+  const view = await openPanel(answers());
+  try {
+    const names: string[] = [];
+    for (const tab of TABS) {
+      assert.equal(await showTab(view, tab), true, `the ${tab} tab is reachable`);
+      for (const button of drawnPresses(view)) {
+        const name = pressName(button);
+        assert.ok(
+          !/^Save(\s|$)/.test(name),
+          `the ${tab} tab draws a press labelled "${name}"; Install is the panel's only write, so no press may be a second Save`,
+        );
+        if (!names.includes(name)) names.push(name);
+      }
+    }
+    // The sweep only earns its claim if it saw the live screen: a panel that drew no presses
+    // would carry no Save either, and mean nothing by it.
+    assert.ok(names.includes("Install to bot"), `the sweep saw the screen's own write; it drew ${names.join(", ")}`);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("the section that starts a team is outlined, whether the panel's write is filled or the empty state is", async () => {
   // The section repeats what the empty state's press asks for, so it never takes the fill: the
   // screen keeps one filled button whichever of its writes is the live one.

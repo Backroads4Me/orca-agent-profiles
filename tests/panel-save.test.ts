@@ -52,7 +52,7 @@ import {
   type TeamList,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { CONFIRM_HASH, installButton, installConfirm, pressInstall } from "./panel-install.ts";
+import { CONFIRM_HASH, confirmButton, installButton, installConfirm, pressInstall } from "./panel-install.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
@@ -571,6 +571,75 @@ test("a save the worker refuses installs nothing and says why the press stopped"
       "the refusal stopped the flow: the install was never asked for",
     );
     assert.ok(drawn(view).some((line) => line.includes(reason)), "the screen carries the worker's own reason for the refusal");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Cancel on the confirm sends no save and no install, and the edits stay on the screen", async () => {
+  // The confirm is a question, and Cancel is the answer that asks for nothing: no save leaves
+  // for the worker, no install is asked for, the team file keeps the bytes the draft was read
+  // from, and the edits the person made stay put, listed in the header and held in their field.
+  const files = filesAsMounted();
+  const { requests, saved, installs } = panelRequests(files, {
+    save: (input) => {
+      // A save that lands rewrites the file, so the bytes staying put below is a claim the
+      // harness could have changed and not a default nobody bothered to write.
+      files.set(FILE_A, { text: `${JSON.stringify(input.doc, null, 2)}\n`, hash: HASH_B });
+      return { status: "saved", team: teamAnswerFor(input.doc, FILE_A) };
+    },
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.ok(confirmButton(view) !== null, "pressing Install drew the confirm a person answers");
+    assert.ok(view.find({ type: "Button", text: "Cancel" }) !== null, "and the confirm offers the way out this press takes");
+    await view.press({ type: "Button", text: "Cancel" });
+    await view.settled();
+    assert.equal(confirmButton(view), null, "Cancel takes the confirm down");
+    assert.deepEqual(installs.map((input) => input.action), ["confirm"], "the screen asked its one confirm and never asked for an install");
+    assert.equal(saved.length, 0, "and it sent no save on the way out");
+    assert.deepEqual(files.get(FILE_A), { text: TEXT_A, hash: HASH_A }, "the team file still holds the bytes the draft was made from");
+    assert.equal(holdsChanges(view), true, "the header still lists what Install would write");
+    assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "and the Name box still holds what was typed");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a save that lands before an install the host left incomplete says the file was saved and the install stopped", async () => {
+  // `partial` is the worker's own way of saying half the press happened: the bot files landed,
+  // the MCP tool did not register. The screen puts the save's words in front of the worker's
+  // reason on one line, so a person reads both halves at once: the team is on disk, the install
+  // is not finished, and the card that says so is the incomplete one rather than a refusal.
+  const reason = "the files were written, but the MCP tool could not be registered: the bot refused the tool registration";
+  const { requests, installs } = panelRequests(filesAsMounted(), {
+    save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
+    install: (input) =>
+      input.action === "install"
+        ? { state: "partial", reason, files: [{ path: "/fake/.orca/bots/lead-bot/SOUL.md", wrote: true }] }
+        : installedTeamConfirm(input),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await pressInstall(view);
+    assert.deepEqual(
+      installs.map((input) => input.action),
+      ["confirm", "install"],
+      "the save landed, so the install was asked for",
+    );
+    const lines = drawn(view);
+    assert.ok(
+      lines.some((line) => line.includes(`The team file was saved; the install failed: ${reason}`)),
+      `the screen says the team file was saved and carries the worker's reason for the unfinished install; it says ${lines.join(" | ")}`,
+    );
+    assert.ok(
+      lines.some((line) => line.includes("Install incomplete")),
+      `the card standing on the screen is the incomplete one, not a refusal; it says ${lines.join(" | ")}`,
+    );
   } finally {
     await view.unmount();
   }

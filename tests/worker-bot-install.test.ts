@@ -76,6 +76,10 @@ async function world(options: {
   /** How many `bot tools --bot` listings to queue when `toolExists` is set. One confirm or install
    *  plans with one listing, so a test that installs twice asks for more than the three planned. */
   toolListCalls?: number;
+  /** Make the first `bot tools add` fail and the next one succeed, the shape of a registration
+   *  the host refused once. The tool listing then answers "No tools" until the press that
+   *  registers the tool, so every press plans a registration. */
+  toolsAddFails?: boolean;
   pluginCheck?: boolean;
   instructions?: boolean;
   team?: TeamFile;
@@ -125,9 +129,15 @@ async function world(options: {
   const teamPath = tree.write("team.team.json", teamText);
   const teamCopyPath = join(botDir, "teams", `${teamFileName(parsed.team.name)}`);
   const stablePath = stableServerPath(roots);
-  const toolAnswers = options.toolExists
-    ? Array.from({ length: options.toolListCalls ?? 3 }, () => ({ stdout: `${"agent-profiles"}\n` }))
-    : [{ stdout: "No tools\n" }, { stdout: "No tools\n" }, { stdout: "agent-profiles\n" }];
+  const noToolsAnswer = { stdout: "No tools\n" };
+  const haveToolsAnswer = { stdout: "agent-profiles\n" };
+  // A refused registration leaves the tool off every listing until the press that registers it:
+  // one read per confirm and per install plan, plus the read that confirms the second add.
+  const toolAnswers = options.toolsAddFails
+    ? [noToolsAnswer, noToolsAnswer, noToolsAnswer, noToolsAnswer, haveToolsAnswer]
+    : options.toolExists
+      ? Array.from({ length: options.toolListCalls ?? 3 }, () => haveToolsAnswer)
+      : [noToolsAnswer, noToolsAnswer, haveToolsAnswer];
   cli.setAnswers("orca-ide", {
     [JSON.stringify(["agent", "installed", "--json"])]: {
       stdout: JSON.stringify({ ok: true, result: { agents: [] } }),
@@ -136,9 +146,10 @@ async function world(options: {
       stdout: JSON.stringify({ ok: true, result: { bots: options.botExists === false ? [] : bots } }),
     },
     [JSON.stringify(["bot", "tools", "--bot", BOT_ID])]: toolAnswers,
-    [JSON.stringify(["bot", "tools", "add", botToolCommand(stablePath, teamCopyPath), "--name", "agent-profiles", "--bot", BOT_ID])]: {
-      stdout: "",
-    },
+    [JSON.stringify(["bot", "tools", "add", botToolCommand(stablePath, teamCopyPath), "--name", "agent-profiles", "--bot", BOT_ID])]:
+      options.toolsAddFails
+        ? [{ stderr: "the bot refused the tool registration\n", exit: 1 }, { stdout: "" }]
+        : { stdout: "" },
   });
 
   const deps: WorkerDeps = {
@@ -722,6 +733,67 @@ test("installing the same team twice writes no bytes the second time", async () 
       registeredTool: false,
     });
     assert.equal(statSync(subject.loopSkillPath).mtimeMs, mtime, "the team loop skill was not rewritten in place");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a tool registration the host refused answers partial, and the next install completes it", async () => {
+  // The tool is the one step that runs after every byte is on disk, so its failure has to say
+  // both halves truly: the four files landed, the registration did not. The install answers
+  // `partial` with the host's own words, and a second press reads the disk afresh, finds
+  // nothing left to write and the tool still missing, and registers it.
+  const subject = await world({ toolsAddFails: true });
+  try {
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", JSON.stringify(confirmed));
+    if (confirmed.state !== "confirm") return;
+    assert.equal(confirmed.registerTool, true, "the listing holds no tool, so the press plans a registration");
+
+    const first = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(first.state, "partial", JSON.stringify(first));
+    if (first.state !== "partial") return;
+    assert.equal(
+      first.reason,
+      "the files were written, but the MCP tool could not be registered: the bot refused the tool registration",
+      "the reason names the half that landed and carries the host's own words for the half that did not",
+    );
+    assert.deepEqual(
+      first.files,
+      [
+        { path: subject.soulPath, wrote: true },
+        { path: subject.skillPath, wrote: true },
+        { path: subject.loopSkillPath, wrote: true },
+        { path: subject.teamCopyPath, wrote: true },
+      ],
+      "every file that landed is listed as written",
+    );
+    for (const path of [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath]) {
+      assert.ok(existsSync(path), `${path} stands on disk beside the failed registration`);
+    }
+
+    const again = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(again.state, "confirm", JSON.stringify(again));
+    if (again.state !== "confirm") return;
+    assert.deepEqual(again.files, [], "the files that landed are not promised a second time");
+    assert.equal(again.registerTool, true, "and the tool still reads as missing, because it is");
+
+    const second = await subject.ask({ action: "install", confirmHash: again.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(second.state, "installed", JSON.stringify(second));
+    if (second.state !== "installed") return;
+    assert.equal(second.registeredTool, true, "the press after the refusal registers the tool");
+    assert.deepEqual(
+      second.files,
+      [
+        { path: subject.soulPath, wrote: false },
+        { path: subject.skillPath, wrote: false },
+        { path: subject.loopSkillPath, wrote: false },
+        { path: subject.teamCopyPath, wrote: false },
+      ],
+      "and rewrites no byte that already stands",
+    );
+    const addCalls = subject.calls().filter((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add");
+    assert.equal(addCalls.length, 2, "one registration asked per press: the refused one and the one that answered");
   } finally {
     subject.dispose();
   }
