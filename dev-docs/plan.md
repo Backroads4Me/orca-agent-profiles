@@ -15,7 +15,7 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 - [x] U1 Truthful panel check. Suite: 709 tests, all passing.
 - [x] U2 Draft document. Suite: 719 tests, all passing.
 - [x] U3 Shell: header, callouts, the three tabs. Suite: 725 tests, all passing.
-- [ ] U4 Team tab and Members tab. U1's check prints the roster of two; U4 adds the Members tab scenario with the second member selected, which needs the tabs to exist.
+- [x] U4 Team tab and Members tab. Suite: 732 tests, all passing. The check now prints the Members tab with the second member's editor open.
 - [ ] Your live check 1 (Members tab)
 - [ ] U5 Effort everywhere
 - [ ] U6 Advanced fields

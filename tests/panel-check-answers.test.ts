@@ -29,7 +29,7 @@ import { panelCheckScreens } from "../dev/panel-answers.ts";
 import { PANEL_CHECK_SAVE_EDIT } from "../dev/fixtures.ts";
 import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
-import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
+import { CHECK_MEMBERS_SCREEN, CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
 import {
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
@@ -112,6 +112,36 @@ test("the screen the check seeds is the screen a press leaves", async () => {
     seeded.persisted.storage[CHECK_SCREEN_KEY],
     CHECK_NEW_TEAM_SCREEN,
     "the mount that read the seed left it in place, so the next panel would open on the same screen",
+  );
+  await seeded.unmount();
+});
+
+test("the screen the check seeds for a member is the screen the two presses leave", async () => {
+  // The check's Members screen stands on the tab and picks the second member out of the roster,
+  // because `orca plugin check` sends no gestures. Seeding it is only honest if the screen it draws
+  // is the one a person arrives at by pressing the tab and then that member's row.
+  const screens = await panelCheckScreens();
+  const requests = screens["members tab, second member"]?.requests as MockRequests | undefined;
+  if (requests === undefined) throw new Error("the worker answers no Members screen");
+
+  const pressed = await mount(panel, { host: mockHost({ requests }) });
+  await pressed.settled();
+  await pressed.select({ type: "Tabs" }, "members");
+  await pressed.settled();
+  const row = pressed.findAll({ type: "ListItem" }).find((element) => element.label?.startsWith("Reviewer") === true);
+  if (row === undefined) assert.fail(`the roster holds no row for the member the check picks out; it drew ${pressed.findAll({ type: "ListItem" }).map((element) => String(element.label)).join(", ")}`);
+  await pressed.press(row);
+  await pressed.settled();
+  const opened = pressed.tree();
+  await pressed.unmount();
+
+  const seeded = await mount(panel, { host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }) });
+  await seeded.settled();
+  assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two presses leave");
+  assert.equal(
+    seeded.findAll({ type: "Heading" }).some((element) => String(element.text ?? "").includes("Reviewer")),
+    true,
+    "and the screen the check prints holds the member's own editor, not just the list",
   );
   await seeded.unmount();
 });

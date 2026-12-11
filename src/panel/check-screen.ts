@@ -11,3 +11,12 @@ export const CHECK_SCREEN_KEY = "checkScreen";
 
 /** The one screen a check fixture asks for: the new-team box, open. */
 export const CHECK_NEW_TEAM_SCREEN = "new-team";
+
+/** The Members tab with one member picked out of the list. Two presses make that screen - the tab,
+ *  then the member's row - and the check sends neither, so the fixture names the screen here too. */
+export const CHECK_MEMBERS_SCREEN = "members";
+
+/** The member a seeded Members screen selects: the second of the check's two-member roster, which is
+ *  the row whose state differs from the first and so the one that shows the editor following the
+ *  list rather than the panel drawing the member it started on. */
+export const CHECK_MEMBERS_MEMBER = 1;

@@ -26,9 +26,10 @@ import type {
   WorkerStatus,
 } from "../src/shared/protocol.ts";
 
-/** The key a check fixture names a press-only screen under, and the one screen it names. */
+/** The key a check fixture names a press-only screen under, and the screens it names. */
 const CHECK_SCREEN_KEY = "checkScreen";
 const CHECK_NEW_TEAM_SCREEN = "new-team";
+const CHECK_MEMBERS_SCREEN = "members";
 
 // The answers, each held once under the file it was read from. Two screens drawn from one file
 // hold one answer, and writing it out twice leaves two bytes that could stop agreeing.
@@ -649,6 +650,21 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
     },
+  },
+  /** The roster with the second member picked out of it: the list, and that one member's editor below it. */
+  "members tab, second member": {
+    requests: {
+      "agent-profiles.status": STATUS_HEALTHY,
+      "agent-profiles.teamList": LISTING,
+      "agent-profiles.teamStatus": TEAM_ANSWER_HEALTHY,
+      "agent-profiles.teamDocument": DOCUMENT_HEALTHY,
+      "agent-profiles.saveDocument": SAVE_HEALTHY,
+      "agent-profiles.recheck": STATUS_HEALTHY,
+      "agent-profiles.newTeamPreview": PREVIEW,
+      "agent-profiles.createTeam": CREATE_HEALTHY,
+      "agent-profiles.bindCommand": BIND,
+    },
+    storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN },
   },
   /** The same team in bytes no text editor can hold: no field is drawn, and the worker's reason is. */
   "team without a document": {

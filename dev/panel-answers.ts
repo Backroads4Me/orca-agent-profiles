@@ -31,7 +31,7 @@ import {
   type TempTree,
 } from "./fixtures.ts";
 import { mockOrca, type MockOrca } from "./worker-host.ts";
-import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
+import { CHECK_MEMBERS_SCREEN, CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
 import { applyEdit, fieldsFor } from "../src/panel/team-form.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
@@ -77,8 +77,8 @@ type ScenarioSpec = {
   fixture: Fixture;
   /** The press the screen is drawn after, when it is drawn after one. */
   pressed?: "save";
-  /** Whether the mount is told to open the box a press normally opens. */
-  section?: "new-team";
+  /** The screen a press normally opens, which the mount is told to open instead. */
+  section?: "new-team" | "members";
 };
 
 /**
@@ -97,6 +97,12 @@ const SCENARIOS: readonly ScenarioSpec[] = [
     name: "plain team",
     comment: "A file that reads, with two members: the fields, the roster of two, and the two lines that bind the lead.",
     fixture: "team",
+  },
+  {
+    name: "members tab, second member",
+    comment: "The roster with the second member picked out of it: the list, and that one member's editor below it.",
+    fixture: "team",
+    section: "members",
   },
   {
     name: "team without a document",
@@ -244,6 +250,8 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     const screen: PanelCheckScreen = { requests: printedFrom(requests, tree.dir) };
     if (spec.section === "new-team") {
       screen.storage = { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN };
+    } else if (spec.section === "members") {
+      screen.storage = { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN };
     }
     return screen;
   } finally {
@@ -364,10 +372,12 @@ function renderScenario(spec: ScenarioSpec, screen: PanelCheckScreen, uses: Map<
   // The seed is written with the two names the panel reads, so a fixture that drifted from the
   // panel's own key stops compiling rather than drawing the closed screen forever.
   const asked = screen.storage?.[CHECK_SCREEN_KEY];
-  if (asked !== undefined && asked !== CHECK_NEW_TEAM_SCREEN) {
+  const seedName =
+    asked === undefined ? "" : asked === CHECK_NEW_TEAM_SCREEN ? "CHECK_NEW_TEAM_SCREEN" : asked === CHECK_MEMBERS_SCREEN ? "CHECK_MEMBERS_SCREEN" : "";
+  if (asked !== undefined && seedName === "") {
     throw new Error(`the ${spec.name} screen seeds a value the panel never opens: ${String(asked)}`);
   }
-  const seed = asked === undefined ? "" : `    storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN },\n`;
+  const seed = asked === undefined ? "" : `    storage: { [CHECK_SCREEN_KEY]: ${seedName} },\n`;
   return `  /** ${spec.comment} */\n  ${JSON.stringify(spec.name)}: {\n    requests: {\n${answers}\n    },\n${seed}  },`;
 }
 
@@ -407,9 +417,10 @@ import type {
   WorkerStatus,
 } from "../src/shared/protocol.ts";
 
-/** The key a check fixture names a press-only screen under, and the one screen it names. */
+/** The key a check fixture names a press-only screen under, and the screens it names. */
 const CHECK_SCREEN_KEY = ${JSON.stringify(CHECK_SCREEN_KEY)};
 const CHECK_NEW_TEAM_SCREEN = ${JSON.stringify(CHECK_NEW_TEAM_SCREEN)};
+const CHECK_MEMBERS_SCREEN = ${JSON.stringify(CHECK_MEMBERS_SCREEN)};
 
 // The answers, each held once under the file it was read from. Two screens drawn from one file
 // hold one answer, and writing it out twice leaves two bytes that could stop agreeing.

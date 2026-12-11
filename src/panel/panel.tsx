@@ -47,6 +47,7 @@ import {
   Code,
   Collapsible,
   EmptyState,
+  Grid,
   Heading,
   IconButton,
   Input,
@@ -94,10 +95,24 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
-import { applyEdit, changesFor, sectionsFor, type Change, type FieldSection, type TeamField } from "./team-form.ts";
+import {
+  applyEdit,
+  changesFor,
+  leadBlock,
+  memberEntries,
+  teamBlock,
+  type Change,
+  type FieldBlock,
+  type TeamField,
+} from "./team-form.ts";
 
 import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
-import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "./check-screen.ts";
+import {
+  CHECK_MEMBERS_MEMBER,
+  CHECK_MEMBERS_SCREEN,
+  CHECK_NEW_TEAM_SCREEN,
+  CHECK_SCREEN_KEY,
+} from "./check-screen.ts";
 // ---------------------------------------------------------------------------
 // State. The screen is rebuilt from the worker's answers, and the one value here that outlives
 // the panel is the path of the last Open.
@@ -178,6 +193,14 @@ const TAB_FILE = "file";
  * strip opens on File & setup, because the one thing a person can still do is name another file.
  */
 const tab = atom<string>(TAB_TEAM);
+/**
+ * Which member of the draft the Members tab is editing. Memory scope, like the tab: which row a
+ * person last pressed belongs to the panel that pressed it, and a remembered row would name a
+ * member of a file this panel has not read. Nothing here is trusted to be inside the list: the
+ * roster is what decides, through `chosenMember`, so an add or a remove can never leave the editor
+ * beside a member that is not there.
+ */
+const member = atom(0);
 // The path the person typed and the path actually in force are kept apart on purpose.
 // `targetDraft` is what the box shows, which changes under every keystroke; `target` is what the
 // last press of Open settled on, and it is the only one requests carry. A screen that asked
@@ -257,8 +280,6 @@ function positionKey(prefix: string, index: number): string {
   return `${prefix}.${String(index)}`;
 }
 
-/** The team variant of the answer: the one state whose fields and problem lists can be drawn. */
-type TeamView = Extract<TeamAnswer, { state: "team" }>;
 
 /**
  * One request, answered or named. A panel that swallowed a failure would show a team that
@@ -367,6 +388,10 @@ function editDraft(change: (doc: Record<string, unknown>, origin: (number | null
  * Add a member to the draft: a name, an empty `whenToUse` and `agent`, and no writing. The
  * schema refuses it until the person fills in the two, and Save says so. Gives the new member's
  * place in the list, or nothing when the document holds no member list to add to.
+ *
+ * The member that went on the end is the one the Members tab edits: whoever asked for a member has a
+ * name and a sentence to write next, and making them find the new row in the list first would be a
+ * second press for what their first press already said.
  */
 export function addMember(): number | null {
   let at: number | null = null;
@@ -377,21 +402,31 @@ export function addMember(): number | null {
     origin.push(null);
     return true;
   });
+  if (at === null) return null;
+  set(member, at);
   return at;
 }
 
 /**
  * Take one member out of the draft. The last member stays, because the schema needs one. The
  * member's values leave with it; no other member takes them over.
+ *
+ * What is left of the list then decides who is edited: the member that stood below moves up into the
+ * row, and a member taken off the end leaves the tab on the list's last row.
  */
 export function removeMember(index: number): boolean {
-  return editDraft((doc, origin) => {
+  let left = 0;
+  const removed = editDraft((doc, origin) => {
     const members = doc["members"];
     if (!Array.isArray(members) || members.length <= 1 || !Number.isInteger(index) || index < 0 || index >= members.length) return false;
     members.splice(index, 1);
     origin.splice(index, 1);
+    left = members.length;
     return true;
   });
+  if (!removed) return false;
+  set(member, Math.max(0, Math.min(read(member), left - 1)));
+  return true;
 }
 
 async function load(): Promise<void> {
@@ -512,6 +547,9 @@ export function setup(ctx: PanelContext): () => void {
   // A run also starts on the Team tab: which tab a person left open belongs to the panel that was
   // closed, not to the one that opens.
   set(tab, TAB_TEAM);
+  // and on the first member, for the same reason: the row somebody last pressed is not a fact this
+  // run has earned.
+  set(member, 0);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
@@ -519,7 +557,16 @@ export function setup(ctx: PanelContext): () => void {
   // fixture that named it in the plugin's storage is mounted with the new-team box open, asked
   // for its listing exactly as the press asks. Nothing in Orca writes that key, and the read
   // clears it, so no ordinary panel and no later mount arrives this way.
-  if (takeCheckScreen() === CHECK_NEW_TEAM_SCREEN) openNewTeamSection(ask, options);
+  const seeded = takeCheckScreen();
+  if (seeded === CHECK_NEW_TEAM_SCREEN) {
+    openNewTeamSection(ask, options);
+  } else if (seeded === CHECK_MEMBERS_SCREEN) {
+    // The same for the two presses that pick a member out of the roster: the tab, then its row. The
+    // member named here is the one the printed screen is meant to be editing, and `chosenMember`
+    // keeps it inside whatever list the worker's answer turns out to hold.
+    set(tab, TAB_MEMBERS);
+    set(member, CHECK_MEMBERS_MEMBER);
+  }
   // The file the last Open settled on is the file this panel reads, so coming back to the plugin
   // screen shows that team again. The worker answers a remembered file that has moved or gone the
   // same way it answers a path typed now, and an empty key leaves its own search in force.
@@ -1037,7 +1084,7 @@ function bodySlot(): OrcaNode {
       {team === null ? null : <Text muted>Nothing is written until Save is pressed.</Text>}
       <Tabs label="Team" value={team === null ? TAB_FILE : read(tab)} onChange={(next) => set(tab, next)}>
         <Tab value={TAB_TEAM} label="Team" disabled={team === null}>
-          {team === null ? null : <TeamTab team={team} />}
+          {team === null ? null : <TeamTab />}
         </Tab>
         <Tab value={TAB_MEMBERS} label={`Members (${String(memberCount(answer))})`} disabled={team === null}>
           {team === null ? null : <MembersTab />}
@@ -1125,33 +1172,94 @@ function memberCount(answer: TeamAnswer): number {
   return answer.state === "team" ? answer.members.length : 0;
 }
 
-/** The draft's blocks, or nothing when no draft belongs to the document on screen. */
-function draftSections(): readonly FieldSection[] | null {
+/** The draft's own document, or nothing when no draft belongs to the document on screen. Both field
+ *  tabs draw out of this object and edit it, so a key no control shows stays in it as the file holds
+ *  it, and a field of one member is the only place its value is ever read from. */
+function draftDocument(): Record<string, unknown> | null {
   const opened = read(document);
   const held = read(draft);
   if (held === null || opened === null || opened.state !== "document") return null;
   if (held.against !== `${opened.path}|${opened.hash}`) return null;
-  return sectionsFor(held.doc);
+  return held.doc;
 }
 
-/** The team's own fields: its name and description, then the lead's, each block under the heading
- *  `sectionsFor` gives it. */
-function TeamTab({ team }: { team: TeamView }): OrcaNode {
-  const sections = draftSections();
+/** The member the Members tab edits: the row last pressed, kept inside the list the draft actually
+ *  holds, and the first member when nobody has pressed a row. Clamped where it is read rather than
+ *  stored clamped, so a press of Add member can put the selection on the new member and a press of
+ *  Remove can pull it back inside the shortened list without two rules for what a valid row is. */
+function chosenMember(count: number): number {
+  if (count === 0) return 0;
+  return Math.min(Math.max(read(member), 0), count - 1);
+}
+
+/** The member list's second line: the member's own sentence joined onto one line, because a row of a
+ *  list is one line tall and a person scanning the roster is comparing members, not reading them. */
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The team's own two groups: its name and description, then the bot, agent and model the lead runs
+ *  as and its instructions.
+ *
+ *  Each is a bordered box under a heading of its own, and the heading is what says whose fields the
+ *  ones below it are: "Name" under "Lead" is the lead's name. The team's description is read and
+ *  mended in its own box, which is the one place the screen shows it. */
+function TeamTab(): OrcaNode {
+  const doc = draftDocument();
+  if (doc === null) return null;
   return (
     <Stack gap="md">
-      {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
-      {sections === null ? null : <FieldBlocks sections={sections.slice(0, 2)} prefix="team" />}
+      <FieldGroup block={teamBlock(doc)} doc={doc} />
+      <FieldGroup block={leadBlock(doc)} doc={doc} />
     </Stack>
   );
 }
 
-/** One member after another, in the document's own order, each block headed by that member's own
- *  name. The whole roster is on this tab; the page is as long as the team. */
+/** The roster, and below it the one member the roster has picked out. The list is how a person says
+ *  which member they mean; the editor holds that member alone, so the page is as long as one member
+ *  whatever the team's size, and the values a person typed into one member belong to that member. */
 function MembersTab(): OrcaNode {
-  const sections = draftSections();
-  if (sections === null) return null;
-  return <FieldBlocks sections={sections.slice(2)} prefix="member" />;
+  const doc = draftDocument();
+  if (doc === null) return null;
+  const entries = memberEntries(doc);
+  const at = chosenMember(entries.length);
+  const chosen = entries[at];
+  return (
+    <Stack gap="md">
+      {entries.length === 0 ? (
+        <Text muted>This file holds no member yet, so there is nothing to pick out. Add member puts the first one in.</Text>
+      ) : (
+        <List label="Members">
+          {entries.map((entry, index) => (
+            <ListItem
+              key={positionKey("member", index)}
+              title={clipProp(entry.enabled ? entry.heading : `${entry.heading} (off)`)}
+              description={clipProp(oneLine(entry.whenToUse))}
+              current={index === at}
+              onPress={() => set(member, index)}
+            />
+          ))}
+        </List>
+      )}
+      <Row gap="sm" align="center" wrap>
+        {/* Two presses reach every member: the list picks one, Add member puts a new one on the end,
+            and Remove takes the picked one out. Nothing is written until Save is pressed. */}
+        <Button variant="outline" tone="accent" icon="add" disabled={read(busy)} onPress={() => addMember()}>
+          Add member
+        </Button>
+        <Button
+          variant="ghost"
+          tone="danger"
+          icon="delete"
+          disabled={read(busy) || entries.length <= 1}
+          onPress={() => removeMember(at)}
+        >
+          Remove
+        </Button>
+      </Row>
+      {chosen === undefined ? null : <FieldGroup block={chosen.block} doc={doc} />}
+    </Stack>
+  );
 }
 
 /** The file, the command that binds the lead, and the entries this host could not answer for. */
@@ -1170,26 +1278,33 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
 }
 
 /**
- * One block per section: the heading a person reads and the controls under it.
+ * One bordered group of the form: the heading a person reads, and the controls the block names under
+ * it - the switches on the heading's own row, the one-line boxes in a grid that folds away in a
+ * narrow panel, and the sentences one to a row in the order the file is read.
  *
  * The draft is the document the worker handed over, parsed, and every control reads and edits it,
  * so a key no control shows stays in it as the file holds it. A field whose value is longer than a
  * control may carry is shown cut short and disabled, because a save of half a value would write a
  * file nobody wrote.
+ *
+ * The heading is drawn from the block, and the block for a member is that member's own name, so the
+ * two decisions about a member - whether it is on and whether it may write files - are read beside
+ * the name they belong to instead of two rows further down.
  */
-function FieldBlocks({ sections, prefix }: { sections: readonly FieldSection[]; prefix: string }): OrcaNode {
-  const held = read(draft);
-  if (held === null) return null;
-  const doc = held.doc;
+function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unknown> }): OrcaNode {
   return (
-    <Stack gap="sm">
-      {sections.map((section, index) => (
-        <Stack key={positionKey(`fields.${prefix}`, index)} gap="xs">
-          <Heading level={3}>{clip(section.heading)}</Heading>
-          {section.fields.map((field) => fieldControl(field, doc))}
-        </Stack>
-      ))}
-    </Stack>
+    <Box border radius="md" padding="md">
+      <Stack gap="sm">
+        <Row gap="sm" align="center" wrap>
+          <Heading level={3}>{clip(block.heading)}</Heading>
+          {block.switches.map((field) => fieldControl(field, doc))}
+        </Row>
+        {block.cells.length === 0 ? null : (
+          <Grid minItemWidth="sm">{block.cells.map((field) => fieldControl(field, doc))}</Grid>
+        )}
+        {block.sentences.map((field) => fieldControl(field, doc))}
+      </Stack>
+    </Box>
   );
 }
 
@@ -1212,7 +1327,7 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
   return field.kind === "switch" ? (
     <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
   ) : field.kind === "multiline" ? (
-    <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={3} value={String(shown)} />
+    <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={field.rows ?? 3} value={String(shown)} />
   ) : (
     <Input key={positionKey(`editor.${field.path}`, 0)} {...typedProps} value={String(shown)} />
   );
