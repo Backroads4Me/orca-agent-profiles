@@ -32,8 +32,10 @@ plugin from this folder and reloads its worker after `npm run build`. Close and 
 open a team file and try:
 
 - The Team tab: choose an Effort beside the lead's Agent and save. A lead's effort saves without a
-  model. The level goes into the file, and the dispatch skill does not read it yet: the lead still
-  runs as the bot tool launched it, which is U5's to wire.
+  model. With a model beside it, the effort is checked against what that model accepts, and the
+  model against what the agent lists, as a member's are (Ted approved this on 2026-12-11). The
+  level is recorded in the file and applied to nothing: Orca starts the lead as a bot, and
+  `orca-ide bot` takes no model or effort, so no command this plugin could hand over carries one.
 - The header: edit a field and press "Discard changes", which puts every field back to the file.
   "Reload" is a worded button beside Save that re-reads the file and checks it again.
 - The Model pickers list pi's models. Agent commands are looked up on the worker's PATH and then on
@@ -47,8 +49,14 @@ open a team file and try:
 - The rest of the fixes in one pass: press Reload and watch the badge and the pickers answer again,
   read each "Role prompt" line beside the box it describes, choose from the agent, model, effort,
   roster and "Open a team file" lists, and switch members in the member picker.
-- The team-level `fallbacks` list has no control anywhere in the panel. A file that carries one keeps
-  every entry through a save, and the panel neither shows nor edits the list.
+- The Team tab: under "Team fallbacks", press "Add fallback", tick the members it covers, choose its
+  agent, model and effort, write its when, and save. A name the file holds that no member carries is
+  offered ticked as "(no such member)", so it can be unticked. "Remove" takes one entry out, and the
+  last one out takes the `fallbacks` key with it.
+- Dispatch: ask the lead to hand the Verifier a small read-only task, then run
+  `orca-ide orchestration worker-show --dispatch <id> --json` and compare `launch.effective` with the
+  profile. On 2026-12-11 a pi worker started with a profile's model and `xhigh` effort ran on both:
+  pi's session record switches from its own default to them before the first reply.
 
 ## Goal: the MVP
 
