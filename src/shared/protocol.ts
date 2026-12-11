@@ -68,6 +68,8 @@ export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const
 export const CREATE_TEAM_REQUEST = "agent-profiles.createTeam" as const;
 /** Ask for the command that puts this plugin's tool on the lead's bot, for the file on screen. */
 export const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand" as const;
+/** Ask which agents, models and efforts this host can offer a profile, from the last gather. */
+export const AGENT_CHOICES_REQUEST = "agent-profiles.agentChoices" as const;
 
 /** The worker posts this after it has written a team file, so open panels re-read (D18). */
 export const TEAM_CHANGED_EVENT = "agent-profiles.teamChanged" as const;
@@ -81,7 +83,8 @@ export type PanelRequestName =
   | typeof RECHECK_REQUEST
   | typeof NEW_TEAM_PREVIEW_REQUEST
   | typeof CREATE_TEAM_REQUEST
-  | typeof BIND_COMMAND_REQUEST;
+  | typeof BIND_COMMAND_REQUEST
+  | typeof AGENT_CHOICES_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
 export const PANEL_REQUESTS: readonly PanelRequestName[] = [
@@ -94,6 +97,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   NEW_TEAM_PREVIEW_REQUEST,
   CREATE_TEAM_REQUEST,
   BIND_COMMAND_REQUEST,
+  AGENT_CHOICES_REQUEST,
 ];
 
 /** The tones Orca's status bar item and badges accept; the worker may not invent others. */
@@ -623,6 +627,8 @@ declare module "orca" {
     // The bind command is a read of the file on screen and of the stable copy's path: the panel
     // draws the lines the worker composed and runs nothing.
     [BIND_COMMAND_REQUEST]: { input: TargetedRequest | undefined; output: BindCommandAnswer };
+    // The agent choices read the worker's cached host gather and run nothing themselves.
+    [AGENT_CHOICES_REQUEST]: { input: undefined; output: AgentChoices };
   }
 
   interface PluginPanelEvents {

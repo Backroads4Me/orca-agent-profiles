@@ -62,7 +62,7 @@ async function pressSave(
   await handle.refresh();
   const handler = orca.requests.get(SAVE_DOCUMENT_REQUEST);
   assert.ok(handler !== undefined, "the worker registers no handler for the editor's Save request");
-  return { answer: handler(input) as SetMemberResult, posts: orca.posts };
+  return { answer: (await handler(input)) as SetMemberResult, posts: orca.posts };
 }
 
 /**

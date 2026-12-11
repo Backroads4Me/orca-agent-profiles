@@ -459,6 +459,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
   assert.deepEqual(
     [...PANEL_REQUESTS].sort(),
     [
+      "agent-profiles.agentChoices",
       "agent-profiles.bindCommand",
       "agent-profiles.createTeam",
       "agent-profiles.newTeamPreview",
