@@ -406,9 +406,9 @@ type HostSlot = { path: string; agent: unknown; model: unknown; effort: unknown;
 
 function hostSlots(team: TeamFile, options: ValidateOptions): HostSlot[] {
   const slots: HostSlot[] = [
-    // The lead's model is intended rather than confirmed and its effort is not the plugin's
-    // to set (brief 4), so the lead contributes an agent and nothing else.
-    { path: "lead", agent: team.lead.agent, model: undefined, effort: undefined, skip: false },
+    // The lead's model and effort are checked like a member's. An effort with no model is
+    // left unchecked, because it grades whatever model Orca runs the lead bot on.
+    { path: "lead", agent: team.lead.agent, model: team.lead.model, effort: team.lead.effort, skip: false },
   ];
   team.members.forEach((member, index) => {
     const skip = member.enabled === false && options.checkDisabledMembers !== true;

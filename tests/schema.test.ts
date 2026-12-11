@@ -230,15 +230,19 @@ test("a lead effort without a model is clean: it grades the model the lead bot r
   assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and no host rule is asked of it");
 });
 
-test("a lead effort beside its model is clean, and no host rule is asked of it", () => {
-  // The lead's run is what the owner intends for the bot rather than something this machine can
-  // read back, so the pair is judged by the structure rules alone (brief 4).
+test("a lead effort beside its model is checked against the efforts that model accepts", () => {
   const team = base();
   team.lead.model = "local-model";
   team.lead.effort = "high";
-  const result = validateTeam(team, host());
-  assertClean(result, "an effort naming how hard the lead's model runs is a value the rules accept");
-  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and the intended run is never left as a question this host could answer");
+  assertClean(validateTeam(team, host()), "an effort the model accepts is clean");
+
+  team.lead.effort = "maximal";
+  const wrong = issueAt(validateTeam(team, host()), "lead.effort");
+  assert.equal(wrong.layer, "host");
+  assert.match(wrong.message, /effort "maximal" is not one agent "pi" accepts with model "local-model" \(it accepts low, high\)/);
+
+  const unanswered = validateTeam(team);
+  assert.ok(unverifiedPaths(unanswered).includes("lead.effort"), "with no host facts the pair stays a question");
 });
 
 test("a lead effort is the lead's own key, so a file that leaves it out stays clean", () => {
@@ -518,11 +522,13 @@ test("an agent the host does not have is refused once, and its model and effort 
   );
 });
 
-test("the lead's model is never host-checked, because it is intended rather than confirmed", () => {
+test("the lead's model is host-checked like a member's", () => {
   const team = base();
   team.lead.model = "a-model-nobody-lists";
-  assertClean(validateTeam(team, host()));
-  assert.ok(!unverifiedPaths(validateTeam(team)).includes("lead.model"), "an intended model is never checked and never unverified");
+  const result = validateTeam(team, host());
+  assert.equal(issueAt(result, "lead.model").layer, "host");
+  assert.match(issueAt(result, "lead.model").message, /model "a-model-nobody-lists" is not listed for agent "pi"/);
+  assert.deepEqual(gateIssues(result, "save"), [], "Save still takes it, as it takes a member's unlisted model");
 });
 
 test("a disabled member is exempt from the host layer unless the caller asks (brief 150-151)", () => {
