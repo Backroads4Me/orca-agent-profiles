@@ -260,7 +260,7 @@ async function openPanel(
 
 /** The panel's own refresh: the same request again against the same file. */
 async function refresh(view: TestPanel): Promise<void> {
-  await view.press({ type: "IconButton", label: "Reload" });
+  await view.press({ type: "Button", text: "Reload" });
   await view.settled();
 }
 

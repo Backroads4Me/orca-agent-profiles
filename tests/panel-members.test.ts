@@ -147,7 +147,7 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
 
 /** The panel's own refresh, which is how a test gets the header back to a state it can read. */
 async function refresh(view: TestPanel): Promise<void> {
-  await view.press({ type: "IconButton", label: "Reload" });
+  await view.press({ type: "Button", text: "Reload" });
   await view.settled();
 }
 

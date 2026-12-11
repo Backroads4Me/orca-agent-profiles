@@ -345,8 +345,12 @@ test("what this host could not answer is listed, and counted as no problem", asy
   const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM }));
   try {
     const held = BROKEN_TEAM.issues.filter((entry) => entry.layer === "unverified");
-    for (const entry of held) {
-      assert.ok(drawn(view).includes(`${entry.path}: ${entry.message}`), `the unanswered fact is named: ${entry.path}`);
+    assert.ok(
+      drawn(view).includes(`Couldn't check ${String(held.length)} ${held.length === 1 ? "setting" : "settings"} on this computer`),
+      "one line says how many settings this host could not check",
+    );
+    for (const { cause, count } of panel.heldCauses(held)) {
+      assert.ok(drawn(view).includes(`${cause} (${String(count)})`), `each cause is named once with its count: ${cause}`);
     }
     assert.ok(
       drawn(view).some((text) => text.includes("counted as no problem")),
@@ -376,10 +380,10 @@ test("a team whose only entries are unanswered is not numbered anywhere but File
     }),
   );
   try {
-    assert.ok(drawn(view).includes("Couldn't check on this computer"), "the one place the entries are listed is the file's own setup");
+    assert.ok(drawn(view).includes("Couldn't check 1 setting on this computer"), "the one place the entries are listed is the file's own setup");
     assert.ok(
-      drawn(view).includes("members.0.effort: effort \"ultra\" is not on the list this host gave"),
-      "and each entry keeps the reason the worker gave",
+      drawn(view).includes("effort \"ultra\" is not on the list this host gave (1)"),
+      "and its cause keeps the reason the worker gave",
     );
     assert.deepEqual(
       view.findAll({ type: "Callout" }),
@@ -513,12 +517,12 @@ test("a long team file still draws, with nothing dropped", async () => {
       // something drawn, not as text somewhere: a render the host rejected has no card and no
       // lines under it either, which is how this probe first came to pass over a refused panel.
       assert.ok(
-        drawn(view).includes("Couldn't check on this computer"),
+        drawn(view).includes("Couldn't check 1 setting on this computer"),
         "and the held list is still listed on the screen",
       );
       assert.ok(
-        drawn(view).some((text) => text.startsWith("members.0.effort: could not check on this host")),
-        "with its own line readable, clipped rather than gone",
+        drawn(view).some((text) => text.startsWith(heldEntry.message.replace(/^could not check on this host: /, "").slice(0, 40))),
+        "with its cause readable, clipped rather than gone",
       );
       for (const text of drawn(view)) {
         assert.ok(Buffer.byteLength(text, "utf8") <= 16_384, `Orca drops a text node over 16 KiB; this one is ${Buffer.byteLength(text, "utf8")} bytes`);
@@ -951,7 +955,7 @@ test("a panel that stayed open across a save shows the file as it is now", async
         "the post alone brings the open panel to the file as it now stands",
       );
 
-      await view.press({ type: "IconButton", label: "Reload" });
+      await view.press({ type: "Button", text: "Reload" });
       await view.settled();
 
       assert.ok(
@@ -1062,7 +1066,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
       "named by request and by the reason the host gave",
     );
 
-    await view.press({ type: "IconButton", label: "Reload" });
+    await view.press({ type: "Button", text: "Reload" });
     await view.settled();
 
     assert.deepEqual(
@@ -1160,11 +1164,13 @@ test("the header holds the team's name, the one badge the check earned, and the 
     assert.ok(!outline.includes("New team"), `starting a team is not offered beside Save, where it had nothing to do with the file on screen; the outline buttons are ${outline.join(", ")}`);
     assert.deepEqual(
       view.findAll({ type: "IconButton" }).map((button) => String(button.props["label"])),
-      ["Reload", "File & setup"],
-      "the two presses that belong to the whole screen are icons named for what they do, and the re-read of the file and the re-run of the check are one of them, not two",
+      ["File & setup"],
+      "the shortcut to File & setup is the one icon-only press in the header",
     );
+    assert.ok(outline.includes("Discard changes"), `Discard changes stands beside Save; the outline buttons are ${outline.join(", ")}`);
+    assert.ok(outline.includes("Reload"), `Reload carries its word, so it reads as a button; the outline buttons are ${outline.join(", ")}`);
     assert.equal(
-      view.find({ type: "IconButton", label: "Reload" })?.props["tooltip"],
+      view.find({ type: "Button", text: "Reload" })?.props["tooltip"],
       "Re-read the team file and re-check it",
       "the one re-read button says it does both, so nobody hunts for a second one",
     );
@@ -1191,7 +1197,7 @@ test("the one Reload press runs the check and then asks the screen's own questio
   });
   try {
     asked.length = 0;
-    await view.press({ type: "IconButton", label: "Reload" });
+    await view.press({ type: "Button", text: "Reload" });
     await view.settled();
     assert.deepEqual(
       asked,
@@ -1216,13 +1222,13 @@ test("a Reload whose check failed still says the check failed", async () => {
     },
   });
   try {
-    await view.press({ type: "IconButton", label: "Reload" });
+    await view.press({ type: "Button", text: "Reload" });
     await view.settled();
     assert.ok(
       drawn(view).some((text) => text.includes(`${RECHECK_REQUEST}: the check could not run`)),
       `the failed check is named on the screen; it drew ${drawn(view).join(" | ")}`,
     );
-    await view.press({ type: "IconButton", label: "Reload" });
+    await view.press({ type: "Button", text: "Reload" });
     await view.settled();
     assert.ok(
       !drawn(view).some((text) => text.includes("the check could not run")),
