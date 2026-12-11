@@ -2,14 +2,19 @@
 // interface the schema defines.
 //
 // Three agents have model sources: `pi` lists with `pi --list-models` and names its
-// effort levels on the `--thinking` line of `pi --help`; `antigravity` lists with
+// effort levels on the `--thinking` line of `pi --help`; its RPC `get_available_models`
+// command adds each model's `reasoning` flag and `thinkingLevelMap`, which narrow those
+// levels per model; `antigravity` lists with
 // `agy models`, which folds an effort into listed ids as a `-low`, `-medium`, `-high`
 // or `-xhigh` suffix; `claude` lists nothing at all, so it is `unlistable` and its
 // efforts are the `--effort` levels `claude --help` prints. Any other installed agent
 // has no listing either: it is `unlistable`, not `failed`, because nothing failed -
 // it simply has no list to read. Its efforts are the levels its own `--help` prints.
 // No effort vocabulary is a constant here: every list is what a binary said when
-// asked.
+// asked. The one fixed rule is how pi reads a `thinkingLevelMap` (pi's
+// `docs/models.md`, "Map thinking levels"): `null` hides a level, a level left out
+// keeps its default for `off` through `high`, and `xhigh` and `max` are offered only
+// when the map gives them a string.
 //
 // `failed` and `unlistable` are never interchangeable. `unlistable` answers the
 // question with "this agent lists nothing"; `failed` means the question could not be
@@ -43,7 +48,7 @@ import type { HostFacts, HostFactsAnswer, ModelListing } from "../shared/schema.
 import type { AgentChoice, AgentChoices } from "../shared/protocol.ts";
 
 /** Runs one agent command and reports what came back. Injectable so tests run the fakes. */
-export type AsyncCommandRunner = (command: string, args: readonly string[]) => Promise<CliResult>;
+export type AsyncCommandRunner = (command: string, args: readonly string[], input?: string) => Promise<CliResult>;
 
 /** How long one host command may take before it is killed and reported as timed out. */
 export const HOST_COMMAND_TIMEOUT_MS = 15_000;
@@ -131,9 +136,9 @@ export function commandFailure(where: string, result: CliResult): string {
 }
 
 /** Run one command where a throw is just another way the command failed to answer. */
-async function attempt(run: AsyncCommandRunner, command: string, args: readonly string[]): Promise<CliResult> {
+async function attempt(run: AsyncCommandRunner, command: string, args: readonly string[], input?: string): Promise<CliResult> {
   try {
-    return await run(command, args);
+    return await run(command, args, input);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { exit: null, stdout: "", stderr: reason, spawnError: "ERROR" };
@@ -235,6 +240,64 @@ export function parsePiModels(stdout: string): { models: string[]; thinking: Rec
   return { models, thinking };
 }
 
+/** How pi starts for one RPC question: no session file is written and no extension loads. */
+export const PI_RPC_ARGS = ["--mode", "rpc", "--no-session", "--no-extensions"] as const;
+
+/** The one RPC command sent on stdin; pi answers it and exits when stdin closes. */
+export const PI_RPC_MODELS_INPUT = `${JSON.stringify({ id: "agent-profiles", type: "get_available_models" })}\n`;
+
+/** What pi's model record says about thinking: whether it reasons, and its level map. */
+export type PiThinking = { reasoning: boolean; levelMap: Record<string, string | null> };
+
+/**
+ * Parse pi's RPC answer to `get_available_models`: one JSON object per line, of which
+ * the `response` line for that command carries every model record. Returns each
+ * `provider/id` with its thinking facts, or null when no such answer is present.
+ */
+export function parsePiRpcModels(stdout: string): Record<string, PiThinking> | null {
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trimStart().startsWith("{")) continue;
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const answer = message as { type?: unknown; command?: unknown; success?: unknown; data?: { models?: unknown } };
+    if (answer.type !== "response" || answer.command !== "get_available_models" || answer.success !== true) continue;
+    const models = answer.data?.models;
+    if (!Array.isArray(models)) return null;
+    const facts: Record<string, PiThinking> = {};
+    for (const entry of models) {
+      const record = entry as { provider?: unknown; id?: unknown; reasoning?: unknown; thinkingLevelMap?: unknown };
+      if (typeof record.provider !== "string" || typeof record.id !== "string") continue;
+      const levelMap: Record<string, string | null> = {};
+      const map = record.thinkingLevelMap;
+      if (typeof map === "object" && map !== null) {
+        for (const [level, value] of Object.entries(map)) {
+          if (typeof value === "string" || value === null) levelMap[level] = value;
+        }
+      }
+      facts[`${record.provider}/${record.id}`] = { reasoning: record.reasoning === true, levelMap };
+    }
+    return facts;
+  }
+  return null;
+}
+
+/** The levels pi offers only when a model's map names them with a string (pi's `docs/models.md`). */
+const PI_OPT_IN_LEVELS = new Set(["xhigh", "max"]);
+
+/** The `--help` levels one pi model accepts, read through its `reasoning` flag and `thinkingLevelMap`. */
+export function piModelEfforts(levels: readonly string[], thinking: PiThinking): string[] {
+  if (!thinking.reasoning) return [];
+  return levels.filter((level) => {
+    const value = thinking.levelMap[level];
+    if (value === null) return false;
+    return PI_OPT_IN_LEVELS.has(level) ? typeof value === "string" : true;
+  });
+}
+
 /**
  * Parse `agy models` output. The leading `Fetching available models...` progress
  * line is skipped wherever it appears, and entries are `id<TAB>label`: an id ending
@@ -297,6 +360,8 @@ export type AgentRecord = {
   listing: ModelListing;
   /** The pi table's `thinking` column per id; absent when the agent is not pi or the table had no column. */
   thinking?: Record<string, boolean>;
+  /** pi's RPC thinking facts per id; absent when the agent is not pi or the RPC question had no answer. */
+  piThinking?: Record<string, PiThinking>;
   /** The efforts each antigravity base id's suffixed entries carried. */
   suffixEfforts?: Record<string, string[]>;
   /** The effort names that agent's own `--help` printed, or null when it printed none. */
@@ -319,9 +384,10 @@ async function readAgent(run: AsyncCommandRunner, agent: string): Promise<AgentR
   const command = agentCommand(agent);
   const listingArgs = agent === "pi" ? ["--list-models"] : agent === "antigravity" ? ["models"] : undefined;
 
-  const [listingResult, helpResult] = await Promise.all([
+  const [listingResult, helpResult, rpcResult] = await Promise.all([
     listingArgs === undefined ? undefined : attempt(run, command, listingArgs),
     runnableAgentId(agent) ? attempt(run, command, ["--help"]) : undefined,
+    agent === "pi" ? attempt(run, command, PI_RPC_ARGS, PI_RPC_MODELS_INPUT) : undefined,
   ]);
 
   let listing: ModelListing = { state: "unlistable" };
@@ -361,6 +427,9 @@ async function readAgent(run: AsyncCommandRunner, agent: string): Promise<AgentR
   const record: AgentRecord = { listing, helpEfforts };
   if (thinking !== undefined) record.thinking = thinking;
   if (suffixEfforts !== undefined) record.suffixEfforts = suffixEfforts;
+  // The RPC answer only narrows efforts: without it pi's models keep the `--help` levels.
+  const piThinking = rpcResult !== undefined && rpcResult.exit === 0 ? parsePiRpcModels(rpcResult.stdout) : null;
+  if (piThinking !== null) record.piThinking = piThinking;
   return record;
 }
 
@@ -379,7 +448,9 @@ export async function gatherAgentFacts(source: AgentFactsSource = {}): Promise<A
   // The worker's own `PATH` comes first; the shell's adds the directories agents install into.
   const env: Env = { ...given, PATH: mergePath(given["PATH"], await (source.shellPath ?? readShellPath)(given)) };
   const run: AsyncCommandRunner =
-    source.run ?? ((command, args) => runCliAsync(command, args, { env, timeoutMs: source.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS }));
+    source.run ??
+    ((command, args, input) =>
+      runCliAsync(command, args, { env, input, timeoutMs: source.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS }));
 
   let orcaCli: string;
   try {
@@ -433,7 +504,9 @@ export function hostFactsFrom(snapshot: AgentFactsSnapshot): HostFacts {
         const thinking = record.thinking?.[name];
         if (thinking === undefined) return "unknown";
         if (!thinking) return []; // the table says this model takes no effort levels
-        return record.helpEfforts ?? "unknown";
+        if (record.helpEfforts === null) return "unknown";
+        const facts = record.piThinking?.[name];
+        return facts === undefined ? record.helpEfforts : piModelEfforts(record.helpEfforts, facts);
       }
       if (wanted === "antigravity") {
         if (record.listing.state !== "listed") return "unknown";
@@ -515,6 +588,7 @@ export function createAgentFactsStore(source: AgentFactsSource & { underGuard?: 
       const last = await outcome();
       if (last === undefined) return { state: "failed", reason: source.underGuard === true ? UNDER_CHECK : NEVER_ASKED };
       if ("reason" in last) return { state: "failed", reason: last.reason };
+      const facts = hostFactsFrom(last);
       return {
         state: "ready",
         agents: last.installedAgents.map((agent) => {
@@ -531,11 +605,27 @@ export function createAgentFactsStore(source: AgentFactsSource & { underGuard?: 
                     : "unlistable",
             efforts: agentEfforts(agent, record),
           };
+          const modelEfforts = listedModelEfforts(facts, agent, record);
+          if (modelEfforts !== undefined) entry.modelEfforts = modelEfforts;
           return entry;
         }),
       };
     },
   };
+}
+
+/**
+ * The efforts each listed model accepts, where the host says, so a picker offers what
+ * validation accepts. A model whose answer is `"unknown"` is left out.
+ */
+function listedModelEfforts(facts: HostFacts, agent: string, record: AgentRecord | undefined): Record<string, string[]> | undefined {
+  if (record === undefined || record.listing.state !== "listed") return undefined;
+  const efforts: Record<string, string[]> = {};
+  for (const model of record.listing.models) {
+    const answer = facts.effortsFor(agent, model);
+    if (answer !== "unknown") efforts[model] = answer;
+  }
+  return Object.keys(efforts).length > 0 ? efforts : undefined;
 }
 
 /** The effort levels to offer for one agent: what its `--help` printed, or what its listing encoded. */

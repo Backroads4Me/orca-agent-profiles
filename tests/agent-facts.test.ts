@@ -32,11 +32,16 @@ import {
   parseInstalledAgents,
   parsePiEffortNames,
   parsePiModels,
+  parsePiRpcModels,
+  piModelEfforts,
+  PI_RPC_ARGS,
+  PI_RPC_MODELS_INPUT,
   type AgentFactsSnapshot,
 } from "../src/worker/agent-facts.ts";
 import { AGENT_CHOICES_REQUEST, RECHECK_REQUEST, STATUS_REQUEST, TEAM_STATUS_REQUEST, entryGroup, reportedIssues } from "../src/shared/protocol.ts";
 import type { AgentChoices, TeamAnswer, WorkerStatus } from "../src/shared/protocol.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
+import { validateTeam } from "../src/shared/schema.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -185,11 +190,79 @@ test("the gather answers once for every installed agent: pi lists, agy folds, cl
     const asked = cli.calls().map((call) => `${call.command} ${call.args.join(" ")}`);
     assert.deepEqual(
       asked.sort(),
-      ["agy --help", "agy models", "claude --help", "orca-ide agent installed --json", "pi --help", "pi --list-models"].sort(),
+      [
+        "agy --help",
+        "agy models",
+        "claude --help",
+        "orca-ide agent installed --json",
+        "pi --help",
+        "pi --list-models",
+        "pi --mode rpc --no-session --no-extensions",
+      ].sort(),
     );
   } finally {
     cli.dispose();
   }
+});
+
+/** pi's RPC answer for the two table models: one narrowed by its level map, one that does not reason. */
+const PI_RPC_ANSWER = `${JSON.stringify({
+  type: "response",
+  command: "get_available_models",
+  success: true,
+  data: {
+    models: [
+      { provider: "testllm", id: "one", reasoning: true, thinkingLevelMap: { off: "none", minimal: null, high: null, xhigh: "xhigh" } },
+      { provider: "tinyllm", id: "tiny-7b", reasoning: false },
+    ],
+  },
+})}\n`;
+
+test("pi's RPC level maps narrow each model's efforts, and validation refuses a hidden level", async () => {
+  const answers = hostAnswers(["pi"]);
+  answers.pi = { ...answers.pi, [JSON.stringify([...PI_RPC_ARGS])]: { stdout: PI_RPC_ANSWER } };
+  const cli = fakeCli(answers);
+  try {
+    const facts = hostFactsFrom(snapshotOrThrow(await gatherFrom(cli)));
+    // `minimal` and `high` are hidden by null, `xhigh` is named, `max` is never opted in.
+    assert.deepEqual(facts.effortsFor("pi", "testllm/one"), ["off", "low", "medium", "xhigh"]);
+    assert.deepEqual(facts.effortsFor("pi", "tinyllm/tiny-7b"), []);
+    const team = JSON.parse(teamWithMember({ agent: "pi", model: "testllm/one", effort: "high" })) as unknown;
+    const refused = validateTeam(team, facts).issues.map((issue) => issue.message);
+    assert.deepEqual(refused, ['effort "high" is not one agent "pi" accepts with model "testllm/one" (it accepts off, low, medium, xhigh)']);
+    const pi = cli.calls().find((call) => call.args[0] === "--mode");
+    assert.deepEqual(pi?.args, [...PI_RPC_ARGS]);
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("a pi with no RPC answer keeps its --help levels for every thinking model", async () => {
+  const answers = hostAnswers(["pi"]);
+  answers.pi = { ...answers.pi, [JSON.stringify([...PI_RPC_ARGS])]: { stdout: "", stderr: "Unknown option: --mode", exit: 1 } };
+  const cli = fakeCli(answers);
+  try {
+    const facts = hostFactsFrom(snapshotOrThrow(await gatherFrom(cli)));
+    assert.deepEqual(facts.effortsFor("pi", "testllm/one"), ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  } finally {
+    cli.dispose();
+  }
+});
+
+test("the pi RPC parser reads the models answer and nothing else", () => {
+  const event = JSON.stringify({ type: "agent_start" });
+  const parsed = parsePiRpcModels(`${event}\nnot json\n${PI_RPC_ANSWER}`);
+  assert.deepEqual(parsed?.["testllm/one"]?.levelMap, { off: "none", minimal: null, high: null, xhigh: "xhigh" });
+  assert.equal(parsed?.["tinyllm/tiny-7b"]?.reasoning, false);
+  assert.equal(parsePiRpcModels(event), null);
+  assert.equal(parsePiRpcModels(JSON.stringify({ type: "response", command: "get_available_models", success: false })), null);
+  assert.match(PI_RPC_MODELS_INPUT, /"type":"get_available_models"/);
+
+  const all = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  // No map: `off` through `high` stay, and the opt-in levels stay out.
+  assert.deepEqual(piModelEfforts(all, { reasoning: true, levelMap: {} }), ["off", "minimal", "low", "medium", "high"]);
+  assert.deepEqual(piModelEfforts(all, { reasoning: true, levelMap: { off: null, max: "max" } }), ["minimal", "low", "medium", "high", "max"]);
+  assert.deepEqual(piModelEfforts(all, { reasoning: false, levelMap: { max: "max" } }), []);
 });
 
 test("an installed agent with no model source is unlistable, never failed", async () => {
@@ -392,6 +465,13 @@ test("agentChoices answers with what the fake orca-ide, pi and agy report", asyn
     const byAgent = new Map(choices.agents.map((entry) => [entry.agent, entry]));
     assert.deepEqual(byAgent.get("pi")?.models, ["testllm/one", "tinyllm/tiny-7b"]);
     assert.deepEqual(byAgent.get("pi")?.efforts, ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    // Each listed model carries the efforts validation accepts for it.
+    assert.deepEqual(byAgent.get("pi")?.modelEfforts, {
+      "testllm/one": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      "tinyllm/tiny-7b": [],
+    });
+    assert.deepEqual(byAgent.get("antigravity")?.modelEfforts, { "hosted-one": ["high"] });
+    assert.equal(byAgent.get("claude")?.modelEfforts, undefined);
     assert.deepEqual(byAgent.get("antigravity")?.models, ["hosted-one", "bare-hosted"]);
     assert.deepEqual(byAgent.get("antigravity")?.efforts, ["low", "medium", "high", "xhigh", "max"]);
     assert.equal(byAgent.get("claude")?.models, "unlistable");
