@@ -206,10 +206,48 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
   const view = await mount(panel, { host: mockHost({ requests }) });
   await view.settled();
-  await view.type({ type: "Input", label: "Team file" }, FILE_A, { replace: true });
+  await openFile(view, FILE_A);
+  return view;
+}
+
+/** Which of the three tabs draws a field: the members' fields live under Members, the box for
+ *  the file under File & setup, and everything else under Team. A field outside the tabs - the
+ *  section that starts a new team - belongs to none of them, and answering `null` leaves the
+ *  screen where it is. */
+function tabFor(label: string): "team" | "members" | "file" | null {
+  if (label.startsWith("Member ")) return "members";
+  if (label === "Team file") return "file";
+  if (label.startsWith("Team name") || label.startsWith("Team description") || label.startsWith("Lead ")) return "team";
+  return null;
+}
+
+/** The three tabs, in the order the strip draws them. */
+const TABS = ["team", "members", "file"] as const;
+
+/** Move the screen to one of the three tabs and wait for it to draw. A tab the panel disabled is
+ *  refused by Orca, so a test asks first: a field of a file that is not a team cannot be reached,
+ *  and reaching for it is the panel's business, not the test's. */
+async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promise<boolean> {
+  const drawn = view.findAll({ type: "Tab" }).at(TABS.indexOf(tab));
+  if (drawn === undefined || drawn.disabled === true) return false;
+  await view.select({ type: "Tabs" }, tab);
+  await view.settled();
+  return true;
+}
+
+/** The control a person reaches for, on the tab that draws it. */
+async function field(view: TestPanel, label: string): Promise<TestElement> {
+  const tab = tabFor(label);
+  if (tab !== null) await showTab(view, tab);
+  return controlFor(view, label);
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
   await view.press({ type: "Button", text: "Open" });
   await view.settled();
-  return view;
 }
 
 function controlFor(view: TestPanel, label: string): TestElement {
@@ -220,8 +258,8 @@ function controlFor(view: TestPanel, label: string): TestElement {
   return found;
 }
 
-function valueOf(view: TestPanel, label: string): unknown {
-  return view.valueOf(controlFor(view, label));
+async function valueOf(view: TestPanel, label: string): Promise<unknown> {
+  return view.valueOf(await field(view, label));
 }
 
 /** Every string the panel drew, so a claim about the screen is a claim about the tree. */
@@ -271,7 +309,7 @@ function editLinesSince(view: TestPanel, atRest: ReadonlySet<string>): string[] 
 
 /** The button that sends the edits, or nothing when the panel draws none. */
 function saveButton(view: TestPanel): TestElement | null {
-  return view.find({ type: "Button", text: "Save" });
+  return view.find({ type: "Button", text: /^Save/ });
 }
 
 /** Whether the panel draws a Save that can be pressed. */
@@ -281,7 +319,7 @@ function pressableSave(view: TestPanel): boolean {
 }
 
 function pressSave(view: TestPanel): Promise<void> {
-  return view.press({ type: "Button", text: "Save" });
+  return view.press({ type: "Button", text: /^Save/ });
 }
 
 /** Wait until `ready()` says so, and say what never arrived when it does not. */
@@ -309,13 +347,13 @@ test("an edit is listed by label with the value it holds, and only an edit makes
     }
     const resting = saveButton(view);
     assert.ok(resting === null || resting.disabled === true, "with no edits held there is no Save that can be pressed");
-    for (const [label, value] of edits) await view.type(controlFor(view, label), value, { replace: true });
+    for (const [label, value] of edits) await view.type(await field(view, label), value, { replace: true });
     const listed = lines(view);
     for (const [label, value] of edits) {
       assert.ok(listed.some((line) => line.includes(label)), `the change to "${label}" is listed under its label; the screen says ${listed.join(" | ")}`);
       assert.ok(listed.some((line) => line.includes(value)), `and it is listed with the new value "${value}"`);
     }
-    assert.equal(valueOf(view, "Team name"), "Delivery, renamed", "the field itself holds what was typed");
+    assert.equal(await valueOf(view, "Team name"), "Delivery, renamed", "the field itself holds what was typed");
     const pressed = saveButton(view);
     assert.ok(pressed !== null && pressed.disabled === false, "with edits held, Save can be pressed");
   } finally {
@@ -330,7 +368,7 @@ test("one press sends one saveDocument for the file on screen, against the hash 
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     // Someone else writes the file while the edits are held, and nobody refreshes the screen. The
     // save is an answer about the bytes the person read, so it carries that hash and nothing else.
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
@@ -351,8 +389,8 @@ test("the document sent is the file's own text with only the edited fields chang
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
-    await view.type(controlFor(view, "Member 1 instructions"), "Quote the file and the line.", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Member 1 instructions"), "Quote the file and the line.", { replace: true });
     await pressSave(view);
     const expected = JSON.parse(TEXT_A) as Doc;
     asRecord(expected["team"])["name"] = "Delivery, renamed";
@@ -369,8 +407,8 @@ test("a value too long for a control goes back whole", async () => {
   });
   const view = await openPanel(requests);
   try {
-    assert.equal(controlFor(view, "Member 2 instructions").disabled, true, "the field nobody may edit is shown cut short");
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    assert.equal((await field(view, "Member 2 instructions")).disabled, true, "the field nobody may edit is shown cut short");
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     await pressSave(view);
     assert.equal(memberAt(saved[0]?.doc, 2)["instructions"], TOO_LONG, "the value the panel could not show is sent as the file holds it");
   } finally {
@@ -384,10 +422,10 @@ test("clearing an optional field takes the key out, and one the file never had i
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team description"), "", { replace: true });
-    await view.type(controlFor(view, "Member 1 effort"), "", { replace: true });
-    await view.type(controlFor(view, "Member 3 model"), "local-model-two", { replace: true });
-    await view.type(controlFor(view, "Member 3 model"), "", { replace: true });
+    await view.type(await field(view, "Team description"), "", { replace: true });
+    await view.type(await field(view, "Member 1 effort"), "", { replace: true });
+    await view.type(await field(view, "Member 3 model"), "local-model-two", { replace: true });
+    await view.type(await field(view, "Member 3 model"), "", { replace: true });
     await pressSave(view);
     const doc = saved[0]?.doc;
     assert.ok(doc !== undefined, "the save carries a document");
@@ -408,10 +446,10 @@ test("the enabled switch follows the file's own rule: off writes false, on remov
   });
   const view = await openPanel(requests);
   try {
-    assert.equal(valueOf(view, "Member 1 enabled"), true, "a member the file says nothing about starts on");
-    assert.equal(valueOf(view, "Member 2 enabled"), false, "and one the file turned off starts off");
-    await view.toggle(controlFor(view, "Member 1 enabled"));
-    await view.toggle(controlFor(view, "Member 2 enabled"));
+    assert.equal(await valueOf(view, "Member 1 enabled"), true, "a member the file says nothing about starts on");
+    assert.equal(await valueOf(view, "Member 2 enabled"), false, "and one the file turned off starts off");
+    await view.toggle(await field(view, "Member 1 enabled"));
+    await view.toggle(await field(view, "Member 2 enabled"));
     await pressSave(view);
     const doc = saved[0]?.doc;
     assert.ok(doc !== undefined, "the save carries a document");
@@ -439,21 +477,21 @@ for (const status of ["saved", "unchanged"] as const) {
     try {
       const atRest = new Set(lines(view));
       const typed = "Delivery, renamed";
-      await view.type(controlFor(view, "Team name"), typed, { replace: true });
+      await view.type(await field(view, "Team name"), typed, { replace: true });
       assert.equal(panel.lastSave(), null, "nothing has been saved yet");
       const readsBefore = documentReads.length;
       await pressSave(view);
       assert.equal(saved.length, 1, "one save went out");
       await until(() => documentReads.length > readsBefore, "the panel to read the file back after the answer");
       await view.settled();
-      assert.equal(valueOf(view, "Team name"), status === "saved" ? typed : TEAM_A.name, "the field holds the value the file carries now");
+      assert.equal(await valueOf(view, "Team name"), status === "saved" ? typed : TEAM_A.name, "the field holds the value the file carries now");
       assert.ok(
         !lines(view).some((line) => line.includes("Team name")),
         `the saved change is no longer listed; the screen says ${lines(view).join(" | ")}`,
       );
       assert.deepEqual(editLinesSince(view, atRest), [], "and nothing is said about edits nobody holds any more");
       assert.equal(panel.lastSave(), status, "the panel keeps the answer for the Save callout");
-      await view.type(controlFor(view, "Team name"), "Typed after the save", { replace: true });
+      await view.type(await field(view, "Team name"), "Typed after the save", { replace: true });
       assert.equal(panel.lastSave(), null, "and the next edit clears it");
     } finally {
       await view.unmount();
@@ -468,13 +506,13 @@ test("a refusal keeps every edit and says the worker's own reason", async () => 
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Lead instructions"), "Add a line about the release.", { replace: true });
-    await view.toggle(controlFor(view, "Member 2 enabled"));
+    await view.type(await field(view, "Lead instructions"), "Add a line about the release.", { replace: true });
+    await view.toggle(await field(view, "Member 2 enabled"));
     await pressSave(view);
     assert.equal(saved.length, 1, "the press reached the worker once");
     assert.ok(drawn(view).includes(reason), `the worker's reason is what a person reads; the screen says ${drawn(view).join(" | ")}`);
-    assert.equal(valueOf(view, "Lead instructions"), "Add a line about the release.", "the typed edit stays where it was typed");
-    assert.equal(valueOf(view, "Member 2 enabled"), true, "and the flipped switch stays flipped");
+    assert.equal(await valueOf(view, "Lead instructions"), "Add a line about the release.", "the typed edit stays where it was typed");
+    assert.equal(await valueOf(view, "Member 2 enabled"), true, "and the flipped switch stays flipped");
     const listed = lines(view);
     assert.ok(listed.some((line) => line.includes("Lead instructions")), "both are still listed as changes; the screen says " + listed.join(" | "));
     assert.ok(listed.some((line) => line.includes("Member 2 enabled")), "including the switch");
@@ -491,7 +529,7 @@ test("a second press while a save is in flight sends nothing more", async () => 
   const { requests, saved } = panelRequests(filesAsMounted(), { save: () => inFlight });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     // The press stays outstanding while the worker has not answered, as it does on a slow write.
     const first = pressSave(view).then(() => undefined, () => undefined);
     await until(() => saved.length === 1, "the first save to reach the worker");
@@ -520,12 +558,12 @@ test("a save refused as stale keeps the draft and writes nothing", async () => {
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
     await pressSave(view);
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(files.get(FILE_A)?.text, TEXT_REWRITTEN, "the other writer's bytes stand");
-    assert.equal(valueOf(view, "Team name"), "Delivery, renamed", "the draft is still on screen");
+    assert.equal(await valueOf(view, "Team name"), "Delivery, renamed", "the draft is still on screen");
     assert.ok(lines(view).some((line) => line.includes("Team name")), "and still listed as a change");
     assert.equal(panel.lastSave(), null, "a refused save leaves no saved answer");
     assert.equal(pressableSave(view), true, "Save can be pressed again");
@@ -542,10 +580,10 @@ test("a save nobody answers keeps the draft", async () => {
   });
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     await pressSave(view);
     assert.equal(saved.length, 1, "the press reached the worker");
-    assert.equal(valueOf(view, "Team name"), "Delivery, renamed", "the draft is still on screen");
+    assert.equal(await valueOf(view, "Team name"), "Delivery, renamed", "the draft is still on screen");
     assert.equal(panel.lastSave(), null, "and nothing was saved");
     assert.equal(pressableSave(view), true, "Save can be pressed again");
   } finally {
@@ -557,9 +595,9 @@ test("a value typed and then put back is no change", async () => {
   const { requests, saved } = panelRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Team name"), "Delivery, renamed", { replace: true });
+    await view.type(await field(view, "Team name"), "Delivery, renamed", { replace: true });
     assert.equal(pressableSave(view), true, "a typed value is a change");
-    await view.type(controlFor(view, "Team name"), TEAM_A.name, { replace: true });
+    await view.type(await field(view, "Team name"), TEAM_A.name, { replace: true });
     assert.equal(pressableSave(view), false, "the same value put back is none");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
@@ -573,12 +611,10 @@ test("opening another file takes the draft with it, and Save has nothing to send
   const { requests, saved } = panelRequests(files);
   const view = await openPanel(requests);
   try {
-    await view.type(controlFor(view, "Member 1 name"), "Renamed by hand", { replace: true });
-    await view.type({ type: "Input", label: "Team file" }, "/project/work/other.team.json", { replace: true });
-    await view.press({ type: "Button", text: "Open" });
-    await view.settled();
-    assert.equal(valueOf(view, "Team name"), "Delivery, rewritten by hand", "the other file's own text fills the fields");
-    assert.equal(valueOf(view, "Member 1 name"), MEMBER_1.name, "and none of the draft is in them");
+    await view.type(await field(view, "Member 1 name"), "Renamed by hand", { replace: true });
+    await openFile(view, "/project/work/other.team.json");
+    assert.equal(await valueOf(view, "Team name"), "Delivery, rewritten by hand", "the other file's own text fills the fields");
+    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_1.name, "and none of the draft is in them");
     assert.equal(pressableSave(view), false, "so Save has no change to send");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
@@ -595,9 +631,9 @@ test("a member added, edited and removed is saved without moving any other membe
     // Removing the first member renumbers the rest, and each keeps its own values.
     assert.equal(panel.removeMember(0), true, "a member can be removed while others remain");
     await view.settled();
-    assert.equal(valueOf(view, "Member 1 name"), MEMBER_2.name, "the second member is now the first");
-    assert.equal(valueOf(view, "Member 1 agent"), MEMBER_2.agent, "and brought its own agent");
-    assert.equal(valueOf(view, "Member 2 name"), MEMBER_3.name, "the third is now the second");
+    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_2.name, "the second member is now the first");
+    assert.equal(await valueOf(view, "Member 1 agent"), MEMBER_2.agent, "and brought its own agent");
+    assert.equal(await valueOf(view, "Member 2 name"), MEMBER_3.name, "the third is now the second");
     assert.deepEqual(
       lines(view).filter((line) => /removed|added|Member \d/.test(line)),
       ["Verifier: removed"],
@@ -606,11 +642,11 @@ test("a member added, edited and removed is saved without moving any other membe
     const added = panel.addMember();
     await view.settled();
     assert.equal(added, 2, "the new member comes last");
-    assert.equal(valueOf(view, "Member 3 name"), "New member", "it starts with the name the panel gives it");
-    assert.equal(valueOf(view, "Member 3 writes"), false, "and can not write");
-    await view.type(controlFor(view, "Member 3 name"), "Reviewer", { replace: true });
-    await view.type(controlFor(view, "Member 3 when to use"), "Reads the diff and reports what it finds.", { replace: true });
-    await view.type(controlFor(view, "Member 3 agent"), "pi", { replace: true });
+    assert.equal(await valueOf(view, "Member 3 name"), "New member", "it starts with the name the panel gives it");
+    assert.equal(await valueOf(view, "Member 3 writes"), false, "and can not write");
+    await view.type(await field(view, "Member 3 name"), "Reviewer", { replace: true });
+    await view.type(await field(view, "Member 3 when to use"), "Reads the diff and reports what it finds.", { replace: true });
+    await view.type(await field(view, "Member 3 agent"), "pi", { replace: true });
     assert.ok(lines(view).some((line) => line.includes("Reviewer: added")), "the new member is listed as added");
     await pressSave(view);
     assert.equal(saved.length, 1, "one save went out");
@@ -631,7 +667,7 @@ test("the last member cannot be removed, and a member that is not there is not r
     assert.equal(panel.removeMember(5), false, "a place past the list removes nothing");
     assert.equal(panel.removeMember(-1), false, "and neither does one before it");
     await view.settled();
-    assert.equal(valueOf(view, "Member 1 name"), MEMBER_3.name, "the member is still drawn");
+    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_3.name, "the member is still drawn");
     assert.equal(pressableSave(view), false, "and nothing changed");
     assert.equal(panel.addMember(), 1, "one more can be added");
     assert.equal(panel.removeMember(1), true, "and then removed again");

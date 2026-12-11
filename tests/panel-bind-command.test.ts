@@ -223,10 +223,48 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
   const view = await mount(panel, { host: mockHost({ requests }) });
   await view.settled();
-  await view.type({ type: "Input", label: "Team file" }, FILE_A, { replace: true });
+  await openFile(view, FILE_A);
+  return view;
+}
+
+/** Which of the three tabs draws a field: the members' fields live under Members, the box for
+ *  the file under File & setup, and everything else under Team. A field outside the tabs - the
+ *  section that starts a new team - belongs to none of them, and answering `null` leaves the
+ *  screen where it is. */
+function tabFor(label: string): "team" | "members" | "file" | null {
+  if (label.startsWith("Member ")) return "members";
+  if (label === "Team file") return "file";
+  if (label.startsWith("Team name") || label.startsWith("Team description") || label.startsWith("Lead ")) return "team";
+  return null;
+}
+
+/** The three tabs, in the order the strip draws them. */
+const TABS = ["team", "members", "file"] as const;
+
+/** Move the screen to one of the three tabs and wait for it to draw. A tab the panel disabled is
+ *  refused by Orca, so a test asks first: a field of a file that is not a team cannot be reached,
+ *  and reaching for it is the panel's business, not the test's. */
+async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promise<boolean> {
+  const drawn = view.findAll({ type: "Tab" }).at(TABS.indexOf(tab));
+  if (drawn === undefined || drawn.disabled === true) return false;
+  await view.select({ type: "Tabs" }, tab);
+  await view.settled();
+  return true;
+}
+
+/** The control a person reaches for, on the tab that draws it. */
+async function field(view: TestPanel, label: string): Promise<TestElement> {
+  const tab = tabFor(label);
+  if (tab !== null) await showTab(view, tab);
+  return controlFor(view, label);
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
   await view.press({ type: "Button", text: "Open" });
   await view.settled();
-  return view;
 }
 
 function controlFor(view: TestPanel, label: string): TestElement {
@@ -305,8 +343,8 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
     assert.ok(atRest !== undefined, "the line is on the screen before anyone edits");
     assert.ok(atRest.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the bot the saved file holds");
 
-    await view.type(controlFor(view, "Lead bot"), "crew-two", { replace: true });
-    await view.press({ type: "Button", text: "Save" });
+    await view.type(await field(view, "Lead bot"), "crew-two", { replace: true });
+    await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
 
     assert.equal(saved.length, 1, "one save carried the edit to the worker");
@@ -325,7 +363,7 @@ test("an edit that was never saved changes no part of the command", async () => 
   try {
     const before = addLine(view);
     assert.ok(before !== undefined, "the line is on the screen before anyone edits");
-    await view.type(controlFor(view, "Lead bot"), "crew-two", { replace: true });
+    await view.type(await field(view, "Lead bot"), "crew-two", { replace: true });
     await view.settled();
     assert.equal(saved.length, 0, "typing saves nothing, so the file the command describes is the file on disk");
     assert.equal(addLine(view), before, "and the line the owner would paste is the one that was there before the edit");
@@ -450,10 +488,8 @@ test("the panel never runs the command it shows", async () => {
   const view = await mount(panel, { host: mockHost({ requests }) });
   try {
     await view.settled();
-    await view.type({ type: "Input", label: "Team file" }, FILE_A, { replace: true });
-    await view.press({ type: "Button", text: "Open" });
-    await view.settled();
-    await view.press({ type: "Button", text: "Refresh" });
+    await openFile(view, FILE_A);
+    await view.press({ type: "IconButton", label: "Refresh" });
     await view.settled();
 
     assert.ok(addLine(view) !== undefined, "the line is on the screen, which is the whole of what the panel does with it");

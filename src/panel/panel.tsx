@@ -39,21 +39,26 @@
 // take in the browser sandbox (amendment 53).
 import {
   atom,
+  Badge,
+  Box,
   Button,
   Callout,
   Card,
+  Code,
   Collapsible,
   EmptyState,
   Heading,
+  IconButton,
   Input,
   List,
   ListItem,
   Row,
   Stack,
   Switch,
+  Tab,
+  Tabs,
   Text,
   Textarea,
-  Toolbar,
   plugin,
   read,
   set,
@@ -89,7 +94,7 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
-import { applyEdit, changesFor, sectionsFor, type TeamField } from "./team-form.ts";
+import { applyEdit, changesFor, sectionsFor, type Change, type FieldSection, type TeamField } from "./team-form.ts";
 
 import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
 import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "./check-screen.ts";
@@ -160,6 +165,19 @@ const droppedEdits = atom<Notice[]>([]);
  * nothing about a team file" from quietly becoming "there is no team file". */
 const asked = atom(false);
 const busy = atom(false);
+// The three tabs, by the values the strip carries. The header's folder button moves the screen to
+// File & setup, so a tab is a value the panel sets and not only one the person picks.
+const TAB_TEAM = "team";
+const TAB_MEMBERS = "members";
+const TAB_FILE = "file";
+/**
+ * The tab the person is on. An atom and not a `defaultValue`: the header's folder button has to
+ * be able to move the screen to File & setup, and a tab strip that holds its own selection cannot
+ * be moved. Nothing about it is persisted; a panel that opens has been shown nothing, and a
+ * remembered tab would be a choice somebody else made. When the answer is not a team at all the
+ * strip opens on File & setup, because the one thing a person can still do is name another file.
+ */
+const tab = atom<string>(TAB_TEAM);
 // The path the person typed and the path actually in force are kept apart on purpose.
 // `targetDraft` is what the box shows, which changes under every keystroke; `target` is what the
 // last press of Open settled on, and it is the only one requests carry. A screen that asked
@@ -378,7 +396,7 @@ export function removeMember(index: number): boolean {
 
 async function load(): Promise<void> {
   // The one target every request on this screen is made against, read once. Read per request
-  // and the status line, the listing and the fields would answer for whatever the box happened
+  // and the header, the listing and the fields would answer for whatever the box happened
   // to hold as each of them happened to fire. Wrapped once here,
   // because a request asks for a target as a field of its input and not as the input itself.
   const aimed = requested();
@@ -410,13 +428,16 @@ async function load(): Promise<void> {
  * Aim the screen at a file it has just learned about, exactly as a press of Open aims it at a path a
  * person typed: the box shows that path, the requests carry it, and the next panel of this plugin
  * opens on it. The create that answers `saved` hands back the file it put down, so the fields, the
- * status line and the remembered file all move to the new team at once, and nobody has to type the
+ * the header, the listing and the remembered file all move to the new team at once, and nobody has to type the
  * path they just named into a second box.
  */
 function openTeamFile(path: string): void {
   set(targetDraft, path);
   set(target, { path });
   set(openedTeamFile, path);
+  // Choosing a file is choosing a team to read, so the screen lands on the team it just opened
+  // rather than leaving the person on the tab they pressed from.
+  set(tab, TAB_TEAM);
   void load();
 }
 
@@ -488,6 +509,9 @@ export function setup(ctx: PanelContext): () => void {
   // the panel that was closed still holding what somebody typed into it.
   set(draft, null);
   set(saveResult, null);
+  // A run also starts on the Team tab: which tab a person left open belongs to the panel that was
+  // closed, not to the one that opens.
+  set(tab, TAB_TEAM);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
@@ -514,127 +538,260 @@ export function setup(ctx: PanelContext): () => void {
 export default function Panel(): OrcaNode {
   return (
     <Stack gap="md">
-      <Toolbar label="Team">
-        {/* The one way this surface can be aimed. Orca gives a panel a focused workspace's id,
-            branch and display name and no path of its own, there is no document to read a file
-            from, and there is no picker to choose one with, so a path has to be something a
-            person types and presses. It travels with the requests; the worker is never told it
-            exists, so no other panel and no status line inherits it. */}
-        <Input
-          label="Team file"
-          placeholder="a team name, or an absolute path to a .team.json file"
-          value={read(targetDraft)}
-          disabled={read(busy)}
-          maxLength={MAX_PROP}
-          onChange={(value) => set(targetDraft, value)}
-        />
-        <Button
-          icon="search"
-          variant="ghost"
-          disabled={read(busy)}
-          onPress={() => {
-            // The box decides what is in force, in both directions: typed text becomes the
-            // aim, and clearing the box and pressing is how a person gets the search back. The
-            // path a press settles on is the one the next panel opens on, and an empty box is
-            // what forgets it.
-            const typed = read(targetDraft).trim();
-            set(target, typed === "" ? undefined : { path: typed });
-            set(openedTeamFile, typed);
-            void load();
-          }}
-        >
-          Open
-        </Button>
-        <Button icon="refresh" variant="ghost" disabled={read(busy)} onPress={() => void load()}>
-          Refresh
-        </Button>
-        <Button
-          icon="gauge"
-          variant="ghost"
-          disabled={read(busy)}
-          onPress={() => {
-            // Re-checking runs the check against the file on screen, so the bar the check
-            // repaints and this screen describe the same file.
-            const aimed = read(target);
-            void ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
-          }}
-        >
-          Check again
-        </Button>
-      </Toolbar>
-      {statusLine()}
+      {headerCard()}
+      {problemsCallout()}
+      {saveCallout()}
       {notices()}
-      {teamList()}
-      {bodySlot()}
       {/* Starting a team is what a person needs most when no team file is open, so this section is
           drawn in every state the panel can be in. It is closed at first, which is what keeps its
-          preset request from going out until somebody means to start a team. */}
+          preset request from going out until somebody means to start a team. The header's
+          "New team" button opens it, which is the press this section's own title makes. */}
       <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
+      {bodySlot()}
     </Stack>
   );
 }
 
-/**
- * The panel's own line about the check, built from the facts the worker shares: the answer, the
- * counted lines and the classes it could not check here. The bar's tooltip is deliberately not
- * read - it addresses someone looking at the status bar, and the sentence that tells them where
- * to click would tell a person already inside this panel to open this panel. The line is plain
- * text: the panel owns no colour, so it cannot make a claim a colour alone would carry.
- */
-function statusLine(): OrcaNode {
-  const line = read(status);
-  if (line === null) return <Text muted>Waiting for the worker.</Text>;
-  const facts = statusFacts(line);
-  return (
-    <Row gap="sm" align="center" wrap>
-      <Text>{panelWords(line)}</Text>
-      {facts === "" ? null : <Text muted>{clip(facts)}</Text>}
-    </Row>
-  );
-}
+/** What the header says for its name when the worker has named no team. */
+const PANEL_TITLE = "Agent Profiles";
 
-/** The state's own name, in this panel's words. A digit appears only where a line was counted. */
-function panelWords(line: WorkerStatus): string {
+/**
+ * The header's one badge, from the count the worker made and the answer's tag, and nothing else.
+ *
+ * The digit is `WorkerStatus.problems.length`, the same list the callout under the header draws,
+ * so one screen cannot show four problems while the bar numbers three. Where nothing was counted
+ * the badge says the state's own name instead, and `success` belongs to exactly one reading: a
+ * team the rules had nothing to say about at all. Entries the rules reported without refusing are
+ * amber, and so are the entries this host could not answer for, because a green badge above either
+ * is a verdict of clean that no check handed over.
+ */
+function statusBadge(): OrcaNode {
+  const line = read(status);
+  if (line === null) return null;
+  // Where the check counted lines, the digit is the whole of the badge: it is `problems.length`,
+  // the length of the very list the callout under the header draws. Where it counted nothing the
+  // badge names the state instead, because a zero printed over a file nobody read would read as a
+  // settled question.
   const count = line.problems.length;
-  const counted = `${String(count)} ${count === 1 ? "problem" : "problems"}`;
+  if (count !== 0) return <Badge tone="danger">{`${String(count)} ${count === 1 ? "problem" : "problems"}`}</Badge>;
   switch (line.team.state) {
     case "unchecked":
-      return "checking";
-    case "none":
-      return "no team file";
-    case "unlistable":
-      return counted;
-    case "unreadable":
-    case "invalid":
-    case "refused":
-      return counted;
-    case "ambiguous":
-      return "choose a team file";
+      return <Badge tone="warning">Not checked</Badge>;
     case "checkFailed":
-      return "the check failed";
+      return <Badge tone="warning">Could not check</Badge>;
+    case "none":
+      return <Badge tone="neutral">No team file</Badge>;
+    case "ambiguous":
+      return <Badge tone="neutral">Choose a team file</Badge>;
+    case "unlistable":
+      return <Badge tone="danger">Could not read the folder</Badge>;
+    case "unreadable":
+      return <Badge tone="danger">Could not read the file</Badge>;
+    case "invalid":
+      return <Badge tone="danger">Not valid JSON</Badge>;
+    case "refused":
+      return <Badge tone="danger">Does not match the team format</Badge>;
     case "team": {
-      if (count !== 0) return counted;
-      // Nothing is counted, so no digit may be printed as if something were; and "no problems"
-      // is a clean bill of health the answer has not earned while the rules' own entries are
-      // listed under it. The card below names those entries and numbers them, so the words above
-      // the list and the list are one quantity.
+      // Nothing is counted, so no digit may be printed as if something were; and "Valid" is a
+      // clean bill of health the answer has not earned while the rules' own entries are listed
+      // under it. The callout below names those entries and numbers them, so the badge above the
+      // list and the list are one quantity.
       const reported = reportedCount(line.team);
-      if (reported !== 0) return `${String(reported)} reported`;
-      // The bar's sentence at the card's length, with the validator's own word for the entries: the
-      // check refusing nothing is not the slots having passed, and the entries behind them were
-      // never examined.
+      if (reported !== 0) return <Badge tone="warning">{`${String(reported)} reported`}</Badge>;
+      // The check refusing nothing is not the slots having passed: the entries behind them were
+      // never examined, and the validator's own word for them is the word the badge uses.
       const held = heldCount(line.team);
-      if (held !== 0) return `The check ran and refused nothing; ${String(held)} ${held === 1 ? "entry" : "entries"} ${held === 1 ? "is" : "are"} ${UNVERIFIED_WORD}, for a host that could not be asked.`;
-      return "no problems";
+      if (held !== 0) return <Badge tone="warning">{`${String(held)} ${UNVERIFIED_WORD}`}</Badge>;
+      return <Badge tone="success">Valid</Badge>;
     }
   }
 }
+/**
+ * The panel's own top: the team's name, the one badge the check earned, and the four things a
+ * person can ask for from anywhere on the screen.
+ *
+ * The path is not here. It is the file's own address rather than anything about the team, and the
+ * top of the panel is the most valuable space on it, so the path sits in File & setup instead.
+ * Save is the only solid button on the screen, which is what makes it findable at a glance; every
+ * other button on this panel is an outline or an icon.
+ */
+function headerCard(): OrcaNode {
+  const answer = read(detail);
+  const team = answer === null || answer.state !== "team" ? null : answer;
+  const changes = changesForDraft();
+  return (
+    <Box background="muted" padding="md" radius="md" gap="sm">
+      <Row gap="sm" align="center" wrap>
+        <Heading level={2}>{clip(team === null ? PANEL_TITLE : team.team)}</Heading>
+        {statusBadge()}
+      </Row>
+      <Row gap="sm" align="center" wrap>
+        {/* One press hands the whole draft to the worker as one document. Putting bytes on disk is
+            the worker's work, and nothing goes there before this press; with nothing held the
+            button cannot be pressed, because there is nothing to write. */}
+        <Button
+          variant="solid"
+          tone="accent"
+          disabled={changes.length === 0 || read(busy) || saving}
+          onPress={() => void saveDraft()}
+        >
+          {changes.length === 0 ? "Save" : `Save ${String(changes.length)} ${changes.length === 1 ? "change" : "changes"}`}
+        </Button>
+        <Button variant="outline" tone="accent" icon="add" onPress={() => openNewTeamSection(ask, options)}>
+          New team
+        </Button>
+        <IconButton icon="refresh" label="Refresh" disabled={read(busy)} onPress={() => void load()} />
+        <IconButton icon="gauge" label="Check again" disabled={read(busy)} onPress={() => void recheck()} />
+        {/* The file switching lives in File & setup; this is the shortcut to it, which is what
+            keeps "open another file" reachable from the top of the panel in every state. */}
+        <IconButton icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
+      </Row>
+      {changes.length === 0 ? null : (
+        <Stack gap="xs">
+          <Text muted>What Save would write:</Text>
+          {changes.map((each, index) => (
+            <Text key={positionKey("header.change", index)}>{clip(`${each.label}: ${each.value}`)}</Text>
+          ))}
+        </Stack>
+      )}
+    </Box>
+  );
+}
 
-/** What the check can say about itself beyond its state: only the classes it could not test. */
-function statusFacts(line: WorkerStatus): string {
-  if (line.team.state === "checkFailed") return "the check did not finish, so what it found is unknown";
-  if (!line.checked) return "the first check has not finished";
-  return line.hostFactsUnavailable.length === 0 ? "" : `these could not be checked here: ${line.hostFactsUnavailable.join(", ")}`;
+/** What the last press of Save did, in the owner's words, until the next edit or another file. */
+function saveCallout(): OrcaNode {
+  const result = read(saveResult);
+  if (result === null) return null;
+  const opened = read(document);
+  const path = opened === null || opened.state !== "document" ? "" : opened.path;
+  if (result === "saved") {
+    const name = path === "" ? "" : path.slice(path.lastIndexOf("/") + 1);
+    return <Callout tone="success" title={name === "" ? "Saved" : clipProp(`Saved to ${name}`)} icon="check" />;
+  }
+  return <Callout tone="neutral" title="No change: the file already said this" icon="info" />;
+}
+
+
+
+/**
+ * What the check has against the file, listed under the header in the worker's own words.
+ *
+ * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout
+ * draws every line of it, so one screen cannot show four problems while the bar shows three. The
+ * entries the rules reported without refusing keep a sentence of their own because they are not
+ * counted, and the entries this host could not answer for keep theirs because a check that could
+ * not ask has settled nothing. A clean file gets no callout at all: the badge says it.
+ */
+/**
+ * What the check has against the file, listed under the header in the worker's own words.
+ *
+ * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout
+ * draws every line of it, so one screen cannot show four problems while the bar shows three. The
+ * digit is printed once, by the badge, which is what keeps the header's number and these rows one
+ * quantity rather than two claims side by side. The entries the rules reported without refusing
+ * keep a sentence of their own because they are not counted, and the entries this host could not
+ * answer for keep theirs because a check that could not ask has settled nothing. A clean file gets
+ * no callout at all: the badge says it.
+ */
+function problemsCallout(): OrcaNode {
+  const answer = read(detail);
+  if (answer === null || answer.state !== "team") return null;
+  const lines = read(status)?.problems ?? [];
+  const counted = new Set(lines);
+  const reported = reportedIssues(answer.issues).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
+  const held = answer.issues.filter((issue) => entryGroup(issue.layer) === "held");
+  if (lines.length === 0 && reported.length === 0 && held.length === 0) return null;
+  const layerOf = new Map(lines.map((line) => [line, answer.issues.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
+  const listed = lines.length + reported.length;
+  return (
+    <Callout
+      tone={lines.length === 0 ? "warning" : "danger"}
+      title={
+        lines.length !== 0
+          ? `${String(lines.length)} counted, the same lines the bar numbers`
+          : reported.length !== 0
+            ? `${String(reported.length)} reported by the rules, none of them refused`
+            : `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}`
+      }
+      icon={lines.length === 0 ? "warning" : "error"}
+    >
+      {/* More than three lines go into a Collapsible, open at first: the panel starts as
+          informative as it was, and the owner can put the list away without losing the count the
+          title already states. */}
+      {listed > 3 ? (
+        <Collapsible title={`${String(listed)} lines`} defaultOpen>
+          <CountedLines lines={lines} layers={layerOf} />
+          {reportedLines(reported)}
+        </Collapsible>
+      ) : (
+        <Stack gap="xs">
+          <CountedLines lines={lines} layers={layerOf} />
+          {reportedLines(reported)}
+        </Stack>
+      )}
+      {held.length === 0 ? null : (
+        <Text muted>
+          {`${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}: this host could not answer for ${held.length === 1 ? "it" : "them"}, so nothing was counted against the file. File & setup lists ${held.length === 1 ? "it" : "them"}.`}
+        </Text>
+      )}
+    </Callout>
+  );
+}
+
+/** The entries the rules raised without refusing them, under a sentence that says so. */
+function reportedLines(reported: readonly TeamStatusIssue[]): OrcaNode {
+  if (reported.length === 0) return null;
+  return (
+    <Stack gap="xs">
+      <Text muted>Reported by the rules, and refused by none of them.</Text>
+      {reported.map((issue, index) => (
+        <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
+          <Text muted>{issue.layer}</Text>
+          <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
+        </Row>
+      ))}
+    </Stack>
+  );
+}
+
+/** The held, unverified entries, listed where the owner reads the file's own setup. */
+function heldEntries(held: readonly TeamStatusIssue[]): OrcaNode {
+  return (
+    <Collapsible
+      title="Not checked on this computer"
+      description={`${String(held.length)} this host could not answer, counted as no problem`}
+      defaultOpen
+    >
+      {held.length === 0 ? (
+        <Text muted>Nothing is waiting on a fact this host cannot supply.</Text>
+      ) : (
+        <Stack gap="xs">
+          {held.map((issue, index) => (
+            <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
+              <Text muted>{UNVERIFIED_WORD}</Text>
+              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
+            </Row>
+          ))}
+        </Stack>
+      )}
+    </Collapsible>
+  );
+}
+
+/** The held draft's changes, or none when no draft belongs to the document on screen. */
+function changesForDraft(): Change[] {
+  const opened = read(document);
+  const held = read(draft);
+  if (held === null || opened === null || opened.state !== "document") return [];
+  if (held.against !== `${opened.path}|${opened.hash}`) return [];
+  return changesFor(held.file, held.doc, held.origin);
+}
+
+/** Re-checking runs the check against the file on screen, so the bar the check repaints and this
+ *  screen describe the same file. */
+async function recheck(): Promise<void> {
+  const aimed = read(target);
+  await ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
 }
 
 function notices(): OrcaNode {
@@ -718,21 +875,71 @@ function aimedSentence(aimed: { path: string; listed: boolean; reason?: AimedPat
   }
 }
 
-function teamList(): OrcaNode {
+/**
+ * The file the screen is reading, from whichever answer carries it: the opened document first,
+ * and the path the worker named when no document came with it. A file nobody could read still has
+ * an address, and the person who has to go and fix it needs to know which file is meant.
+ */
+function openPath(): string | null {
+  const opened = read(document);
+  if (opened !== null && opened.state === "document") return opened.path;
+  const answer = read(detail);
+  if (answer === null) return null;
+  return "path" in answer ? answer.path : null;
+}
+
+/**
+ * The file the screen is reading, and the two ways to point it at another one.
+ *
+ * The box is the one way this surface can be aimed: Orca gives a panel a focused workspace's id,
+ * branch and display name and no path of its own, there is no document to read a file from, and
+ * there is no picker to choose one with, so a path has to be something a person types. Pressing
+ * Open and pressing Enter in the box settle on the same text; that text is what the requests
+ * carry, and the worker is never told it exists. The listing's rows press for the same reason
+ * choosing a file is a press: a row the person cannot press leaves the path they want on the
+ * screen and unopenable.
+ */
+function teamFileCard(): OrcaNode {
   const known = read(listing);
+  const path = openPath();
+  return (
+    <Card
+      title="Team file"
+      description={clipProp("the file the fields are filled from; Open and Enter in the box both settle on the text they hold")}
+    >
+      <Stack gap="sm">
+        {/* The path moved here from the top of the panel: it says where a file lives, which is
+            setup, not anything about the team the owner is reading. Drawn as a text child, so a
+            path longer than a prop may carry still reaches the screen whole. */}
+        {path === null ? null : <Code block>{clip(path)}</Code>}
+        <Row gap="sm" align="end" wrap>
+          <Input
+            label="Team file"
+            placeholder="a team name, or an absolute path to a .team.json file"
+            value={read(targetDraft)}
+            disabled={read(busy)}
+            maxLength={MAX_PROP}
+            onChange={(value) => set(targetDraft, value)}
+            onSubmit={() => openTyped()}
+          />
+          <Button icon="search" variant="outline" disabled={read(busy)} onPress={() => openTyped()}>
+            Open
+          </Button>
+        </Row>
+        {teamFiles(known)}
+      </Stack>
+    </Card>
+  );
+}
+
+/** The team files the worker resolved and listed, read by the one resolution rule every surface
+ *  uses (D15), beside the reason it did not list the path a person aimed at. */
+function teamFiles(known: TeamList | null): OrcaNode {
   if (known === null) return <Text muted>Asking the worker which team files it knows of.</Text>;
-  // The list is what the worker resolved and listed, read from the file system by the one
-  // resolution rule every surface uses (D15). It is not a switcher: choosing a different
-  // file here would put the panel out of step with the status line and the MCP server,
-  // which answer for the file the plugin resolves.
   if (known.unreadableDir !== undefined) {
     // A directory the search could not open has no listing, and "no team file was found" would
     // be a claim about it that nobody is in a position to make.
-    return (
-      <Card title="Team files" description={clipProp(known.unreadableDir)}>
-        <Text muted>The worker could not read this directory, so it cannot say what team files it holds.</Text>
-      </Card>
-    );
+    return <Text muted>{`The worker could not read ${known.unreadableDir}, so it cannot say what team files it holds.`}</Text>;
   }
   const aimed = known.aimed;
   const refused = aimed !== undefined && !aimed.listed;
@@ -742,50 +949,57 @@ function teamList(): OrcaNode {
     // path holds is not an answer about that path, and drawing those files here reads as though
     // the aimed path itself had been read. The search's sentence about finding nothing belongs to
     // a search, and no search ran.
-    return (
-      <Card title="Team files" description={clipProp("the path you typed in the Team file box")}>
-        <Text muted>{clip(aimedSentence(aimed))}</Text>
-      </Card>
-    );
+    return <Text muted>{clip(aimedSentence(aimed))}</Text>;
   }
   return (
-    <Card
-      title="Team files"
-      // The listing says how it got the file it is listing. "The plugin's own resolution" is
-      // true of a search and false of a path a person typed, and using it for the second case
-      // would dress their own file in the plugin's authority.
-      description={clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}
-    >
-      <Stack gap="xs">
-        {/* A readable file under the wrong name is still a file in this directory, so its reason
-            is said above the directory's own team files rather than instead of them. */}
-        {refused ? <Text muted>{clip(aimedSentence(aimed))}</Text> : null}
-        {known.files.length === 0 ? (
-          // The one screen allowed to say there is no team file, and it says where it looked.
-          // Naming the directory is the difference between advice and a dead end: an environment
-          // variable and a command flag are both levers this surface cannot pull, so the two
-          // things a person standing here can actually do are name a path above, or put a file
-          // in the one directory named below.
-          <Text muted>
-            {known.searchedFrom === undefined
-              ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
-              : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
-          </Text>
-        ) : (
+    <Stack gap="xs">
+      {/* The listing says how it got the file it is listing. "The plugin's own resolution" is
+          true of a search and false of a path a person typed, and using it for the second case
+          would dress their own file in the plugin's authority. */}
+      <Text muted>{clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}</Text>
+      {/* A readable file under the wrong name is still a file in this directory, so its reason
+          is said above the directory's own team files rather than instead of them. */}
+      {refused ? <Text muted>{clip(aimedSentence(aimed))}</Text> : null}
+      {known.files.length === 0 ? (
+        // The one screen allowed to say there is no team file, and it says where it looked.
+        // Naming the directory is the difference between advice and a dead end: an environment
+        // variable and a command flag are both levers this surface cannot pull, so the two
+        // things a person standing here can actually do are name a path above, or put a file
+        // in the one directory named below.
+        <Text muted>
+          {known.searchedFrom === undefined
+            ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
+            : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
+        </Text>
+      ) : (
         <List label="Team files">
-          {known.files.map((path, index) => (
+          {known.files.map((file, index) => (
             <ListItem
               key={positionKey("team-file", index)}
-              title={clipProp(path.slice(path.lastIndexOf("/") + 1))}
-              description={clipProp(path)}
-              current={path === known.current}
+              title={clipProp(file.slice(file.lastIndexOf("/") + 1))}
+              description={clipProp(file)}
+              current={file === known.current}
+              onPress={() => openTeamFile(file)}
             />
           ))}
         </List>
       )}
-      </Stack>
-    </Card>
+    </Stack>
   );
+}
+
+/**
+ * Aim the screen at the text the box holds, exactly as a press of Open does: typed text becomes
+ * the aim, and clearing the box and pressing is how a person gets the plugin's own search back.
+ * The path a press settles on is the one the next panel opens on, and an empty box is what forgets
+ * it. Enter in the box is the same press, so a person who has typed a path need never find the
+ * button beside it.
+ */
+function openTyped(): void {
+  const typed = read(targetDraft).trim();
+  set(target, typed === "" ? undefined : { path: typed });
+  set(openedTeamFile, typed);
+  void load();
 }
 
 /**
@@ -798,9 +1012,50 @@ function teamList(): OrcaNode {
  * second over the first. Each variant below carries what that state established, so a renderer
  * cannot reach for a path, a name or a count its answer never had.
  */
+/**
+ * The body: the tabs the team is read through, and above them the one message the answer's state
+ * owns when it is not a team at all.
+ *
+ * The answer's tag is the only thing that chooses between these. This replaced a function that
+ * inferred the state from which optional fields were present, and that inference is where every
+ * false claim in this panel's history came from - two team files in one directory and no team file
+ * at all both arrived as an empty object, and the screen drew the second over the first. Each
+ * renderer carries what its state established, so none can reach for a path, a name or a count its
+ * answer never had.
+ *
+ * File & setup is drawn whatever the state is, and is the tab a broken file opens on: a person
+ * standing at a file that cannot be read still has to be able to name another one. Team and
+ * Members are disabled beside such a file because there is no team to edit.
+ */
 function bodySlot(): OrcaNode {
   const answer = read(detail);
   if (answer === null) return read(asked) ? <NoAnswer /> : <Asking />;
+  const team = answer.state === "team" ? answer : null;
+  return (
+    <Stack gap="md">
+      {team === null ? stateMessage(answer) : missingDocument()}
+      {team === null ? null : <Text muted>Nothing is written until Save is pressed.</Text>}
+      <Tabs label="Team" value={team === null ? TAB_FILE : read(tab)} onChange={(next) => set(tab, next)}>
+        <Tab value={TAB_TEAM} label="Team" disabled={team === null}>
+          {team === null ? null : <TeamTab team={team} />}
+        </Tab>
+        <Tab value={TAB_MEMBERS} label={`Members (${String(memberCount(answer))})`} disabled={team === null}>
+          {team === null ? null : <MembersTab />}
+        </Tab>
+        <Tab value={TAB_FILE} label="File & setup">
+          <FileSetupTab answer={answer} />
+        </Tab>
+      </Tabs>
+    </Stack>
+  );
+}
+
+/**
+ * What a state that is not a team says about itself, in place of the two field tabs. The counted
+ * lines come from the worker, and a refusal says what it did to the file in the worker's own words;
+ * no branch here chooses a cause the answer did not hand over.
+ */
+function stateMessage(answer: TeamAnswer): OrcaNode {
   switch (answer.state) {
     case "unchecked":
       return <NotCheckedYet />;
@@ -819,6 +1074,7 @@ function bodySlot(): OrcaNode {
       return (
         <Callout tone="danger" title="The team file could not be read" icon="error">
           <Stack gap="xs">
+            <Text muted>{clip(answer.path)}</Text>
             <CountedLines lines={countedLines()} />
             <LeftAsItIs />
           </Stack>
@@ -828,6 +1084,7 @@ function bodySlot(): OrcaNode {
       return (
         <Callout tone="danger" title="The team file is not valid JSON" icon="error">
           <Stack gap="xs">
+            <Text muted>{clip(answer.path)}</Text>
             <CountedLines lines={countedLines()} />
             <LeftAsItIs />
           </Stack>
@@ -835,8 +1092,9 @@ function bodySlot(): OrcaNode {
       );
     case "refused":
       return (
-        <Callout tone="danger" title="The team file was refused by the shape rules" icon="error">
+        <Callout tone="danger" title="This file doesn't match the team format" icon="error">
           <Stack gap="xs">
+            <Text muted>{clip(answer.path)}</Text>
             <CountedLines lines={countedLines()} />
             <Text muted>Nothing from this file is drawn, because nothing in it has been read as a team.</Text>
             <LeftAsItIs />
@@ -852,8 +1110,112 @@ function bodySlot(): OrcaNode {
         </Callout>
       );
     case "team":
-      return <TeamBody team={answer} />;
+      return null;
   }
+}
+
+/** How many members the Members tab holds: the draft's own list when there is one, because that is
+ *  what the tab draws, and the roster the worker answered with until then. */
+function memberCount(answer: TeamAnswer): number {
+  const held = read(draft);
+  if (held !== null) {
+    const members = held.doc["members"];
+    if (Array.isArray(members)) return members.length;
+  }
+  return answer.state === "team" ? answer.members.length : 0;
+}
+
+/** The draft's blocks, or nothing when no draft belongs to the document on screen. */
+function draftSections(): readonly FieldSection[] | null {
+  const opened = read(document);
+  const held = read(draft);
+  if (held === null || opened === null || opened.state !== "document") return null;
+  if (held.against !== `${opened.path}|${opened.hash}`) return null;
+  return sectionsFor(held.doc);
+}
+
+/** The team's own fields: its name and description, then the lead's, each block under the heading
+ *  `sectionsFor` gives it. */
+function TeamTab({ team }: { team: TeamView }): OrcaNode {
+  const sections = draftSections();
+  return (
+    <Stack gap="md">
+      {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
+      {sections === null ? null : <FieldBlocks sections={sections.slice(0, 2)} prefix="team" />}
+    </Stack>
+  );
+}
+
+/** One member after another, in the document's own order, each block headed by that member's own
+ *  name. The whole roster is on this tab; the page is as long as the team. */
+function MembersTab(): OrcaNode {
+  const sections = draftSections();
+  if (sections === null) return null;
+  return <FieldBlocks sections={sections.slice(2)} prefix="member" />;
+}
+
+/** The file, the command that binds the lead, and the entries this host could not answer for. */
+function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
+  const team = answer.state === "team" ? answer : null;
+  return (
+    <Stack gap="md">
+      {teamFileCard()}
+      {/* The command and the unverified entries both belong to a file the worker read as a team.
+          A file nobody read has no lead to bind and no slot a host could have answered for, and
+          its own callout above the tabs already carries the reason the worker gave. */}
+      {team === null ? null : <BindCommandCard />}
+      {team === null ? null : heldEntries(team.issues.filter((issue) => entryGroup(issue.layer) === "held"))}
+    </Stack>
+  );
+}
+
+/**
+ * One block per section: the heading a person reads and the controls under it.
+ *
+ * The draft is the document the worker handed over, parsed, and every control reads and edits it,
+ * so a key no control shows stays in it as the file holds it. A field whose value is longer than a
+ * control may carry is shown cut short and disabled, because a save of half a value would write a
+ * file nobody wrote.
+ */
+function FieldBlocks({ sections, prefix }: { sections: readonly FieldSection[]; prefix: string }): OrcaNode {
+  const held = read(draft);
+  if (held === null) return null;
+  const doc = held.doc;
+  return (
+    <Stack gap="sm">
+      {sections.map((section, index) => (
+        <Stack key={positionKey(`fields.${prefix}`, index)} gap="xs">
+          <Heading level={3}>{clip(section.heading)}</Heading>
+          {section.fields.map((field) => fieldControl(field, doc))}
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+/** One control for one field, reading the draft and editing a copy of it. */
+function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode {
+  const value = field.read(doc);
+  const tooLong = typeof value === "string" && value.length > MAX_PROP;
+  const props = {
+    label: clipProp(field.label),
+    disabled: tooLong || read(busy),
+    onChange: (next: string | boolean) => void editDraft((target) => (applyEdit(target, field, next), true)),
+  };
+  // A value the panel cut short is shown as the file's own: its control is disabled and
+  // never answers back, so the cut is never an edit.
+  const shown = tooLong ? clipProp(value) : value;
+  // A box a person types into stops them at `MAX_PROP`, the very length the panel stops
+  // drawing at, so nobody is left holding an edit the screen cannot show them whole. The
+  // value an edit holds therefore never exceeds what a control may carry as a prop.
+  const typedProps = { ...props, maxLength: MAX_PROP };
+  return field.kind === "switch" ? (
+    <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
+  ) : field.kind === "multiline" ? (
+    <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={3} value={String(shown)} />
+  ) : (
+    <Input key={positionKey(`editor.${field.path}`, 0)} {...typedProps} value={String(shown)} />
+  );
 }
 
 /** The panel has asked and heard nothing back yet. This is the panel's own state, not the file's. */
@@ -928,109 +1290,6 @@ function MoreThanOneTeamFile({ dir, names }: { dir: string; names: readonly stri
   );
 }
 
-function TeamBody({ team }: { team: TeamView }): OrcaNode {
-  const held = team.issues.filter((issue) => issue.layer === "unverified");
-  return (
-    <Stack gap="md">
-      <Stack gap="xs">
-        <Heading level={1}>{clip(team.team)}</Heading>
-        <Text muted>{clip(team.path)}</Text>
-        {team.description === undefined ? null : <Text>{clip(team.description)}</Text>}
-      </Stack>
-      <EditorCard />
-      {missingDocument()}
-      <BindCommandCard />
-      <ProblemCard entries={team.issues} />
-      <HeldCard held={held} />
-    </Stack>
-  );
-}
-
-/**
- * The draft, drawn as one control per editable field, gathered into one block per
- * team, lead and member so a person reads one member's fields together.
- *
- * The draft is the document the worker handed over, parsed, and every control reads and edits it:
- * the members come in the document's own order, and a key no control shows stays in it as the
- * file holds it. The card opens with its Save button, so the way to write the file sits above the
- * fields rather than past the end of them: what differs from the file is listed by label with the
- * value it now holds, and one press hands the whole draft to the worker as one document.
- * Putting bytes on disk is the worker's work, and nothing goes there before that press. With
- * no change there is no list, and the button cannot be pressed. A field whose value is longer
- * than a control may carry is shown cut short and disabled, because a save of half a value would
- * write a file nobody wrote.
- */
-function EditorCard(): OrcaNode {
-  const answer = read(detail);
-  const opened = read(document);
-  const held = read(draft);
-  if (answer === null || answer.state !== "team" || opened === null || opened.state !== "document") {
-    return null;
-  }
-  if (held === null || held.against !== `${opened.path}|${opened.hash}`) return null;
-  const doc = held.doc;
-  const sections = sectionsFor(doc);
-  const changes = changesFor(held.file, doc, held.origin);
-  const control = (field: TeamField): OrcaNode => {
-    const value = field.read(doc);
-    const tooLong = typeof value === "string" && value.length > MAX_PROP;
-    const props = {
-      label: clipProp(field.label),
-      disabled: tooLong || read(busy),
-      onChange: (next: string | boolean) => void editDraft((target) => (applyEdit(target, field, next), true)),
-    };
-    // A value the panel cut short is shown as the file's own: its control is disabled and
-    // never answers back, so the cut is never an edit.
-    const shown = tooLong ? clipProp(value) : value;
-    // A box a person types into stops them at `MAX_PROP`, the very length the panel stops
-    // drawing at, so nobody is left holding an edit the screen cannot show them whole. The
-    // value an edit holds therefore never exceeds what a control may carry as a prop.
-    const typedProps = { ...props, maxLength: MAX_PROP };
-    return field.kind === "switch" ? (
-      <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
-    ) : field.kind === "multiline" ? (
-      <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={3} value={String(shown)} />
-    ) : (
-      <Input key={positionKey(`editor.${field.path}`, 0)} {...typedProps} value={String(shown)} />
-    );
-  };
-  return (
-    <Card title="Team file fields" description={clipProp("one control per field the file holds; nothing is written until Save is pressed")}>
-      <Stack gap="sm">
-        <Row gap="sm" align="center" wrap>
-          <Button
-            variant="solid"
-            disabled={changes.length === 0 || read(busy) || saving}
-            onPress={() => void saveDraft()}
-          >
-            Save
-          </Button>
-          <Text muted>
-            {changes.length === 0
-              ? "No change: the fields show what the file says."
-              : `${String(changes.length)} ${changes.length === 1 ? "change is" : "changes are"} held, and the file is written only when Save is pressed.`}
-          </Text>
-        </Row>
-        {changes.length === 0 ? null : (
-          <Stack gap="xs">
-            <Text muted>What Save would write:</Text>
-            {changes.map((each, index) => (
-              <Row key={positionKey("editor.change", index)} gap="sm" align="start">
-                <Text>{clip(`${each.label}: ${each.value}`)}</Text>
-              </Row>
-            ))}
-          </Stack>
-        )}
-        {sections.map((section, index) => (
-          <Stack key={positionKey("editor.section", index)} gap="xs">
-            <Heading level={3}>{clip(section.heading)}</Heading>
-            {section.fields.map((field) => control(field))}
-          </Stack>
-        ))}
-      </Stack>
-    </Card>
-  );
-}
 
 /**
  * The form's own absence, in the worker's words. The controls are filled from the document the
@@ -1105,11 +1364,11 @@ function BindCommandCard(): OrcaNode {
       <Stack gap="sm">
         <Stack gap="xs">
           <Text muted>A bot that already carries this plugin's tool needs it taken off first:</Text>
-          <Text>{answer.removeCommand}</Text>
+          <Code block>{answer.removeCommand}</Code>
         </Stack>
         <Stack gap="xs">
           <Text muted>Then this registers the tool on the lead bot the saved file names:</Text>
-          <Text>{answer.addCommand}</Text>
+          <Code block>{answer.addCommand}</Code>
         </Stack>
       </Stack>
     </Card>
@@ -1119,7 +1378,7 @@ function BindCommandCard(): OrcaNode {
 /**
  * The lines the worker counted, listed in the order it counted them.
  *
- * The status line's digit is this list's length, so wherever the panel numbers problems it also
+ * The header badge's digit is this list's length, so wherever the panel numbers problems it also
  * shows them: a digit with no lines under it is a number the answer never surfaced, which is what
  * ruling §7.2 refuses ("the bar's count equals the panel's listed problem lines"). The rows are
  * keyed by position for the same reason every other list here is, and `tests/panel.test.ts` holds
@@ -1161,87 +1420,4 @@ function countedLines(): string[] {
   return read(status)?.problems ?? [];
 }
 
-/**
- * The problems the worker counted, listed in full.
- *
- * `WorkerStatus.problems` is the single list: the status line's digit is its length and this card
- * draws every line of it, so one screen cannot show four problems while the bar shows three. The
- * layer words come from the validator's entries for the same paths, which is what keeps the card
- * from grading a problem the validator did not grade.
- */
-function ProblemCard({ entries }: { entries: readonly TeamStatusIssue[] }): OrcaNode {
-  const lines = read(status)?.problems ?? [];
-  const counted = new Set(lines);
-  const count = lines.length;
-  // The validator's entries the bar does not number: a host rule this machine could not answer,
-  // and a slot the file left for somebody to choose. They are reported, and the rules refuse
-  // nothing on their account. They keep a heading of their own because they are not counted, and
-  // they stay on the card because a screen that dropped them would be quieter about the file than
-  // the file is. The card's digit is their length, so the word above this list and the list are
-  // one quantity, exactly as the counted lines and their digit are.
-  const reported = reportedIssues(entries).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
-  const layerOf = new Map(lines.map((line) => [line, entries.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
-  // The entries this host could not answer. They are counted by neither of the two lists above, and
-  // they are drawn on this screen as a list of their own, so a card with nothing to count can still
-  // sit above entries the answer carries. A green tick there is a verdict of clean on a check that
-  // did not finish, which is the claim this branch exists to take away; the tone is the claim, so the
-  // tone is what waits for the list to be empty, and not only the words beside it.
-  const held = entries.filter((issue) => entryGroup(issue.layer) === "held");
-  const clean = count === 0 && reported.length === 0 && held.length === 0;
-  return (
-    <Card
-      title="Problems"
-      description={
-        count !== 0
-          ? `${String(count)} counted, the same lines the status line numbers`
-          : reported.length !== 0
-            ? `${String(reported.length)} reported by the rules, none of them refused`
-            : held.length !== 0
-              ? `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}, and nothing was counted against the file`
-              : "the rules had nothing to report about this file"
-      }
-    >
-      {clean ? (
-        <Callout tone="success" title="Nothing the rules reported" icon="check">
-          <Text>This file holds no entry the rules had a word against.</Text>
-        </Callout>
-      ) : null}
-      <CountedLines lines={lines} layers={layerOf} />
-      {reported.length === 0 ? null : (
-        <Stack gap="xs">
-          <Text muted>Reported by the rules, and refused by none of them.</Text>
-          {reported.map((issue, index) => (
-            <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
-              <Text muted>{issue.layer}</Text>
-              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
-            </Row>
-          ))}
-        </Stack>
-      )}
-    </Card>
-  );
-}
-
-function HeldCard({ held }: { held: readonly TeamStatusIssue[] }): OrcaNode {
-  return (
-    <Collapsible
-      title="Held back from Import and Install"
-      description={`${String(held.length)} this host could not answer, counted as no problem`}
-      defaultOpen
-    >
-      {held.length === 0 ? (
-        <Text muted>Nothing is waiting on a fact this host cannot supply.</Text>
-      ) : (
-        <Stack gap="xs">
-          {held.map((issue, index) => (
-            <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
-              <Text muted>{UNVERIFIED_WORD}</Text>
-              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
-            </Row>
-          ))}
-        </Stack>
-      )}
-    </Collapsible>
-  );
-}
 
