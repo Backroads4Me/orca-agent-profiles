@@ -6,11 +6,12 @@
 // renderer loads, which is what `tests/panel.test.ts` measures. These two requests are the only
 // place a shipped preset reaches a surface.
 //
-// The section is closed when the panel opens, and closing is what keeps the listing from being
-// asked until somebody means to start a team: a closed Collapsible holds its contents out of the
-// tree, so the picker, the box and the button exist from the press that opens them. It is drawn
-// whatever the panel is reading, including when no team file is open, because that is the moment a
-// person needs it.
+// The section sits at the top of the Team tab, and it is closed when the panel opens: closed is what
+// keeps the listing from being asked until somebody means to start a team, because a closed
+// Collapsible holds its contents out of the tree, so the picker, the box and the button exist only
+// from the press that opens them. The Team tab is drawn whatever the panel is reading, including
+// when no team file is open, because that is the moment a person needs it, and the empty state's
+// "Create a team" button arrives here with the tab already open on it.
 //
 // The screen shows only what the worker answered. Choosing a preset is a request for that preset,
 // and the answer decides what is drawn: the team's name and its member names when the worker has a
@@ -33,10 +34,11 @@
 // slugged file the create writes; a name with nothing to slug from, a path the create would refuse
 // as not absolute, and a path it would refuse for its name are answered with `emptyNameRefusal`,
 // `fullPathRefusal` and `teamFileSuffixRefusal`, the very sentences the press would be answered
-// with. The home is written `~` because a panel is a browser sandbox with no home directory of its
-// own and that is how a person spells theirs. The same sandbox has no host to ask whether a path is
-// absolute, so the hint asks the half of that rule every host accepts, which is the half every
-// worker's host accepts too.
+// with. An empty box draws no line at all: its own placeholder names the two things it accepts, and
+// a rule standing over a button nobody has pressed is advice rather than a fact. The home is written
+// `~` because a panel is a browser sandbox with no home directory of its own and that is how a person
+// spells theirs. The same sandbox has no host to ask whether a path is absolute, so the hint asks the
+// half of that rule every host accepts, which is the half every worker's host accepts too.
 
 import {
   atom,
@@ -62,7 +64,7 @@ import {
   type NewTeamPreview,
   type SetMemberResult,
 } from "../shared/protocol.ts";
-import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile, type PathRoots } from "../shared/paths.ts";
+import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, typedTeamFile, type PathRoots } from "../shared/paths.ts";
 
 /**
  * The panel's own request helper, handed down so a failure is named by the request that failed.
@@ -168,7 +170,12 @@ function shownPreview(answer: NewTeamPreview | null): answer is NewTeamPreview &
  */
 function presetSaid(chosenId: string, answer: NewTeamPreview | null): OrcaNode {
   const line = (words: string): OrcaNode => <Text muted>{clip(words)}</Text>;
-  if (chosenId === "") return line(read(listingLine) ?? "Choose a preset to see the team it holds.");
+  if (chosenId === "") {
+    // With no preset chosen there is nothing to preview. The only line drawn is the worker's own
+    // reason it has nothing on offer, which is a fact about the plugin rather than advice.
+    const reason = read(listingLine);
+    return reason === null ? null : line(reason);
+  }
   if (answer === null) return line("Asking the worker for that preset.");
   if (answer.refusal !== undefined) return line(answer.refusal);
   if (!shownPreview(answer)) return line("The worker answered with no team to preview for that preset.");
@@ -241,8 +248,6 @@ export function NewTeamSection(props: NewTeamSectionProps): OrcaNode {
  */
 const SHOWN_ROOTS: PathRoots = { home: "~", orcaRoot: `~/${ORCA_ROOT_DIR_NAME}` };
 
-/** The line under the box while the box is empty: the rule itself, with the folder the save uses. */
-const NAME_RULE_LINE = `A name is saved as ${teamsDir(SHOWN_ROOTS)}/<name>${TEAM_FILE_SUFFIX}. A full path is used as it stands.`;
 
 /**
  * What the line under the box says about the file the next press of `Create team` puts down.
@@ -255,9 +260,11 @@ const NAME_RULE_LINE = `A name is saved as ${teamsDir(SHOWN_ROOTS)}/<name>${TEAM
  * press would be answered with, so the line under the box never promises a path the create would
  * refuse.
  */
-function savePathLine(typed: string): string {
+function savePathLine(typed: string): string | null {
   const aim = typedTeamFile(SHOWN_ROOTS, typed.trim());
-  if (aim.kind === "search") return NAME_RULE_LINE;
+  // Nothing typed, nothing to say. The box's own placeholder names the two things it accepts, and
+  // a standing rule above a button nobody has pressed yet is advice, not a fact.
+  if (aim.kind === "search") return null;
   if (aim.kind === "empty") return emptyNameRefusal(SHOWN_ROOTS);
   if (aim.name !== undefined) return `Saved as ${aim.path}.`;
   // The two write gates a typed path has to clear, in the order the create asks them: the path has
@@ -322,7 +329,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
   const previewed = shownPreview(answer);
   const declined = lastCreate !== null && lastCreate.status === "refused" ? lastCreate.reason ?? "the worker refused the create" : null;
   const canPress = previewed && typed.trim() !== "" && !read(pending) && !creating;
-
+  const pathLine = savePathLine(typed);
   return (
     <Stack gap="sm">
       <Select
@@ -340,20 +347,11 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
         maxLength={MAX_PROP}
         onChange={(value) => set(pathDraft, value)}
       />
-      <Text muted>
-        {clip(savePathLine(typed))}
-      </Text>
+      {pathLine === null ? null : <Text muted>{clip(pathLine)}</Text>}
       <Row gap="sm" align="center" wrap>
         <Button variant="solid" disabled={!canPress} onPress={() => void pressCreate()}>
           Create team
         </Button>
-        <Text muted>
-          {clip(
-            canPress
-              ? "One file is written under that name, and the panel opens it."
-              : "Choose a preset and name the new team to enable Create team.",
-          )}
-        </Text>
       </Row>
       {declined === null ? null : <Text muted>{clip(declined)}</Text>}
     </Stack>

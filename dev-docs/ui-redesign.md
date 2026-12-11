@@ -32,14 +32,14 @@ Orca >= 1.4.276 (our `engines`) has everything this needs, all in `.orca/types/o
 +--------------------------------------------------------------+
 | [header Box, background="muted", padding md]                 |
 |  Code review team          (Badge: Valid | 2 problems)       |
-|  [Save 3 changes] solid/accent   [+ New team] outline/accent |
-|                                  (refresh) (folder) icon btns|
+|  [Save 3 changes] solid/accent   (reload) (folder) icon btns |
 +--------------------------------------------------------------+
 | Callout danger "2 problems": one line each      (only if any) |
 | Callout success "Saved" / neutral "No change" (after a Save)  |
-| [New team Box, border+background accent]     (only when open) |
 +--------------------------------------------------------------+
 | Tabs:  Team  |  Members (4)  |  File & setup                 |
+|  [New team Collapsible, closed]  (top of Team tab)           |
+|  [Team box]   [Lead box]                                     |
 +--------------------------------------------------------------+
 ```
 
@@ -49,10 +49,13 @@ Orca >= 1.4.276 (our `engines`) has everything this needs, all in `.orca/types/o
   `danger` "N problems", `warning` "Not checked" / "Could not check". The path is not here.
 - Primary action: `Button variant="solid" tone="accent"` reading "Save" or "Save N changes",
   disabled with nothing held. It is the only solid button on the screen, so it stands out.
-- Secondary: "New team" `Button variant="outline" tone="accent" icon="add"`. It opens the
-  New team box under the header.
-- `IconButton`s for Refresh (`refresh`) and Check again (`gauge`). File switching lives in the
-  File & setup tab; the header has a `folder` IconButton that selects that tab.
+- One `IconButton` (`refresh`) "Reload", tooltip "Re-read the team file and re-check it". It runs the
+  check and then re-reads the file, so one press leaves the badge, the problem lines and the fields
+  all describing the file as it now stands. Starting a team is not pressed from the header: the
+  section that does it sits at the top of the Team tab, where the file being started is the file the
+  tab goes on to read.
+- File switching lives in the File & setup tab; the header has a `folder` `IconButton` that selects
+  that tab.
 - After a Save, one `Callout` under the header: `success` "Saved to <file name>" or
   `neutral` "No change: the file already said this". It clears on the next edit.
 - Problems: a `Callout tone="danger"` (or `warning` for held/unverified-only) directly under
@@ -62,7 +65,10 @@ Orca >= 1.4.276 (our `engines`) has everything this needs, all in `.orca/types/o
 ### Tab "Team"
 
 Two bordered groups (`Box border radius="md" padding="md"`, each with a `Heading level 3`):
-
+The section that starts a team (`Collapsible` title "New team", closed at first) sits at the top of
+this tab, above the two groups: the header no longer carries a "New team" button, and the tab is
+drawn whatever the file is, so the section is reachable with no team file at all. Below it sit two
+bordered groups (`Box border radius="md" padding="md"`, each with a `Heading level 3`):
 - **Team**: Name (`Input`), Description (`Textarea rows=2`).
 - **Lead**: `Grid minItemWidth="sm"` holding Name, Bot, Agent, Model, Effort (`Select`),
   Project mode (`Select`), then a `Switch` "Use the dispatch skill" on its own row, then
@@ -107,7 +113,9 @@ for the lead, members, and fallbacks.
 ### Empty and error states
 
 - No team file: an `EmptyState` titled "No team yet" with one solid accent button,
-  "Create a team", that opens the New team box. Drop the duplicate "No team file was found"
+  "Create a team", that moves the screen to the Team tab and opens the New team section there.
+  The section is also reachable by pressing the Team tab itself, which stays open whatever the
+  file turns out to be.
   card text and the "ask your agent" sentence becomes the description's second line.
 - File unreadable / invalid JSON / refused by the shape rules: one `Callout tone="danger"`
   under the header in place of the tabs, with the reason, and the File & setup tab still
@@ -129,7 +137,7 @@ are replaced by the sentence they grade, and no heading names Import or Install.
 | U4 | **Team tab and Members tab.** Short labels, the grouped Team/Lead boxes, the member list with selection, the one-member editor with the switches on one row, Add and Remove. | local | Tests select a member by pressing its row and edit it by its short label. **Owner live check 1.** |
 | U5 | **Effort everywhere.** Add optional `effort` to `leadSchema`, `--effort` for the lead in the team CLI, the Effort `Select` for lead, members and fallbacks. Check whether the bind command or the lead's launch can carry an effort. If one can, wire it. If not, the lead's effort is stored and the dispatch skill reads it, and plan.md says so. | local | Schema, CLI and panel tests for a lead effort round trip. |
 | U6 | **Advanced fields.** Selection, folders, fallback, lead project mode, dispatch skill. | local | Each field round-trips through Save in a test, and the saved file validates. |
-| U7 | **New team at the top, and empty states.** The header button and the empty-state button open the New team box. The box drops a preview whose preset id isn't the one now chosen (the preset race). | local | `panel-new-team` tests incl. the out-of-order answer. **Owner live check 2.** |
+| U7 | **New team, and empty states.** The section now lives at the top of the Team tab and the empty state's "Create a team" button opens it there (U4b), so what is left here is the box: it drops a preview whose preset id isn't the one now chosen (the preset race). | local | `panel-new-team` tests incl. the out-of-order answer. **Owner live check 2.** |
 | U8 | **Polish.** The 1,024-character note under a frozen field, the wording pass above, and a line in the team editor frame naming the panel as the place to edit. | local | Tests for the frozen-field note; check run clean. |
 | R | **Review** of U2 and of the finished round, as `dev-docs/plan.md` Rules assign it. | Sonnet | Findings fixed or put on Later. |
 

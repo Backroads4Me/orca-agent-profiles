@@ -526,7 +526,7 @@ test("the panel never runs the command it shows", async () => {
   try {
     await view.settled();
     await openFile(view, FILE_A);
-    await view.press({ type: "IconButton", label: "Refresh" });
+    await view.press({ type: "IconButton", label: "Reload" });
     await view.settled();
 
     assert.ok(addLine(view) !== undefined, "the line is on the screen, which is the whole of what the panel does with it");

@@ -169,6 +169,12 @@ const saveResult = atom<"saved" | "unchanged" | null>(null);
  * which is a fact about one gesture rather than about the screen being busy.
  */
 let saving = false;
+/**
+ * Whether this mount has yet placed the tab a file that is not a team opens on. Placed once, on the
+ * first answer: after that the tab the person stands on is the fact that decides, so a refresh does
+ * not walk them off it.
+ */
+let tabPlaced = false;
 const notice = atom<Notice[]>([]);
 /**
  * The lines the panel has to say about edits it dropped. A field the person changed
@@ -189,8 +195,9 @@ const TAB_FILE = "file";
  * The tab the person is on. An atom and not a `defaultValue`: the header's folder button has to
  * be able to move the screen to File & setup, and a tab strip that holds its own selection cannot
  * be moved. Nothing about it is persisted; a panel that opens has been shown nothing, and a
- * remembered tab would be a choice somebody else made. When the answer is not a team at all the
- * strip opens on File & setup, because the one thing a person can still do is name another file.
+ * remembered tab would be a choice somebody else made. The first answer that says the file is not a
+ * team moves the screen to File & setup once, because the one thing a person can still do there is
+ * name another file; after that move their own choice of tab stands.
  */
 const tab = atom<string>(TAB_TEAM);
 /**
@@ -455,6 +462,14 @@ async function load(): Promise<void> {
     // Every request has come back by now, answered or not, which is what lets the body tell
     // "still waiting" apart from "asked and got nothing".
     set(asked, true);
+    const answer = read(detail);
+    if (!tabPlaced && answer !== null) {
+      tabPlaced = true;
+      // A file that is not a team opens on File & setup, where the box that names another file
+      // sits. Only while the panel still stands where `setup` left it: a person who has since
+      // chosen a tab chose it knowing what the screen holds.
+      if (answer.state !== "team" && read(tab) === TAB_TEAM) set(tab, TAB_FILE);
+    }
     set(busy, false);
   }
 }
@@ -547,6 +562,7 @@ export function setup(ctx: PanelContext): () => void {
   // A run also starts on the Team tab: which tab a person left open belongs to the panel that was
   // closed, not to the one that opens.
   set(tab, TAB_TEAM);
+  tabPlaced = false;
   // and on the first member, for the same reason: the row somebody last pressed is not a fact this
   // run has earned.
   set(member, 0);
@@ -589,11 +605,6 @@ export default function Panel(): OrcaNode {
       {problemsCallout()}
       {saveCallout()}
       {notices()}
-      {/* Starting a team is what a person needs most when no team file is open, so this section is
-          drawn in every state the panel can be in. It is closed at first, which is what keeps its
-          preset request from going out until somebody means to start a team. The header's
-          "New team" button opens it, which is the press this section's own title makes. */}
-      <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
       {bodySlot()}
     </Stack>
   );
@@ -654,7 +665,7 @@ function statusBadge(): OrcaNode {
   }
 }
 /**
- * The panel's own top: the team's name, the one badge the check earned, and the four things a
+ * The panel's own top: the team's name, the one badge the check earned, and the three things a
  * person can ask for from anywhere on the screen.
  *
  * The path is not here. It is the file's own address rather than anything about the team, and the
@@ -684,11 +695,17 @@ function headerCard(): OrcaNode {
         >
           {changes.length === 0 ? "Save" : `Save ${String(changes.length)} ${changes.length === 1 ? "change" : "changes"}`}
         </Button>
-        <Button variant="outline" tone="accent" icon="add" onPress={() => openNewTeamSection(ask, options)}>
-          New team
-        </Button>
-        <IconButton icon="refresh" label="Refresh" disabled={read(busy)} onPress={() => void load()} />
-        <IconButton icon="gauge" label="Check again" disabled={read(busy)} onPress={() => void recheck()} />
+        {/* One press does the two things that tell a person whether the screen is current: the
+            worker re-runs its check against the file, and the panel re-reads everything it draws.
+            Splitting them into two buttons left a person choosing which of the two facts they
+            wanted, and reading a badge that had not been re-checked. */}
+        <IconButton
+          icon="refresh"
+          label="Reload"
+          tooltip="Re-read the team file and re-check it"
+          disabled={read(busy)}
+          onPress={() => void reload()}
+        />
         {/* The file switching lives in File & setup; this is the shortcut to it, which is what
             keeps "open another file" reachable from the top of the panel in every state. */}
         <IconButton icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
@@ -841,6 +858,22 @@ async function recheck(): Promise<void> {
   await ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
 }
 
+
+/**
+ * The header's one re-read. The check goes first, because it is the check that decides what the
+ * lines under the header say, and the screen then asks everything again against the same aim.
+ * `load` clears the lines that name a request it is about to ask again, and the check is not one of
+ * them: a check that failed keeps its line rather than vanishing behind a screen that looks answered.
+ */
+async function reload(): Promise<void> {
+  const before = read(notice);
+  await recheck();
+  const fromCheck = read(notice).filter((each) => !before.includes(each));
+  await load();
+  for (const line of fromCheck) {
+    update(notice, (lines) => (lines.some((each) => each.line === line.line) ? lines : [...lines, line]));
+  }
+}
 function notices(): OrcaNode {
   const lines = read(notice);
   if (lines.length === 0 && read(droppedEdits).length === 0) return null;
@@ -1071,8 +1104,10 @@ function openTyped(): void {
  * answer never had.
  *
  * File & setup is drawn whatever the state is, and is the tab a broken file opens on: a person
- * standing at a file that cannot be read still has to be able to name another one. Team and
- * Members are disabled beside such a file because there is no team to edit.
+ * standing at a file that cannot be read still has to be able to name another one. The Members tab
+ * is shut beside such a file because there is no roster to pick a member out of; the Team tab stays
+ * open because the section that starts a team lives there, and a file nobody can use is exactly
+ * when a person wants to start another one.
  */
 function bodySlot(): OrcaNode {
   const answer = read(detail);
@@ -1082,9 +1117,9 @@ function bodySlot(): OrcaNode {
     <Stack gap="md">
       {team === null ? stateMessage(answer) : missingDocument()}
       {team === null ? null : <Text muted>Nothing is written until Save is pressed.</Text>}
-      <Tabs label="Team" value={team === null ? TAB_FILE : read(tab)} onChange={(next) => set(tab, next)}>
-        <Tab value={TAB_TEAM} label="Team" disabled={team === null}>
-          {team === null ? null : <TeamTab />}
+      <Tabs label="Team" value={read(tab)} onChange={(next) => set(tab, next)}>
+        <Tab value={TAB_TEAM} label="Team">
+          <TeamTab />
         </Tab>
         <Tab value={TAB_MEMBERS} label={`Members (${String(memberCount(answer))})`} disabled={team === null}>
           {team === null ? null : <MembersTab />}
@@ -1198,19 +1233,24 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** The team's own two groups: its name and description, then the bot, agent and model the lead runs
- *  as and its instructions.
+/** The tab that reads the team: the section that starts one at the top, then the team's own two
+ *  groups - its name and description, then the bot, agent and model the lead runs as and its role
+ *  prompt.
  *
- *  Each is a bordered box under a heading of its own, and the heading is what says whose fields the
- *  ones below it are: "Name" under "Lead" is the lead's name. The team's description is read and
+ *  Each group is a bordered box under a heading of its own, and the heading is what says whose fields
+ *  the ones below it are: "Name" under "Lead" is the lead's name. The team's description is read and
  *  mended in its own box, which is the one place the screen shows it. */
 function TeamTab(): OrcaNode {
   const doc = draftDocument();
-  if (doc === null) return null;
   return (
     <Stack gap="md">
-      <FieldGroup block={teamBlock(doc)} doc={doc} />
-      <FieldGroup block={leadBlock(doc)} doc={doc} />
+      {/* Starting a team sits at the top of the tab that reads one, closed at first: closed is what
+          keeps its preset request from going out until somebody means to start a team. The tab is
+          drawn whatever the file turns out to be, so a person with no team file, or with a file the
+          rules refused, still has this section to open. */}
+      <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
+      {doc === null ? null : <FieldGroup block={teamBlock(doc)} doc={doc} />}
+      {doc === null ? null : <FieldGroup block={leadBlock(doc)} doc={doc} />}
     </Stack>
   );
 }
@@ -1343,7 +1383,7 @@ function NoAnswer(): OrcaNode {
   return (
     <EmptyState
       title="No answer about the team file"
-      description="The panel asked which team file the plugin resolves, and that request did not answer. The reason is named above, and Refresh asks again."
+      description="The panel asked which team file the plugin resolves, and that request did not answer. The reason is named above, and Reload asks again."
       icon="bot"
     />
   );
@@ -1376,9 +1416,28 @@ export const NO_TEAM_FILE_SENTENCE = "No agent team file yet. Ask your agent abo
  * (main:dev-docs/decisions.md:1082, D61). The Team files card beside this body keeps its own sentence
  * naming the directory the walk ran up from; the body's sentence is the owner's, and it names the
  * agent as the thing to ask, which a person standing at this panel can do.
+ *
+ * The one button this screen offers is "Create a team", and it is the shortest way to the section
+ * that starts one: the section sits at the top of the Team tab, so the press moves the screen there
+ * and opens it. A person who would rather look first can reach the same section by pressing the
+ * Team tab itself, which stays open whatever the file turns out to be.
  */
 function NoTeamFile(): OrcaNode {
-  return <EmptyState title="No team file" description={NO_TEAM_FILE_SENTENCE} icon="bot" />;
+  return (
+    <EmptyState title="No team file" description={NO_TEAM_FILE_SENTENCE} icon="bot">
+      {/* The one press this screen offers: it moves to the Team tab and opens the section that
+          starts a team, which is where starting one now lives. */}
+      <Button variant="solid" tone="accent" icon="add" onPress={startNewTeam}>
+        Create a team
+      </Button>
+    </EmptyState>
+  );
+}
+
+/** Stand on the Team tab with the section that starts a team open, as a press of its title does. */
+function startNewTeam(): void {
+  set(tab, TAB_TEAM);
+  openNewTeamSection(ask, options);
 }
 
 /**
@@ -1505,10 +1564,8 @@ function CountedLines({ lines, layers }: { lines: readonly string[]; layers?: Ma
     <Stack gap="xs">
       {lines.map((line, index) => {
         const layer = layers?.get(line);
-        // No `wrap` on the row: a wrapping row would put the layer word on a line of its own,
-        // away from the message it grades. The word keeps its place and the line wraps beside it.
         return (
-          <Row key={positionKey("blocking", index)} gap="sm" align="start">
+          <Row key={positionKey("blocking", index)} gap="sm" align="start" wrap>
             {layer === undefined ? null : <Text muted>{layer}</Text>}
             <Text>{clip(line)}</Text>
           </Row>

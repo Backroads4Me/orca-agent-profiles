@@ -323,21 +323,25 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-/** The section's own title, so a claim about it is a claim about a control Orca draws. */
-function newTeamSection(view: TestPanel): TestElement {
-  // A Collapsible's title is what the kit reports as its label, and a closed one keeps its
-  // contents out of the tree entirely, so the section is found by its title and its controls are
-  // only findable once a person has opened it.
+/**
+ * The section's own title, so a claim about it is a claim about a control Orca draws.
+ *
+ * The section sits at the top of the Team tab, and Orca draws only the tab stood on, so reaching it
+ * begins by standing there, the way a person reaches it. A closed Collapsible keeps its contents out
+ * of the tree entirely, so the section is found by its title and its controls are findable only
+ * once a person has opened it.
+ */
+async function newTeamSection(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "team"), true, "the Team tab is open, whatever the file the panel is reading");
   const found = view.find({ type: "Collapsible", label: "New team" });
   assert.ok(
     found !== null,
-    `the panel draws no collapsible section titled "New team"; the sections are ${view.findAll({ type: "Collapsible" }).map((element) => element.label ?? element.text).join(" | ") || "none"}`,
+    `the Team tab draws no collapsible section titled "New team"; the sections are ${view.findAll({ type: "Collapsible" }).map((element) => element.label ?? element.text).join(" | ") || "none"}`,
   );
   return found;
 }
-
 async function openNewTeam(view: TestPanel): Promise<void> {
-  const section = newTeamSection(view);
+  const section = await newTeamSection(view);
   await view.toggle(section);
   await view.settled();
 }
@@ -380,6 +384,7 @@ test('the "New team" section is drawn closed, so nothing in it is on screen unti
   const view = await openPanel(requests);
   try {
     assert.deepEqual(view.errors, [], "the panel drew itself without throwing");
+    assert.equal(await showTab(view, "team"), true, "the section belongs to the Team tab, so the test stands there");
     assert.ok(drawn(view).includes("New team"), `the section is titled "New team"; the screen says ${drawn(view).join(" | ")}`);
     assert.equal(view.find({ type: "Select", label: "Preset" }), null, "a closed section draws no preset picker");
     assert.equal(view.find({ type: "Input", label: "New team name" }), null, "and no box for the new file's path");
