@@ -415,7 +415,7 @@ function answerConsts(screens: Record<string, PanelCheckScreen>): { consts: stri
       const rewritten = spec.pressed === "save" && (name === TEAM_DOCUMENT_REQUEST || name === BIND_COMMAND_REQUEST || name === SAVE_DOCUMENT_REQUEST);
       const identifier = `${ANSWER_CONST[name]}${own}${rewritten ? "_SAVED" : ""}`;
       uses.set(key, identifier);
-      consts.push(`const ${identifier} = ${source(value, 0)} satisfies ${ANSWER_TYPE[name]};`);
+      consts.push(`const ${identifier}: ${ANSWER_TYPE[name]} = ${source(value, 0)};`);
     }
   }
   return { consts: consts.join("\n"), uses };

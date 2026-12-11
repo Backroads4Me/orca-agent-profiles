@@ -34,7 +34,7 @@ const CHECK_MEMBERS_SCREEN = "members";
 
 // The answers, each held once under the file it was read from. Two screens drawn from one file
 // hold one answer, and writing it out twice leaves two bytes that could stop agreeing.
-const STATUS_ABSENT = {
+const STATUS_ABSENT: WorkerStatus = {
   "checked": true,
   "team": {"state":"none","searchedFrom":"/project/work"},
   "problems": [],
@@ -44,20 +44,20 @@ const STATUS_ABSENT = {
     "tone": "neutral",
     "tooltip": "Agent Profiles: the check ran, the search listed every directory it could, and it found no team file. Team file: no team file was found",
   },
-} satisfies WorkerStatus;
-const LISTING_ABSENT = {"files":[],"searchedFrom":"/project/work"} satisfies TeamList;
-const TEAM_ANSWER_ABSENT = {"state":"none","searchedFrom":"/project/work"} satisfies TeamAnswer;
-const DOCUMENT_ABSENT = {
+};
+const LISTING_ABSENT: TeamList = {"files":[],"searchedFrom":"/project/work"};
+const TEAM_ANSWER_ABSENT: TeamAnswer = {"state":"none","searchedFrom":"/project/work"};
+const DOCUMENT_ABSENT: TeamDocumentAnswer = {
   "state": "unavailable",
   "reason": "the search found no team file at or above /project/work",
   "team": {"state":"none","searchedFrom":"/project/work"},
-} satisfies TeamDocumentAnswer;
-const SAVE_ABSENT = {
+};
+const SAVE_ABSENT: SetMemberResult = {
   "status": "refused",
   "reason": "the request carries no team document to save",
   "team": {"state":"none","searchedFrom":"/project/work"},
-} satisfies SetMemberResult;
-const PREVIEW = {
+};
+const PREVIEW: NewTeamPreview = {
   "presets": [
     {
       "id": "starter-five",
@@ -70,30 +70,32 @@ const PREVIEW = {
       "description": "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank: until one is chosen, every member whose agent is pi runs pi's default model.",
     },
   ],
-} satisfies NewTeamPreview;
-const CREATE_ABSENT = {
+};
+const CREATE_ABSENT: SetMemberResult = {
   "status": "refused",
   "reason": "the request names no file to create the team at",
   "team": {"state":"none","searchedFrom":"/project/work"},
-} satisfies SetMemberResult;
-const BIND_ABSENT = {"state":"noTeamFile","reason":"there is no saved team file to bind: no team file was found"} satisfies BindCommandAnswer;
-const CHOICES = {
+};
+const BIND_ABSENT: BindCommandAnswer = {"state":"noTeamFile","reason":"there is no saved team file to bind: no team file was found"};
+const CHOICES: AgentChoices = {
   "state": "ready",
   "agents": [
     {
       "agent": "pi",
       "models": ["testllm/one","tinyllm/tiny-7b"],
       "efforts": ["off","minimal","low","medium","high","xhigh","max"],
+      "modelEfforts": {"testllm/one":["off","minimal","low","medium","high","xhigh","max"],"tinyllm/tiny-7b":[]},
     },
     {
       "agent": "antigravity",
       "models": ["hosted-one","bare-hosted"],
       "efforts": ["low","medium","high","xhigh","max"],
+      "modelEfforts": {"hosted-one":["high"]},
     },
     {"agent":"claude","models":"unlistable","efforts":["low","medium","high","xhigh","max"]},
   ],
-} satisfies AgentChoices;
-const STATUS_HEALTHY = {
+};
+const STATUS_HEALTHY: WorkerStatus = {
   "checked": true,
   "team": {
     "state": "team",
@@ -128,15 +130,15 @@ const STATUS_HEALTHY = {
     "tone": "success",
     "tooltip": "Agent Profiles: no problems. Team file: /project/work/team.team.json",
   },
-} satisfies WorkerStatus;
-const LISTING = {
+};
+const LISTING: TeamList = {
   "current": "/project/work/team.team.json",
   "dir": "/project/work",
   "files": ["/project/work/team.team.json"],
   "origin": "working directory",
   "aimed": {"path":"/project/work/team.team.json","listed":true},
-} satisfies TeamList;
-const TEAM_ANSWER_HEALTHY = {
+};
+const TEAM_ANSWER_HEALTHY: TeamAnswer = {
   "state": "team",
   "path": "/project/work/team.team.json",
   "origin": "working directory",
@@ -161,14 +163,14 @@ const TEAM_ANSWER_HEALTHY = {
     },
   ],
   "issues": [],
-} satisfies TeamAnswer;
-const DOCUMENT_HEALTHY = {
+};
+const DOCUMENT_HEALTHY: TeamDocumentAnswer = {
   "state": "document",
   "path": "/project/work/team.team.json",
   "text": "{\n  \"schemaVersion\": 1,\n  \"team\": {\n    \"name\": \"Test team\",\n    \"description\": \"The team the panel check prints.\"\n  },\n  \"lead\": {\n    \"name\": \"Lead\",\n    \"bot\": \"lead-bot\",\n    \"agent\": \"pi\"\n  },\n  \"members\": [\n    {\n      \"name\": \"Engineer\",\n      \"whenToUse\": \"Writes the change and pushes the branch.\",\n      \"agent\": \"pi\",\n      \"writes\": true\n    },\n    {\n      \"name\": \"Reviewer\",\n      \"whenToUse\": \"Reads the whole diff and reports what it finds.\",\n      \"agent\": \"pi\",\n      \"writes\": false,\n      \"enabled\": false\n    }\n  ]\n}\n",
   "hash": "sha256:6885f259b736a9df2a30b9f4ba32f545b91dc9e20fbb3ba4b292b8687b690ed2",
-} satisfies TeamDocumentAnswer;
-const SAVE_HEALTHY = {
+};
+const SAVE_HEALTHY: SetMemberResult = {
   "status": "unchanged",
   "team": {
     "state": "team",
@@ -196,8 +198,8 @@ const SAVE_HEALTHY = {
     ],
     "issues": [],
   },
-} satisfies SetMemberResult;
-const CREATE_HEALTHY = {
+};
+const CREATE_HEALTHY: SetMemberResult = {
   "status": "refused",
   "reason": "the request names no file to create the team at",
   "team": {
@@ -226,16 +228,16 @@ const CREATE_HEALTHY = {
     ],
     "issues": [],
   },
-} satisfies SetMemberResult;
-const BIND = {
+};
+const BIND: BindCommandAnswer = {
   "state": "ready",
   "path": "/project/work/team.team.json",
   "bot": "lead-bot",
   "serverPath": "/project/work/.orca/scripts/agent-profiles/mcp-server.mjs",
   "addCommand": "orca-ide bot tools add 'node \"/project/work/.orca/scripts/agent-profiles/mcp-server.mjs\" --team \"/project/work/team.team.json\"' --name agent-profiles --bot 'lead-bot'",
   "removeCommand": "orca-ide bot tools rm agent-profiles --bot 'lead-bot'",
-} satisfies BindCommandAnswer;
-const STATUS_NO_TEXT = {
+};
+const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,
   "team": {
     "state": "team",
@@ -270,8 +272,8 @@ const STATUS_NO_TEXT = {
     "tone": "success",
     "tooltip": "Agent Profiles: no problems. Team file: /project/work/team.team.json",
   },
-} satisfies WorkerStatus;
-const TEAM_ANSWER_NO_TEXT = {
+};
+const TEAM_ANSWER_NO_TEXT: TeamAnswer = {
   "state": "team",
   "path": "/project/work/team.team.json",
   "origin": "working directory",
@@ -296,8 +298,8 @@ const TEAM_ANSWER_NO_TEXT = {
     },
   ],
   "issues": [],
-} satisfies TeamAnswer;
-const DOCUMENT_NO_TEXT = {
+};
+const DOCUMENT_NO_TEXT: TeamDocumentAnswer = {
   "state": "unavailable",
   "reason": "/project/work/team.team.json holds bytes that are not valid UTF-8, so no text of it is the file a save would write back",
   "team": {
@@ -326,8 +328,8 @@ const DOCUMENT_NO_TEXT = {
     ],
     "issues": [],
   },
-} satisfies TeamDocumentAnswer;
-const SAVE_NO_TEXT = {
+};
+const SAVE_NO_TEXT: SetMemberResult = {
   "status": "refused",
   "reason": "the request carries no team document to save",
   "team": {
@@ -356,8 +358,8 @@ const SAVE_NO_TEXT = {
     ],
     "issues": [],
   },
-} satisfies SetMemberResult;
-const CREATE_NO_TEXT = {
+};
+const CREATE_NO_TEXT: SetMemberResult = {
   "status": "refused",
   "reason": "the request names no file to create the team at",
   "team": {
@@ -386,8 +388,8 @@ const CREATE_NO_TEXT = {
     ],
     "issues": [],
   },
-} satisfies SetMemberResult;
-const STATUS_REFUSED = {
+};
+const STATUS_REFUSED: WorkerStatus = {
   "checked": true,
   "team": {
     "state": "refused",
@@ -413,8 +415,8 @@ const STATUS_REFUSED = {
     "tone": "warning",
     "tooltip": "Agent Profiles: 2 problems. Open the Agent Profiles panel in the right sidebar. Team file: /project/work/team.team.json, which this version could not read as a team",
   },
-} satisfies WorkerStatus;
-const TEAM_ANSWER_REFUSED = {
+};
+const TEAM_ANSWER_REFUSED: TeamAnswer = {
   "state": "refused",
   "path": "/project/work/team.team.json",
   "origin": "working directory",
@@ -427,8 +429,8 @@ const TEAM_ANSWER_REFUSED = {
       "layer": "structure",
     },
   ],
-} satisfies TeamAnswer;
-const DOCUMENT_REFUSED = {
+};
+const DOCUMENT_REFUSED: TeamDocumentAnswer = {
   "state": "unavailable",
   "reason": "lead.futureField: unrecognized key \"futureField\"",
   "team": {
@@ -445,8 +447,8 @@ const DOCUMENT_REFUSED = {
       },
     ],
   },
-} satisfies TeamDocumentAnswer;
-const SAVE_REFUSED = {
+};
+const SAVE_REFUSED: SetMemberResult = {
   "status": "refused",
   "reason": "the request carries no team document to save",
   "team": {
@@ -463,8 +465,8 @@ const SAVE_REFUSED = {
       },
     ],
   },
-} satisfies SetMemberResult;
-const CREATE_REFUSED = {
+};
+const CREATE_REFUSED: SetMemberResult = {
   "status": "refused",
   "reason": "the request names no file to create the team at",
   "team": {
@@ -481,18 +483,18 @@ const CREATE_REFUSED = {
       },
     ],
   },
-} satisfies SetMemberResult;
-const BIND_REFUSED = {
+};
+const BIND_REFUSED: BindCommandAnswer = {
   "state": "noTeamFile",
   "reason": "there is no saved team file to bind: lead.futureField: unrecognized key \"futureField\"",
-} satisfies BindCommandAnswer;
-const DOCUMENT_HEALTHY_SAVED = {
+};
+const DOCUMENT_HEALTHY_SAVED: TeamDocumentAnswer = {
   "state": "document",
   "path": "/project/work/team.team.json",
   "text": "{\n  \"schemaVersion\": 1,\n  \"team\": {\n    \"name\": \"Test team\",\n    \"description\": \"The team the panel check prints.\"\n  },\n  \"lead\": {\n    \"name\": \"Lead\",\n    \"bot\": \"lead-bot\",\n    \"agent\": \"pi\"\n  },\n  \"members\": [\n    {\n      \"name\": \"Engineer\",\n      \"whenToUse\": \"Writes the change and pushes the branch.\",\n      \"agent\": \"pi\",\n      \"writes\": true\n    },\n    {\n      \"name\": \"Reviewer\",\n      \"whenToUse\": \"Reads the whole diff and reports what it finds, then approves the branch.\",\n      \"agent\": \"pi\",\n      \"writes\": false,\n      \"enabled\": false\n    }\n  ]\n}\n",
   "hash": "sha256:72aa76f0a8b3b81a37596afaa5bdfed16665ea04b0dba00eba1aaf73c7a85f94",
-} satisfies TeamDocumentAnswer;
-const SAVE_HEALTHY_SAVED = {
+};
+const SAVE_HEALTHY_SAVED: SetMemberResult = {
   "status": "saved",
   "team": {
     "state": "team",
@@ -520,7 +522,7 @@ const SAVE_HEALTHY_SAVED = {
     ],
     "issues": [],
   },
-} satisfies SetMemberResult;
+};
 
 /** The answer of every request the panel asks its worker, in the type that request carries. */
 type Answers = { [K in keyof PluginRequests]: PluginRequestOutput<K> };
