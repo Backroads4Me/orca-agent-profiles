@@ -43,10 +43,11 @@ import {
   type TeamAnswer,
   type NewTeamPreview,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam, validTeamText } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -156,6 +157,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no document was asked for in this scenario", team } satisfies TeamDocumentAnswer,
     [RECHECK_REQUEST]: said,
     [BIND_COMMAND_REQUEST]: bindAnswerFor(team),
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     ...overrides,
   };
 }
@@ -351,6 +353,42 @@ test("what this host could not answer is listed, and counted as no problem", asy
       "and it says so, rather than leaving a person to work out which lines matter",
     );
     assert.ok(!drawn(view).some((text) => text.startsWith("Profiles: 2")), "the status line keeps its own count");
+    // The owner's rule for these entries: File & setup alone, each with its reason, never a
+    // count. The badge beside the team's name speaks only of what was counted or reported.
+    for (const text of drawn(view)) {
+      assert.ok(!/^\d+ unverified$/.test(text), `the header badge never numbers the entries this host could not answer for: ${text}`);
+      assert.ok(!/entries? are? unverified/.test(text), `no callout words the unanswered facts as a count: ${text}`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a team whose only entries are unanswered is not numbered anywhere but File & setup", async () => {
+  const heldOnly: TeamAnswer = {
+    ...CLEAN_TEAM,
+    issues: [{ path: "members.0.effort", message: "effort \"ultra\" is not on the list this host gave", layer: "unverified" }],
+  };
+  const view = await openPanel(
+    answers({
+      [TEAM_STATUS_REQUEST]: heldOnly,
+      [TEAM_DOCUMENT_REQUEST]: { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
+    }),
+  );
+  try {
+    assert.ok(drawn(view).includes("Couldn't check on this computer"), "the one place the entries are listed is the file's own setup");
+    assert.ok(
+      drawn(view).includes("members.0.effort: effort \"ultra\" is not on the list this host gave"),
+      "and each entry keeps the reason the worker gave",
+    );
+    assert.deepEqual(
+      view.findAll({ type: "Callout" }),
+      [],
+      "a check that could not ask raises no callout of its own over a file the rules refused nothing",
+    );
+    for (const text of drawn(view)) {
+      assert.ok(!/^\d+ unverified$/.test(text), `the header badge carries no unverified count: ${text}`);
+    }
   } finally {
     await view.unmount();
   }
@@ -475,7 +513,7 @@ test("a long team file still draws, with nothing dropped", async () => {
       // something drawn, not as text somewhere: a render the host rejected has no card and no
       // lines under it either, which is how this probe first came to pass over a refused panel.
       assert.ok(
-        drawn(view).includes("Not checked on this computer"),
+        drawn(view).includes("Couldn't check on this computer"),
         "and the held list is still listed on the screen",
       );
       assert.ok(

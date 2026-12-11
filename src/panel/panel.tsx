@@ -68,6 +68,7 @@ import {
 } from "orca";
 import type { OrcaNode, PanelContext } from "orca";
 import {
+  AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
@@ -80,7 +81,6 @@ import {
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   entryGroup,
-  heldCount,
   reportedCount,
   reportedIssues,
   type AimedPathRefusal,
@@ -90,6 +90,7 @@ import {
   type TargetedRequest,
   type TeamRequestTarget,
   type TeamStatusIssue,
+  type AgentChoices,
   type BindCommandAnswer,
   type TeamDocumentAnswer,
   type WorkerStatus,
@@ -99,6 +100,7 @@ import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import {
   applyEdit,
   changesFor,
+  holderFor,
   leadBlock,
   memberEntries,
   teamBlock,
@@ -136,6 +138,21 @@ const detail = atom<TeamAnswer | null>(null);
  * An unanswered request keeps the atom null, and a state with no command draws no command.
  */
 const bind = atom<BindCommandAnswer | null>(null);
+/**
+ * What this computer can offer a profile, as the worker's last host gather answered it:
+ * the installed agents, each with the models and efforts it offers. The panel asks no host
+ * command of its own; `agentChoices` is the panel's only window onto the host, and it is
+ * asked with every other request. No answer keeps the agent, model and effort fields as the
+ * boxes they are until an answer arrives; an answer of `failed` says why in the worker's own
+ * reason.
+ */
+const agentChoices = atom<AgentChoices | null>(null);
+/**
+ * The field paths whose picker stands on "Other…", which is when the typed box below it is
+ * drawn. Memory scope, like the tab and the picked member: which box somebody opened belongs
+ * to the panel that opened it, and a remembered one would be a gesture nobody made.
+ */
+const openEnded = atom<string[]>([]);
 /**
  * The document the worker handed over for the file on screen, kept as it came:
  * read from, and the form's controls are filled from that text. `unavailable` is the worker
@@ -482,6 +499,9 @@ async function load(): Promise<void> {
       // The command the owner pastes to bind the lead is asked of the same file as everything else
       // on this screen, so the line and the fields above it cannot end up describing two files.
       ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, aimed, options()), (next) => set(bind, next)),
+      // The agent, model and effort pickers draw from the worker's last host gather; the panel
+      // asks the host through no door but this one.
+      ask(AGENT_CHOICES_REQUEST, () => plugin.request(AGENT_CHOICES_REQUEST, undefined, options()), (next) => set(agentChoices, next)),
     ]);
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
@@ -598,6 +618,9 @@ export function setup(ctx: PanelContext): () => void {
   // and on the first member, for the same reason: the member somebody last picked is not a fact this
   // run has earned.
   set(member, 0);
+  // and with no picker standing on "Other…": a typed box the last panel opened is not a
+  // gesture this run has earned either.
+  set(openEnded, []);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
@@ -652,8 +675,10 @@ const PANEL_TITLE = "Agent Profiles";
  * so one screen cannot show four problems while the bar numbers three. Where nothing was counted
  * the badge says the state's own name instead, and `success` belongs to exactly one reading: a
  * team the rules had nothing to say about at all. Entries the rules reported without refusing are
- * amber, and so are the entries this host could not answer for, because a green badge above either
- * is a verdict of clean that no check handed over.
+ * amber, because a green badge above them is a verdict of clean that no check handed over.
+ * Entries this host could not answer for do not touch the badge at all, in digit or in word: the
+ * owner's rule is that each is listed once, with the reason the worker gave, on File & setup, and
+ * no other surface of this panel numbers them.
  */
 function statusBadge(): OrcaNode {
   const line = read(status);
@@ -688,10 +713,6 @@ function statusBadge(): OrcaNode {
       // list and the list are one quantity.
       const reported = reportedCount(line.team);
       if (reported !== 0) return <Badge tone="warning">{`${String(reported)} reported`}</Badge>;
-      // The check refusing nothing is not the slots having passed: the entries behind them were
-      // never examined, and the validator's own word for them is the word the badge uses.
-      const held = heldCount(line.team);
-      if (held !== 0) return <Badge tone="warning">{`${String(held)} ${UNVERIFIED_WORD}`}</Badge>;
       return <Badge tone="success">Valid</Badge>;
     }
   }
@@ -774,20 +795,11 @@ function saveCallout(): OrcaNode {
  *
  * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout
  * draws every line of it, so one screen cannot show four problems while the bar shows three. The
- * entries the rules reported without refusing keep a sentence of their own because they are not
- * counted, and the entries this host could not answer for keep theirs because a check that could
- * not ask has settled nothing. A clean file gets no callout at all: the badge says it.
- */
-/**
- * What the check has against the file, listed under the header in the worker's own words.
- *
- * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout
- * draws every line of it, so one screen cannot show four problems while the bar shows three. The
- * digit is printed once, by the badge, which is what keeps the header's number and these rows one
  * quantity rather than two claims side by side. The entries the rules reported without refusing
- * keep a sentence of their own because they are not counted, and the entries this host could not
- * answer for keep theirs because a check that could not ask has settled nothing. A clean file gets
- * no callout at all: the badge says it.
+ * keep a sentence of their own because they are not counted. Entries this host could not answer
+ * for are not this callout's to say: each is listed once, with the reason the worker gave, on
+ * File & setup, and the header's badge does not number them either. A file with nothing counted
+ * and nothing reported gets no callout at all: the badge says it.
  */
 function problemsCallout(): OrcaNode {
   const answer = read(detail);
@@ -795,8 +807,7 @@ function problemsCallout(): OrcaNode {
   const lines = read(status)?.problems ?? [];
   const counted = new Set(lines);
   const reported = reportedIssues(answer.issues).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
-  const held = answer.issues.filter((issue) => entryGroup(issue.layer) === "held");
-  if (lines.length === 0 && reported.length === 0 && held.length === 0) return null;
+  if (lines.length === 0 && reported.length === 0) return null;
   const layerOf = new Map(lines.map((line) => [line, answer.issues.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
   const listed = lines.length + reported.length;
   return (
@@ -805,9 +816,7 @@ function problemsCallout(): OrcaNode {
       title={
         lines.length !== 0
           ? `${String(lines.length)} counted, the same lines the bar numbers`
-          : reported.length !== 0
-            ? `${String(reported.length)} reported by the rules, none of them refused`
-            : `${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}`
+          : `${String(reported.length)} reported by the rules, none of them refused`
       }
       icon={lines.length === 0 ? "warning" : "error"}
     >
@@ -824,11 +833,6 @@ function problemsCallout(): OrcaNode {
           <CountedLines lines={lines} layers={layerOf} />
           {reportedLines(reported)}
         </Stack>
-      )}
-      {held.length === 0 ? null : (
-        <Text muted>
-          {`${String(held.length)} ${held.length === 1 ? "entry is" : "entries are"} ${UNVERIFIED_WORD}: this host could not answer for ${held.length === 1 ? "it" : "them"}, so nothing was counted against the file. File & setup lists ${held.length === 1 ? "it" : "them"}.`}
-        </Text>
       )}
     </Callout>
   );
@@ -854,7 +858,7 @@ function reportedLines(reported: readonly TeamStatusIssue[]): OrcaNode {
 function heldEntries(held: readonly TeamStatusIssue[]): OrcaNode {
   return (
     <Collapsible
-      title="Not checked on this computer"
+      title="Couldn't check on this computer"
       description={`${String(held.length)} this host could not answer, counted as no problem`}
       defaultOpen
     >
@@ -1479,6 +1483,14 @@ function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unk
 function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode {
   const value = field.read(doc);
   const tooLong = typeof value === "string" && value.length > MAX_PROP;
+  // A field the host can answer for is a picker while the gather's answer is in hand. A
+  // value too long for a control stays the box the too-long rule already draws: the picker
+  // could not carry it, and no half of it may become what a save writes back.
+  if (field.choice !== undefined && !tooLong) {
+    const holder = holderFor(doc, field.path);
+    const spec = holder === null ? null : choiceSpec(field, holder);
+    if (spec !== null) return choiceControl(field, doc, spec);
+  }
   const props = {
     label: clipProp(field.label),
     disabled: tooLong || read(busy),
@@ -1502,8 +1514,135 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
   return (
     <Stack key={positionKey(`editor.${field.path}`, 0)} gap="xs">
       {control}
+      {field.choice === undefined ? null : gatherNote()}
       {field.description === undefined ? null : <Text muted>{field.description}</Text>}
     </Stack>
+  );
+}
+
+/** The option value that stands for "the file names nothing; the agent decides". */
+const CHOICE_DEFAULT = "\u0000agent-default";
+/** The option value that reveals the typed box below the picker. */
+const CHOICE_OTHER = "\u0000other";
+
+/** The models `claude` runs on. It lists none of its own, so these are written down here. */
+const CLAUDE_MODELS: readonly string[] = ["opus", "sonnet", "haiku"];
+/** The effort levels offered when nothing this computer asked said what the agent takes. */
+const UNKNOWN_EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+
+/** What one host-list picker holds: the choices the gather gave, and the ones the picker adds. */
+type ChoiceSpec = {
+  /** The host's own choices for this field, in the order it gave them. */
+  list: readonly string[];
+  /** Whether "Agent default" is offered; choosing it takes the key out of the file. */
+  allowDefault: boolean;
+  /** Whether "Other…" is offered; choosing it reveals a box to type a value in. */
+  allowOther: boolean;
+  /** The worker's reason a list this field wants could not be read, drawn under the control. */
+  note?: string;
+};
+
+/**
+ * What the gather's answer offers for one field, or nothing when the host has not answered
+ * (which leaves the field the box it is until it does). The picker follows the agent the
+ * holder names, so a model list, an effort list and the agent box cannot end up describing
+ * two different agents.
+ */
+function choiceSpec(field: TeamField, holder: Record<string, unknown>): ChoiceSpec | null {
+  const answers = read(agentChoices);
+  if (answers === null || answers.state !== "ready") return null;
+  if (field.choice === "agent") {
+    return { list: answers.agents.map((entry) => entry.agent), allowDefault: false, allowOther: false };
+  }
+  const named = holder["agent"];
+  const agent = typeof named === "string" ? named : "";
+  const record = answers.agents.find((entry) => entry.agent === agent);
+  if (field.choice === "model") {
+    if (agent === "claude") return { list: CLAUDE_MODELS, allowDefault: true, allowOther: true };
+    if (record === undefined) return { list: [], allowDefault: true, allowOther: true };
+    if (Array.isArray(record.models)) return { list: record.models, allowDefault: true, allowOther: true };
+    if (record.models === "unlistable") return { list: [], allowDefault: true, allowOther: true };
+    return {
+      list: [],
+      allowDefault: true,
+      allowOther: true,
+      note: `${agent} should list its models, and this computer could not read them: ${record.models.failure}`,
+    };
+  }
+  return { list: record?.efforts ?? UNKNOWN_EFFORTS, allowDefault: true, allowOther: false };
+}
+
+/**
+ * The picker one host-list field offers: the host's choices, the file's own value when the
+ * list does not hold it (so a value from the file is never lost), "Agent default" where the
+ * key may be absent (which takes the key out), and "Other…" where the value is free-form
+ * (which reveals a box to type a value in).
+ *
+ * A picker's whole list of choices travels to the host as one prop, and the host drops any
+ * prop over 1,024 characters, taking every other choice down with it. So a choice too long
+ * to be carried is left out, exactly as the team file picker leaves out an oversized path,
+ * and a value from the file that long is drawn by the box the too-long rule owns instead.
+ */
+function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: ChoiceSpec): OrcaNode {
+  const value = typeof field.read(doc) === "string" ? String(field.read(doc)) : "";
+  const seen = new Set<string>();
+  const listed: { value: string; label: string }[] = [];
+  for (const each of [...spec.list, ...(value === "" || spec.list.includes(value) ? [] : [value])]) {
+    if (each === "" || each.length > MAX_PROP || seen.has(each)) continue;
+    seen.add(each);
+    listed.push({ value: each, label: clipProp(each) });
+  }
+  const options = [
+    ...listed,
+    ...(spec.allowDefault ? [{ value: CHOICE_DEFAULT, label: "Agent default" }] : []),
+    ...(spec.allowOther ? [{ value: CHOICE_OTHER, label: "Other…" }] : []),
+  ];
+  const typed = read(openEnded).includes(field.path);
+  return (
+    <Stack key={positionKey(`editor.${field.path}`, 0)} gap="xs">
+      <Select
+        label={clipProp(field.label)}
+        placeholder={field.choice === "agent" ? "choose an agent" : undefined}
+        value={value === "" ? (spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
+        options={options}
+        disabled={read(busy)}
+        onChange={(next: string) => {
+          if (next === CHOICE_OTHER) {
+            update(openEnded, (paths) => (paths.includes(field.path) ? paths : [...paths, field.path]));
+            return;
+          }
+          update(openEnded, (paths) => paths.filter((each) => each !== field.path));
+          void editDraft((target) => (applyEdit(target, field, next === CHOICE_DEFAULT ? "" : next), true));
+        }}
+      />
+      {typed ? (
+        <Input
+          label={clipProp(`${field.label} (typed)`)}
+          value={value}
+          maxLength={MAX_PROP}
+          disabled={read(busy)}
+          onChange={(next: string) => void editDraft((target) => (applyEdit(target, field, next), true))}
+        />
+      ) : null}
+      {spec.note === undefined ? null : <Text muted>{clip(spec.note)}</Text>}
+      {field.description === undefined ? null : <Text muted>{field.description}</Text>}
+    </Stack>
+  );
+}
+
+/**
+ * The worker's reason the host could not be asked, drawn under a field that is a box
+ * because of it. No answer draws nothing here: the lines above the body already name a
+ * request nobody answered, and a second claim about the same silence would be one more
+ * than this panel owns.
+ */
+function gatherNote(): OrcaNode {
+  const answers = read(agentChoices);
+  if (answers === null || answers.state !== "failed") return null;
+  return (
+    <Text muted>
+      {clip(`This computer could not say which agents it has: ${answers.reason}. Fill the box in, and Reload asks the host again.`)}
+    </Text>
   );
 }
 

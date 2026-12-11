@@ -31,9 +31,10 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -115,6 +116,7 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
     [TEAM_LIST_REQUEST]: (): TeamList => ({ current: FILE_A, dir: "/project/work", files: [FILE_A] }),
     [TEAM_STATUS_REQUEST]: () => answer,
     [TEAM_DOCUMENT_REQUEST]: () => document,
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
       return { status: "refused", reason: "this step saves nothing", team: answer };

@@ -24,8 +24,10 @@ import {
   TEAM_STATUS_REQUEST,
   type TeamAnswer,
   type TeamList,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import { statusFrom } from "../src/worker/main.ts";
+import { installedAgentChoices } from "./team-fixtures.ts";
 // The panel asks a worker, and the worker can reach `src/shared/cli.ts`, so this file runs in test
 // mode like every other file that can spawn a program (`tests/cli.test.ts` holds the rule).
 import { enterTestMode } from "../dev/fixtures.ts";
@@ -58,6 +60,7 @@ async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<Mo
     [TEAM_LIST_REQUEST]: known,
     [TEAM_STATUS_REQUEST]: answer,
     [RECHECK_REQUEST]: status,
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     ...overrides,
   };
   const view = await mount(panel, { host: mockHost({ requests }) });
