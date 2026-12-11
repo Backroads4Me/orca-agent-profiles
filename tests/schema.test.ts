@@ -222,10 +222,12 @@ test("an effort without a model is refused in a member fallback and in a team fa
   assert.match(issueAt(result, "fallbacks.0.effort").message, /together with a model/);
 });
 
-test("an effort without a model is refused at lead.effort, the rule a member's effort follows", () => {
+test("a lead effort without a model is clean: it grades the model the lead bot runs on", () => {
   const team = base();
   rawLead(team)["effort"] = "high";
-  assert.match(issueAt(validateTeam(team, host()), "lead.effort").message, /together with a model/);
+  const result = validateTeam(team, host());
+  assertClean(result, "the lead's model is the bot's, which Orca sets, so the file need not name one");
+  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and no host rule is asked of it");
 });
 
 test("a lead effort beside its model is clean, and no host rule is asked of it", () => {

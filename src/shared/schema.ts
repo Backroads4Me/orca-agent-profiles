@@ -129,8 +129,8 @@ export const leadSchema = z
     defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
     /** Always shown as intended rather than confirmed: no supported source reports a bot chat's model. */
     model: z.string().optional(),
-    /** Names how hard `model` runs, so it needs one: `structureRules` refuses an effort above a
-     *  silent model the same way it refuses a member's. */
+    /** How hard the lead runs: on `model` when the file names one, else on the model the lead
+     *  bot runs on, which Orca sets. */
     effort: z.string().optional(),
     icon: z.string().optional(),
     color: z.string().optional(),
@@ -313,15 +313,8 @@ export function structureRules(input: unknown): StructureIssue[] {
 
   const lead = isRecord(input.lead) ? input.lead : undefined;
   const leadName = nameKey(lead?.name);
-  // An effort grades how hard a model runs, so above a model the file never names it grades
-  // nothing. This is the member's rule, said for the lead now that the lead carries one.
-  if (
-    lead !== undefined &&
-    slotValue("effort", lead.effort) !== undefined &&
-    slotValue("model", lead.model) === undefined
-  ) {
-    issues.push({ path: "lead.effort", message: "an effort is only meaningful together with a model" });
-  }
+  // A lead's effort needs no model beside it: the lead runs as a bot whose model Orca sets, so
+  // an effort alone grades whatever model that bot runs on.
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();
