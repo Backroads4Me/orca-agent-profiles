@@ -109,8 +109,8 @@ export type StatusBarButton = { text: string; tone: StatusTone; tooltip: string 
 /**
  * What one validation report said about one path, in the validator's own terms.
  *
- * A surface may style, sort and label an entry, and may say "this blocks Import" or
- * "this blocks Install" because the validator's own gate answers that; it may not coin
+ * A surface may style, sort and label an entry, and may say "this blocks Install"
+ * because the validator's own gate answers that; it may not coin
  * a category name of its own. A surface that said "this member is broken" would be a
  * second set of rules, and the two sets would disagree the first time the validator
  * changed (amendment 55).

@@ -665,7 +665,7 @@ test("a file the strict schema refuses still draws its team and names the keys i
 });
 
 test("the held card lists what this host could not check, and never calls it a problem", async () => {
-  // Amendment 2: a profile the plugin could not check on this machine blocks Import and Install
+  // Amendment 2: a profile the plugin could not check on this machine blocks Install
   // and nothing here. The viewer is the one surface that must show it without colouring it wrong.
   const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer"])) });
   const stored = new Map<string, unknown>();
@@ -739,10 +739,10 @@ test("the reported card carries what the rules raised without refusing, and the 
 
 test("what the destructive paths refuse is what the held card lists", () => {
   // The viewer is not on the destructive paths, so the values it shows as unchecked are exactly
-  // the ones Import and Install wait for. If the two lists ever disagree, the viewer is either
+  // the ones Install waits for. If the two lists ever disagree, the viewer is either
   // hiding a blocker or inventing one.
   const status = teamStatus(teamOf(["Engineer"]), undefined);
-  const importGate = gateIssues({ issues: [], unverified: status.held }, "import");
+  const importGate = gateIssues({ issues: [], unverified: status.held }, "install");
   assert.deepEqual(
     importGate.map((issue) => issue.path),
     status.held.map((entry) => entry.path),

@@ -1,6 +1,6 @@
 // One zod schema and one validator for `*.team.json` (brief 330-345, amendment 1).
 //
-// The panel, the custom editor, the worker, import and export, the MCP server and the
+// The panel, the custom editor, the worker, the team command, the MCP server and the
 // tests all import this module, so no surface can hold its own idea of a valid team
 // (amendment 10). Every object is `.strict()`, the way Orca refuses unknown manifest
 // keys, so a typo in a team file is an error with a path rather than a silent drop.
@@ -236,13 +236,13 @@ export type UnverifiedEntry = {
 export type ValidationResult = { issues: ValidationIssue[]; unverified: UnverifiedEntry[]; data?: TeamFile };
 
 /** What a caller is about to do with the team, which decides what it must refuse (amendments 2 and 6). */
-export type ValidationGate = "save" | "import" | "install";
+export type ValidationGate = "save" | "install";
 
 export type ValidateOptions = {
   /**
    * Check the host rules of a member with `enabled: false` too. Off by default: brief 150-151
    * settles an unresolved profile by remapping it or disabling it, so a hidden member is
-   * not a reason to refuse an import.
+   * not a reason to refuse an install.
    */
   checkDisabledMembers?: boolean;
 };
@@ -302,8 +302,8 @@ export function structureRules(input: unknown): StructureIssue[] {
   const team = input.team;
   if (isRecord(team)) {
     const name = text(team.name);
-    // The installed file is named after the team, and an imported file chooses that name
-    // (amendment 7), so the slug has to survive the trip. A blank name is the shape's to
+    // The installed file is named after the team (amendment 7), so the slug has to survive
+    // the trip. A blank name is the shape's to
     // refuse, and `requiredText` already says so at this path: reporting it twice here
     // would give a form two errors for one field.
     if (name !== undefined && name.trim() !== "" && slugSegment(name) === "") {
@@ -443,7 +443,7 @@ function checkSlot(slot: HostSlot, host: HostFactsAnswer, issues: ValidationIssu
   const agent = slotValue("agent", slot.agent);
   if (agent === undefined) {
     // An unset agent is the team's own text, not a question for this machine: it is refused
-    // by Import and Install whether or not host facts exist, and by Save never. The model and
+    // by Install whether or not host facts exist, and by Save never. The model and
     // effort of this slot get no entry of their own, so one unchosen agent is one line
     // (amendments 5 and 55).
     issues.push({ path: `${slot.path}.agent`, message: NO_AGENT, layer: "incomplete" });
@@ -562,8 +562,8 @@ export function validateTeam(team: unknown, host?: HostFactsAnswer, options: Val
  *
  * **Save** refuses structure issues only: team files travel between hosts through git, and
  * a save that refused an agent missing here would make a shared team uneditable there
- * (amendment 6, a deviation from brief 330). **Import** and **Install** are the destructive
- * paths and refuse every host issue, every unverified entry and every `incomplete` one -
+ * (amendment 6, a deviation from brief 330). **Install** is the destructive
+ * path and refuses every host issue, every unverified entry and every `incomplete` one -
  * an empty `agent` among them - as well (amendments 2, 5 and 55). An empty `agent` is
  * therefore not in `unverified`: it claims nothing about this machine.
  * A surface never derives this from the arrays itself; it asks for its gate.

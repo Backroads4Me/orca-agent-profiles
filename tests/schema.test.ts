@@ -340,7 +340,7 @@ test("an empty agent is structurally valid so a starter can ship one (amendments
     assert.doesNotMatch(issue.message, /host|installed|listed|could not check/i, `${issue.path}: the message must not claim a host check failed`);
   }
   assert.equal(gateBlocked(result, "save"), false, "a team with nothing chosen yet stays editable (amendment 6)");
-  assert.equal(gateBlocked(result, "import"), true, "and the destructive paths refuse it (amendment 5)");
+  assert.equal(gateBlocked(result, "install"), true, "and the destructive paths refuse it (amendment 5)");
 });
 
 // ---------------------------------------------------------------- strict objects
@@ -454,12 +454,12 @@ test("a model the agent does not list is refused, and a model from an unlistable
   assert.match(wrong.message, /not listed for agent "pi"/);
 
   // Amendment 3 is the state that must be neither a refusal nor a question: an entry in
-  // `unverified` here would block Import and Install for every claude member on every
+  // `unverified` here would block Install for every claude member on every
   // host, which is the opposite of what the brief asks for.
   const unlistable = validateTeam(withMember(base(), 2, { ...researcher(), agent: "claude", model: "anything-at-all", effort: "high" }), host());
   assert.deepEqual(unlistable.issues, [], "a claude model is never refused for being unlisted");
   assert.deepEqual(unlistable.unverified, [], `an unlistable agent answers the question, so nothing is left unverified: ${JSON.stringify(unverifiedPaths(unlistable))}`);
-  assert.equal(gateBlocked(unlistable, "import"), false, "an unlistable agent's member must still import");
+  assert.equal(gateBlocked(unlistable, "install"), false, "an unlistable agent's member must still install");
   assert.equal(gateBlocked(unlistable, "install"), false, "and still install");
 });
 
@@ -493,7 +493,7 @@ test("an agent that cannot list models turns its model unverified with the reaso
   assert.ok(effortEntry, `the effort stays unverified too, not folded into the model entry: ${JSON.stringify(both.unverified)}`);
   assert.equal(effortEntry.rule, "effort");
   assert.match(effortEntry.reason, /nothing says which efforts agent "silent" accepts with model "hosted-model"/);
-  assert.equal(gateBlocked(both, "import"), true, "unverified entries block the import gate");
+  assert.equal(gateBlocked(both, "install"), true, "unverified entries block the install gate");
 });
 
 test("an effort outside the efforts the model accepts is refused, and an unknown set is unverified", () => {
@@ -533,21 +533,21 @@ test("the lead's model is host-checked like a member's", () => {
 
 test("a disabled member is exempt from the host layer unless the caller asks (brief 150-151)", () => {
   const team = withMember(base(), 0, { ...architect(), agent: "ghost", enabled: false });
-  assertClean(validateTeam(team, host()), "a hidden member must not block an import");
+  assertClean(validateTeam(team, host()), "a hidden member must not block an install");
   assert.equal(issueAt(validateTeam(team, host(), { checkDisabledMembers: true }), "members.0.agent").layer, "host");
 
   const hidden = withMember(base(), 0, { ...architect(), agent: "", enabled: false });
   // A hidden member with no agent reports nothing: the incomplete rule that would
   // fire for a visible one is skipped with it, so `issues` and `unverified` are
-  // both empty and the import gate stands down. Asserting only `unverified` here
+  // both empty and the install gate stands down. Asserting only `unverified` here
   // would be tautological: an unchosen agent never reaches that list anyway.
   const hiddenResult = validateTeam(hidden, host());
   assert.deepEqual(hiddenResult.issues, [], "a hidden member with no agent is not reported at all");
   assert.deepEqual(hiddenResult.unverified, [], "and asks the host nothing");
-  assert.equal(gateBlocked(hiddenResult, "import"), false, "so the import gate lets the team through");
+  assert.equal(gateBlocked(hiddenResult, "install"), false, "so the install gate lets the team through");
   const checkedHidden = validateTeam(hidden, host(), { checkDisabledMembers: true });
   assert.equal(issueAt(checkedHidden, "members.0.agent").layer, "incomplete", "checked, the same member reports its unchosen agent");
-  assert.equal(gateBlocked(checkedHidden, "import"), true, "and the import gate refuses it");
+  assert.equal(gateBlocked(checkedHidden, "install"), true, "and the install gate refuses it");
 });
 
 test("a member that is disabled keeps every structure rule", () => {
@@ -573,13 +573,13 @@ test("Save refuses structure issues only, so a team from another host stays edit
   assert.deepEqual(gateIssues(saveResult, "save").map((issue) => issue.path), ["members.0.whenToUse"]);
 });
 
-test("Import and Install refuse the host layer, the unverified entries and every empty agent (amendments 2 and 5)", () => {
+test("Install refuses the host layer, the unverified entries and every empty agent (amendments 2 and 5)", () => {
   const foreign = withMember(withMember(withMember(base(), 0, { ...architect(), agent: "ghost" }), 1, { ...engineer(), agent: "" }), 2, {
     ...researcher(),
     agent: "silent",
   });
   const result = validateTeam(foreign, host());
-  const blocked = gateIssues(result, "import");
+  const blocked = gateIssues(result, "install");
   const byPath = new Map(blocked.map((issue) => [issue.path, issue.message]));
 
   assert.equal(byPath.get("members.0.agent"), 'agent "ghost" is not installed on this host');
@@ -589,7 +589,7 @@ test("Import and Install refuse the host layer, the unverified entries and every
   assert.ok(gateIssues(result, "save").length === 0, "and none of that reaches Save");
 });
 
-test("an empty agent blocks Import even with no host facts at all", () => {
+test("an empty agent blocks Install even with no host facts at all", () => {
   const team = withMember(base(), 1, { ...engineer(), agent: "" });
   const result = validateTeam(team);
   assert.deepEqual(gateIssues(result, "save"), []);
@@ -599,9 +599,9 @@ test("an empty agent blocks Import even with no host facts at all", () => {
   );
 });
 
-test("Import and Install refuse a team that does not parse at all", () => {
-  assert.equal(gateBlocked(validateTeam({ schemaVersion: 1, team: { name: "T" } }, host()), "import"), true, "a file with no lead and no members is refused");
-  assert.equal(gateBlocked(validateTeam(base(), host()), "import"), false, "and a good team is not");
+test("Install refuses a team that does not parse at all", () => {
+  assert.equal(gateBlocked(validateTeam({ schemaVersion: 1, team: { name: "T" } }, host()), "install"), true, "a file with no lead and no members is refused");
+  assert.equal(gateBlocked(validateTeam(base(), host()), "install"), false, "and a good team is not");
 });
 
 // ---------------------------------------------------------------- the exported schema
@@ -733,7 +733,7 @@ test("Install refuses a structure failure on its own, with nothing unverified", 
   assert.deepEqual(unverifiedPaths(result), [], "the host answered every question, so this is a structure-only failure");
   assert.ok(result.issues.some((issue) => issue.layer === "structure"), JSON.stringify(paths(result)));
   assert.equal(gateBlocked(result, "install"), true);
-  assert.equal(gateBlocked(result, "import"), true);
+  assert.equal(gateBlocked(result, "install"), true);
 });
 
 
@@ -756,13 +756,13 @@ test("validateTeam hands back the parsed team, so no surface re-parses (amendmen
 
 test("data comes back for a team the gates refuse, untrimmed, so callers gate on gateBlocked (amendment 58)", () => {
   // A host failure and an incomplete member both leave the shape parsed: `data` is there
-  // while the gates refuse, so a caller that read "data present" as "importable" would
-  // import a refused team.
+  // while the gates refuse, so a caller that read "data present" as "installable" would
+  // install a refused team.
   const refused = validateTeam(withMember(base(), 2, { ...researcher(), agent: "ghost", model: undefined }), host());
   assert.ok(refused.data !== undefined, "the shape parsed, so data is present");
   assert.equal(gateBlocked(refused, "install"), true, "and the gate still refuses it");
   const unchosen = validateTeam(withMember(base(), 2, { ...researcher(), agent: "" }), host());
-  assert.ok(unchosen.data !== undefined && gateBlocked(unchosen, "import"), "an incomplete member also carries data");
+  assert.ok(unchosen.data !== undefined && gateBlocked(unchosen, "install"), "an incomplete member also carries data");
   // The strings are the author's, untrimmed: matching a name means trimming and folding.
   const spaced = base();
   spaced.members[0] = { ...architect(), name: "  Architect  " };
@@ -895,7 +895,7 @@ test("slot validation trims agent, model and effort and case-folds agent (amendm
   const ok = validateTeam(padded, paddedHost);
   assertClean(ok, "a team carrying padded or mixed-case agent, model and effort validates");
   assert.deepEqual(unverifiedPaths(ok), []);
-  assert.equal(gateBlocked(ok, "import"), false);
+  assert.equal(gateBlocked(ok, "install"), false);
   assert.equal(gateBlocked(ok, "install"), false);
   assert.equal(ok.data?.members[1]?.agent, " Pi ", "data stays untrimmed (D52)");
 
