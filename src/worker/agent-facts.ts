@@ -25,6 +25,7 @@
 // `claude`, and the resolved Orca CLI - and the runner is injectable, so tests run
 // the fakes in `dev/fake-cli.ts` and nothing reaches this machine's agents.
 
+import { userInfo } from "node:os";
 import { delimiter } from "node:path";
 
 import {
@@ -67,7 +68,7 @@ export const SHELL_PATH_TIMEOUT_MS = 5_000;
 const SHELL_PATH_MARKER = "__AGENT_PROFILES_PATH__=";
 
 /**
- * The `PATH` an interactive login shell of the owner's `$SHELL` sets, or undefined when
+ * The `PATH` an interactive login shell of the owner's `$SHELL`, else their login shell, sets, or undefined when
  * it cannot be read. Agents install into directories that shell startup files put on
  * `PATH` (pi's installer adds `~/.pi/agent/bin` from `.bashrc`, behind the interactive
  * guard), and a worker started by a service manager inherits none of them. Orca builds
@@ -76,7 +77,7 @@ const SHELL_PATH_MARKER = "__AGENT_PROFILES_PATH__=";
  */
 export async function readShellPath(env: Env): Promise<string | undefined> {
   if (isTestMode()) return undefined;
-  const shell = env["SHELL"];
+  const shell = env["SHELL"] ?? loginShell();
   if (shell === undefined || !shell.startsWith("/")) return undefined;
   const result = await runCliAsync(shell, ["-ilc", `printf '\\n${SHELL_PATH_MARKER}%s\\n' "$PATH"`], {
     env,
@@ -86,6 +87,15 @@ export async function readShellPath(env: Env): Promise<string | undefined> {
   const line = result.stdout.split(/\r?\n/).find((each) => each.startsWith(SHELL_PATH_MARKER));
   const path = line?.slice(SHELL_PATH_MARKER.length).trim();
   return path === undefined || path === "" ? undefined : path;
+}
+
+/** The account's login shell from the password database, for a worker whose env carries no `SHELL`. */
+function loginShell(): string | undefined {
+  try {
+    return userInfo().shell ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** `first`, then every entry of `second` that `first` lacks, in order and without repeats. */
