@@ -60,10 +60,19 @@ export const SKILL_NAME = "agent-profiles-team";
  *
  * An owner's agent reads the editing skill to repair a team file and a lead reads this one to
  * choose and launch a member, so the two are installed together, in folders named alike. A lead
- * whose agent is claude never reads the shared root, so this one skill is installed again under
- * `claudeSkillsDir`; the editing skill keeps the shared root as its single home.
+ * whose agent is claude never reads the shared root, so every skill a lead reads is installed
+ * again under `claudeSkillsDir`; the editing skill keeps the shared root as its single home.
  */
 export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
+
+/**
+ * The folder the team loop skill is installed under, beside the other two.
+ *
+ * The dispatch skill answers how a member is chosen and launched; this one answers how the work
+ * itself is named, split, verified and reported. A lead reads the two together, so they share a
+ * home and a reader, and the loop's text points at the dispatch skill rather than repeating it.
+ */
+export const TEAM_LOOP_SKILL_NAME = "agent-profiles-team-loop";
 
 /**
  * Every skill folder the plugin's install owns, in the order it installs them.
@@ -72,8 +81,18 @@ export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
  * each name, and a build or an install that forgets one leaves an agent reading guidance whose
  * next step points at a file nobody wrote.
  */
-export const SHIPPED_SKILL_NAMES: readonly string[] = [SKILL_NAME, DISPATCH_SKILL_NAME];
+export const SHIPPED_SKILL_NAMES: readonly string[] = [
+  SKILL_NAME,
+  DISPATCH_SKILL_NAME,
+  TEAM_LOOP_SKILL_NAME,
+];
 
+/**
+ * The skills whose reader is a lead, and that are therefore installed in claude's own skills root
+ * as well as at the shared root. The editing skill is not one of them: its reader is the owner's
+ * agent session, which reads the shared root like every other harness does.
+ */
+export const LEAD_SKILL_NAMES: readonly string[] = [DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME];
 /** The one file a skill folder's guidance lives in. */
 export const SKILL_FILE = "SKILL.md";
 
@@ -315,10 +334,10 @@ export function teamCliPath(roots: PathRoots): string {
  * The shared skills root: `<home>/.agents/skills`.
  *
  * writes to it, so it is the single source of truth for the plugin's skills. claude reads only
- * `~/.claude/skills` and never looks under `~/.agents`, which is why the dispatch skill carries a
- * second copy under `claudeSkillsDir`; the editing skill keeps this one home. antigravity reads
- * only `~/.gemini/config/skills`, no guidance of this plugin's lives there, and the install
- * creates no entry in that folder.
+ * `~/.claude/skills` and never looks under `~/.agents`, which is why every skill a lead reads
+ * carries a second copy under `claudeSkillsDir`; the editing skill keeps this one home.
+ * antigravity reads only `~/.gemini/config/skills`, no guidance of this plugin's lives there, and
+ * the install creates no entry in that folder.
  */
 export function sharedSkillsDir(roots: PathRoots): string {
   return append(roots.home, [SHARED_SKILLS_DIR_NAME, "skills"]);
@@ -337,11 +356,11 @@ export function skillPath(roots: PathRoots, name: string = SKILL_NAME): string {
 /**
  * The skills root a lead running on claude reads: `<home>/.claude/skills`.
  *
- * claude loads a skill from this folder and from nowhere under `~/.agents`, so the dispatch skill
- * is installed here as well as at the shared root. The editing skill is not: its reader is the
- * owner's agent session, and every harness that reads it reads the shared root. A folder of this
- * plugin's is created here only for that one skill, and antigravity's `~/.gemini/config/skills`
- * is never created at all.
+ * claude loads a skill from this folder and from nowhere under `~/.agents`, so the two skills a
+ * lead reads are installed here as well as at the shared root. The editing skill is not: its
+ * reader is the owner's agent session, and every harness that reads it reads the shared root. A
+ * folder of this plugin's is created here only for the skills a lead reads, and antigravity's
+ * `~/.gemini/config/skills` is never created at all.
  */
 export function claudeSkillsDir(roots: PathRoots): string {
   return append(roots.home, [CLAUDE_SKILLS_DIR_NAME, "skills"]);
@@ -350,14 +369,14 @@ export function claudeSkillsDir(roots: PathRoots): string {
 /**
  * The extra home one shipped skill is installed in, beyond the shared root, or nothing.
  *
- * The dispatch skill has one because its reader is a lead whose agent is claude, and claude loads
- * a skill only from `<home>/.claude/skills`: written there, the guidance reaches the session that
- * chooses and launches a member. Every other shipped skill's readers all read the shared root, so
- * this answers nothing and the install writes one file for it. The editing skill is the one that
- * keeps a single home.
+ * A skill a lead reads has one because that lead's agent may be claude, and claude loads a skill
+ * only from `<home>/.claude/skills`: written there, the guidance reaches the session that chooses
+ * and launches a member. Every other shipped skill's readers all read the shared root, so this
+ * answers nothing and the install writes one file for it. The editing skill is the one that keeps
+ * a single home.
  */
 export function secondSkillPath(roots: PathRoots, name: string): string | undefined {
-  if (name !== DISPATCH_SKILL_NAME) return undefined;
+  if (!LEAD_SKILL_NAMES.includes(name)) return undefined;
   return append(claudeSkillsDir(roots), [name, SKILL_FILE]);
 }
 

@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { DISPATCH_SKILL_NAME, piSkillDir, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, teamCliPath } from "../src/shared/paths.ts";
+import { DISPATCH_SKILL_NAME, piSkillDir, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, TEAM_LOOP_SKILL_NAME, teamCliPath } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import { PLUGIN_OWNERSHIP, productionDeps, runCheck, type WorkerDeps } from "../src/worker/main.ts";
@@ -260,12 +260,21 @@ test("the worker's check installs both shipped skills and the CLI the skill name
       fs.writes().some((record) => record.path === second),
       `the second copy landed through the one writer, not around it: ${fs.records.map((record) => record.op).join(",")}`,
     );
-    assert.equal(existsSync(join(tree.dir, ".claude", "skills", SKILL_NAME)), false, "the editing skill was not mirrored into claude's root with it");
+    // The team loop skill's reader is the same lead, so its second copy is installed the same way.
+    const loopSecond = join(tree.dir, ".claude", "skills", TEAM_LOOP_SKILL_NAME, SKILL_FILE);
+    assert.ok(existsSync(loopSecond), `the worker did not install ${TEAM_LOOP_SKILL_NAME} where a lead on claude reads it: ${loopSecond}`);
+    assert.deepEqual(
+      new Uint8Array(readFileSync(loopSecond)),
+      skillBytesWithHeader(readFileSync(shippedSkill(TEAM_LOOP_SKILL_NAME), "utf8"), PLUGIN_OWNERSHIP),
+      "the team loop skill's second copy is the shipped text with this plugin's ownership header",
+    );
+    assert.equal(lstatSync(loopSecond).isFile(), true, "and it is a real file, because a link is one copy wearing two names");
+    assert.equal(existsSync(join(tree.dir, ".claude", "skills", SKILL_NAME)), false, "the editing skill was not mirrored into claude's root with them");
     // Antigravity reads `~/.gemini/config/skills`, which holds none of this plugin's guidance, so a
     // home that had no such folder still has none.
     assert.equal(existsSync(join(tree.dir, ".gemini")), false, ".gemini was not created by the install");
     // pi reads the shared root itself, and a folder of ours in pi's own root would shadow the
-    // skill it is named for, so nothing belongs there - for either shipped skill.
+    // skill it is named for, so nothing belongs there - for any shipped skill.
     for (const name of SHIPPED_SKILL_NAMES) {
       assert.equal(existsSync(piSkillDir(roots, name)), false, `${name} left nothing in pi's own skills folder`);
     }

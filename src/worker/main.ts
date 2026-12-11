@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, TEAM_LOOP_SKILL_NAME, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -510,10 +510,13 @@ export function resolveTeamFile(
  *
  * The folder name is the artifact's own, and the line is read by a person, so it names the skill
  * by the work it carries: an owner's agent edits a team with the editing guidance, a lead chooses
- * and launches a member with the dispatch guidance.
+ * and launches a member with the dispatch guidance, and a lead runs the work itself with the team
+ * loop guidance.
  */
 function skillPhrase(name: string): string {
-  return name === DISPATCH_SKILL_NAME ? "the dispatch skill" : "the editing skill";
+  if (name === DISPATCH_SKILL_NAME) return "the dispatch skill";
+  if (name === TEAM_LOOP_SKILL_NAME) return "the team loop skill";
+  return "the editing skill";
 }
 
 /**
@@ -579,9 +582,10 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget, agentFacts
 
     // The shipped skills are the other half of this install and the reason the CLI is worth
     // building: the editing guidance is what an owner's agent session reads to learn the command
-    // exists, and the dispatch guidance is what a lead follows to choose a member and launch it.
+    // exists, the dispatch guidance is what a lead follows to choose a member and launch it, and
+    // the team loop guidance is what the same lead follows to run the work between those two.
     // Each goes to the shared skills root in its own folder, where a `SKILL.md` this plugin did not
-    // write is refused rather than replaced, and the dispatch skill goes again to claude's own
+    // write is refused rather than replaced, and each skill a lead reads goes again to claude's own
     // skills root, the only folder a lead running on claude loads a skill from. Each file is
     // installed on its own, so one copy's refusal never holds back another, and each failure is
     // named as that skill's, so a missing artifact is never read as a failure of the stable copy

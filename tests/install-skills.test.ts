@@ -1,13 +1,15 @@
-// The install of the plugin's two skills, driven the way the worker drives it.
+// The install of the plugin's three skills, driven the way the worker drives it.
 //
-// The plugin ships two skills. `agent-profiles-team` tells an owner's agent how to read and edit
-// a team file; `agent-profiles-dispatch` tells a lead how to choose a member and launch it. The
-// lead's copy is the half the dispatch path reads, and it is only real once it sits in the shared
-// skills root beside the authoring one, where every harness the owner actually uses can read it.
-// The dispatch skill has two homes, because a lead running on claude never reads `~/.agents/skills`:
-// the install writes it at the shared root and again under `<home>/.claude/skills`, as two real files
-// carrying the same bytes. The editing skill keeps one home, the shared root, and antigravity's
-// folder under `<home>/.gemini` is left as it was found, whether it is there at all or sitting empty.
+// The plugin ships three skills. `agent-profiles-team` tells an owner's agent how to read and edit
+// a team file; `agent-profiles-dispatch` tells a lead how to choose a member and launch it; and
+// `agent-profiles-team-loop` tells the same lead how to name, split, verify and report the work
+// between those two. The lead's two copies are the half the dispatch path reads, and they are only
+// real once they sit in the shared skills root beside the authoring one, where every harness the
+// owner actually uses can read them. Each skill a lead reads has two homes, because a lead running
+// on claude never reads `~/.agents/skills`: the install writes it at the shared root and again
+// under `<home>/.claude/skills`, as two real files carrying the same bytes. The editing skill keeps
+// one home, the shared root, and antigravity's folder under `<home>/.gemini` is left as it was
+// found, whether it is there at all or sitting empty.
 //
 // Every case runs the worker's own install step - `runCheck` with the guard off - so the test
 // certifies the path the host takes rather than a helper the host does not call. The deps come
@@ -32,8 +34,14 @@ import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } fr
 /** The shipped skill the lead reads. Its folder name is the plugin's name plus its own. */
 const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
 
-/** The two skill folders the plugin's install owns. */
-const PLUGIN_SKILLS = [DISPATCH_SKILL_NAME, SKILL_NAME];
+/** The shipped skill the lead follows to run the work itself. */
+const TEAM_LOOP_SKILL_NAME = "agent-profiles-team-loop";
+
+/** The three skill folders the plugin's install owns. */
+const PLUGIN_SKILLS = [DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME, SKILL_NAME];
+
+/** The two of those a lead reads, and that therefore also stand under claude's skills root. */
+const LEAD_SKILLS = [DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME];
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -135,7 +143,7 @@ function cleanTeam(home: TempTree): void {
   home.write("work.team.json", validTeamText({ lead: { name: "Lead", bot: "lead-bot", agent: "pi" } }));
 }
 
-test("the install puts both shipped skills in the shared root, each carrying the plugin's header", async () => {
+test("the install puts every shipped skill in the shared root, each carrying the plugin's header", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();
   try {
@@ -153,7 +161,7 @@ test("the install puts both shipped skills in the shared root, each carrying the
       assert.equal(withoutOwnership(installed), shippedText(name), `${name}'s installed bytes are the shipped skill's bytes`);
     }
 
-    // One location: the plugin's two skill folders, and nothing else in the root it owns.
+    // One location: the plugin's three skill folders, and nothing else in the root it owns.
     assert.deepEqual(readdirSync(skillsRoot(home)).sort(), [...PLUGIN_SKILLS].sort(), JSON.stringify(readdirSync(skillsRoot(home))));
     assert.deepEqual(check.status.problems, [], "a healthy install reports nothing");
     assert.equal(check.install.status, "installed", JSON.stringify(check.install));
@@ -193,6 +201,39 @@ test("the install writes the dispatch skill at the shared root and again under .
   }
 });
 
+test("the install writes the team loop skill at the shared root and again under .claude, as two real files with the same bytes", async () => {
+  // The loop skill's reader is the same lead the dispatch skill is written for, so it is installed
+  // the same way: the shared root, and claude's own root, as two files rather than one file and a
+  // link. A lead on claude that got only the dispatch guidance would run the work by guesswork.
+  const home = tempTree("agent-profiles-install-skills-");
+  const fs = recordingWriteFs();
+  try {
+    cleanTeam(home);
+    const check = await runCheck(depsFor(home, fs));
+    const shared = skillFile(home, TEAM_LOOP_SKILL_NAME);
+    const second = claudeSkillFile(home, TEAM_LOOP_SKILL_NAME);
+    assert.ok(existsSync(shared), `the shared copy stands at ${shared}`);
+    assert.ok(existsSync(second), `the copy a lead on claude reads stands at ${second}`);
+    assert.deepEqual(
+      new Uint8Array(readFileSync(second)),
+      new Uint8Array(readFileSync(shared)),
+      "the two copies hold the same bytes, so neither harness reads guidance the other does not",
+    );
+    assertOwnershipHeader(readFileSync(second, "utf8"), second);
+    assert.equal(
+      withoutOwnership(readFileSync(second, "utf8")),
+      shippedText(TEAM_LOOP_SKILL_NAME),
+      "what an agent reads there is the shipped guidance, the header being the only addition",
+    );
+    assert.equal(lstatSync(shared).isFile(), true, "the shared copy is a real file");
+    assert.equal(lstatSync(second).isFile(), true, "and so is the second one: a link would be one copy, not two");
+    assert.deepEqual(fs.records.filter((record) => record.op === "symlink"), [], "no link was made anywhere on the way");
+    assert.deepEqual(check.status.problems, [], "a healthy install reports nothing");
+  } finally {
+    home.remove();
+  }
+});
+
 test("the editing skill is installed only under the shared skills root", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();
@@ -201,10 +242,10 @@ test("the editing skill is installed only under the shared skills root", async (
     const check = await runCheck(depsFor(home, fs));
 
     assert.ok(existsSync(skillFile(home, SKILL_NAME)), "the editing skill sits at the shared root, where every reader of it looks");
-    assert.deepEqual(readdirSync(skillsRoot(home)).sort(), [...PLUGIN_SKILLS].sort(), "and it is one of exactly two folders there");
+    assert.deepEqual(readdirSync(skillsRoot(home)).sort(), [...PLUGIN_SKILLS].sort(), "and it is one of exactly three folders there");
     assert.deepEqual(
-      readdirSync(claudeSkillsRoot(home)),
-      [DISPATCH_SKILL_NAME],
+      readdirSync(claudeSkillsRoot(home)).sort(),
+      [...LEAD_SKILLS].sort(),
       JSON.stringify(readdirSync(claudeSkillsRoot(home))),
     );
     assert.equal(existsSync(join(claudeSkillsRoot(home), SKILL_NAME)), false, "claude's root was not given a copy of the editing skill");
@@ -215,7 +256,7 @@ test("the editing skill is installed only under the shared skills root", async (
   }
 });
 
-test("a claude skills root that is already there gains the dispatch skill alone, and antigravity's gains nothing", async () => {
+test("a claude skills root that is already there gains the two skills a lead reads, and antigravity's gains nothing", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();
   try {
@@ -231,7 +272,7 @@ test("a claude skills root that is already there gains the dispatch skill alone,
 
     assert.deepEqual(
       readdirSync(claudeSkillsRoot(home)).sort(),
-      ["someone-elses-skill", DISPATCH_SKILL_NAME].sort(),
+      ["someone-elses-skill", ...LEAD_SKILLS].sort(),
       JSON.stringify(readdirSync(claudeSkillsRoot(home))),
     );
     assert.equal(
@@ -239,7 +280,7 @@ test("a claude skills root that is already there gains the dispatch skill alone,
       foreignText,
       "the other author's skill beside ours under .claude is untouched",
     );
-    assert.equal(existsSync(join(claudeSkillsRoot(home), SKILL_NAME)), false, "and only the dispatch skill was added");
+    assert.equal(existsSync(join(claudeSkillsRoot(home), SKILL_NAME)), false, "and only the two skills a lead reads were added");
     assert.deepEqual(
       readdirSync(join(home.dir, ".gemini", "config", "skills")),
       ["someone-elses-skill"],
@@ -417,9 +458,9 @@ test("a folder link at the claude dispatch path is never written through, and is
     assert.equal(lstatSync(dirname(path)).isSymbolicLink(), true, "and the folder stays the link the owner made");
     assert.ok(existsSync(skillFile(home, DISPATCH_SKILL_NAME)), "the shared copy still installs, because the two files are separate questions");
     assert.deepEqual(
-      fs.writes().filter((record) => record.path.startsWith(claudeSkillsRoot(home))),
+      fs.writes().filter((record) => record.path.startsWith(dirname(path))),
       [],
-      "no byte and no entry was created under claude's skills root, which is where the owner's link leads",
+      "no byte and no entry was created under the owner's link, which is where that link leads",
     );
     assert.ok(
       check.status.problems.some((problem) => problem.includes(dirname(path))),
@@ -482,7 +523,7 @@ test("a plugin check installs no skill at either location and writes nothing", a
   }
 });
 
-test("running the install again changes nothing at either copy of the dispatch skill", async () => {
+test("running the install again changes nothing at any copy of the two skills a lead reads", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();
   try {
@@ -491,11 +532,14 @@ test("running the install again changes nothing at either copy of the dispatch s
     await runCheck(deps);
 
     // Every guidance file the install owns: the editing skill at the shared root, the dispatch skill
-    // at the shared root, and the dispatch skill's second copy under claude's skills root.
+    // Every guidance file the install owns: each shipped skill at the shared root, and a second
+    // copy under claude's skills root for each of the two skills a lead reads.
     const installed = [
       skillFile(home, SKILL_NAME),
       skillFile(home, DISPATCH_SKILL_NAME),
       claudeSkillFile(home, DISPATCH_SKILL_NAME),
+      skillFile(home, TEAM_LOOP_SKILL_NAME),
+      claudeSkillFile(home, TEAM_LOOP_SKILL_NAME),
     ];
     const before = new Map<string, { text: string; mtime: number }>();
     for (const path of installed) {

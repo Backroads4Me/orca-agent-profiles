@@ -46,6 +46,7 @@ type World = {
   botDir: string;
   soulPath: string;
   skillPath: string;
+  loopSkillPath: string;
   teamCopyPath: string;
   stablePath: string;
   ask(input: BotInstallInput): Promise<BotInstallAnswer>;
@@ -61,6 +62,7 @@ async function world(options: {
   pluginCheck?: boolean;
   instructions?: boolean;
   team?: TeamFile;
+  dispatchSkill?: boolean;
 } = {}): Promise<World> {
   const tree = tempTree("agent-profiles-bot-install-");
   const cli = fakeCli();
@@ -96,7 +98,7 @@ async function world(options: {
   parsed.lead.bot = options.leadBotId ?? BOT_ID;
   if (options.instructions === false) delete parsed.lead.instructions;
   else if (options.team === undefined) parsed.lead.instructions = "Choose the right member and explain the handoff.";
-  parsed.lead.dispatchSkill = true;
+  parsed.lead.dispatchSkill = options.dispatchSkill ?? true;
   const teamText = `${JSON.stringify(parsed, null, 2)}\n`;
   const teamPath = tree.write("team.team.json", teamText);
   const teamCopyPath = join(botDir, "teams", `${teamFileName(parsed.team.name)}`);
@@ -144,6 +146,7 @@ async function world(options: {
     botDir,
     soulPath: join(botDir, "SOUL.md"),
     skillPath: join(botDir, "skills", "dispatch", "SKILL.md"),
+    loopSkillPath: join(botDir, "skills", "agent-profiles-team-loop", "SKILL.md"),
     teamCopyPath,
     stablePath,
     async ask(input) {
@@ -167,7 +170,7 @@ test("the owner previews bot files before SOUL, skill, team and tool installatio
     assert.equal(preview.state, "preview");
     if (preview.state !== "preview") return;
     assert.equal(preview.registerTool, true);
-    assert.deepEqual(preview.files.map((file) => file.path), [subject.soulPath, subject.skillPath, subject.teamCopyPath]);
+    assert.deepEqual(preview.files.map((file) => file.path), [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath]);
     assert.equal(preview.files[0]?.before, "Existing bot instructions.\n");
     assert.equal(preview.files[0]?.after, "Choose the right member and explain the handoff.");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Existing bot instructions.\n", "preview does not modify the bot");
@@ -179,12 +182,14 @@ test("the owner previews bot files before SOUL, skill, team and tool installatio
       files: [
         { path: subject.soulPath, wrote: true },
         { path: subject.skillPath, wrote: true },
+        { path: subject.loopSkillPath, wrote: true },
         { path: subject.teamCopyPath, wrote: true },
       ],
       registeredTool: true,
     });
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
     assert.ok(readFileSync(subject.skillPath, "utf8").includes("Dispatch guidance."));
+    assert.ok(readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"), "the bot folder gains the team loop skill beside the dispatch skill");
     assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"));
     assert.ok(
       subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"),
@@ -210,8 +215,8 @@ test("both bundled presets install their lead instructions into a blank bot", as
       if (preview.state !== "preview") continue;
       assert.deepEqual(
         preview.files.map((file) => file.path),
-        [subject.soulPath, subject.skillPath, subject.teamCopyPath],
-        `${preset.id} stays within the three-file install contract`,
+        [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
+        `${preset.id} stays within the four-file install contract`,
       );
       assert.equal(preview.files[0]?.after, instructions, `${preset.id} previews the preset lead prompt as SOUL.md`);
 
@@ -226,6 +231,26 @@ test("both bundled presets install their lead instructions into a blank bot", as
     } finally {
       subject.dispose();
     }
+  }
+});
+
+test("a lead whose dispatch skill is off is handed neither of the two skills a lead reads", async () => {
+  const subject = await world({ dispatchSkill: false });
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview");
+    if (preview.state !== "preview") return;
+    assert.deepEqual(
+      preview.files.map((file) => file.path),
+      [subject.soulPath, subject.teamCopyPath],
+      "the one flag covers both skills a lead reads, so the preview lists neither",
+    );
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed");
+    assert.equal(existsSync(subject.skillPath), false, "the dispatch skill was not written");
+    assert.equal(existsSync(subject.loopSkillPath), false, "and neither was the team loop skill beside it");
+  } finally {
+    subject.dispose();
   }
 });
 
@@ -250,10 +275,11 @@ test("byte-identical bot files and an existing tool are left alone", async () =>
   const subject = await world({ toolExists: true });
   try {
     const teamText = readFileSync(subject.teamPath);
-    const skillText = `---\nname: agent-profiles-dispatch\n---\n\nDispatch guidance.\n`;
+    const skillText = (name: string) => `---\nname: ${name}\n---\n\nDispatch guidance.\n`;
     for (const [path, content] of [
       [subject.soulPath, "Choose the right member and explain the handoff."],
-      [subject.skillPath, skillText],
+      [subject.skillPath, skillText("agent-profiles-dispatch")],
+      [subject.loopSkillPath, skillText("agent-profiles-team-loop")],
       [subject.teamCopyPath, teamText],
     ] as const) {
       mkdirSync(dirname(path), { recursive: true });
@@ -273,6 +299,7 @@ test("byte-identical bot files and an existing tool are left alone", async () =>
       files: [
         { path: subject.soulPath, wrote: false },
         { path: subject.skillPath, wrote: false },
+        { path: subject.loopSkillPath, wrote: false },
         { path: subject.teamCopyPath, wrote: false },
       ],
       registeredTool: false,

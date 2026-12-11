@@ -138,8 +138,8 @@ export function resolveSkillPath(roots: Partial<PathRoots> = {}, name: string = 
 
 /**
  * The extra home one shipped skill is installed in, or nothing when the shared root holds every
- * reader of it. The dispatch skill is the one that has it: a lead whose agent is claude reads its
- * guidance under claude's own skills root and nowhere under `~/.agents`.
+ * reader of it. The skills a lead reads are the ones that have it: a lead whose agent is claude
+ * reads its guidance under claude's own skills root and nowhere under `~/.agents`.
  *
  * That root is a skills folder of the same machine-wide kind as the shared one, so it is asked the
  * same question about the live host folders: a test that resolved it from the real home would

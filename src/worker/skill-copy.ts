@@ -2,21 +2,22 @@
 //
 // A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
 // told to "edit the team" in a panel they have not opened has nothing to do. The shipped
-// shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and the
-// shipped `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member
-// and launch it. This module installs either into the shared skills root, at
-// `~/.agents/skills/<folder>/SKILL.md`, plus the dispatch skill again under claude's own skills
-// root, and the worker asks for one call per shipped name.
+// shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, the shipped
+// `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member and launch
+// it, and the shipped `skills/agent-profiles-team-loop/SKILL.md` is the one the same lead follows
+// to name, split, verify and report the work between those two. This module installs each named
+// skill into the shared skills root, at `~/.agents/skills/<folder>/SKILL.md`, plus every skill a
+// lead reads again under claude's own skills root, and the worker asks for one call per shipped
+// name.
 //
-// The shared root holds both skills. pi reads it directly, after its own
+// The shared root holds all three skills. pi reads it directly, after its own
 // `~/.pi/agent/skills`, and Orca's own skill installer writes to that same root, so a pi session
-// or an Orca agent session is the reader this guidance is written for. The dispatch skill has a
-// second home because a lead running on claude reads neither: claude loads a skill only from
-// `~/.claude/skills`, so `installSkillSet` writes that one skill there as well, as a second real
+// or an Orca agent session is the reader this guidance is written for. The two skills a lead reads
+// have a second home because a lead running on claude reads neither: claude loads a skill only
+// from `~/.claude/skills`, so `installSkillSet` writes each of them there as well, as a second real
 // file carrying the shared copy's bytes. The editing skill keeps the one folder, and no install of
-// this plugin's creates anything under antigravity's `~/.gemini/config/skills`. Both copies of the
-// dispatch skill are written from the same bytes, so neither harness can read guidance the other
-// does not.
+// this plugin's creates anything under antigravity's `~/.gemini/config/skills`. Each pair of copies
+// is written from the same bytes, so neither harness can read guidance the other does not.
 //
 // It is not installed into a bot's folder. The reader is the owner's agent session, not the
 // lead bot, and a bot-local skill would be invisible to the very session that opens the team
@@ -201,7 +202,7 @@ export type SkillInstall = {
   /** The copy at the shared skills root, which every harness that reads `~/.agents` loads. */
   skill: InstallOutcome;
   /**
-   * The dispatch skill's copy under claude's own skills root, which is where a lead whose agent is
+   * A lead-read skill's copy under claude's own skills root, which is where a lead whose agent is
    * claude reads it. `undefined` for the skill whose readers all read the shared root. A copy the
    * owner's own link already leads at the shared file answers `unchanged`, and has nothing to
    * report.
@@ -221,12 +222,13 @@ function realPathOrNull(path: string): string | undefined {
 }
 
 /**
- * Write the dispatch skill's second copy where a lead running on claude reads it, or say what
+ * Write one lead-read skill's second copy where a lead running on claude reads it, or say what
  * stands in the way.
  *
  * claude loads a skill from `<home>/.claude/skills` and from nowhere under `~/.agents`, so the
- * guidance a lead follows to choose and launch a member is unreadable to that lead until it stands
- * there too. The bytes are the shared copy's bytes, so neither harness can read guidance the other
+ * guidance a lead follows to launch a member and to run the work around it is unreadable to that
+ * lead until it stands there too. The bytes are the shared copy's bytes, so neither harness can read
+ * guidance the other
  * does not, and the editing skill - whose reader is the owner's agent session, which does read the
  * shared root - is not written here at all.
  *
@@ -297,7 +299,7 @@ function installClaudeSkillCopy(options: {
     return {
       path: options.path,
       status: "refused",
-      reason: `${folder} could not be made to hold the dispatch skill's second copy, so this copy wrote nothing: ${words}`,
+      reason: `${folder} could not be made to hold the skill's second copy, so this copy wrote nothing: ${words}`,
     };
   }
 }
@@ -313,12 +315,12 @@ function installClaudeSkillCopy(options: {
  *
  * The guard is asked per name and the refusal covers only that name, because pi keeps the first
  * registration of a name: a folder of ours in pi's own root shadows the skill it is named for and
- * leaves the other shipped skill loading from the shared root. The worker calls this once per
- * entry of `SHIPPED_SKILL_NAMES`, which is what puts both skills in `~/.agents/skills` under one
- * set of rules.
+ * leaves the other shipped skills loading from the shared root. The worker calls this once per
+ * entry of `SHIPPED_SKILL_NAMES`, which is what puts every shipped skill in `~/.agents/skills`
+ * under one set of rules.
  *
- * The dispatch skill is answered for twice, because a lead running on claude reads the shared root
- * and nothing in it. The two files are separate questions: a copy that is refused, blocked, or
+ * Each skill a lead reads is answered for twice, because a lead running on claude reads the shared
+ * root and nothing in it. The two files are separate questions: a copy that is refused, blocked, or
  * comes back unattested is named at its own path and stops neither the copy beside it nor the rest
  * of the install.
  */
@@ -365,7 +367,7 @@ export function installSkillSet(options: {
     fs,
   });
   if (secondHome.status !== "installed" && secondHome.status !== "unchanged") {
-    problems.push(`${secondHome.path}: ${secondHome.reason ?? "the dispatch skill's second copy could not be installed"}`);
+    problems.push(`${secondHome.path}: ${secondHome.reason ?? "the skill's second copy could not be installed"}`);
   }
   return { skill, secondHome, problems };
 }

@@ -297,6 +297,10 @@ Completed after the MVP handoff:
    `agent-profiles.botChoices`: each choice reads as the bot's name and writes its id, a value no
    bot carries stays on the list marked as no such bot, an unread listing leaves the field the
    file's box and says why, Reload re-reads the listing, and the install card names the bot.
+7. The team loop skill: `agent-profiles-team-loop` ships as the plugin's third skill and is installed
+   wherever the dispatch skill is, the bot folder included under the same `dispatchSkill` flag, and
+   both presets' lead prompt now follows it for how work runs and the dispatch skill for choosing
+   and launching a member.
 
 Left to do:
 

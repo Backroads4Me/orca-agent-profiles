@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
-import { DISPATCH_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
 import { assertTestSafePath } from "../shared/paths-node.ts";
 import {
   noExitText,
@@ -232,9 +232,17 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
     filesToWrite.push({ path: join(botDir, "SOUL.md"), bytes: new TextEncoder().encode(team.team.lead.instructions) });
   }
   if (team.team.lead.dispatchSkill ?? DISPATCH_SKILL_DEFAULT) {
+    // The two skills a lead reads travel together: the dispatch skill answers who the work goes to
+    // and how it is launched, and the team loop skill answers how the work is named, split,
+    // verified and reported. One flag covers both, because a lead with only half the guidance would
+    // follow a loop that names a launch it cannot read, or a launch with no loop around it.
     filesToWrite.push({
       path: join(botDir, "skills", "dispatch", "SKILL.md"),
       bytes: deps.skillBytes(DISPATCH_SKILL_NAME),
+    });
+    filesToWrite.push({
+      path: join(botDir, "skills", TEAM_LOOP_SKILL_NAME, "SKILL.md"),
+      bytes: deps.skillBytes(TEAM_LOOP_SKILL_NAME),
     });
   }
   filesToWrite.push({ path: teamCopy, bytes: new TextEncoder().encode(team.text) });

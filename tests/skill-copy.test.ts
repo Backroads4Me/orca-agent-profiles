@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_LOOP_SKILL_NAME, piSkillDir, sharedSkillDir, teamCliPath, type PathRoots } from "../src/shared/paths.ts";
 import { resolveSecondSkillPath, resolveSkillPath } from "../src/shared/paths-node.ts";
 import {
   bundledSkillBytes,
@@ -655,8 +655,8 @@ test("the whole install leaves one shared file and nothing in pi's own skills ro
 test("installing the editing skill creates nothing under .claude or .gemini", () => {
   // Every reader of the editing skill reads the shared root, so that one folder is its whole install
   // and a machine with claude and antigravity installed gains nothing in either of their folders.
-  // The dispatch skill is the one exception, because a lead running on claude never reaches
-  // `~/.agents/skills`; its second copy is certified by the tests below.
+  // The two skills a lead reads are the exception, because a lead running on claude never reaches
+  // `~/.agents/skills`; their second copies are certified by the tests below.
   const tree = tempTree("agent-profiles-set-");
   const fs = recordingWriteFs();
   const roots = rootsFor(tree);
@@ -753,10 +753,10 @@ test("installing the dispatch skill writes a second copy under .claude with the 
   }
 });
 
-test("the dispatch skill's second home holds the dispatch skill and no other shipped skill", () => {
-  // The owner's decision replaces the one-location rule for this one skill, so an install that
-  // mirrored both shipped names into claude's root would put guidance there that no claude reader
-  // was written for, and a later removal would have no clear owner.
+test("claude's second home holds the two skills a lead reads and not the editing skill", () => {
+  // The owner's decision replaces the one-location rule for the skills a lead reads, so an install
+  // that mirrored the editing skill into claude's root too would put guidance there that no claude
+  // reader was written for, and a later removal would have no clear owner.
   const tree = tempTree("agent-profiles-set-");
   const fs = recordingWriteFs();
   const roots = rootsFor(tree);
@@ -766,10 +766,10 @@ test("the dispatch skill's second home holds the dispatch skill and no other shi
     assert.equal(installOf(byName, SKILL_NAME).skill.status, "installed");
     assert.equal(installOf(byName, DISPATCH_SKILL_NAME).skill.status, "installed");
 
-    assert.deepEqual(readdirSync(join(roots.home, ".claude", "skills")), [DISPATCH_SKILL_NAME], JSON.stringify(readdirSync(join(roots.home, ".claude", "skills"))));
+    assert.deepEqual(readdirSync(join(roots.home, ".claude", "skills")).sort(), [DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME].sort(), JSON.stringify(readdirSync(join(roots.home, ".claude", "skills"))));
     assert.equal(existsSync(join(claudeSkillDir(roots, SKILL_NAME))), false, "the editing skill is installed only under the shared root");
     assert.equal(existsSync(join(roots.home, ".gemini")), false, "antigravity reads none of this plugin's guidance");
-    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [...SHIPPED_SKILL_NAMES].sort(), "the shared root still holds both");
+    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [...SHIPPED_SKILL_NAMES].sort(), "the shared root still holds all three");
   } finally {
     tree.remove();
   }
@@ -1198,9 +1198,9 @@ for (const state of CLAUDE_FOLDER_STATES) {
   });
 }
 
-test("a second home that cannot hold the dispatch skill stops neither the other skill nor the team CLI", () => {
-  // The three files of one install are three questions, and the answer to this one is a refusal of
-  // the second copy alone: the shared copies and the command the guidance names are all still there.
+test("a second home that cannot hold the lead skills' copies stops neither the shared skills nor the team CLI", () => {
+  // Every file of one install is its own question, and the answer here is a refusal of the two
+  // second copies alone: the shared copies and the command the guidance names are all still there.
   const tree = tempTree("agent-profiles-set-");
   const fs = recordingWriteFs();
   const roots = rootsFor(tree);
@@ -1211,7 +1211,9 @@ test("a second home that cannot hold the dispatch skill stops neither the other 
     const cli = installTeamCli({ teamCli: BUILT_CLI, ownership: OWNERSHIP, roots, fs });
 
     assert.equal(installOf(byName, DISPATCH_SKILL_NAME).skill.status, "installed", "the dispatch skill's shared copy is installed");
-    assert.equal(installOf(byName, DISPATCH_SKILL_NAME).secondHome?.status, "refused", "and only its second copy is refused");
+    assert.equal(installOf(byName, DISPATCH_SKILL_NAME).secondHome?.status, "refused", "and its second copy is refused");
+    assert.equal(installOf(byName, TEAM_LOOP_SKILL_NAME).skill.status, "installed", "the team loop skill's shared copy is installed");
+    assert.equal(installOf(byName, TEAM_LOOP_SKILL_NAME).secondHome?.status, "refused", "and so is its second copy, which needs the same folder");
     assert.equal(installOf(byName, SKILL_NAME).skill.status, "installed", "the editing skill installs at the shared root");
     assert.equal(installOf(byName, SKILL_NAME).secondHome, undefined, "and the editing skill has no second home to be refused");
     assert.equal(existsSync(join(sharedSkillDir(roots, SKILL_NAME), SKILL_FILE)), true, "the editing skill's file is on the disk");
@@ -1219,8 +1221,11 @@ test("a second home that cannot hold the dispatch skill stops neither the other 
     assert.equal(existsSync(teamCliPath(roots)), true, "the command the guidance tells an agent to run is there");
     assert.deepEqual(
       problems,
-      [`${claudeSkillFile(roots, DISPATCH_SKILL_NAME)}: ${installOf(byName, DISPATCH_SKILL_NAME).secondHome?.reason ?? ""}`],
-      "the install reports the second copy alone, at its own path",
+      [
+        `${claudeSkillFile(roots, DISPATCH_SKILL_NAME)}: ${installOf(byName, DISPATCH_SKILL_NAME).secondHome?.reason ?? ""}`,
+        `${claudeSkillFile(roots, TEAM_LOOP_SKILL_NAME)}: ${installOf(byName, TEAM_LOOP_SKILL_NAME).secondHome?.reason ?? ""}`,
+      ],
+      "the install reports the two second copies, each at its own path",
     );
   } finally {
     tree.remove();
@@ -1288,7 +1293,7 @@ test("a same-named dispatch skill in pi's own root refuses that skill alone, and
     assert.ok((problems[0] ?? "").includes(shadowDir), `and it names the folder the owner has to move or rename: ${problems[0]}`);
 
     assert.equal(existsSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME)), false, "the refused name leaves nothing at the shared root");
-    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [SKILL_NAME], "the shared root holds the one skill that could be installed");
+    assert.deepEqual(readdirSync(dirname(sharedSkillDir(roots, SKILL_NAME))), [SKILL_NAME, TEAM_LOOP_SKILL_NAME].sort(), "the shared root holds the two skills that could be installed");
     assert.deepEqual(
       fs.writes().filter((record) => record.path.includes(DISPATCH_SKILL_NAME)),
       [],
