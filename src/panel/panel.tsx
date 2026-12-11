@@ -106,6 +106,7 @@ import {
   teamBlock,
   type Change,
   type FieldBlock,
+  type FieldSection,
   type TeamField,
 } from "./team-form.ts";
 
@@ -153,6 +154,13 @@ const agentChoices = atom<AgentChoices | null>(null);
  * to the panel that opened it, and a remembered one would be a gesture nobody made.
  */
 const openEnded = atom<string[]>([]);
+/**
+ * The nested sections a person has opened, each named by the document path of the object it edits.
+ * Memory scope, like the picker's typed boxes and the picked member: which handle somebody pressed
+ * belongs to the panel that pressed it, and a section the last panel left open is a gesture nobody
+ * has made in this one.
+ */
+const openSections = atom<string[]>([]);
 /**
  * The document the worker handed over for the file on screen, kept as it came:
  * read from, and the form's controls are filled from that text. `unavailable` is the worker
@@ -621,6 +629,9 @@ export function setup(ctx: PanelContext): () => void {
   // and with no picker standing on "Other…": a typed box the last panel opened is not a
   // gesture this run has earned either.
   set(openEnded, []);
+  // and with every nested section shut, for the same reason: an open Fallback section is a handle
+  // the panel that was just closed pressed, not this one.
+  set(openSections, []);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
@@ -1444,6 +1455,23 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
  * all, and whether it may write files.
  */
 function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unknown> }): OrcaNode {
+  return (
+    <Box border radius="md" padding="md">
+      <Stack gap="sm">{blockLines(block, doc)}</Stack>
+    </Box>
+  );
+}
+
+/**
+ * The lines one block draws, in order: the row that opens it, the one-line boxes a row at a time,
+ * the sentences, and the closed sections below them.
+ *
+ * A section holds the fields of one object the entry nests, and its own block draws them by these
+ * same rules, so a grid inside a section folds in a narrow panel exactly as one above it does.
+ * Only the bordered box is the parent's: a section inside a section is a handle and its fields,
+ * not a second frame around them.
+ */
+function blockLines(block: FieldBlock, doc: Record<string, unknown>): OrcaNode[] {
   const switches = block.switches.map((field) => fieldControl(field, doc));
   // The row that opens the block: the words saying whose fields follow, with the switches beside
   // them. A member's block carries no such words - the picker above named the member - and then
@@ -1456,22 +1484,42 @@ function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unk
         {switches}
       </Row>
     );
+  return [
+    opening,
+    // One Grid per row of the table, so the pair in a row sits beside its partner and a row
+    // holding one control gives that control the whole width of the box.
+    ...block.rows.map((row, index) =>
+      row.length === 0 ? null : (
+        <Grid key={positionKey("row", index)} minItemWidth="sm">
+          {row.map((field) => fieldControl(field, doc))}
+        </Grid>
+      ),
+    ),
+    ...block.sentences.map((field) => fieldControl(field, doc)),
+    ...block.sections.map((section) => <ClosedSection key={positionKey(`section.${section.path}`, 0)} section={section} doc={doc} />),
+  ];
+}
+
+/**
+ * One nested object as a section of its own, closed at first.
+ *
+ * Closed is what keeps the four boxes about another run off a screen a person came to for the
+ * member's own, and Orca keeps a closed section's contents out of the tree entirely, so the
+ * controls exist only once somebody has opened it. Which sections are open belongs to this panel -
+ * it is a fact about the screen being read, not about the file, and nothing about the draft moves
+ * when a handle is pressed.
+ */
+function ClosedSection({ section, doc }: { section: FieldSection; doc: Record<string, unknown> }): OrcaNode {
+  const open = read(openSections).includes(section.path);
+  const onToggle = (next: boolean): void => {
+    update(openSections, (paths) =>
+      next ? (paths.includes(section.path) ? paths : [...paths, section.path]) : paths.filter((each) => each !== section.path),
+    );
+  };
   return (
-    <Box border radius="md" padding="md">
-      <Stack gap="sm">
-        {opening}
-        {/* One Grid per row of the table, so the pair in a row sits beside its partner and a row
-            holding one control gives that control the whole width of the box. */}
-        {block.rows.map((row, index) =>
-          row.length === 0 ? null : (
-            <Grid key={positionKey("row", index)} minItemWidth="sm">
-              {row.map((field) => fieldControl(field, doc))}
-            </Grid>
-          ),
-        )}
-        {block.sentences.map((field) => fieldControl(field, doc))}
-      </Stack>
-    </Box>
+    <Collapsible title={clipProp(section.title)} description={clipProp(section.description ?? "")} open={open} onChange={onToggle}>
+      {open ? <Stack gap="sm">{blockLines(section.block, doc)}</Stack> : null}
+    </Collapsible>
   );
 }
 
@@ -1487,8 +1535,11 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
   // value too long for a control stays the box the too-long rule already draws: the picker
   // could not carry it, and no half of it may become what a save writes back.
   if (field.choice !== undefined && !tooLong) {
-    const holder = holderFor(doc, field.path);
-    const spec = holder === null ? null : choiceSpec(field, holder);
+    // The object a nested field edits is the file's to hold or not to hold. With none yet the
+    // picker still offers what the same field offers on a member that has one, and the first value
+    // chosen or typed is what puts the object in the file.
+    const holder = holderFor(doc, field.path) ?? {};
+    const spec = choiceSpec(field, holder);
     if (spec !== null) return choiceControl(field, doc, spec);
   }
   const props = {

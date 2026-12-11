@@ -39,6 +39,7 @@ import {
   type TeamList,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
+import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
@@ -270,6 +271,48 @@ test("claude offers its three model names plus Other…, because it lists nothin
       ["opus", "sonnet", "haiku", "local-model", "Agent default", "Other…"],
       "the claude picker offers the three names and the free-form box, not a silence",
     );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the lead's effort picker offers its agent's levels, and the chosen level reaches a file that validates", async () => {
+  // A slug, because `leadSchema` confines the bot to one, and a member that writes, because the
+  // rules need one the lead can send work to: this test reads the bytes a save would write
+  // through the save gate, which refuses a file neither of those two things holds.
+  const { view, saved } = await openPanel(fileText([{ ...VERIFIER, writes: true }], { ...LEAD_A, bot: "team-delivery" }));
+  try {
+    await showTab(view, "team");
+    assert.deepEqual(
+      optionsOf(view, "Effort").map((option) => option.label),
+      ["low", "medium", "high", "xhigh", "max", "Agent default"],
+      "the lead's effort picker offers the levels its agent takes, then the choice that removes the key",
+    );
+    await choose(view, "Effort", "high");
+    await pressSave(view);
+    assert.equal(saved.length, 1, "one save went out");
+    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
+    assert.equal(lead["effort"], "high", "the save carries the level that was chosen");
+    assert.deepEqual(
+      gateIssues(validateTeam(saved[0]?.doc), "save"),
+      [],
+      "and the bytes it would write pass the same rules the worker's save gate judges them by",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the lead's effort picker stands on the file's own level, and Agent default takes the key out", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LEAD_A, effort: "high" }));
+  try {
+    await showTab(view, "team");
+    assert.equal(picker(view, "Effort").props["value"], "high", "the picker starts on the level the file holds, not on a default");
+    await choose(view, "Effort", "Agent default");
+    await pressSave(view);
+    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
+    assert.equal("effort" in lead, false, "and the save writes a lead with no effort key at all");
+    assert.equal(lead["model"], "local-model", "while the model the effort was grading stays where the file put it");
   } finally {
     await view.unmount();
   }
