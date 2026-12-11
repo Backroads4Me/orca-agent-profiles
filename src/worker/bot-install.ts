@@ -23,7 +23,7 @@ import {
   type WriteFs,
 } from "./fs-writer.ts";
 import { botToolCommand } from "./mcp-copy.ts";
-import type { BotChoices, BotInstallAnswer } from "../shared/protocol.ts";
+import type { BotChoices, BotInstallAnswer, BotInstallFile } from "../shared/protocol.ts";
 import { slotValue } from "../shared/slots.ts";
 import type { Member } from "../shared/schema.ts";
 import { type ReadFs } from "../shared/team-target.ts";
@@ -40,10 +40,15 @@ export type BotInstallDeps = {
 type Plan = {
   bot: string;
   botName: string;
+  /** How many members the team being installed holds. */
+  memberCount: number;
   files: Array<{ path: string; before: string; exists: boolean; bytes: Uint8Array; observed: PreWriteState }>;
+  /** The team file the owner edits, and whether this install puts new bytes there. */
+  teamFile: { path: string; changed: boolean };
   serverPath: string;
   registerTool: boolean;
-  previewHash: string;
+  /** What a confirm hands back, so the install can prove nothing moved in between. */
+  confirmHash: string;
 };
 
 const TOOL_NAME = "agent-profiles";
@@ -114,7 +119,7 @@ function currentFile(path: string, fs: WriteFs): { before: string; exists: boole
   if (observed.kind === "blocked") throw new Error(`${path} could not be observed: ${observed.cause}`);
   const entry = fs.entry(path);
   if (observed.kind === "absent") {
-    if (entry.kind !== "absent") throw new Error(`${path} changed while the install preview was being read`);
+    if (entry.kind !== "absent") throw new Error(`${path} changed while the install was being read`);
     return { before: "", exists: false, observed };
   }
   if (entry.kind !== "file") throw new Error(`${path} is ${entry.kind}, not a regular file`);
@@ -206,7 +211,7 @@ function piModelRefusal(names: readonly string[]): BotInstallAnswer {
     reason:
       `${count} with agent pi ${has} no model: ${listed}. A pi worker started without a model runs pi's ` +
       "own default, and this plugin ships none, so the owner chooses every one. Choose a model for each " +
-      "of these members on the panel's Members tab, save the team, then install again.",
+      "of these members on the panel's Members tab, then press Install to bot again.",
   };
 }
 
@@ -221,7 +226,12 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
   return hash.digest("hex");
 }
 
-async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
+async function makePlan(
+  deps: BotInstallDeps,
+  team: ReadableTeamFile,
+  teamFile: { path: string; changed: boolean },
+  serverPath: string,
+): Promise<Plan | BotInstallAnswer> {
   const botId = team.team.lead.bot;
   // The shipped preset names no bot, so an install asked for before the owner has chosen one has
   // no folder to write into. It is refused in one plain line, and no path is planned, so nothing
@@ -229,7 +239,7 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
   if (botId === undefined || botId.trim() === "") {
     return {
       state: "refused",
-      reason: "the team names no lead bot. Choose the bot the lead runs as on the panel's Team tab, save the team, then install again.",
+      reason: "the team names no lead bot. Choose the bot the lead runs as on the panel's Team tab, then press Install to bot again.",
     };
   }
   const needingPiModel = membersNeedingPiModel(team.team.members);
@@ -244,7 +254,7 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
     return {
       state: "missingBot",
       bot: botId,
-      reason: `No bot in Orca has the id ${botId}. Set the lead's bot to the id of a bot that exists in Orca, which orca-ide bot list reports, then install again.`,
+      reason: `No bot in Orca has the id ${botId}. Set the lead's bot to the id of a bot that exists in Orca, which orca-ide bot list reports, then press Install to bot again.`,
     };
   }
   const botName = record.name;
@@ -307,26 +317,52 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
   if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${botName}: ${failureText(tools)}` };
   const hasTool = tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME));
   const registerTool = !hasTool;
-  const previewHash = hashPlan(botId, files, registerTool, serverPath);
-  return { bot: botId, botName, files, serverPath, registerTool, previewHash };
+  const confirmHash = hashPlan(botId, files, registerTool, serverPath);
+  return {
+    bot: botId,
+    botName,
+    memberCount: team.team.members.length,
+    files,
+    teamFile,
+    serverPath,
+    registerTool,
+    confirmHash,
+  };
 }
 
-export async function previewBotInstall(
+/**
+ * The short confirm one press of Install draws: which bot the files are for, how many members ride
+ * along, and which files their bytes would change.
+ *
+ * A file that already holds these bytes is left out of the list, so what a person reads is the whole
+ * of what the press would do, and an empty list means the bot already holds the team. A file that
+ * stands there with other bytes is marked as overwritten, because replacing a file the owner can
+ * open is the one thing on this list they cannot see for themselves; a file that does not exist yet
+ * needs no such word. The team file the owner edits is listed by the same rule, since an install of
+ * edits puts those bytes on disk before it touches the bot.
+ */
+export async function confirmBotInstall(
   deps: BotInstallDeps,
   team: ReadableTeamFile,
+  teamFile: { path: string; changed: boolean },
   serverPath: string,
 ): Promise<BotInstallAnswer> {
   try {
-    const plan = await makePlan(deps, team, serverPath);
+    const plan = await makePlan(deps, team, teamFile, serverPath);
     if ("state" in plan) return plan;
+    const files: BotInstallFile[] = [];
+    if (plan.teamFile.changed) files.push({ path: plan.teamFile.path, overwrite: true });
+    for (const file of plan.files) {
+      if (file.exists && equalBytes(new TextEncoder().encode(file.before), file.bytes)) continue;
+      files.push({ path: file.path, overwrite: file.exists });
+    }
     return {
-      state: "preview",
+      state: "confirm",
       bot: plan.bot,
-      previewHash: plan.previewHash,
-      files: plan.files.map(({ path, before, exists, bytes }) => {
-        const after = new TextDecoder().decode(bytes);
-        return { path, before, after, unchanged: exists && equalBytes(new TextEncoder().encode(before), bytes) };
-      }),
+      botName: plan.botName,
+      memberCount: plan.memberCount,
+      confirmHash: plan.confirmHash,
+      files,
       registerTool: plan.registerTool,
     };
   } catch (error) {
@@ -334,17 +370,32 @@ export async function previewBotInstall(
   }
 }
 
+/**
+ * Put the planned bytes on the lead's bot and register the tool, once the confirm has been answered.
+ *
+ * The plan is made again from the disk here, and its digest has to answer to the one the confirm
+ * handed back: bytes that moved between the two presses stop the install rather than being run
+ * anyway. Each file is then written from the state it was observed in and read back, so an answer of
+ * `installed` means every one of those bytes was found on disk afterwards, and a file the bot already
+ * held is left alone.
+ */
 export async function installToBot(
   deps: BotInstallDeps,
   team: ReadableTeamFile,
+  teamFile: { path: string; changed: boolean },
   serverPath: string,
-  previewHash: string,
+  confirmHash: string,
 ): Promise<BotInstallAnswer> {
   const written: Array<{ path: string; wrote: boolean }> = [];
   try {
-    const plan = await makePlan(deps, team, serverPath);
+    const plan = await makePlan(deps, team, teamFile, serverPath);
     if ("state" in plan) return plan;
-    if (plan.previewHash !== previewHash) return { state: "stale", reason: "The bot or one of its files changed after the preview. Review a new preview before installing." };
+    if (plan.confirmHash !== confirmHash) {
+      return {
+        state: "stale",
+        reason: "The bot or one of its files changed after you confirmed. Press Install to bot again to see the files as they stand now.",
+      };
+    }
 
     for (const file of plan.files) {
       let outcome: ReturnType<typeof writeObservedFile>;
@@ -367,7 +418,7 @@ export async function installToBot(
 
     if (plan.registerTool) {
       const teamFile = plan.files.find((file) => file.path.endsWith(".team.json"));
-      if (teamFile === undefined) return { state: "partial", reason: "the installed team file was not in the preview", files: written };
+      if (teamFile === undefined) return { state: "partial", reason: "the installed team file was not in the plan", files: written };
       const command = botToolCommand(serverPath, teamFile.path);
       const result = await run(deps, ["bot", "tools", "add", command, "--name", TOOL_NAME, "--bot", plan.bot]);
       if (result.exit !== 0) return { state: "partial", reason: `the files were written, but the MCP tool could not be registered: ${failureText(result)}`, files: written };

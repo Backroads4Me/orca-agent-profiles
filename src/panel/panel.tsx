@@ -3,8 +3,9 @@
 //
 // The panel holds no copy of the team. Every fact on screen came from a worker request, and
 // where nothing has answered the screen says so, rather than claiming a state nobody established.
-// The only change it can make is the one its Save button sends: the draft goes back to
-// the worker as one document, which revalidates and writes. A panel that
+// The only change it can make is one press of Install answered by Confirm. The press asks the
+// worker what would change and writes nothing; Confirm sends the draft back to the worker as one
+// document, which revalidates and writes, and those same bytes then go to the lead's bot. A panel
 // kept its own editable team would be a second copy of a file that is shared through git,
 // and the two would disagree (brief 251-255, design part 4).
 //
@@ -99,6 +100,7 @@ import {
   type BotChoices,
   type BotInstallAnswer,
   type BotInstallInput,
+  type SetMemberResult,
   type TeamDocumentAnswer,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -456,13 +458,16 @@ export function discardDraft(): void {
   if (held === null || opened === null || opened.state !== "document") return;
   set(draft, freshDraft(opened, held.aim));
   set(saveResult, null);
+  // An install answer belongs to the draft it was asked about: the confirm a person could still
+  // answer listed the edits this press throws away, so it goes with them.
+  set(botInstall, null);
   set(openEnded, []);
   const members = opened.state === "document" ? read(draft)?.doc["members"] : undefined;
   if (Array.isArray(members)) set(member, Math.max(0, Math.min(read(member), members.length - 1)));
   set(notice, read(notice).filter((each) => each.kind !== "refused"));
 }
 
-/** What the last save did, for the Save callout; nothing before a save and after the next edit. */
+/** What the last save did, for the callout that reports it; nothing before a save and after the next edit. */
 export function lastSave(): "saved" | "unchanged" | null {
   return read(saveResult);
 }
@@ -623,31 +628,35 @@ function openTeamFile(path: string): void {
  * is not for the document on screen sends nothing. `saved` and `unchanged` confirm the worker put
  * those bytes through the one write path and read the file back from disk, so the draft has done
  * its work: it is replaced by a draft of what the worker found, and the answer is kept for the
- * Save callout. `refused` is the worker answering and declining, which is an answer and not a
- * breakdown, and a request nobody answered is neither: either way the draft stays as it is and
- * the worker's own reason is what a person reads.
+ * callout that reports the write. `refused` is the worker answering and declining, which is an answer and not a
+ * breakdown, and a request nobody answered is neither: either way the draft stays as it is.
  * Nothing more is confirmed: whether the lead will now see a member is bot wiring this
  * branch does not have, and the read validates without host facts, so no line on this screen may
  * claim an agent exists.
+ *
+ * A refusal is the worker answering, so its reason joins the lines that name the requests that
+ * failed, which is where every refused save is drawn. The install press does not also print it on
+ * its own card: one sentence, in one place, on one screen.
  */
-async function saveDraft(): Promise<void> {
+async function saveDraft(): Promise<SetMemberResult | undefined> {
   // A press while a save is out with the worker sends nothing. The file is already being
   // replaced by the bytes the person meant, and writing them again would be one act done
   // twice, with two answers to show for it.
-  if (saving) return;
+  if (saving) return undefined;
   const held = read(draft);
   const opened = read(document);
-  if (held === null || opened === null || opened.state !== "document") return;
-  if (held.against !== `${opened.path}|${opened.hash}`) return;
-  if (changesFor(held.file, held.doc, held.origin).length === 0) return;
+  if (held === null || opened === null || opened.state !== "document") return undefined;
+  if (held.against !== `${opened.path}|${opened.hash}`) return undefined;
+  if (changesFor(held.file, held.doc, held.origin).length === 0) return undefined;
   // The write is addressed to the file the draft was read from. Sent wherever the worker's own
   // search lands, it would edit a file this person is not looking at and bring back that other
   // file's own answer to prove it.
   const input: SaveDocumentInput = { baseHash: opened.hash, doc: held.doc, ...(held.aim === undefined ? {} : { target: held.aim }) };
   set(busy, true);
   saving = true;
+  let result: SetMemberResult | undefined;
   try {
-    const result = await ask(SAVE_DOCUMENT_REQUEST, () => plugin.request(SAVE_DOCUMENT_REQUEST, input, options()), (answer) => {
+    result = await ask(SAVE_DOCUMENT_REQUEST, () => plugin.request(SAVE_DOCUMENT_REQUEST, input, options()), (answer) => {
       set(detail, answer.team);
       // A refusal is an answer, so it does not join the lines that say nobody answered; lines
       // from an earlier attempt at the same change are replaced, and nothing else is.
@@ -667,34 +676,94 @@ async function saveDraft(): Promise<void> {
       // person typed at the screen. A refusal wrote nothing, and is not re-asked.
       await ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, reread, options()), (next) => set(bind, next));
     }
-
   } finally {
     saving = false;
     set(busy, false);
   }
+  return result;
 }
 
-async function requestBotInstall(action: "preview" | "install", previewHash?: string): Promise<void> {
-  if (read(busy)) return;
-  const opened = read(document);
-  const held = read(draft);
-  if (opened === null || opened.state !== "document" || held === null) return;
-  if (changesFor(held.file, held.doc, held.origin).length > 0) return;
-  const targetRequest = held.aim === undefined ? { target: { path: opened.path } } : { target: held.aim };
-  let input: BotInstallInput;
-  if (action === "preview") input = { action, ...targetRequest };
-  else {
-    if (previewHash === undefined) return;
-    input = { action, previewHash, ...targetRequest };
-  }
+/**
+ * The one request an Install press makes, and the answer it draws on the card.
+ *
+ * A press while another request is out with the worker sends nothing: two answers arriving for two
+ * presses of one button would leave the card describing a plan nobody is looking at.
+ */
+async function askBotInstall(input: BotInstallInput): Promise<BotInstallAnswer | undefined> {
+  if (read(busy) || saving) return undefined;
   set(busy, true);
+  let answer: BotInstallAnswer | undefined;
   try {
-    await ask(BOT_INSTALL_REQUEST, () => plugin.request(BOT_INSTALL_REQUEST, input, options()), (answer) => set(botInstall, answer));
+    answer = await ask(BOT_INSTALL_REQUEST, () => plugin.request(BOT_INSTALL_REQUEST, input, options()), (next) => set(botInstall, next));
   } finally {
     set(busy, false);
   }
+  return answer;
 }
 
+/**
+ * One press of Install: ask the worker which files these bytes would put down, and draw the short
+ * list for the owner to confirm. This press writes nothing; `confirmInstall` is the write.
+ *
+ * The document travels with the press when the screen holds edits, so the list speaks of what the
+ * person typed rather than of the file an earlier save left behind. With nothing held, nothing
+ * travels beside the file's own name, and the confirm then reads exactly what the install reads.
+ */
+async function requestInstall(): Promise<void> {
+  const opened = read(document);
+  const held = read(draft);
+  if (opened === null || opened.state !== "document" || held === null) return;
+  if (held.against !== `${opened.path}|${opened.hash}`) return;
+  const target = held.aim === undefined ? { path: opened.path } : held.aim;
+  await askBotInstall(
+    changesFor(held.file, held.doc, held.origin).length > 0
+      ? { action: "confirm", doc: held.doc, baseHash: opened.hash, target }
+      : { action: "confirm", target },
+  );
+}
+
+/**
+ * One press of Confirm: the team file first, then the bot.
+ *
+ * The draft goes to disk through `saveDraft`, and the install is asked only once that write has been
+ * answered, so the file the bot's copy is made from is the file the person was shown. A refused save
+ * installs nothing: the worker's own reason joins the lines that name the requests that failed, and
+ * the confirm comes down. Where the screen held no edit nothing is written at all and the install
+ * speaks for the file as it stands. A save that nobody answered is not a save that worked, so no
+ * install follows it either.
+ */
+async function confirmInstall(): Promise<void> {
+  const asked = read(botInstall);
+  if (asked === null || asked.state !== "confirm") return;
+  const opened = read(document);
+  const held = read(draft);
+  if (opened === null || opened.state !== "document" || held === null) return;
+  if (held.against !== `${opened.path}|${opened.hash}`) return;
+  // The aim is read before the write: the save re-reads the document behind it, and the install is
+  // about the file this press started from.
+  const target = held.aim === undefined ? { path: opened.path } : held.aim;
+  let said: string | undefined;
+  if (changesFor(held.file, held.doc, held.origin).length > 0) {
+    const saved = await saveDraft();
+    if (saved === undefined) return;
+    if (saved.status === "refused") {
+      // The worker declined the write, so nothing of this press reaches the bot and no install is
+      // asked for. The reason is the save's own, drawn where every refused save is drawn; the
+      // confirm the person answered is taken down, because the plan it listed can no longer happen.
+      set(botInstall, null);
+      return;
+    }
+    said = saved.status === "saved"
+      ? "The team file was saved; the install failed: "
+      : "The team file already held these bytes; the install failed: ";
+  }
+  const answer = await askBotInstall({ action: "install", confirmHash: asked.confirmHash, target });
+  // Half an act is the one thing this screen may not leave implied: the worker answered the save,
+  // so its own words say which half landed before the install stopped.
+  if (said !== undefined && (answer?.state === "partial" || answer?.state === "refused")) {
+    set(botInstall, { ...answer, reason: `${said}${answer.reason}` });
+  }
+}
 // ---------------------------------------------------------------------------
 // The drawing.
 // ---------------------------------------------------------------------------
@@ -815,13 +884,13 @@ function statusBadge(): OrcaNode {
   }
 }
 /**
- * The panel's own top: the team's name, the one badge the check earned, and the three things a
+ * The panel's own top: the team's name, the one badge the check earned, and the two things a
  * person can ask for from anywhere on the screen.
  *
  * The path is not here. It is the file's own address rather than anything about the team, and the
  * top of the panel is the most valuable space on it, so the path sits in File & setup instead.
- * Save is the only solid button on the screen, which is what makes it findable at a glance; every
- * other button on this panel is an outline or an icon.
+ * Install is the only solid button on the screen, and it sits with its own confirm inside the
+ * Install to bot card on the Team tab; every button here is an outline or an icon.
  */
 function headerCard(): OrcaNode {
   const answer = read(detail);
@@ -834,17 +903,6 @@ function headerCard(): OrcaNode {
         {statusBadge()}
       </Row>
       <Row gap="sm" align="center" wrap>
-        {/* One press hands the whole draft to the worker as one document. Putting bytes on disk is
-            the worker's work, and nothing goes there before this press; with nothing held the
-            button cannot be pressed, because there is nothing to write. */}
-        <Button
-          variant="solid"
-          tone="accent"
-          disabled={changes.length === 0 || read(busy) || saving}
-          onPress={() => void saveDraft()}
-        >
-          {changes.length === 0 ? "Save" : `Save ${String(changes.length)} ${changes.length === 1 ? "change" : "changes"}`}
-        </Button>
         {/* Discard puts every field back to what the file says. It has nothing to undo, and is
             disabled, while the draft holds no change. */}
         <Button
@@ -873,17 +931,21 @@ function headerCard(): OrcaNode {
       </Row>
       {changes.length === 0 ? null : (
         <Stack gap="xs">
-          <Text muted>What Save would write:</Text>
+          <Text muted>What Install would write:</Text>
           {changes.map((each, index) => (
             <Text key={positionKey("header.change", index)}>{clip(`${each.label}: ${each.value}`)}</Text>
           ))}
         </Stack>
       )}
+      {/* The one press that writes, drawn with the header so it stands above the form on every tab:
+          finding the way to save the team was the complaint this button answers, and a person who
+          edits a member on the Members tab must not have to hunt for the press that keeps the edit. */}
+      <BotInstallCard />
     </Box>
   );
 }
 
-/** What the last press of Save did, in the owner's words, until the next edit or another file. */
+/** What the last confirmed install put on the team file, in the owner's words, until the next edit. */
 function saveCallout(): OrcaNode {
   const result = read(saveResult);
   if (result === null) return null;
@@ -1332,7 +1394,7 @@ function bodySlot(): OrcaNode {
   return (
     <Stack gap="md">
       {team === null ? stateMessage(answer) : missingDocument()}
-      {team === null ? null : <Text muted>Nothing is written until Save is pressed.</Text>}
+      {team === null ? null : <Text muted>Nothing is written until you press Install to bot and confirm.</Text>}
       <Tabs label="Team" value={read(tab)} onChange={(next) => set(tab, next)}>
         <Tab value={TAB_TEAM} label="Team">
           <TeamTab />
@@ -1461,7 +1523,6 @@ function TeamTab(): OrcaNode {
       <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
       {doc === null ? null : <FieldGroup block={teamBlock(doc)} doc={doc} />}
       {doc === null ? null : <FieldGroup block={leadBlock(doc)} doc={doc} />}
-      {doc === null ? null : <BotInstallCard />}
       {doc === null ? null : <TeamFallbacks doc={doc} />}
     </Stack>
   );
@@ -1531,7 +1592,7 @@ function MembersTab(): OrcaNode {
         {/* Three presses reach every member: the picker picks one, Add member puts a new one on the
             end, and Remove takes the picked one out. They stand on one row because they are the three
             things a person does with the roster, and the editor follows them directly. Nothing is
-            written until Save is pressed. */}
+            written until Install to bot is confirmed. */}
         <Select
           label="Member"
           placeholder="no member to pick yet"
@@ -2040,43 +2101,6 @@ function tooLongToDraw(longest: number): string {
   return `The longer of the two lines runs to ${String(longest)} characters, which is too long to show here. Pasted, a line this screen cut to fit would register a tool that starts something other than this plugin's server, so no part of it is drawn. Open the team file from a folder with a shorter name, and the lines come back.`;
 }
 
-function installDiff(file: Extract<BotInstallAnswer, { state: "preview" }>["files"][number]): string {
-  const before = file.before.split("\n");
-  const after = file.after.split("\n");
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
-  let suffix = 0;
-  while (
-    suffix < before.length - prefix &&
-    suffix < after.length - prefix &&
-    before[before.length - suffix - 1] === after[after.length - suffix - 1]
-  ) suffix += 1;
-  return [
-    `--- ${file.path}`,
-    `+++ ${file.path}`,
-    ...before.slice(0, prefix).map((line) => ` ${line}`),
-    ...before.slice(prefix, before.length - suffix).map((line) => `-${line}`),
-    ...after.slice(prefix, after.length - suffix).map((line) => `+${line}`),
-    ...before.slice(before.length - suffix).map((line) => ` ${line}`),
-  ].join("\n");
-}
-
-function installDiffChunks(diff: string): string[] | undefined {
-  const chunks: string[] = [];
-  let chunk = "";
-  for (const line of diff.split("\n")) {
-    if (line.length > MAX_TEXT) return undefined;
-    const next = chunk === "" ? line : `${chunk}\n${line}`;
-    if (next.length > MAX_TEXT) {
-      chunks.push(chunk);
-      chunk = line;
-    } else {
-      chunk = next;
-    }
-  }
-  if (chunk !== "") chunks.push(chunk);
-  return chunks;
-}
 
 /**
  * The words this screen has for one bot: the name Orca's own listing gives that id, with the id
@@ -2095,37 +2119,80 @@ function botLine(id: string): OrcaNode {
   return <Text muted>{clip(`Lead bot: ${botWords(id)}`)}</Text>;
 }
 
+/**
+ * The confirm's line for the bot it would write: the name the worker read off Orca's listing, with
+ * the id beside it, because the id is what the team file holds and what a pasted command names a
+ * bot by. A worker with no listing to read leaves only the id, and the card says that alone.
+ */
+function confirmBotLine(bot: string, botName: string | undefined): OrcaNode {
+  const named = botName === undefined || botName === bot ? bot : `${botName} (${bot})`;
+  return <Text muted>{clip(`Lead bot: ${named}`)}</Text>;
+}
+
+/**
+ * The one card that puts this team on the lead's bot.
+ *
+ * One button, one confirm, two presses. The press of Install asks the worker what would change and
+ * draws the answer as a list a person can read in one look: which bot, how many members, and which
+ * files. The press of Confirm saves the team file and then writes those files; Cancel closes the
+ * list without a request of any kind, so a screen that was only looked at has written nothing. The
+ * files that already hold these bytes are not listed, which is what makes an install of a team the
+ * bot already holds say so in one line rather than as a wall of text.
+ */
 function BotInstallCard(): OrcaNode {
   const answer = read(botInstall);
-  const held = read(draft);
-  const dirty = held === null || changesFor(held.file, held.doc, held.origin).length > 0;
-  const diffs = answer?.state === "preview"
-    ? answer.files.map((file) => ({ file, chunks: installDiffChunks(installDiff(file)) }))
-    : [];
-  const tooLarge = diffs.some(({ chunks }) => chunks === undefined);
+  const waiting = read(busy) || saving;
+  const confirming = answer?.state === "confirm";
   return (
-    <Card title="Install to bot" description={clipProp("Preview the files for the lead bot. Nothing is written until you confirm the preview.")}>
+    <Card title="Install to bot" description={clipProp("Save the team file and install it for the lead bot. Nothing is written until you confirm.")}>
       <Stack gap="sm">
-        {dirty ? <Text muted>Save the team file before previewing an install.</Text> : null}
+        {/* While a confirm stands this press is disabled: the list on screen is the one the person
+            was asked about, and answering it is the next thing to do. */}
         <Button
-          variant="outline"
+          variant="solid"
           tone="accent"
-          disabled={read(busy) || dirty}
-          onPress={() => void requestBotInstall("preview")}
+          disabled={waiting || confirming || read(document)?.state !== "document"}
+          onPress={() => void requestInstall()}
         >
-          Preview install
+          Install to bot
         </Button>
-        {answer === null ? null : answer.state === "missingBot" ? (
+        {answer === null ? null : answer.state === "confirm" ? (
+          <Stack gap="xs">
+            {confirmBotLine(answer.bot, answer.botName)}
+            <Text muted>{clip(`${String(answer.memberCount)} ${answer.memberCount === 1 ? "member" : "members"}`)}</Text>
+            {answer.files.length === 0 && !answer.registerTool ? (
+              <Text muted>Nothing will change: the bot already holds this team.</Text>
+            ) : (
+              answer.files.map((file, index) => (
+                <Text key={positionKey("bot-install-confirm", index)}>
+                  {clip(file.overwrite ? `${file.path} - will be overwritten` : file.path)}
+                </Text>
+              ))
+            )}
+            {/* Registering the tool is not a file, so no list above can name it. It is said here,
+                and only while it still has to happen, because it is the one thing a plain install
+                does that its own file list would otherwise leave a person to discover. */}
+            {answer.registerTool ? <Text muted>The profiles MCP tool will be registered on the bot.</Text> : null}
+            <Row gap="sm" align="center" wrap>
+              <Button variant="solid" tone="accent" disabled={waiting} onPress={() => void confirmInstall()}>
+                Confirm
+              </Button>
+              <Button variant="outline" icon="close" disabled={waiting} onPress={() => set(botInstall, null)}>
+                Cancel
+              </Button>
+            </Row>
+          </Stack>
+        ) : answer.state === "missingBot" ? (
           <Callout tone="warning" title="Create the lead bot first" icon="warning">
             <Text muted>{clip(answer.reason)}</Text>
             {botLine(answer.bot)}
           </Callout>
         ) : answer.state === "refused" ? (
-          <Callout tone="warning" title="Install preview refused" icon="warning">
+          <Callout tone="warning" title="Install refused" icon="warning">
             <Text muted>{clip(answer.reason)}</Text>
           </Callout>
         ) : answer.state === "stale" ? (
-          <Callout tone="warning" title="Review a fresh preview" icon="warning">
+          <Callout tone="warning" title="Press Install again" icon="warning">
             <Text muted>{clip(answer.reason)}</Text>
           </Callout>
         ) : answer.state === "partial" ? (
@@ -2143,34 +2210,6 @@ function BotInstallCard(): OrcaNode {
               {botLine(answer.bot)}
             </Stack>
           </Callout>
-        ) : answer.state === "preview" ? (
-          <Stack gap="sm">
-            {botLine(answer.bot)}
-            {answer.files.map((file, index) => {
-              const chunks = diffs[index]?.chunks;
-              return (
-                <Stack key={positionKey("bot-install-preview", index)} gap="xs">
-                  <Text>{file.path}</Text>
-                  {file.unchanged
-                    ? <Text muted>Already matches.</Text>
-                    : chunks === undefined
-                      ? <Text muted>The diff is too large to show safely; this install is withheld.</Text>
-                      : chunks.map((chunk, part) => <Code key={positionKey(`bot-install-diff.${index}`, part)} block>{chunk}</Code>)}
-                </Stack>
-              );
-            })}
-            <Text muted>{answer.registerTool ? "The profiles MCP tool will also be registered on the bot." : "The profiles MCP tool is already registered."}</Text>
-            {tooLarge ? null : (
-              <Button
-                variant="solid"
-                tone="accent"
-                disabled={read(busy) || dirty}
-                onPress={() => void requestBotInstall("install", answer.previewHash)}
-              >
-                Install to bot
-              </Button>
-            )}
-          </Stack>
         ) : null}
       </Stack>
     </Card>

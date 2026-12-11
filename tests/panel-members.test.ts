@@ -33,9 +33,11 @@ import {
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
   BOT_CHOICES_REQUEST,
+  BOT_INSTALL_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
+import { installButton, installConfirm, pressInstall } from "./panel-install.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -119,6 +121,14 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
     [TEAM_DOCUMENT_REQUEST]: () => document,
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [BOT_CHOICES_REQUEST]: ownerBots(),
+    // A press of Install is answered here because this file is about the member switches: the
+    // confirm names the bot the file holds and the roster the file carries, which is all the panel
+    // needs before it asks for the save.
+    [BOT_INSTALL_REQUEST]: installConfirm({
+      bot: (doc["lead"] as { bot?: string } | undefined)?.bot ?? "lead-bot",
+      listed: ownerBots(),
+      memberCount: doc.members.length,
+    }),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
       return { status: "refused", reason: "this step saves nothing", team: answer };
@@ -244,12 +254,10 @@ test("Pinned starts off when absent and saves only the member whose switch was c
     await pickMember(view, "Verifier");
     assert.equal(controlFor(view, "Pinned").props["checked"], true, "the first member keeps its edit when selected again");
 
-    const save = view.find({ type: "Button", text: /^Save/ });
-    assert.ok(save !== null, "the panel draws Save");
-    if (save !== null) await view.press(save);
-    await view.settled();
+    assert.ok(installButton(view) !== null, "the panel draws its one Install button");
+    await pressInstall(view);
     const doc = saved[0]?.doc as { members: Record<string, unknown>[] } | undefined;
-    assert.ok(doc !== undefined, "Save carries the draft document");
+    assert.ok(doc !== undefined, "the press carries the draft document");
     assert.equal(doc?.members[0]?.["pinned"], true, "the selected member's pinned key is written");
     assert.equal("pinned" in (doc?.members[1] ?? {}), false, "the untouched member remains unpinned");
   } finally {

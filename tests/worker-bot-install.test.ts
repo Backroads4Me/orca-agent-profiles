@@ -6,12 +6,20 @@ import { test } from "node:test";
 import { fakeCli } from "../dev/fake-cli.ts";
 import { tempTree } from "../dev/fixtures.ts";
 import { teamFileName, stableServerPath, type PathRoots } from "../src/shared/paths.ts";
-import { BOT_INSTALL_REQUEST, type BotInstallAnswer, type BotInstallInput } from "../src/shared/protocol.ts";
+import {
+  BOT_INSTALL_REQUEST,
+  SAVE_DOCUMENT_REQUEST,
+  type BotInstallAnswer,
+  type BotInstallInput,
+  type SaveDocumentInput,
+  type SetMemberResult,
+} from "../src/shared/protocol.ts";
 import { PRESETS } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 import { botToolCommand } from "../src/worker/mcp-copy.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
+import { fileHash } from "../src/worker/save-team.ts";
 import { nodeReadFs } from "../src/shared/team-target.ts";
 import { mockOrca } from "./worker-host.ts";
 import { validTeamText } from "./team-fixtures.ts";
@@ -52,6 +60,8 @@ type World = {
   /** The fake home the worker installs into: `<home>/.agents/skills` and `<home>/.claude/skills` sit under it. */
   home: string;
   ask(input: BotInstallInput): Promise<BotInstallAnswer>;
+  /** The save a Confirm press sends first: the panel's one write path, asked of the same worker. */
+  save(input: SaveDocumentInput): Promise<SetMemberResult>;
   calls(): ReturnType<ReturnType<typeof fakeCli>["calls"]>;
   dispose(): void;
 };
@@ -63,7 +73,7 @@ async function world(options: {
    *  the shipped preset arrives. */
   leadBotId?: string | null;
   toolExists?: boolean;
-  /** How many `bot tools --bot` listings to queue when `toolExists` is set. One preview or install
+  /** How many `bot tools --bot` listings to queue when `toolExists` is set. One confirm or install
    *  plans with one listing, so a test that installs twice asks for more than the three planned. */
   toolListCalls?: number;
   pluginCheck?: boolean;
@@ -167,6 +177,11 @@ async function world(options: {
       if (request === undefined) throw new Error("the worker did not register the bot install request");
       return (await request(input)) as BotInstallAnswer;
     },
+    async save(input) {
+      const request = orca.requests.get(SAVE_DOCUMENT_REQUEST);
+      if (request === undefined) throw new Error("the worker did not register the save request");
+      return (await request(input)) as SetMemberResult;
+    },
     calls: () => cli.calls(),
     dispose() {
       cli.dispose();
@@ -175,20 +190,32 @@ async function world(options: {
   };
 }
 
-test("the owner previews bot files before SOUL, skill, team and tool installation", async () => {
+test("the owner confirms the bot files before SOUL, skill, team and tool installation", async () => {
   const subject = await world();
   try {
     writeFileSync(subject.soulPath, "Existing bot instructions.\n");
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
-    assert.equal(preview.registerTool, true);
-    assert.deepEqual(preview.files.map((file) => file.path), [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath]);
-    assert.equal(preview.files[0]?.before, "Existing bot instructions.\n");
-    assert.equal(preview.files[0]?.after, "Choose the right member and explain the handoff.");
-    assert.equal(readFileSync(subject.soulPath, "utf8"), "Existing bot instructions.\n", "preview does not modify the bot");
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    assert.equal(confirmed.registerTool, true);
+    assert.equal(confirmed.botName, BOT_NAME, "the confirm names the bot the way its owner named it");
+    assert.equal(confirmed.memberCount, 2, "and says how many members the team carries");
+    // The list is the whole of what the press would do: the four files it writes, each marked by
+    // whether other bytes already stand where they would land. SOUL.md does, so it is the one file
+    // the owner is warned about; the rest are new.
+    assert.deepEqual(
+      confirmed.files,
+      [
+        { path: subject.soulPath, overwrite: true },
+        { path: subject.skillPath, overwrite: false },
+        { path: subject.loopSkillPath, overwrite: false },
+        { path: subject.teamCopyPath, overwrite: false },
+      ],
+      "the confirm lists every file and marks only the one it replaces",
+    );
+    assert.equal(readFileSync(subject.soulPath, "utf8"), "Existing bot instructions.\n", "the confirm writes nothing to the bot");
 
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.deepEqual(installed, {
       state: "installed",
       bot: BOT_ID,
@@ -229,19 +256,18 @@ test("both bundled presets install their lead instructions into a blank bot", as
     }
     const subject = await world({ team });
     try {
-      const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-      assert.equal(preview.state, "preview", `${preset.id} can be previewed`);
-      if (preview.state !== "preview") continue;
+      const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+      assert.equal(confirmed.state, "confirm", `${preset.id} can be confirmed`);
+      if (confirmed.state !== "confirm") continue;
       assert.deepEqual(
-        preview.files.map((file) => file.path),
+        confirmed.files.map((file) => file.path),
         [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
         `${preset.id} stays within the four-file install contract`,
       );
-      assert.equal(preview.files[0]?.after, instructions, `${preset.id} previews the preset lead prompt as SOUL.md`);
 
       const installed = await subject.ask({
         action: "install",
-        previewHash: preview.previewHash,
+        confirmHash: confirmed.confirmHash,
         target: { path: subject.teamPath },
       });
       assert.equal(installed.state, "installed", `${preset.id} installs`);
@@ -289,21 +315,21 @@ function piModelChosenTeam(): TeamFile {
   return team;
 }
 
-test("an install preview names every pi member left without a model and writes nothing", async () => {
+test("an install confirm names every pi member left without a model and writes nothing", async () => {
   const subject = await world({ team: piModelGapTeam() });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "refused");
-    if (preview.state !== "refused") return;
-    assert.match(preview.reason, /^3 members with agent pi have no model:/, "the refusal counts the members it is refusing over");
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "refused");
+    if (confirmed.state !== "refused") return;
+    assert.match(confirmed.reason, /^3 members with agent pi have no model:/, "the refusal counts the members it is refusing over");
     for (const named of ["Archivist", "Librarian", "Verifier"]) {
-      assert.ok(preview.reason.includes(`"${named}"`), `the refusal names ${named}, which is switched off or holds no model`);
+      assert.ok(confirmed.reason.includes(`"${named}"`), `the refusal names ${named}, which is switched off or holds no model`);
     }
     for (const other of ["Engineer", "Researcher", "Reviewer"]) {
-      assert.ok(!preview.reason.includes(other), `the refusal leaves ${other} out: it has a model, or runs another agent, or reaches a fallback`);
+      assert.ok(!confirmed.reason.includes(other), `the refusal leaves ${other} out: it has a model, or runs another agent, or reaches a fallback`);
     }
-    assert.ok(preview.reason.includes("Members tab"), "the refusal says where a model is chosen");
-    assert.ok(preview.reason.includes("save the team"), "and that the file is saved before installing again");
+    assert.ok(confirmed.reason.includes("Members tab"), "the refusal says where a model is chosen");
+    assert.ok(confirmed.reason.includes("Install to bot"), "and that pressing it again is what saves and installs");
     assert.equal(existsSync(join(subject.botDir, "teams")), false, "the refusal made no team folder");
     assert.equal(existsSync(subject.soulPath), false, "and no lead prompt");
     assert.equal(existsSync(subject.skillPath), false, "and no dispatch skill");
@@ -313,10 +339,10 @@ test("an install preview names every pi member left without a model and writes n
   }
 });
 
-test("the owner chooses the missing models and the same team then previews and installs", async () => {
+test("the owner chooses the missing models and the same team then confirms and installs", async () => {
   const subject = await world({ team: piModelGapTeam() });
   try {
-    const blocked = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    const blocked = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(blocked.state, "refused", "the roster starts out refused");
 
     // The owner's fix, written to the file the panel holds: a placeholder model on each
@@ -326,10 +352,10 @@ test("the owner chooses the missing models and the same team then previews and i
       if (member.agent === "pi" && (member.model ?? "").trim() === "") member.model = "local-model";
     }
     writeFileSync(subject.teamPath, `${JSON.stringify(fixed, null, 2)}\n`);
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview", "a model on each pi member clears the refusal");
-    if (preview.state !== "preview") return;
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", "a model on each pi member clears the refusal");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed", "and the confirmed install goes through as it did before the rule");
     assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the installed file is the one on disk");
   } finally {
@@ -337,7 +363,7 @@ test("the owner chooses the missing models and the same team then previews and i
   }
 });
 
-test("preview and install accept a member left wholly unchosen", async () => {
+test("a confirm and an install accept a member left wholly unchosen", async () => {
   // A member with no agent, no model and no effort runs on the host's own defaults, so the
   // pi model rule leaves it alone: it names no agent, and the rule reaches only members
   // whose agent is pi. One member leaves the choice blank as `""`, the other holds the key
@@ -359,10 +385,10 @@ test("preview and install accept a member left wholly unchosen", async () => {
   });
   const subject = await world({ team });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview", "the wholly unchosen members are not the pi rule's to refuse");
-    if (preview.state !== "preview") return;
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", "the wholly unchosen members are not the pi rule's to refuse");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed", "the blank members install with the team");
     assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the installed file keeps the blanks it was saved with");
   } finally {
@@ -370,20 +396,20 @@ test("preview and install accept a member left wholly unchosen", async () => {
   }
 });
 
-test("install refuses a pi member whose model was taken away after the preview", async () => {
+test("install refuses a pi member whose model was taken away after the confirm", async () => {
   const subject = await world({ team: piModelChosenTeam() });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
     const opened = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
     const [engineer] = opened.members;
     if (engineer === undefined) throw new Error("the fixture team has no first member");
     delete engineer.model;
     writeFileSync(subject.teamPath, `${JSON.stringify(opened, null, 2)}\n`);
 
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
-    assert.equal(installed.state, "refused", "the confirmation asks the model question before it compares the preview");
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "refused", "the install asks the model question before it compares the confirm");
     if (installed.state !== "refused") return;
     assert.ok(installed.reason.includes('"Engineer"'), "the refusal names the member that lost its model");
     assert.equal(existsSync(join(subject.botDir, "teams")), false, "nothing was written");
@@ -397,15 +423,15 @@ test("install refuses a pi member whose model was taken away after the preview",
 test("a lead whose dispatch skill is off is handed neither of the two skills a lead reads", async () => {
   const subject = await world({ dispatchSkill: false });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
     assert.deepEqual(
-      preview.files.map((file) => file.path),
+      confirmed.files.map((file) => file.path),
       [subject.soulPath, subject.teamCopyPath],
-      "the one flag covers both skills a lead reads, so the preview lists neither",
+      "the one flag covers both skills a lead reads, so the confirm lists neither",
     );
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed");
     assert.equal(existsSync(subject.skillPath), false, "the dispatch skill was not written");
     assert.equal(existsSync(subject.loopSkillPath), false, "and neither was the team loop skill beside it");
@@ -414,15 +440,15 @@ test("a lead whose dispatch skill is off is handed neither of the two skills a l
   }
 });
 
-test("a bot file changed after preview requires a new owner confirmation", async () => {
+test("a bot file changed after confirmed requires a new owner confirmation", async () => {
   const subject = await world();
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
     writeFileSync(subject.soulPath, "Changed outside the panel.\n");
 
-    const result = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(result.state, "stale");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Changed outside the panel.\n");
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"));
@@ -446,13 +472,13 @@ test("byte-identical bot files and an existing tool are left alone", async () =>
       writeFileSync(path, content);
     }
 
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
-    assert.ok(preview.files.every((file) => file.unchanged));
-    assert.equal(preview.registerTool, false);
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    assert.deepEqual(confirmed.files, [], "a bot that already holds these files is shown no file at all");
+    assert.equal(confirmed.registerTool, false);
 
-    const result = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.deepEqual(result, {
       state: "installed",
       bot: BOT_ID,
@@ -474,12 +500,12 @@ test("a team without a role prompt does not erase the bot's existing SOUL", asyn
   const subject = await world({ instructions: false });
   try {
     writeFileSync(subject.soulPath, "Keep the bot's existing instructions.\n");
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
-    assert.ok(!preview.files.some((file) => file.path === subject.soulPath));
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    assert.ok(!confirmed.files.some((file) => file.path === subject.soulPath));
 
-    const result = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(result.state, "installed");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Keep the bot's existing instructions.\n");
   } finally {
@@ -492,22 +518,22 @@ test("a team that names no lead bot is refused in one plain line and writes noth
   // The refusal is one plain sentence, and no path is planned, so no bot folder is touched.
   const subject = await world({ leadBotId: null });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "refused", `a team with no bot chosen was previewed anyway: ${JSON.stringify(preview)}`);
-    if (preview.state !== "refused") return;
-    assert.match(preview.reason, /no lead bot/i, "the refusal says what is missing");
-    assert.ok(preview.reason.includes("Team tab"), "and where the bot is chosen");
-    assert.ok(preview.reason.includes("save the team"), "and that the file is saved before installing again");
-    assert.ok(!/Error|undefined|\[object/.test(preview.reason), `the reason is one plain sentence: ${preview.reason}`);
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "refused", `a team with no bot chosen was confirmed anyway: ${JSON.stringify(confirmed)}`);
+    if (confirmed.state !== "refused") return;
+    assert.match(confirmed.reason, /no lead bot/i, "the refusal says what is missing");
+    assert.ok(confirmed.reason.includes("Team tab"), "and where the bot is chosen");
+    assert.ok(confirmed.reason.includes("Install to bot"), "and that pressing it again is what saves and installs");
+    assert.ok(!/Error|undefined|\[object/.test(confirmed.reason), `the reason is one plain sentence: ${confirmed.reason}`);
     assert.equal(existsSync(subject.soulPath), false, "no lead prompt was written");
     assert.equal(existsSync(subject.skillPath), false, "no dispatch skill was written");
     assert.equal(existsSync(subject.loopSkillPath), false, "no team loop skill was written");
     assert.equal(existsSync(subject.teamCopyPath), false, "no team copy was written");
     assert.equal(existsSync(join(subject.botDir, "teams")), false, "and no team folder was made");
 
-    // The press that confirms a preview has no preview to confirm, and it writes nothing either.
-    const installed = await subject.ask({ action: "install", previewHash: "0".repeat(64), target: { path: subject.teamPath } });
-    assert.equal(installed.state, "refused", `a confirmed install went ahead with no bot: ${JSON.stringify(installed)}`);
+    // The press that answers a confirm has no confirm to answer, and it writes nothing either.
+    const installed = await subject.ask({ action: "install", confirmHash: "0".repeat(64), target: { path: subject.teamPath } });
+    assert.equal(installed.state, "refused", `an install went ahead with no bot: ${JSON.stringify(installed)}`);
     assert.equal(existsSync(subject.teamCopyPath), false, "and still no team copy stands in any bot folder");
     assert.ok(
       !subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"),
@@ -521,7 +547,7 @@ test("a team that names no lead bot is refused in one plain line and writes noth
 test("a missing lead bot is never created by the plugin", async () => {
   const subject = await world({ botExists: false });
   try {
-    const result = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "missingBot");
     assert.ok(result.reason.includes(BOT_ID), "the refusal quotes the id the file carries");
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools"));
@@ -535,7 +561,7 @@ test("an id no bot carries is refused with guidance to name an existing bot", as
   // instead, because no bot in Orca answers to that id.
   const subject = await world({ leadBotId: "lead" });
   try {
-    const result = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "missingBot");
     assert.match(result.reason, /Set the lead's bot to the id of a bot that exists/);
     assert.ok(result.reason.includes("orca-ide bot list"), "the refusal says where the real id is read");
@@ -549,11 +575,11 @@ test("an id no bot carries is refused with guidance to name an existing bot", as
 test("a listed bot whose id stands in no bot.json is refused and writes nothing", async () => {
   const subject = await world({ folders: "noId" });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "refused");
-    assert.ok(preview.state === "refused" && preview.reason.includes(BOT_NAME), "the refusal names the bot as Orca lists it");
-    assert.ok(preview.state === "refused" && preview.reason.includes(BOT_ID), "and quotes the id it searched for");
-    const installed = await subject.ask({ action: "install", previewHash: "anything", target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "refused");
+    assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_NAME), "the refusal names the bot as Orca lists it");
+    assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_ID), "and quotes the id it searched for");
+    const installed = await subject.ask({ action: "install", confirmHash: "anything", target: { path: subject.teamPath } });
     assert.equal(installed.state, "refused", "install refuses from the same reading, without writing");
     assert.equal(existsSync(subject.soulPath), false);
     assert.equal(existsSync(join(subject.botDir, "teams")), false);
@@ -566,7 +592,7 @@ test("a listed bot whose id stands in no bot.json is refused and writes nothing"
 test("two bot folders claiming one id are refused", async () => {
   const subject = await world({ folders: "duplicate" });
   try {
-    const result = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "refused");
     assert.ok(result.state === "refused" && result.reason.includes(BOT_NAME), "the refusal names the bot the owner sees");
     assert.ok(
@@ -583,10 +609,10 @@ test("two bot folders claiming one id are refused", async () => {
 test("a corrupt bot.json in another bot folder does not stop the install", async () => {
   const subject = await world({ folders: "corruptOther" });
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview", "an unreadable bot.json next door says nothing about this bot's folder");
-    if (preview.state !== "preview") return;
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", "an unreadable bot.json next door says nothing about this bot's folder");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
   } finally {
@@ -597,7 +623,7 @@ test("a corrupt bot.json in another bot folder does not stop the install", async
 test("plugin check does not query or change a bot", async () => {
   const subject = await world({ pluginCheck: true });
   try {
-    const result = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "refused");
     assert.equal(subject.calls().length, 0);
     assert.equal(readFileSync(subject.teamPath, "utf8").includes("Choose the right member"), true);
@@ -613,10 +639,10 @@ test("Install writes the team loop skill into the bot's own skills folder and in
   // keep the homes they have always had.
   const subject = await world();
   try {
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed", JSON.stringify(installed));
     assert.ok(
       readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"),
@@ -644,15 +670,15 @@ test("a team file that leaves lead.dispatchSkill out still installs the team loo
   try {
     const file = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
     assert.equal(Object.hasOwn(file.lead, "dispatchSkill"), false, "the file says nothing about the dispatch skill");
-    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(preview.state, "preview");
-    if (preview.state !== "preview") return;
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
     assert.deepEqual(
-      preview.files.map((entry) => entry.path),
+      confirmed.files.map((entry) => entry.path),
       [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
       "an absent flag plans the same files as the flag being on",
     );
-    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed", JSON.stringify(installed));
     assert.ok(
       readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"),
@@ -672,18 +698,18 @@ test("installing the same team twice writes no bytes the second time", async () 
   // performs none, the team loop skill's copy in the bot's folder included.
   const subject = await world({ toolExists: true, toolListCalls: 4 });
   try {
-    const first = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(first.state, "preview");
-    if (first.state !== "preview") return;
-    const firstInstall = await subject.ask({ action: "install", previewHash: first.previewHash, target: { path: subject.teamPath } });
+    const first = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(first.state, "confirm");
+    if (first.state !== "confirm") return;
+    const firstInstall = await subject.ask({ action: "install", confirmHash: first.confirmHash, target: { path: subject.teamPath } });
     assert.equal(firstInstall.state, "installed", JSON.stringify(firstInstall));
     assert.equal(existsSync(subject.loopSkillPath), true, "the first install wrote the team loop skill");
     const mtime = statSync(subject.loopSkillPath).mtimeMs;
-    const second = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
-    assert.equal(second.state, "preview");
-    if (second.state !== "preview") return;
-    assert.ok(second.files.every((entry) => entry.unchanged), `the second preview plans no write: ${JSON.stringify(second.files)}`);
-    const again = await subject.ask({ action: "install", previewHash: second.previewHash, target: { path: subject.teamPath } });
+    const second = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(second.state, "confirm");
+    if (second.state !== "confirm") return;
+    assert.deepEqual(second.files, [], `the second confirm promises no write at all: ${JSON.stringify(second.files)}`);
+    const again = await subject.ask({ action: "install", confirmHash: second.confirmHash, target: { path: subject.teamPath } });
     assert.deepEqual(again, {
       state: "installed",
       bot: BOT_ID,
@@ -696,6 +722,74 @@ test("installing the same team twice writes no bytes the second time", async () 
       registeredTool: false,
     });
     assert.equal(statSync(subject.loopSkillPath).mtimeMs, mtime, "the team loop skill was not rewritten in place");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("an install of edits promises the team file and the prompt those edits hold, then writes them", async () => {
+  // The press that carries a document is the press of a screen holding edits. The confirm has to
+  // speak of what the person typed, and the install that follows has to put those same bytes on the
+  // bot. SOUL.md stands in the bot's folder with other bytes, so it is the one bot file the confirm
+  // marks as overwritten; the team file is listed because the edits have not been saved yet.
+  const subject = await world();
+  try {
+    writeFileSync(subject.soulPath, "An older bot prompt.\n");
+    const standing = readFileSync(subject.teamPath, "utf8");
+    const doc = JSON.parse(standing) as Record<string, unknown>;
+    const lead = doc["lead"] as Record<string, unknown>;
+    lead["instructions"] = "Ask the Verifier before any branch is merged.";
+    const confirmed = await subject.ask({ action: "confirm", doc, baseHash: fileHash(standing), target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", JSON.stringify(confirmed));
+    if (confirmed.state !== "confirm") return;
+    assert.deepEqual(
+      confirmed.files,
+      [
+        { path: subject.teamPath, overwrite: true },
+        { path: subject.soulPath, overwrite: true },
+        { path: subject.skillPath, overwrite: false },
+        { path: subject.loopSkillPath, overwrite: false },
+        { path: subject.teamCopyPath, overwrite: false },
+      ],
+      "the edits put the team file on the list, and only a file with other bytes standing there is called an overwrite",
+    );
+    // A confirm is a question, not a write: neither the team file nor any bot file moved.
+    assert.equal(readFileSync(subject.teamPath, "utf8"), standing, "the confirm left the team file as the screen read it");
+    assert.equal(readFileSync(subject.soulPath, "utf8"), "An older bot prompt.\n", "the confirm left the bot's own prompt alone");
+    assert.equal(existsSync(subject.teamCopyPath), false, "the confirm wrote no team copy");
+
+    // Confirm: the draft goes to disk through the one write path, and the install is asked only once
+    // those bytes are there, so what reaches the bot is the file the person was shown.
+    const saved = await subject.save({ baseHash: fileHash(standing), doc, target: { path: subject.teamPath } });
+    assert.equal(saved.status, "saved", JSON.stringify(saved));
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", JSON.stringify(installed));
+    assert.equal(readFileSync(subject.soulPath, "utf8"), "Ask the Verifier before any branch is merged.", "the edited prompt is what reached SOUL.md");
+    assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the bot's copy is the file the save wrote");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a confirm of a file that moved under the screen is refused, and nothing is written", async () => {
+  // The document on screen was read from bytes somebody has since replaced. The confirm refuses with
+  // the save's own words, because a confirm of those bytes would promise an install of a file nobody
+  // has read since.
+  const subject = await world();
+  try {
+    const read = readFileSync(subject.teamPath, "utf8");
+    const doc = JSON.parse(read) as Record<string, unknown>;
+    const team = doc["team"] as Record<string, unknown>;
+    team["description"] = "A description nobody saved yet.";
+    const moved = read.replace("local-model", "local-model-two");
+    writeFileSync(subject.teamPath, moved, "utf8");
+    const confirmed = await subject.ask({ action: "confirm", doc, baseHash: fileHash(read), target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "refused", JSON.stringify(confirmed));
+    if (confirmed.state !== "refused") return;
+    assert.ok(confirmed.reason.includes(subject.teamPath), `the refusal names the file it refused to speak for: ${confirmed.reason}`);
+    assert.match(confirmed.reason, /changed after this screen read it/, "and says in the save's own words why");
+    assert.equal(readFileSync(subject.teamPath, "utf8"), moved, "the confirm left the moved file alone");
+    assert.equal(existsSync(subject.soulPath), false, "and wrote nothing to the bot");
   } finally {
     subject.dispose();
   }

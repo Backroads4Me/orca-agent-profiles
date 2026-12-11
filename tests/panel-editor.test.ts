@@ -719,7 +719,7 @@ const FILLED_IN: ReadonlySet<string> = new Set(["Input", "Switch", "Textarea", "
 
 /**
  * The form read in the order the panel draws it: each section by its heading, each control by
- * its label, and the Save button by its own word. Order is the claim here, so this walks the
+ * its label, and the Install button by its own word. Order is the claim here, so this walks the
  * drawn tree itself rather than querying one control at a time.
  */
 /**
@@ -740,8 +740,8 @@ function drawnOrder(view: TestPanel): string[] {
   const walk = (node: TreeSnapshot | string): void => {
     if (typeof node === "string") return;
     const label = node.props?.["label"];
-    if (node.type === "Button" && words(node).trim() === "Save") {
-      marks.push("Save");
+    if (node.type === "Button" && words(node).trim() === "Install to bot") {
+      marks.push("Install to bot");
     } else if (node.type === "Heading") {
       marks.push(`heading:${words(node).trim()}`);
     } else if (FILLED_IN.has(node.type) && typeof label === "string") {
@@ -810,19 +810,24 @@ function switchRows(view: TestPanel): string[][] {
   return rows;
 }
 
-test("the Team tab draws Save above the form and its two groups in the order the file is read", async () => {
+test("the Team tab draws its one Install button above the form and its two groups in the order the file is read", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     // The owner's live check could not find a way to save, so Save is the first thing the screen
-    // draws: nobody reaches it by scrolling past a form's worth of fields. The two groups then follow,
-    // each headed by whose fields the ones under it are, and each control named for what it holds.
+    // The owner's live check could not find a way to save, so Install is the first thing the screen
+    // draws, and it is the only control on the screen that writes: a person never compares a Save
+    // against an Install to work out which one means the file. The two groups then follow, each
+    // headed by whose fields the ones under it are, and each control named for what it holds.
     drawnRun(view, [
-      "Save",
+      "Install to bot",
       "heading:Team", "Name", "Description",
       "heading:Lead", "Bot", "Agent", "Role prompt",
     ]);
+    const writers = view.findAll({ type: "Button" }).filter((button) => String(button.text).startsWith("Install"));
+    assert.equal(writers.length, 1, "the screen draws one Install button, which is the whole of the decision to make");
+    assert.equal(view.find({ type: "Button", text: /^Save/ }), null, "and no separate Save is left for a person to look for");
   } finally {
     await view.unmount();
   }

@@ -68,7 +68,7 @@ export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const
 export const CREATE_TEAM_REQUEST = "agent-profiles.createTeam" as const;
 /** Ask for the command that puts this plugin's tool on the lead's bot, for the file on screen. */
 export const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand" as const;
-/** Preview or install the lead profile into the bot named by the saved team file. */
+/** Ask what an install would change, or make it: the lead profile and the team file, on the bot the saved team names. */
 export const BOT_INSTALL_REQUEST = "agent-profiles.botInstall" as const;
 /** Ask which agents, models and efforts this host can offer a profile, from the last gather. */
 export const AGENT_CHOICES_REQUEST = "agent-profiles.agentChoices" as const;
@@ -458,7 +458,7 @@ export type TeamRequestTarget = { path: string };
 export type TargetedRequest = { target?: TeamRequestTarget };
 
 /**
- * What the editor's Save button hands the worker: the document on screen, and the hash of the
+ * What the panel writes to a team file: the document on screen, and the hash of the
  * bytes that document was read from.
  *
  * `baseHash` is the digest the document request gave the screen for those bytes, so the save is
@@ -504,7 +504,7 @@ export type NewTeamPreview = {
 export type CreateTeamInput = { presetId: string } & TargetedRequest;
 
 /**
- * The answer to each of the panel's writes: the editor's Save button, which hands over a whole
+ * The answer to each of the panel's writes: the save that hands over a whole
  * team document, and the create that puts a preset's copy at a new path. It is the only thing that
  * establishes the `write` claim class.
  *
@@ -591,12 +591,48 @@ export type BindCommandAnswer =
   | { state: "noServer"; serverPath: string; reason: string }
   | { state: "refused"; reason: string };
 
+/**
+ * What the panel's one Install button hands the worker.
+ *
+ * A confirm is asked about the document on screen, before a byte is written, so the short list it
+ * returns describes what the person's own typing would put down rather than what an earlier save
+ * left behind. The document travels with `baseHash` for the same reason a save carries it: text the
+ * file no longer holds cannot be confirmed, because no install of it has been read. A screen with
+ * nothing held sends neither, and is answered from the file itself, which is the reading the
+ * install below will take.
+ *
+ * The install names no document. The Confirm press puts the draft on disk through
+ * `SAVE_DOCUMENT_REQUEST` first, and what reaches the bot after that is the file as the disk holds
+ * it - the same bytes the lead's own tool will read. `confirmHash` is the digest this answer handed
+ * back, so an install whose bot or files moved since the confirm is refused rather than run.
+ */
 export type BotInstallInput =
-  | ({ action: "preview" } & TargetedRequest)
-  | ({ action: "install"; previewHash: string } & TargetedRequest);
+  | ({ action: "confirm"; doc?: unknown; baseHash?: string } & TargetedRequest)
+  | ({ action: "install"; confirmHash: string } & TargetedRequest);
+
+/** One file an install would put down, named shortly enough to be confirmed by reading. */
+export type BotInstallFile = {
+  /** Where the bytes would land. */
+  path: string;
+  /** True when other bytes stand there now, so the install replaces a file the owner can open. */
+  overwrite: boolean;
+};
 
 export type BotInstallAnswer =
-  | { state: "preview"; bot: string; previewHash: string; files: Array<{ path: string; before: string; after: string; unchanged: boolean }>; registerTool: boolean }
+  | {
+      state: "confirm";
+      bot: string;
+      /** The name `orca-ide bot list` gives that id, which is the word the owner chose for it. */
+      botName: string;
+      /** How many members the team being installed holds. */
+      memberCount: number;
+      /** What the install press carries back, to prove nothing moved since this answer. */
+      confirmHash: string;
+      /** Only the files whose bytes would change. A file that already matches is not listed. */
+      files: BotInstallFile[];
+      /** True while the profiles MCP tool still has to be registered on the bot. */
+      registerTool: boolean;
+    }
   | { state: "installed"; bot: string; files: Array<{ path: string; wrote: boolean }>; registeredTool: boolean }
   | { state: "missingBot"; bot: string; reason: string }
   | { state: "stale"; reason: string }

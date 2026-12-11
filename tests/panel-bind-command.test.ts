@@ -48,9 +48,13 @@ import {
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
   BOT_CHOICES_REQUEST,
+  BOT_INSTALL_REQUEST,
+  type BotInstallAnswer,
+  type BotInstallInput,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installConfirm, pressInstall } from "./panel-install.ts";
 
 /** The request the panel asks for the bind command, and the tool it registers. */
 const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand";
@@ -219,6 +223,14 @@ function panelRequests(
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [BOT_CHOICES_REQUEST]: BOTS,
+    // A press of Install is answered here because this file's subject is the command line, not the
+    // install: the confirm names the bot the file holds and the roster that file carries, which is
+    // all the panel needs in order to go on and ask for the save.
+    [BOT_INSTALL_REQUEST]: (input: BotInstallInput): BotInstallAnswer => {
+      const path = pathOf(input);
+      const members = docAt(path)["members"];
+      return installConfirm({ bot: botAt(path), listed: BOTS, memberCount: Array.isArray(members) ? members.length : 0 })(input);
+    },
     [BIND_COMMAND_REQUEST]: (input: TargetedRequest | undefined): BindCommandAnswer => {
       bindInputs.push(structuredClone(input));
       const path = pathOf(input);
@@ -405,8 +417,7 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
     assert.ok(atRest.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the bot the saved file holds");
 
     await view.select(await field(view, "lead", "Bot"), "crew-two");
-    await view.press({ type: "Button", text: /^Save/ });
-    await view.settled();
+    await pressInstall(view);
 
     assert.equal(saved.length, 1, "one save carried the edit to the worker");
     const after = addLine(view);

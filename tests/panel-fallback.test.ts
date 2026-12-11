@@ -28,6 +28,7 @@ import * as panel from "../src/panel/panel.tsx";
 import {
   AGENT_CHOICES_REQUEST,
   BOT_CHOICES_REQUEST,
+  BOT_INSTALL_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
@@ -44,6 +45,7 @@ import {
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
+import { installConfirm, pressInstall } from "./panel-install.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -144,6 +146,14 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
     [RECHECK_REQUEST]: status,
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [BOT_CHOICES_REQUEST]: ownerBots(),
+    // A press of Install is answered here because this file is about the fallback section: the
+    // confirm names the bot the file holds and the roster the file carries, which is all the panel
+    // needs before it asks for the save.
+    [BOT_INSTALL_REQUEST]: installConfirm({
+      bot: (doc["lead"] as { bot?: string } | undefined)?.bot ?? "lead-bot",
+      listed: ownerBots(),
+      memberCount: Array.isArray(doc["members"]) ? doc["members"].length : 0,
+    }),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
       return { status: "saved", team: teamAnswerFor(input.doc) };
@@ -233,10 +243,6 @@ async function typeFallback(view: TestPanel, label: string, value: string): Prom
   await view.settled();
 }
 
-async function pressSave(view: TestPanel): Promise<void> {
-  await view.press({ type: "Button", text: /^Save/ });
-  await view.settled();
-}
 
 /** Every word the panel drew outside a control, which is where a change is listed for a person. */
 function lines(view: TestPanel): string[] {
@@ -308,7 +314,7 @@ test("filling the section in puts the fallback object in the file, and the saved
     await chooseFallback(view, "Effort", "high");
     await chooseFallback(view, "Model", "local-model");
     await typeFallback(view, "When", "when the hosted runtime is unreachable");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.deepEqual(
       memberAt(saved[0]?.doc, 1)["fallback"],
@@ -347,7 +353,7 @@ test("None on the fallback's agent takes the whole fallback out, so a member can
     await view.type(controlsNamed(view, "Name")[0] as TestElement, "Site Builder", { replace: true });
     await view.settled();
 
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.equal("fallback" in memberAt(saved[0]?.doc, 0), false, "the member that held one is left as a file that never mentioned it");
     assert.equal("fallback" in memberAt(saved[0]?.doc, 1), false, "and the member that never held one gains no empty object");
@@ -370,7 +376,7 @@ test("clearing every key of the section takes the fallback out, and the saved fi
     await chooseFallback(view, "Model", "Agent default");
     await chooseFallback(view, "Effort", "Agent default");
     await typeFallback(view, "When", "");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal("fallback" in memberAt(saved[0]?.doc, 0), false, "the member is left as a file that never mentioned a fallback");
     assert.deepEqual(refused(saved[0]?.doc), [], "and the bytes it would write pass the worker's save gate");
   } finally {
@@ -386,8 +392,10 @@ test("an edit put into the section and taken out again leaves the member holding
     await typeFallback(view, "When", "when the hosted runtime is unreachable");
     assert.equal(controlsNamed(view, "When").length, 1, "the typed sentence is held by the one box the section draws");
     await typeFallback(view, "When", "");
-    const save = view.find({ type: "Button", text: /^Save/ });
-    assert.ok(save === null || save.disabled === true, "an edit put in and taken back out is no change, so nothing can be pressed");
+    assert.ok(
+      !lines(view).some((line) => line.includes("What Install would write:")),
+      "an edit put in and taken back out is no change, so the header lists nothing for Install to write",
+    );
     assert.equal(saved.length, 0, "and the draft that went back to the file's bytes wrote nothing");
   } finally {
     await view.unmount();
@@ -401,7 +409,7 @@ test("a fallback nobody opened goes back as the file holds it, beside an edit ma
     const name = controlsNamed(view, "Name")[0];
     assert.ok(name !== undefined, "the member's own name box is on the screen");
     await view.type(name, "Diff Verifier", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.deepEqual(
       memberAt(saved[0]?.doc, 0)["fallback"],
       VERIFIER.fallback,

@@ -60,7 +60,7 @@ import {
   type Preset,
   type PresetProvider,
 } from "../shared/preset-provider.ts";
-import { gateIssues, type HostFactsAnswer, type ValidationIssue } from "../shared/schema.ts";
+import { gateIssues, validateTeam, type HostFactsAnswer, type ValidationIssue } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal, type ReadCause } from "../shared/team-target.ts";
 import {
   CREATE_TEAM_REQUEST,
@@ -100,7 +100,7 @@ import {
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
-import { installToBot, listBots, previewBotInstall } from "./bot-install.ts";
+import { confirmBotInstall, installToBot, listBots } from "./bot-install.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
@@ -882,7 +882,7 @@ export function bindCommand(deps: WorkerDeps, team: TeamAnswer): BindCommandAnsw
   if (bot === undefined || bot.trim() === "") {
     return {
       state: "refused",
-      reason: "the saved team file names no lead bot, so there is no bot to register the tool on. Choose the bot the lead runs as on the panel's Team tab, save the team, then ask for the command again.",
+      reason: "the saved team file names no lead bot, so there is no bot to register the tool on. Choose the bot the lead runs as on the panel's Team tab, then press Install to bot, which saves the file and registers the tool.",
     };
   }
   try {
@@ -1090,7 +1090,7 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget, host?: HostFactsAnswe
 }
 
 /**
- * Put the editor's document on disk: what its Save button asks for.
+ * Put the editor's document on disk: what its Confirm press asks for, before any install is asked.
  *
  * Four things make the write safe, and each is asked before a byte is written. The request carries
  * the hash of the bytes the screen read, and the file standing at the path has to answer to it, so
@@ -1477,18 +1477,45 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     if (underPluginCheck(deps.env)) {
       return { state: "refused", reason: "a plugin check writes no files and does not run bot commands" } satisfies BotInstallAnswer;
     }
-    if (input === undefined || input === null || typeof input !== "object" || (input.action !== "preview" && input.action !== "install")) {
+    if (input === undefined || input === null || typeof input !== "object" || (input.action !== "confirm" && input.action !== "install")) {
       return { state: "refused", reason: "the bot install request did not name a supported action" } satisfies BotInstallAnswer;
     }
-    if (input.action === "install" && typeof input.previewHash !== "string") {
-      return { state: "refused", reason: "the bot install request did not carry the preview being confirmed" } satisfies BotInstallAnswer;
+    if (input.action === "install" && typeof input.confirmHash !== "string") {
+      return { state: "refused", reason: "the bot install request did not carry the confirm it is answering" } satisfies BotInstallAnswer;
     }
     const host = await agentFacts.facts();
     const { answer, loaded } = readTeamAnswer(deps, requestedTarget(deps, input), host);
     if (answer.state !== "team" || loaded === undefined) {
       return { state: "refused", reason: `there is no saved team file to install: ${refusalFor(answer)}` } satisfies BotInstallAnswer;
     }
-    const binding = bindCommand(deps, answer);
+    // A screen holding edits is confirmed about what it holds: the document is judged the way the
+    // save judges it, its rendered bytes are the bytes the bot's copy would carry, and its lead
+    // prompt is the prompt that would reach SOUL.md. A screen with nothing held is answered from the
+    // file, so the confirm and the install read one set of bytes and digest the same plan.
+    let planned = loaded;
+    let teamFile = { path: loaded.path, changed: false };
+    if (input.action === "confirm" && input.doc !== undefined && input.doc !== null) {
+      if (typeof input.baseHash !== "string" || input.baseHash === "") {
+        return {
+          state: "refused",
+          reason: `the install request carries no baseHash, so ${loaded.path} has nothing to be compared against before anything is promised about it`,
+        } satisfies BotInstallAnswer;
+      }
+      const validation = validateTeam(input.doc, host);
+      const issues = gateIssues(validation, "save");
+      if (validation.data === undefined || issues.length > 0) {
+        return { state: "refused", reason: invalidSave(loaded.path, issues.length > 0 ? issues : validation.issues) } satisfies BotInstallAnswer;
+      }
+      if (fileHash(loaded.text) !== input.baseHash) {
+        return { state: "refused", reason: staleSave(loaded.path) } satisfies BotInstallAnswer;
+      }
+      const text = teamFileText(input.doc);
+      planned = { ...loaded, text, team: validation.data, validation };
+      teamFile = { path: loaded.path, changed: text !== loaded.text };
+    }
+    // The binding is asked of the team the install would put down, so edits that name a different
+    // lead bot are read as the file that is about to hold them.
+    const binding = bindCommand(deps, planned === loaded ? answer : teamAnswerOf(planned, answer.origin));
     if (binding.state !== "ready") {
       return { state: "refused", reason: binding.reason } satisfies BotInstallAnswer;
     }
@@ -1500,9 +1527,9 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       skillBytes: deps.skillBytes,
       ...(deps.runAgentCommand === undefined ? {} : { run: deps.runAgentCommand }),
     };
-    return input.action === "preview"
-      ? previewBotInstall(installDeps, loaded, binding.serverPath)
-      : installToBot(installDeps, loaded, binding.serverPath, input.previewHash);
+    return input.action === "confirm"
+      ? confirmBotInstall(installDeps, planned, teamFile, binding.serverPath)
+      : installToBot(installDeps, planned, teamFile, binding.serverPath, input.confirmHash);
   });
   // Check again is the owner's act of re-asking the host: the snapshot is gathered
   // afresh before the status is rebuilt, so the answer carries what the binaries say now.
@@ -1510,7 +1537,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     await agentFacts.refresh();
     return handle.refresh(requestedTarget(deps, input));
   });
-  // The editor's Save button, which hands over the whole document the screen is showing. The
+  // The panel's Confirm press, which hands over the whole document the screen is showing. The
   // input arrives as one JSON value and `saveDocument` asks for both halves of it rather than
   // trusting them, because the hash is the whole safety of the write. The aim travels with the
   // request as every aimed request does: a save that dropped it would write to whatever the

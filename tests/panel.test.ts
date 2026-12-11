@@ -51,6 +51,7 @@ import {
 import { validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam, validTeamText } from "./team-fixtures.ts";
+import { installConfirm, pressInstall } from "./panel-install.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -416,11 +417,12 @@ test("a change the worker refuses is named on the screen, and stays where it was
     answers({
       [TEAM_DOCUMENT_REQUEST]: opened,
       [SAVE_DOCUMENT_REQUEST]: { status: "refused", reason: "a plugin check writes no files", team: CLEAN_TEAM } satisfies SetMemberResult,
+      [BOT_INSTALL_REQUEST]: installConfirm({ bot: "lead-bot", listed: ownerBots(), memberCount: 2 }),
     }),
   );
   try {
     await view.type(await teamNameBox(view), "Delivery, renamed", { replace: true });
-    await view.press({ type: "Button", text: /^Save/ });
+    await pressInstall(view);
     await view.settled();
     assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
     assert.equal(view.valueOf(await teamNameBox(view)), "Delivery, renamed", "and the change stays where it was typed");
@@ -570,7 +572,7 @@ test("the check fixture answers the names the worker registers", () => {
   }
 });
 
-test("the lead bot install is previewed before the panel confirms it", async () => {
+test("one press of Install draws the short confirm, and Confirm asks for the install", async () => {
   const opened: TeamDocumentAnswer = {
     state: "document",
     path: CHECKED_TEAM,
@@ -583,12 +585,17 @@ test("the lead bot install is previewed before the panel confirms it", async () 
     [BOT_INSTALL_REQUEST]: (input) => {
       inputs.push(structuredClone(input));
       const request = input as { action?: string };
-      return request.action === "preview"
+      return request.action === "confirm"
         ? {
-            state: "preview",
+            state: "confirm",
             bot: "lead-bot",
-            previewHash: "preview-token",
-            files: [{ path: "/fake/.orca/bots/lead-bot/SOUL.md", before: "old\n", after: "new\n", unchanged: false }],
+            botName: "Coordinator",
+            memberCount: 2,
+            confirmHash: "confirm-token",
+            files: [
+              { path: "/fake/.orca/bots/lead-bot/SOUL.md", overwrite: true },
+              { path: "/fake/.orca/bots/lead-bot/skills/agent-profiles-dispatch/SKILL.md", overwrite: false },
+            ],
             registerTool: true,
           } satisfies BotInstallAnswer
         : {
@@ -600,17 +607,34 @@ test("the lead bot install is previewed before the panel confirms it", async () 
     },
   }));
   try {
-    await view.press({ type: "Button", text: "Preview install" });
-    await view.settled();
-    assert.ok(drawn(view).some((text) => text.includes("-old")), "the current SOUL text appears as a removal in the preview");
-    assert.ok(drawn(view).some((text) => text.includes("+new")), "the proposed SOUL text appears as an addition in the preview");
-    assert.equal(inputs.length, 1, "preview is a read-only request before any install");
-    assert.equal((inputs[0] as { action: string }).action, "preview");
-
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
+    const card = drawn(view);
+    assert.ok(card.some((line) => line.includes("Lead bot: Coordinator")), "the confirm names the bot as its owner named it");
+    assert.ok(card.some((line) => line.includes("2 members")), "and says how many members ride along");
+    assert.ok(
+      card.some((line) => line.includes("SOUL.md - will be overwritten")),
+      `a bot file with other bytes standing where it would land is marked as overwritten; the card says ${card.join(" | ")}`,
+    );
+    assert.ok(
+      card.some((line) => line.includes("SKILL.md") && !line.includes("will be overwritten")),
+      "a file that is only new is listed without that warning",
+    );
+    assert.ok(
+      card.some((line) => line.includes("The profiles MCP tool will be registered on the bot.")),
+      "the tool the press registers is named apart from the files, because it is not one",
+    );
+    assert.equal(inputs.length, 1, "the first press asked one confirm, and it wrote nothing");
+    assert.deepEqual(
+      inputs[0],
+      { action: "confirm", target: { path: CHECKED_TEAM } },
+      "a screen holding no edit has no document to carry, so the file on disk is what it speaks for",
+    );
+
+    await view.press({ type: "Button", text: "Confirm" });
+    await view.settled();
     assert.equal(inputs.length, 2, "the owner confirms with a separate press");
-    assert.deepEqual(inputs[1], { action: "install", previewHash: "preview-token", target: { path: CHECKED_TEAM } });
+    assert.deepEqual(inputs[1], { action: "install", confirmHash: "confirm-token", target: { path: CHECKED_TEAM } });
     assert.ok(drawn(view).includes("The profiles MCP tool was registered."), "the panel shows the worker's install result");
   } finally {
     await view.unmount();
@@ -744,6 +768,7 @@ test("the path in the Team file box travels with every request the screen makes"
     ...answers(),
     [TEAM_DOCUMENT_REQUEST]: opened,
     [SAVE_DOCUMENT_REQUEST]: { status: "saved", team: CLEAN_TEAM } satisfies SetMemberResult,
+    [BOT_INSTALL_REQUEST]: installConfirm({ bot: "lead-bot", listed: ownerBots(), memberCount: 2 }),
   };
   const seen = new Map<string, unknown[]>();
   const recording: Record<string, unknown> = {};
@@ -752,7 +777,9 @@ test("the path in the Team file box travels with every request the screen makes"
       const bucket = seen.get(name) ?? [];
       bucket.push(structuredClone(input));
       seen.set(name, bucket);
-      return value;
+      // An answer may itself be a function of the request, as the confirm is: the recorder's job is
+      // to note the aim, not to hand the panel an answer that was never asked.
+      return typeof value === "function" ? (value as (asked: unknown) => unknown)(input) : value;
     };
   }
   const view = await openPanel(recording as MockRequests);
@@ -768,7 +795,7 @@ test("the path in the Team file box travels with every request the screen makes"
     // Save is the one write, and a write addressed to wherever the worker's own search
     // lands would edit a file this person is not looking at.
     await view.type(await teamNameBox(view), "Delivery, renamed", { replace: true });
-    await view.press({ type: "Button", text: /^Save/ });
+    await pressInstall(view);
     await view.settled();
     const save = lastAsked(SAVE_DOCUMENT_REQUEST);
     assert.equal(save?.target?.path, path, "the save is addressed to the file on screen");
@@ -958,7 +985,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 
       await view.toggle({ type: "Switch", label: "Enabled" });
-      await view.press({ type: "Button", text: /^Save/ });
+      await view.press({ type: "Button", text: /^Install/ });
       await view.settled();
       assert.ok(
         drawn(view).some((text) => text.includes("writes no files")),
@@ -1216,17 +1243,17 @@ test("the header holds the team's name, the one badge the check earned, and the 
     const solid = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "solid");
     assert.deepEqual(
       solid.map((button) => button.text),
-      ["Save"],
-      "Save is the only solid button on the screen, which is what makes it the thing a person finds first",
+      ["Install to bot"],
+      "Install to bot is the only solid button on the screen, which is what makes it the thing a person finds first",
     );
     const outline = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "outline").map((button) => button.text);
-    assert.ok(!outline.includes("New team"), `starting a team is not offered beside Save, where it had nothing to do with the file on screen; the outline buttons are ${outline.join(", ")}`);
+    assert.ok(!outline.includes("New team"), `starting a team is not offered beside Install to bot, where it had nothing to do with the file on screen; the outline buttons are ${outline.join(", ")}`);
     assert.deepEqual(
       view.findAll({ type: "IconButton" }).map((button) => String(button.props["label"])),
       ["File & setup"],
       "the shortcut to File & setup is the one icon-only press in the header",
     );
-    assert.ok(outline.includes("Discard changes"), `Discard changes stands beside Save; the outline buttons are ${outline.join(", ")}`);
+    assert.ok(outline.includes("Discard changes"), `Discard changes stands beside Install to bot; the outline buttons are ${outline.join(", ")}`);
     assert.ok(outline.includes("Reload"), `Reload carries its word, so it reads as a button; the outline buttons are ${outline.join(", ")}`);
     assert.equal(
       view.find({ type: "Button", text: "Reload" })?.props["tooltip"],

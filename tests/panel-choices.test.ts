@@ -45,6 +45,7 @@ import {
 } from "../src/shared/protocol.ts";
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
+import { installConfirm, pressInstall } from "./panel-install.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
@@ -138,6 +139,7 @@ function panelRequests(
     [AGENT_CHOICES_REQUEST]: choices,
     [BOT_CHOICES_REQUEST]: bots,
     [BIND_COMMAND_REQUEST]: BIND,
+    [BOT_INSTALL_REQUEST]: installConfirm({ bot: LEAD_A.bot ?? "lead-bot", listed: bots, memberCount: doc.members.length }),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
       const sent = input.doc as unknown as Doc;
@@ -195,10 +197,6 @@ async function choose(view: TestPanel, label: string, option: string): Promise<v
   await view.settled();
 }
 
-async function pressSave(view: TestPanel): Promise<void> {
-  await view.press({ type: "Button", text: /^Save/ });
-  await view.settled();
-}
 
 function memberAt(doc: unknown, index: number): Record<string, unknown> {
   const members = (doc as { members?: unknown[] })["members"];
@@ -216,7 +214,7 @@ test("the lead's agent picker offers the installed agents, and choosing one writ
       "the lead's agent picker offers exactly the agents the host answered",
     );
     await choose(view, "Agent", "antigravity");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["agent"], "antigravity", "the save carries the chosen agent");
     assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["name"], "Coordinator", "and every key the picker did not touch");
@@ -235,7 +233,7 @@ test("the model picker lists the agent's models beside Agent default and Other�
       "the model picker holds the agent's own list, then the two choices the picker itself adds",
     );
     await choose(view, "Model", "local-model-two");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model-two", "a chosen model is the saved value");
   } finally {
     await view.unmount();
@@ -247,7 +245,7 @@ test("Agent default takes an optional key out, and an unset agent stays the empt
   try {
     await chooseMember(view, "Verifier");
     await choose(view, "Model", "Agent default");
-    await pressSave(view);
+    await pressInstall(view);
     const member = memberAt(saved[0]?.doc, 0);
     assert.equal("model" in member, false, "the file no longer carries a model the agent decides for itself");
     assert.equal(typeof member["agent"], "string", "and agent is still the required string the schema needs");
@@ -262,7 +260,7 @@ test("Other… reveals a box, and the typed value is what gets saved", async () 
     await chooseMember(view, "Verifier");
     await choose(view, "Model", "Other…");
     await view.type({ type: "Input", label: "Model (typed)" }, "a-model-nobody-listed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(
       memberAt(saved[0]?.doc, 0)["model"],
       "a-model-nobody-listed",
@@ -298,7 +296,7 @@ test("a member's effort picker offers its agent's levels, and Agent default take
       "the effort picker holds the levels the agent's help printed, then the choice that removes the key",
     );
     await choose(view, "Effort", "high");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(memberAt(saved[0]?.doc, 0)["effort"], "high", "the chosen level is the saved value");
   } finally {
     await view.unmount();
@@ -362,7 +360,7 @@ test("a model the host never offered is still offered by the picker, and survive
     );
     await showTab(view, "team");
     await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal((saved[0]?.doc as { team: { name: string } })["team"]["name"], "Delivery, renamed", "the edit that was made is saved");
     assert.equal(memberAt(saved[0]?.doc, 0)["model"], "a-model-from-the-file", "and the value no picker press touched went back whole");
   } finally {
@@ -387,7 +385,7 @@ test("a long model list and a value too long for a control both leave the panel 
     assert.ok(!listed.includes(longModel), "the entry too long for the host to carry is left out of the picker, not carried past the limit");
     await showTab(view, "team");
     await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal((saved[0]?.doc as { team: { name: string } })["team"]["name"], "Delivery, renamed", "the edit that was made is saved");
     assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model", "one member's model went back whole");
     assert.equal(
@@ -436,7 +434,7 @@ test("the Bot field lists the owner's bots by name, and choosing one writes that
     );
     assert.equal(picker(view, "Bot").props["value"], "lead-bot", "and the picker stands on the id the file holds");
     await choose(view, "Bot", "Second bot");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.equal(
       (saved[0]?.doc as Doc)["lead"]["bot"],
@@ -467,7 +465,7 @@ test("two bots that share a name are told apart by their ids, and each choice wr
       "two choices that would read alike each carry the id that tells them apart",
     );
     await choose(view, "Bot", "Lead bot (lead-bot)");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead-bot", "the second of the two wrote the second bot's id");
   } finally {
     await view.unmount();
@@ -485,7 +483,7 @@ test("a bot the file names that Orca does not have is offered marked as no such 
     );
     assert.equal(picker(view, "Bot").props["value"], "lead", "and the picker stands on it rather than on a bot of Orca's");
     await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal((saved[0]?.doc as Doc)["team"]["name"], "Delivery, renamed", "the field that was edited is saved");
     assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead", "and the bot the file named went back to the file unchanged");
   } finally {
@@ -509,7 +507,7 @@ test("when the bot list cannot be read, the Bot field keeps the file's value, sa
       "the screen says in the worker's own words why there is no list",
     );
     await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "the unread listing did not hold the save back");
     assert.equal((saved[0]?.doc as Doc)["team"]["name"], "Delivery, renamed", "the field that was edited is saved");
     assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead-bot", "and the lead's bot is the file's own, unchanged");
@@ -543,7 +541,7 @@ test("Reload asks Orca for its bots again, the way it asks for the other lists",
   }
 });
 
-test("the install preview names the bot its files are for, by the name Orca gives it", async () => {
+test("the install confirm names the bot its files are for, by the name Orca gives it", async () => {
   const { requests } = panelRequests(fileText([VERIFIER], LISTED_LEAD), undefined, {
     state: "ready",
     bots: [{ id: "lead-bot", name: "Delivery lead" }],
@@ -553,10 +551,12 @@ test("the install preview names the bot its files are for, by the name Orca give
       requests: {
         ...requests,
         [BOT_INSTALL_REQUEST]: {
-          state: "preview",
+          state: "confirm",
           bot: "lead-bot",
-          previewHash: "a".repeat(64),
-          files: [{ path: "/fake/.orca/bots/lead/SOUL.md", before: "old\n", after: "new\n", unchanged: false }],
+          botName: "Delivery lead",
+          memberCount: 1,
+          confirmHash: "a".repeat(64),
+          files: [{ path: "/fake/.orca/bots/lead/SOUL.md", overwrite: true }],
           registerTool: true,
         } satisfies BotInstallAnswer,
       },
@@ -564,12 +564,15 @@ test("the install preview names the bot its files are for, by the name Orca give
   });
   try {
     await showTab(view, "team");
-    await view.press({ type: "Button", text: "Preview install" });
+    await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
+    const card = JSON.stringify(view.tree());
     assert.ok(
-      JSON.stringify(view.tree()).includes("Lead bot: Delivery lead (lead-bot)"),
-      "the preview says which bot it writes, in the words the owner gave that bot",
+      card.includes("Lead bot: Delivery lead (lead-bot)"),
+      `the confirm says which bot it writes, in the words the owner gave that bot; the card says ${card}`,
     );
+    assert.ok(card.includes("1 member"), "and how many members the team carries");
+    assert.ok(card.includes("SOUL.md - will be overwritten"), "and which bot file it would replace");
   } finally {
     await view.unmount();
   }
@@ -591,7 +594,7 @@ test("the missing-bot callout names the bot the file holds, since Orca has no na
   });
   try {
     await showTab(view, "team");
-    await view.press({ type: "Button", text: "Preview install" });
+    await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
     assert.ok(
       JSON.stringify(view.tree()).includes("Lead bot: lead"),

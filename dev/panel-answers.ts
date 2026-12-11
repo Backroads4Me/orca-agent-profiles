@@ -256,9 +256,9 @@ function fakeHostCli(): FakeCli {
 }
 /**
  * The answers one screen is drawn from, taken from one worker over one fixture tree in the order
- * the panel asks: the five its load sends together, then the two writes a press can send, then -
- * for a screen drawn after a Save - the document and the bind line it asks again once the bytes
- * are on disk.
+ * the panel asks: the requests its load sends together, then the three a press of Install sends -
+ * the confirm of what the screen holds, the save of those bytes, and the document and bind line it
+ * asks again once they are on disk.
  */
 
 async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
@@ -277,7 +277,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     const team = await ask<TeamAnswer>(orca, TEAM_STATUS_REQUEST, undefined);
     const document = await ask<TeamDocumentAnswer>(orca, TEAM_DOCUMENT_REQUEST, undefined);
     const bind = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);
-    const botInstall = await ask<BotInstallAnswer>(orca, BOT_INSTALL_REQUEST, { action: "preview" });
+    const botInstall = await ask<BotInstallAnswer>(orca, BOT_INSTALL_REQUEST, { action: "confirm" });
     const preview = await ask<NewTeamPreview>(orca, NEW_TEAM_PREVIEW_REQUEST, undefined);
     const recheck = await ask<WorkerStatus>(orca, RECHECK_REQUEST, undefined);
     const choices = await ask<AgentChoices>(orca, AGENT_CHOICES_REQUEST, undefined);
@@ -318,7 +318,10 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       const field = fieldsFor(doc).find((each) => each.path === PANEL_CHECK_SAVE_EDIT.path);
       if (field === undefined) throw new Error(`the form draws no control for ${PANEL_CHECK_SAVE_EDIT.path}`);
       applyEdit(doc, field, PANEL_CHECK_SAVE_EDIT.value);
-      // The press itself, then the two things the panel asks again because the bytes changed.
+      // The press, in the order the panel makes it. The confirm is asked about the edits while the
+      // screen still holds them, which is the one moment it can speak of them; the save then puts
+      // those bytes on disk, and the document and the bind line are asked again because they changed.
+      requests[BOT_INSTALL_REQUEST] = await ask<BotInstallAnswer>(orca, BOT_INSTALL_REQUEST, { action: "confirm", doc, baseHash: document.hash });
       requests[SAVE_DOCUMENT_REQUEST] = await ask<SetMemberResult>(orca, SAVE_DOCUMENT_REQUEST, { baseHash: document.hash, doc });
       requests[TEAM_DOCUMENT_REQUEST] = await ask<TeamDocumentAnswer>(orca, TEAM_DOCUMENT_REQUEST, undefined);
       requests[BIND_COMMAND_REQUEST] = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);

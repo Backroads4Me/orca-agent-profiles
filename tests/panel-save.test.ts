@@ -1,25 +1,28 @@
-// Saving the team file from the panel: the draft a person edits, the one request that puts it
-// on disk, and what the screen does with the answer.
+// Putting the team file on disk and installing it from the panel: the draft a person edits, the one
+// request that writes it, and what the screen does with the answers.
 //
 // Every control edits one draft: the opened document, parsed. What differs from the file is listed
-// by label with the value it now holds, and the button that sends the draft is "Save". Nothing
-// reads as a change until someone typed it, flipped it, or added or removed a member, a value put
-// back is no change, and nothing is sent until that button is pressed.
+// by label with the value it now holds, and the button that sends it is the panel's one Install
+// button. Nothing reads as a change until someone typed it, flipped it, or added or removed a
+// member, a value put back is no change, and nothing is written until that button is pressed and
+// its confirm answered.
 //
-// One press sends one `saveDocument`: the file on screen as its aim, the hash the draft was made
+// One press of Install asks the worker what would change and writes nothing. The press of Confirm
+// that follows sends one `saveDocument`: the file on screen as its aim, the hash the draft was made
 // from, and the draft. Keys the form offers no control for, and a value too long for a control, go
 // back as they came. Clearing an optional field takes the key out of the document rather than
 // leaving it empty, a field the file never had is never added, and `enabled` follows `setField` in
-// `src/shared/proposal.ts`, so off writes `false` and on removes the key.
+// `src/shared/proposal.ts`, so off writes `false` and on removes the key. A draft with nothing held
+// saves nothing at all: the install speaks for the file as it stands.
 //
 // `saved` and `unchanged` mean the worker wrote and read the file back, so the draft is replaced by
 // one of what it found. `refused` is the worker answering and declining, and a request nobody
-// answered is neither: either way the draft stays where it was made and nothing is written. While a
-// save is out there, pressing again sends nothing.
+// answered is neither: either way the draft stays where it was made, nothing is written, and no
+// install is asked for. While a save is out there, pressing again sends nothing.
 //
 // `mount` runs the real panel runtime, so a button the panel does not draw is missing here the way
 // it would be missing in the sidebar, and a thrown render lands in `view.errors`. The kit refuses
-// to act on a disabled control, so whether Save may be pressed is read off the element's own props.
+// to act on a disabled control, so whether a press may be made is read off the element's own props.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
@@ -27,12 +30,17 @@ import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } 
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
+  AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
+  BOT_INSTALL_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  type BotInstallAnswer,
+  type BotInstallInput,
   type SaveDocumentInput,
   type SetMemberResult,
   type TargetedRequest,
@@ -40,9 +48,8 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
-  AGENT_CHOICES_REQUEST,
-  BOT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
+import { CONFIRM_HASH, installButton, installConfirm, pressInstall } from "./panel-install.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
@@ -153,6 +160,24 @@ const statusOf = (answer: TeamAnswer): WorkerStatus => worker.statusFrom(answer,
 type SaveAnswer = SetMemberResult | ((input: SaveDocumentInput) => SetMemberResult | Promise<SetMemberResult>);
 
 /**
+ * The confirm one press of Install gets for this file: the bot's name, the size of the roster that
+ * rides along, and the files whose bytes would change. A request that carried a document is a
+ * screen holding edits, so the team file the edits belong to is one of them; a request that carried
+ * none speaks for the file as the disk holds it, and this bot already holds the rest.
+ */
+/**
+ * The confirm a press of Install gets for this file: the bot the file names, the three members that
+ * ride along with it, and the team file itself among the files whose bytes would change while the
+ * screen still holds the edits.
+ */
+function installedTeamConfirm(input: BotInstallInput): BotInstallAnswer {
+  return installConfirm({ bot: LEAD_A.bot, listed: ownerBots(), memberCount: 3 })(input);
+}
+
+/** What the worker answers a confirm with: a fixed answer, or one decided from the input it got. */
+type InstallAnswer = BotInstallAnswer | ((input: BotInstallInput) => BotInstallAnswer);
+
+/**
  * Every request the panel makes, answered, with the team file behind it.
  *
  * `files` is what the worker reads from, so a test moves the file under the panel by writing this
@@ -160,12 +185,18 @@ type SaveAnswer = SetMemberResult | ((input: SaveDocumentInput) => SetMemberResu
  * two parts of the screen can describe two different files. The save answers what the test says;
  * a test that says nothing is refused, which is how a save nobody meant to allow still shows up as
  * a failed assertion rather than a silent write.
+ *
+ * The install answers with a confirm, because that is what a press of Install gets: a screen with
+ * edits has its own team file among the files whose bytes would change, and a screen with nothing
+ * held is told the bot already matches. Every input is recorded, so a test can read what the panel
+ * actually asked about.
  */
 function panelRequests(
   files: Map<string, FileOnDisk>,
-  options: { save?: SaveAnswer } = {},
-): { requests: MockRequests; saved: SaveDocumentInput[]; documentReads: string[] } {
+  options: { save?: SaveAnswer; install?: InstallAnswer } = {},
+): { requests: MockRequests; saved: SaveDocumentInput[]; installs: BotInstallInput[]; documentReads: string[] } {
   const saved: SaveDocumentInput[] = [];
+  const installs: BotInstallInput[] = [];
   const documentReads: string[] = [];
   const pathOf = (input: TargetedRequest | undefined): string => input?.target?.path ?? FILE_A;
   const docAt = (path: string): Doc => JSON.parse(files.get(path)?.text ?? "{}") as Doc;
@@ -192,9 +223,14 @@ function panelRequests(
         options.save ?? { status: "refused", reason: "this step saves nothing", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
       return typeof answer === "function" ? answer(input) : answer;
     },
+    [BOT_INSTALL_REQUEST]: (input: BotInstallInput): BotInstallAnswer => {
+      installs.push(structuredClone(input));
+      const asked: InstallAnswer = options.install ?? installedTeamConfirm(input);
+      return typeof asked === "function" ? asked(input) : asked;
+    },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
   };
-  return { requests, saved, documentReads };
+  return { requests, saved, installs, documentReads };
 }
 
 function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
@@ -371,9 +407,11 @@ function editLinesSince(view: TestPanel, atRest: ReadonlySet<string>): string[] 
   return drawn(view).filter((line) => !atRest.has(line) && /\bedit/i.test(line));
 }
 
-/** The button that sends the edits, or nothing when the panel draws none. */
-function saveButton(view: TestPanel): TestElement | null {
-  return view.find({ type: "Button", text: /^Save/ });
+
+
+/** The heading the header puts over the changes it is holding: the panel's own claim about the draft. */
+function holdsChanges(view: TestPanel): boolean {
+  return drawn(view).some((line) => line.includes("What Install would write:"));
 }
 
 /** The picker's choices, in the order the file holds the roster, each named by the member it stands for. */
@@ -382,15 +420,6 @@ async function rosterRows(view: TestPanel): Promise<string[]> {
   return memberChoices(view).map((option) => option.label);
 }
 
-/** Whether the panel draws a Save that can be pressed. */
-function pressableSave(view: TestPanel): boolean {
-  const button = saveButton(view);
-  return button !== null && button.disabled !== true;
-}
-
-function pressSave(view: TestPanel): Promise<void> {
-  return view.press({ type: "Button", text: /^Save/ });
-}
 
 /** Wait until `ready()` says so, and say what never arrived when it does not. */
 async function until(ready: () => boolean, what: string): Promise<void> {
@@ -401,7 +430,7 @@ async function until(ready: () => boolean, what: string): Promise<void> {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-test("an edit is listed by label with the value it holds, and only an edit makes Save pressable", async () => {
+test("an edit is listed by label with the value it holds, and Install stands ready whatever the draft holds", async () => {
   const { requests } = panelRequests(filesAsMounted());
   const view = await openPanel(requests);
   const edits: readonly (readonly [listedAs: string, owner: string, label: string, value: string])[] = [
@@ -415,8 +444,9 @@ test("an edit is listed by label with the value it holds, and only an edit makes
       assert.ok(!listed.some((line) => line.includes(label)), `nothing names "${label}" as a change before anyone edits it`);
       assert.ok(!listed.some((line) => line.includes(value)), `and nothing shows "${value}" outside its own control`);
     }
-    const resting = saveButton(view);
-    assert.ok(resting === null || resting.disabled === true, "with no edits held there is no Save that can be pressed");
+    assert.equal(holdsChanges(view), false, "with nothing held, the header lists no change");
+    const resting = installButton(view);
+    assert.ok(resting !== null && resting.disabled !== true, "and Install can still be pressed: a file as it stands is installable");
     for (const [, owner, label, value] of edits) {
       const control = await field(view, owner, label);
       // A picker is set by choosing its option; a box, by typing. The table says which field,
@@ -430,8 +460,9 @@ test("an edit is listed by label with the value it holds, and only an edit makes
       assert.ok(listed.some((line) => line.includes(value)), `and it is listed with the new value "${value}"`);
     }
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the field itself holds what was typed");
-    const pressed = saveButton(view);
-    assert.ok(pressed !== null && pressed.disabled === false, "with edits held, Save can be pressed");
+    assert.equal(holdsChanges(view), true, "with edits held, the header lists them as what Install would write");
+    const pressed = installButton(view);
+    assert.ok(pressed !== null && pressed.disabled === false, "and Install can be pressed to take them");
   } finally {
     await view.unmount();
   }
@@ -448,7 +479,7 @@ test("one press sends one saveDocument for the file on screen, against the hash 
     // Someone else writes the file while the edits are held, and nobody refreshes the screen. The
     // save is an answer about the bytes the person read, so it carries that hash and nothing else.
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save request reached the worker");
     const input = saved[0];
     assert.ok(input !== undefined, "and it is there to read");
@@ -456,6 +487,104 @@ test("one press sends one saveDocument for the file on screen, against the hash 
     assert.equal(input.baseHash, HASH_A, "and carries the hash the edits were made against, not one taken at the press");
   } finally {
     await view.unmount();
+  }
+});
+
+test("the Install press asks about the edits on screen, and Confirm saves those before installing", async () => {
+  // The one button, asked twice: the first press is a question about what the screen holds, the
+  // second is the write. The document the confirm is built from is the one that ends up saved, so
+  // the bytes the person was shown are the bytes the bot is given.
+  const { requests, saved, installs } = panelRequests(filesAsMounted(), {
+    save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.deepEqual(
+      installs.map((input) => (input as { action?: string }).action),
+      ["confirm"],
+      "the press asked one confirm, and nothing else",
+    );
+    const asked = installs[0] as { action?: string; doc?: Record<string, unknown>; baseHash?: string; target?: { path?: string } };
+    assert.equal((asked.doc?.["team"] as Record<string, unknown>)?.["name"], "Delivery, renamed", "the confirm speaks for the edit on screen, not for the file as it stands");
+    assert.equal(asked.baseHash, HASH_A, "it says which bytes the draft was read from");
+    assert.deepEqual(asked.target, { path: FILE_A }, "and it speaks for the file on screen");
+    assert.equal(saved.length, 0, "and it saved nothing on its own");
+
+    await view.press({ type: "Button", text: "Confirm" });
+    await view.settled();
+    assert.equal(saved.length, 1, "Confirm saved the draft");
+    assert.deepEqual(saved[0]?.doc, asked.doc, "the very document the confirm was built from");
+    assert.deepEqual(
+      installs.map((input) => (input as { action?: string }).action),
+      ["confirm", "install"],
+      "and the install was asked after the save, never before it",
+    );
+    assert.deepEqual(
+      installs[1],
+      { action: "install", confirmHash: CONFIRM_HASH, target: { path: FILE_A } },
+      "the install carries the digest that confirm handed back",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a save the worker refuses installs nothing and says why the press stopped", async () => {
+  // The confirm was answered, so the person has pressed Confirm. The save is the half of the press
+  // that can still say no, and when it does nothing may reach the bot: the install is never asked
+  // for, and the reason the worker gave is what the screen shows where the press happened.
+  const reason = "the file changed after this screen read it, so nothing was written";
+  const { requests, saved, installs } = panelRequests(filesAsMounted(), {
+    save: () => ({ status: "refused", reason, team: teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await pressInstall(view);
+    assert.equal(saved.length, 1, "the Confirm press sent the save");
+    assert.deepEqual(
+      installs.map((input) => (input as { action?: string }).action),
+      ["confirm"],
+      "the refusal stopped the flow: the install was never asked for",
+    );
+    assert.ok(drawn(view).some((line) => line.includes(reason)), "the screen carries the worker's own reason for the refusal");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a save that lands before a failed install says which half of the press happened", async () => {
+  // The save is the half that goes first, and the install can still fail after it wrote. Two answers
+  // arrived, so the screen says which half landed rather than leaving a person to guess whether the
+  // file they edited was written: the worker's own reason arrives behind that half's own words.
+  const reason = "the bot folder refused the write";
+  for (const [status, said] of [
+    ["saved", "The team file was saved; the install failed: "],
+    ["unchanged", "The team file already held these bytes; the install failed: "],
+  ] as const) {
+    const { requests, installs } = panelRequests(filesAsMounted(), {
+      save: (input) => ({ status, team: teamAnswerFor(input.doc, FILE_A) }),
+      install: (input) => (input.action === "install" ? { state: "refused", reason } : installedTeamConfirm(input)),
+    });
+    const view = await openPanel(requests);
+    try {
+      await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+      await pressInstall(view);
+      assert.deepEqual(
+        installs.map((input) => (input as { action?: string }).action),
+        ["confirm", "install"],
+        `a ${status} save is an answer that worked, so the install was asked for`,
+      );
+      assert.ok(
+        drawn(view).some((line) => line.includes(`${said}${reason}`)),
+        `the screen says the save answered "${status}" and names why the install stopped; it says ${drawn(view).join(" | ")}`,
+      );
+    } finally {
+      await view.unmount();
+    }
   }
 });
 
@@ -467,7 +596,7 @@ test("the document sent is the file's own text with only the edited fields chang
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
     await view.type(await field(view, "Verifier", "Role prompt"), "Quote the file and the line.", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     const expected = JSON.parse(TEXT_A) as Doc;
     asRecord(expected["team"])["name"] = "Delivery, renamed";
     memberAt(expected, 1)["instructions"] = "Quote the file and the line.";
@@ -485,7 +614,7 @@ test("a value too long for a control goes back whole", async () => {
   try {
     assert.equal((await field(view, "Builder", "Role prompt")).disabled, true, "the field nobody may edit is shown cut short");
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(memberAt(saved[0]?.doc, 2)["instructions"], TOO_LONG, "the value the panel could not show is sent as the file holds it");
   } finally {
     await view.unmount();
@@ -502,7 +631,7 @@ test("clearing an optional field takes the key out, and one the file never had i
     await choose(view, "Verifier", "Effort", "Agent default");
     await choose(view, "Runner", "Model", "local-model-two");
     await choose(view, "Runner", "Model", "Agent default");
-    await pressSave(view);
+    await pressInstall(view);
     const doc = saved[0]?.doc;
     assert.ok(doc !== undefined, "the save carries a document");
     assert.equal("description" in asRecord(asRecord(doc)["team"]), false, "a description the file held is cleared away, not left empty");
@@ -526,7 +655,7 @@ test("the enabled switch follows the file's own rule: off writes false, on remov
     assert.equal(await valueOf(view, "Builder", "Enabled"), false, "and one the file turned off starts off");
     await view.toggle(await field(view, "Verifier", "Enabled"));
     await view.toggle(await field(view, "Builder", "Enabled"));
-    await pressSave(view);
+    await pressInstall(view);
     const doc = saved[0]?.doc;
     assert.ok(doc !== undefined, "the save carries a document");
     assert.equal(memberAt(doc, 1)["enabled"], false, "turning a member off writes false");
@@ -556,7 +685,7 @@ for (const status of ["saved", "unchanged"] as const) {
       await view.type(await field(view, "team", "Name"), typed, { replace: true });
       assert.equal(panel.lastSave(), null, "nothing has been saved yet");
       const readsBefore = documentReads.length;
-      await pressSave(view);
+      await pressInstall(view);
       assert.equal(saved.length, 1, "one save went out");
       await until(() => documentReads.length > readsBefore, "the panel to read the file back after the answer");
       await view.settled();
@@ -566,7 +695,7 @@ for (const status of ["saved", "unchanged"] as const) {
         `the saved change is no longer listed; the screen says ${lines(view).join(" | ")}`,
       );
       assert.deepEqual(editLinesSince(view, atRest), [], "and nothing is said about edits nobody holds any more");
-      assert.equal(panel.lastSave(), status, "the panel keeps the answer for the Save callout");
+      assert.equal(panel.lastSave(), status, "the panel keeps the answer for the callout that reports the write");
       await view.type(await field(view, "team", "Name"), "Typed after the save", { replace: true });
       assert.equal(panel.lastSave(), null, "and the next edit clears it");
     } finally {
@@ -584,7 +713,7 @@ test("a refusal keeps every edit and says the worker's own reason", async () => 
   try {
     await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
     await view.toggle(await field(view, "Builder", "Enabled"));
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "the press reached the worker once");
     assert.ok(drawn(view).includes(reason), `the worker's reason is what a person reads; the screen says ${drawn(view).join(" | ")}`);
     assert.equal(await valueOf(view, "lead", "Role prompt"), "Add a line about the release.", "the typed edit stays where it was typed");
@@ -608,13 +737,13 @@ test("Discard changes puts every field back to the file and writes nothing, even
     assert.equal(discard()?.disabled, true, "with nothing held there is nothing to discard");
     await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
     await view.toggle(await field(view, "Builder", "Enabled"));
-    await pressSave(view);
+    await pressInstall(view);
     assert.ok(drawn(view).includes(reason), "the refusal is on screen before the discard");
     assert.equal(discard()?.disabled, false, "with edits held, Discard changes can be pressed");
     await view.press({ type: "Button", text: "Discard changes" });
     assert.equal(await valueOf(view, "lead", "Role prompt"), LEAD_A.instructions, "the typed box holds the file's text again");
     assert.equal(await valueOf(view, "Builder", "Enabled"), false, "and the switch is back where the file has it");
-    assert.equal(pressableSave(view), false, "nothing is left for Save to send");
+    assert.equal(holdsChanges(view), false, "nothing is left for the press to save");
     assert.ok(!drawn(view).includes(reason), "the refusal of the discarded change goes with it");
     assert.equal(saved.length, 1, "the discard itself sent nothing");
   } finally {
@@ -632,13 +761,15 @@ test("a second press while a save is in flight sends nothing more", async () => 
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
     // The press stays outstanding while the worker has not answered, as it does on a slow write.
-    const first = pressSave(view).then(() => undefined, () => undefined);
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    const first = view.press({ type: "Button", text: "Confirm" }).then(() => undefined, () => undefined);
     await until(() => saved.length === 1, "the first save to reach the worker");
     const second = await Promise.race([
-      pressSave(view).then(() => "sent" as const, () => "refused by the screen" as const),
+      view.press({ type: "Button", text: "Confirm" }).then(() => "sent" as const, () => "refused by the screen" as const),
       new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 250)),
     ]);
-    assert.equal(saved.length, 1, `pressing Save again while a save is in flight sends nothing more; the second press ${second}`);
+    assert.equal(saved.length, 1, `pressing Confirm again while a save is in flight sends nothing more; the second press ${second}`);
     release?.({ status: "saved", team: teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A) });
     await first;
   } finally {
@@ -661,13 +792,13 @@ test("a save refused as stale keeps the draft and writes nothing", async () => {
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(files.get(FILE_A)?.text, TEXT_REWRITTEN, "the other writer's bytes stand");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
     assert.ok(lines(view).some((line) => line.includes("Team name")), "and still listed as a change");
     assert.equal(panel.lastSave(), null, "a refused save leaves no saved answer");
-    assert.equal(pressableSave(view), true, "Save can be pressed again");
+    assert.equal(holdsChanges(view), true, "Save can be pressed again");
   } finally {
     await view.unmount();
   }
@@ -682,11 +813,11 @@ test("a save nobody answers keeps the draft", async () => {
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
     assert.equal(panel.lastSave(), null, "and nothing was saved");
-    assert.equal(pressableSave(view), true, "Save can be pressed again");
+    assert.equal(holdsChanges(view), true, "Save can be pressed again");
   } finally {
     await view.unmount();
   }
@@ -697,9 +828,9 @@ test("a value typed and then put back is no change", async () => {
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
-    assert.equal(pressableSave(view), true, "a typed value is a change");
+    assert.equal(holdsChanges(view), true, "a typed value is a change");
     await view.type(await field(view, "team", "Name"), TEAM_A.name, { replace: true });
-    assert.equal(pressableSave(view), false, "the same value put back is none");
+    assert.equal(holdsChanges(view), false, "the same value put back is none");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
     await view.unmount();
@@ -716,7 +847,7 @@ test("opening another file takes the draft with it, and Save has nothing to send
     await openFile(view, "/project/work/other.team.json");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, rewritten by hand", "the other file's own text fills the fields");
     assert.equal(await valueOf(view, "Verifier", "Name"), MEMBER_1.name, "and none of the draft is in them");
-    assert.equal(pressableSave(view), false, "so Save has no change to send");
+    assert.equal(holdsChanges(view), false, "so Save has no change to send");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
     await view.unmount();
@@ -755,7 +886,7 @@ test("a member added, edited and removed is saved without moving any other membe
     await view.type(await field(view, "Reviewer", "When to use"), "Reads the diff and reports what it finds.", { replace: true });
     await choose(view, "Reviewer", "Agent", "pi");
     assert.ok(lines(view).some((line) => line.includes("Reviewer: added")), "the new member is listed as added");
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     const doc = saved[0]?.doc;
     const members = asRecord(doc)["members"] as unknown[];
@@ -775,11 +906,11 @@ test("the last member cannot be removed, and a member that is not there is not r
     assert.equal(panel.removeMember(-1), false, "and neither does one before it");
     await view.settled();
     assert.equal(await valueOf(view, "Runner", "Name"), MEMBER_3.name, "the member is still drawn");
-    assert.equal(pressableSave(view), false, "and nothing changed");
+    assert.equal(holdsChanges(view), false, "and nothing changed");
     assert.equal(panel.addMember(), 1, "one more can be added");
     assert.equal(panel.removeMember(1), true, "and then removed again");
     await view.settled();
-    assert.equal(pressableSave(view), false, "a member added and removed again leaves no change");
+    assert.equal(holdsChanges(view), false, "a member added and removed again leaves no change");
     assert.deepEqual(saved, [], "nothing was sent");
   } finally {
     await view.unmount();
@@ -818,7 +949,7 @@ test("a team fallback is added, given its members, run and when, and saved; one 
     await view.select(models[0]!, hosted.value);
     const whens = view.findAll({ type: "Textarea", label: "When" });
     await view.type(whens[whens.length - 1]!, "when the local model is down", { replace: true });
-    await pressSave(view);
+    await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.deepEqual(asRecord(saved[0]?.doc)["fallbacks"], [
       { for: ["Verifier", "Runner"], agent: "antigravity", when: "when the local model is down", model: "hosted-model" },

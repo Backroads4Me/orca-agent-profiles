@@ -244,7 +244,7 @@ const BIND: BindCommandAnswer = {
 };
 const BOT_INSTALL: BotInstallAnswer = {
   "state": "refused",
-  "reason": "2 members with agent pi have no model: \"Engineer\", \"Reviewer\". A pi worker started without a model runs pi's own default, and this plugin ships none, so the owner chooses every one. Choose a model for each of these members on the panel's Members tab, save the team, then install again.",
+  "reason": "2 members with agent pi have no model: \"Engineer\", \"Reviewer\". A pi worker started without a model runs pi's own default, and this plugin ships none, so the owner chooses every one. Choose a model for each of these members on the panel's Members tab, then press Install to bot again.",
 };
 const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,

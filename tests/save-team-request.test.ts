@@ -1,4 +1,4 @@
-// Saving a whole team document: the request the panel's Save button makes.
+// Saving a whole team document: the request the panel's Confirm press makes before it installs.
 //
 // The editor hands the worker the document it is showing together with the hash of the bytes
 // it read, and the worker answers whether those bytes are on disk now. This request judges the whole
@@ -49,7 +49,7 @@ function depsFor(tree: TempTree, overrides: Partial<WorkerDeps> = {}): WorkerDep
 }
 
 /**
- * Press Save: deliver `input` to the registered handler and return its answer with what the
+ * Press the panel's write: deliver `input` to the registered handler and return its answer with what
  * worker posted to panels. The posts come back because `mockOrca` keeps them, which is the one
  * thing `askWorker` cannot hand over, and the handler is in the path either way.
  */
