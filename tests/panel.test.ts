@@ -27,6 +27,7 @@ import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   BIND_COMMAND_REQUEST,
+  NEW_TEAM_PREVIEW_REQUEST,
   PANEL_REQUESTS,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
@@ -40,6 +41,7 @@ import {
   type SetMemberResult,
   type TeamList,
   type TeamAnswer,
+  type NewTeamPreview,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
 import { validateTeam } from "../src/shared/schema.ts";
@@ -205,6 +207,64 @@ function drawn(view: TestPanel): string[] {
   };
   walk(view.tree());
   return strings;
+}
+
+/** The words a drawn node carries, its descendants' included. */
+function wordsOf(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (Array.isArray(node)) return node.map(wordsOf).join("");
+  if (node === null || typeof node !== "object") return "";
+  return wordsOf((node as Record<string, unknown>)["children"]);
+}
+
+/**
+ * The landmarks of the drawn screen, in the order the panel draws them: each collapsible section by
+ * its title and each group by its heading. Order is the claim, so this walks the tree itself rather
+ * than querying one control at a time, and it sees only what Orca draws: an unselected tab or a
+ * closed section holds its contents out.
+ */
+function drawnMarks(view: TestPanel): string[] {
+  const marks: string[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    const props = (record["props"] ?? {}) as Record<string, unknown>;
+    if (record["type"] === "Collapsible" && typeof props["title"] === "string") marks.push(`section:${props["title"]}`);
+    if (record["type"] === "Heading") marks.push(`heading:${wordsOf(record["children"]).trim()}`);
+    Object.values(record).forEach(walk);
+  };
+  walk(view.tree());
+  return marks;
+}
+
+/** The props bag of every drawn node of this component type, for the claims a string cannot carry. */
+function propsOfType(view: TestPanel, type: string): Record<string, unknown>[] {
+  const bags: Record<string, unknown>[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node === null || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    if (record["type"] === type) bags.push((record["props"] ?? {}) as Record<string, unknown>);
+    Object.values(record).forEach(walk);
+  };
+  walk(view.tree());
+  return bags;
+}
+
+/** The answers behind the screen the worker reaches when its walk finds no team file anywhere. */
+function noTeamFileAnswers(): MockRequests {
+  return answers({
+    [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" } satisfies TeamAnswer,
+    [TEAM_LIST_REQUEST]: { files: [], searchedFrom: "/project/work" } satisfies TeamList,
+    [NEW_TEAM_PREVIEW_REQUEST]: { presets: [{ id: "starter", name: "Starter", description: "A crew that ships one repository." }] } satisfies NewTeamPreview,
+  });
 }
 
 test("the panel draws the team the worker answers with", async () => {
@@ -788,7 +848,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
 // The status line, the MCP server and an open panel all describe one file, so the answer a
 // panel gets has to be what the disk holds when it asks. A team built once per activation
 // would pass every test that mounts a worker and never touches the file again, which is what
-// this file did until this test; the `teamChanged` post and the Refresh press below are what force
+// this file did until this test; the `teamChanged` post and the Reload press below are what force
 // a second answer out of the same activation.
 test("a panel that stayed open across a save shows the file as it is now", async () => {
   const tree = tempTree("agent-profiles-panel-");
@@ -819,7 +879,7 @@ test("a panel that stayed open across a save shows the file as it is now", async
         "the post alone brings the open panel to the file as it now stands",
       );
 
-      await view.press({ type: "IconButton", label: "Refresh" });
+      await view.press({ type: "IconButton", label: "Reload" });
       await view.settled();
 
       assert.ok(
@@ -930,7 +990,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
       "named by request and by the reason the host gave",
     );
 
-    await view.press({ type: "IconButton", label: "Refresh" });
+    await view.press({ type: "IconButton", label: "Reload" });
     await view.settled();
 
     assert.deepEqual(
@@ -1025,14 +1085,149 @@ test("the header holds the team's name, the one badge the check earned, and the 
       "Save is the only solid button on the screen, which is what makes it the thing a person finds first",
     );
     const outline = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "outline").map((button) => button.text);
-    assert.ok(outline.includes("New team"), `starting a team is offered beside Save, not buried in a tab; the outline buttons are ${outline.join(", ")}`);
+    assert.ok(!outline.includes("New team"), `starting a team is not offered beside Save, where it had nothing to do with the file on screen; the outline buttons are ${outline.join(", ")}`);
     assert.deepEqual(
       view.findAll({ type: "IconButton" }).map((button) => String(button.props["label"])),
-      ["Refresh", "Check again", "File & setup"],
-      "the three presses that belong to the whole screen are icons named for what they do",
+      ["Reload", "File & setup"],
+      "the two presses that belong to the whole screen are icons named for what they do, and the re-read of the file and the re-run of the check are one of them, not two",
+    );
+    assert.equal(
+      view.find({ type: "IconButton", label: "Reload" })?.props["tooltip"],
+      "Re-read the team file and re-check it",
+      "the one re-read button says it does both, so nobody hunts for a second one",
     );
   } finally {
     await view.unmount();
+  }
+});
+
+// The header's one re-read, and where the section that starts a team lives. The header used to
+// carry two buttons that asked two questions a person had to order for themselves, and a "New team"
+// button beside a Save whose file it had nothing to do with.
+test("the one Reload press runs the check and then asks the screen's own questions again", async () => {
+  const asked: string[] = [];
+  const view = await openPanel({
+    ...answers(),
+    [RECHECK_REQUEST]: () => {
+      asked.push("recheck");
+      return statusForTeam(CLEAN_TEAM);
+    },
+    [TEAM_DOCUMENT_REQUEST]: () => {
+      asked.push("document");
+      return { state: "unavailable", reason: "this scenario hands over no text", team: CLEAN_TEAM } satisfies TeamDocumentAnswer;
+    },
+  });
+  try {
+    asked.length = 0;
+    await view.press({ type: "IconButton", label: "Reload" });
+    await view.settled();
+    assert.deepEqual(
+      asked,
+      ["recheck", "document"],
+      "the check runs against the file before the screen asks what the file says, so the badge's number and the fields are one reading of one file",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+test("a Reload whose check failed still says the check failed", async () => {
+  // `load` clears the lines naming a request it is about to ask again. The check is not one of
+  // them, so a check that failed has to outlive the re-read that follows it: a screen that redrew
+  // the team and dropped the line would read as a file whose check had simply passed.
+  let checks = 0;
+  const view = await openPanel({
+    ...answers(),
+    [RECHECK_REQUEST]: () => {
+      checks += 1;
+      if (checks === 1) throw new Error("the check could not run");
+      return statusForTeam(CLEAN_TEAM);
+    },
+  });
+  try {
+    await view.press({ type: "IconButton", label: "Reload" });
+    await view.settled();
+    assert.ok(
+      drawn(view).some((text) => text.includes(`${RECHECK_REQUEST}: the check could not run`)),
+      `the failed check is named on the screen; it drew ${drawn(view).join(" | ")}`,
+    );
+    await view.press({ type: "IconButton", label: "Reload" });
+    await view.settled();
+    assert.ok(
+      !drawn(view).some((text) => text.includes("the check could not run")),
+      "and the line goes once the same press finds the check answering",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+test("the section that starts a team opens at the top of the Team tab, above the team's own groups", async () => {
+  const view = await openPanel(
+    answers({
+      [TEAM_DOCUMENT_REQUEST]: { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
+    }),
+  );
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    const marks = drawnMarks(view);
+    const section = marks.indexOf("section:New team");
+    const teamGroup = marks.indexOf("heading:Team");
+    assert.ok(section >= 0, `the Team tab draws the section titled "New team"; it drew ${marks.join(", ")}`);
+    assert.ok(teamGroup > section, `the section comes above the team's own group; it drew ${marks.join(", ")}`);
+    assert.ok(marks.indexOf("heading:Lead") > teamGroup, "and the team's group still comes before the lead's");
+    assert.equal(view.find({ type: "Select", label: "Preset" }), null, "closed at first, so it offers nothing to fill until somebody opens it");
+  } finally {
+    await view.unmount();
+  }
+});
+test("the empty state's Create a team press opens the Team tab with the section open", async () => {
+  const view = await openPanel(noTeamFileAnswers());
+  try {
+    assert.equal(view.valueOf({ type: "Tabs" }), "file", "a screen with no team file opens on the tab that can name another one");
+    const create = view.find({ type: "Button", text: "Create a team" });
+    if (create === null) assert.fail(`the empty state draws no press that starts a team; it drew ${drawn(view).join(" | ")}`);
+    assert.equal(create.props["variant"], "solid", "and it is the solid button on that screen, so it is the thing a person finds first");
+    await view.press(create);
+    await view.settled();
+    assert.equal(view.valueOf({ type: "Tabs" }), "team", "one press stands the person on the Team tab");
+    assert.notEqual(view.find({ type: "Select", label: "Preset" }), null, "with the section open and its picker asking the worker what it has on offer");
+  } finally {
+    await view.unmount();
+  }
+});
+test("the Team tab is the other way to the section when no team file is open", async () => {
+  const view = await openPanel(noTeamFileAnswers());
+  try {
+    // The press is the shortcut, not the only way in: a person who reads the strip first gets the
+    // same section by standing on the tab, which stays open whatever the file turns out to be.
+    assert.equal(await showTab(view, "team"), true, "the Team tab is open beside no team file at all");
+    assert.notEqual(view.find({ type: "Collapsible", label: "New team" }), null, "and the section that starts a team is on it");
+    assert.equal(view.find({ type: "Input", label: "New team name" }), null, "closed, so nothing is asked of the worker until it is opened");
+    const section = view.find({ type: "Collapsible", label: "New team" });
+    if (section === null) assert.fail("the Team tab drew no New team section");
+    await view.toggle(section);
+    await view.settled();
+    assert.notEqual(view.find({ type: "Input", label: "New team name" }), null, "and the press of its title puts the box on screen");
+  } finally {
+    await view.unmount();
+  }
+});
+test("every row the panel draws can give way in a narrow panel", async () => {
+  // A row that cannot wrap pushes its second control past the edge of a narrow panel, which is how
+  // the owner found the form unreadable. The claim is about the props the host lays out from.
+  for (const requests of [answers(), answers({ [TEAM_STATUS_REQUEST]: BROKEN_TEAM })]) {
+    const view = await openPanel(requests);
+    try {
+      for (const which of TABS) {
+        if (!(await showTab(view, which))) continue;
+        const rows = propsOfType(view, "Row");
+        assert.ok(rows.length >= 3, `the screen has to draw rows for this to mean anything; the ${which} tab drew ${String(rows.length)}`);
+        for (const row of rows) {
+          assert.equal(row["wrap"], true, `a row on the ${which} tab cannot wrap; it carried ${JSON.stringify(row)}`);
+        }
+      }
+    } finally {
+      await view.unmount();
+    }
   }
 });
 
@@ -1050,7 +1245,7 @@ test("the team is read through three tabs, and the members tab counts the roster
   }
 });
 
-test("a file nobody could read keeps File & setup reachable and the two field tabs shut", async () => {
+test("a file nobody could read keeps File & setup reachable and the roster's tab shut", async () => {
   const broken: readonly (readonly [string, TeamAnswer])[] = [
     ["unreadable", { state: "unreadable", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file could not be read", cause: "not readable" }],
     ["invalid", { state: "invalid", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file is not JSON" }],
@@ -1062,8 +1257,8 @@ test("a file nobody could read keeps File & setup reachable and the two field ta
       const tabs = view.findAll({ type: "Tab" });
       assert.deepEqual(
         tabs.map((tab) => [String(tab.props["label"]), tab.disabled === true]),
-        [["Team", true], ["Members (0)", true], ["File & setup", false]],
-        `a ${state} file has no team to edit, so its two field tabs are shut and the file's own tab is not`,
+        [["Team", false], ["Members (0)", true], ["File & setup", false]],
+        `a ${state} file has no team to edit, so the Members tab is shut and the file's own tab is open; the Team tab is not, because the section that starts a team lives there and a broken file is when a person wants one`,
       );
       assert.equal(view.valueOf({ type: "Tabs" }), "file", `the ${state} screen opens on the one tab that can still help`);
       assert.notEqual(view.find({ type: "Input", label: "Team file" }), null, "and the box that names another file is on screen without anyone hunting for it");
@@ -1071,6 +1266,12 @@ test("a file nobody could read keeps File & setup reachable and the two field ta
         drawn(view).some((text) => text.includes("broken.team.json")),
         `the ${state} screen says which file it could not use, in the path the worker answered with`,
       );
+      // The Team tab is the one tab that no longer shuts beside a broken file: it holds the section
+      // that starts a team, and a file nobody can use is exactly when a person reaches for it. It
+      // still draws no fields, because a file nobody read has no team to fill them from.
+      assert.equal(await showTab(view, "team"), true, `the ${state} screen's Team tab can be stood on`);
+      assert.equal(view.find({ type: "Input", label: "Name" }), null, "and the tab offers no team fields beside a file nobody read");
+      assert.notEqual(view.find({ type: "Collapsible", label: "New team" }), null, "and the section that starts a team is what it does draw");
     } finally {
       await view.unmount();
     }
