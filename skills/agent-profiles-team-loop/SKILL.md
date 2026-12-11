@@ -1,6 +1,6 @@
 ---
 name: agent-profiles-team-loop
-description: Run a piece of work through an Orca agent-profiles team as its lead. Use when the owner hands the lead work to carry through, or asks how work is planned, split, sequenced, verified or reported, or asks whether a worker's result can be trusted, or when an owner decision, a retry or an escalation comes up mid-work.
+description: Run a piece of work through an Orca agent-profiles team as its lead. Use when the owner hands the lead work to carry through, or asks how work is planned, split, sequenced, verified or reported, or asks whether a worker's result can be trusted, or when an owner decision, a retry, or a failed attempt that needs the owner comes up mid-work.
 ---
 
 # The team loop
@@ -96,15 +96,18 @@ Tag each finding as a risk or as bookkeeping: a risk is fixed and read again unt
 bookkeeping goes on the plan's later list where the owner can see it. An author reading its own change
 finds only what it meant to write.
 
-## Retry and escalate only on evidence
+## Retry only on evidence, and stop and ask the owner
 
-1. Retry or escalate only what has **evidence** behind it: the command that failed and what it
+1. Retry only what has **evidence** behind it: the command that failed and what it
    printed, the case that did not accept, the finding that held. A retry without that is the same
    attempt again, and **never retry a silence**, because a worker that has not answered is unread
    rather than stopped.
-2. Split the assignment and start again when the evidence says the size was the problem, and escalate
-   one step when it says the work needs a stronger hand, with the failed attempt's evidence in the
-   brief. Provider errors follow the dispatch skill, which says what to retry and what to stop on.
+2. Split the assignment and start again when the evidence says the size was the problem. When the
+   evidence says the work needs a different member, or a different agent, model or effort, stop and
+   ask the owner, with the failed attempt's evidence in the question, because the lead never changes
+   a member's agent, model or effort itself: those settings live in the team file, which is the
+   owner's to change. Provider errors follow the dispatch skill, which says what to retry and
+   what to stop on.
 3. Release a settled worker instead of leaving its terminal open, and follow what the release returns:
 
    ```sh
