@@ -43,7 +43,7 @@
 //   team-cli member set <name> [fields] [--file <path>] [--yes]
 //   team-cli member remove <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli member enable|disable <name> [--index <n>] [--file <path>] [--yes]
-//   team-cli lead set [--name <n>] [--bot <slug>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]
+//   team-cli lead set [--name <n>] [--bot <bot id>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]
 //   team-cli log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]
 //   team-cli summary [--local <model> ...] [--file <path>]
 //
@@ -195,7 +195,7 @@ export function usageText(cwd: string): string[] {
     `  ${bin} member set <name> [fields] [--file <path>] [--yes]`,
     `  ${bin} member remove <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
-    `  ${bin} lead set [--name <n>] [--bot <slug>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]`,
+    `  ${bin} lead set [--name <n>] [--bot <bot id>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]`,
     `  ${bin} log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]`,
     `  ${bin} summary [--local <model> ...] [--file <path>]`,
     `  ${bin} help`,

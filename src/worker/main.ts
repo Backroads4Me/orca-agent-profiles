@@ -1479,6 +1479,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       env: deps.env,
       roots: deps.roots,
       writeFs: deps.writeFs,
+      readFs: deps.readFs,
       skillBytes: deps.skillBytes,
       ...(deps.runAgentCommand === undefined ? {} : { run: deps.runAgentCommand }),
     };

@@ -43,7 +43,7 @@ import {
 /** The only `schemaVersion` this build writes, and the newest one it reads. */
 export const CURRENT_SCHEMA_VERSION = 1;
 
-/** A bot folder name: what `lead.bot` selects, so it is confined to a plain slug (amendment 7). */
+/** The Orca id of the lead's bot, as `orca-ide bot list` reports it: the id picks the bot, and the bot's folder comes from that bot's `bot.json`. */
 export const LEAD_BOT_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** A `whenToUse` of one of these words says nothing the lead can choose by (D11). */
@@ -122,7 +122,7 @@ export const memberSchema = z
 export const leadSchema = z
   .object({
     name: requiredText("the lead's name"),
-    bot: z.string().regex(LEAD_BOT_PATTERN, "must be a slug: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters"),
+    bot: z.string().regex(LEAD_BOT_PATTERN, "must be the bot's Orca id as orca-ide bot list reports it: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters"),
     /** `""` is valid for the same reason a member may carry it: a starter ships no agent. */
     agent: z.string(),
     instructions: z.string().optional(),

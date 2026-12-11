@@ -483,7 +483,7 @@ test("a server at the stable path that names another plugin in its header is not
 
 /**
  * Bot names a shell would act on if the line carried one bare. None is a name the schema admits
- * (`LEAD_BOT_PATTERN` in `src/shared/schema.ts` confines `lead.bot` to a plain slug), and none
+ * (`LEAD_BOT_PATTERN` in `src/shared/schema.ts` confines `lead.bot` to a plain lowercase id), and none
  * reaches the screen today; the quoting is certified against them because the line is pasted
  * into a shell, and a quoting that leans on a rule kept in another module breaks the day that
  * rule widens. `marker` is the file the payload would leave in the working folder.

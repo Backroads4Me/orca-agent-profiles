@@ -241,7 +241,7 @@ const BIND: BindCommandAnswer = {
 };
 const BOT_INSTALL: BotInstallAnswer = {
   "state": "refused",
-  "reason": "could not check whether bot lead-bot exists: orca-ide bot list --json exited 127 without a JSON answer: unexpected arguments",
+  "reason": "could not check whether a bot with the id lead-bot exists: orca-ide bot list --json exited 127 without a JSON answer: unexpected arguments",
 };
 const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,

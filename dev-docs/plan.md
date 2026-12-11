@@ -291,6 +291,8 @@ Completed after the MVP handoff:
 4. Portable lead prompts: both bundled presets include generic lead instructions that use the
    installed dispatch skill and bound team tool, without depending on other bot-local files. Fake
    host tests verify both prompts reach `SOUL.md` through the confirmed three-file install.
+5. Lead bot by id: `lead.bot` holds the bot's Orca id as `orca-ide bot list` reports it, and
+   install writes into the `bots/` folder whose `bot.json` carries that id.
 
 Left to do:
 

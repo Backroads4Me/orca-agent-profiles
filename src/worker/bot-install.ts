@@ -24,17 +24,20 @@ import {
 } from "./fs-writer.ts";
 import { botToolCommand } from "./mcp-copy.ts";
 import type { BotInstallAnswer } from "../shared/protocol.ts";
+import { type ReadFs } from "../shared/team-target.ts";
 
 export type BotInstallDeps = {
   env: Env;
   roots: PathRoots;
   writeFs: WriteFs;
+  readFs: ReadFs;
   skillBytes(name: string): Uint8Array;
   run?: (command: string, args: readonly string[]) => Promise<CliResult>;
 };
 
 type Plan = {
   bot: string;
+  botName: string;
   files: Array<{ path: string; before: string; exists: boolean; bytes: Uint8Array; observed: PreWriteState }>;
   serverPath: string;
   registerTool: boolean;
@@ -56,33 +59,27 @@ async function run(deps: BotInstallDeps, args: readonly string[]): Promise<CliRe
     : deps.run(command, args);
 }
 
-function botNames(value: unknown): string[] | undefined {
+/**
+ * The bots `orca-ide bot list --json` reports: `.result.bots[]`, where each record
+ * carries at least an `id`, and the record is matched by that id. The listing holds no
+ * folder field, so a bot's folder comes from the disk alone, by reading `bot.json` in
+ * each `bots/` folder.
+ */
+function botRecords(value: unknown): Array<{ id: string; name: string }> | undefined {
   const records = Array.isArray(value)
     ? value
     : typeof value === "object" && value !== null && Array.isArray((value as { bots?: unknown }).bots)
       ? (value as { bots: unknown[] }).bots
       : undefined;
   if (records === undefined) return undefined;
-  const names: string[] = [];
+  const bots: Array<{ id: string; name: string }> = [];
   for (const record of records) {
-    if (typeof record === "string") {
-      if (record === "") return undefined;
-      names.push(record);
-      continue;
-    }
     if (typeof record !== "object" || record === null) return undefined;
-    const item = record as { name?: unknown; id?: unknown; slug?: unknown };
-    const name = typeof item.name === "string"
-      ? item.name
-      : typeof item.id === "string"
-        ? item.id
-        : typeof item.slug === "string"
-          ? item.slug
-          : undefined;
-    if (name === undefined || name === "") return undefined;
-    names.push(name);
+    const item = record as { id?: unknown; name?: unknown };
+    if (typeof item.id !== "string" || item.id === "") return undefined;
+    bots.push({ id: item.id, name: typeof item.name === "string" && item.name !== "" ? item.name : item.id });
   }
-  return names;
+  return bots;
 }
 
 function currentFile(path: string, fs: WriteFs): { before: string; exists: boolean; observed: PreWriteState } {
@@ -117,6 +114,43 @@ function checkWritableParents(botDir: string, fs: WriteFs): void {
   }
 }
 
+/**
+ * The folder the bot lives in: the one folder under `botsDir` whose `bot.json` carries
+ * the id. The bot listing reports no folder, so the folders are the only source, and a
+ * malformed or unreadable `bot.json` says nothing about its neighbours: those folders
+ * are passed over rather than failing the search.
+ */
+function findBotFolder(
+  botsDir: string,
+  botId: string,
+  readFs: ReadFs,
+): { kind: "found"; dir: string } | { kind: "none" } | { kind: "ambiguous"; folders: string[] } {
+  const entries = readFs.list(botsDir);
+  if (entries === undefined) return { kind: "none" };
+  const folders: string[] = [];
+  for (const entry of entries) {
+    let text: string | undefined;
+    try {
+      text = readFs.read(join(botsDir, entry, "bot.json"));
+    } catch {
+      continue;
+    }
+    if (text === undefined) continue;
+    let claim: unknown;
+    try {
+      claim = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (typeof claim === "object" && claim !== null && (claim as { id?: unknown }).id === botId) {
+      folders.push(join(botsDir, entry));
+    }
+  }
+  if (folders.length === 0) return { kind: "none" };
+  if (folders.length > 1) return { kind: "ambiguous", folders };
+  return { kind: "found", dir: folders[0] };
+}
+
 function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serverPath: string): string {
   const hash = createHash("sha256");
   hash.update(JSON.stringify({
@@ -129,23 +163,39 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
 }
 
 async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
-  const bot = team.team.lead.bot;
+  const botId = team.team.lead.bot;
   const listArgs = ["bot", "list", "--json"];
   const listed = readEnvelope(listArgs, await run(deps, listArgs));
-  if (!listed.ok) return { state: "refused", reason: `could not check whether bot ${bot} exists: ${listed.reason}` };
-  const names = botNames(listed.result);
-  if (names === undefined) return { state: "refused", reason: "orca-ide bot list --json answered without a bot list" };
-  if (!names.includes(bot)) {
+  if (!listed.ok) return { state: "refused", reason: `could not check whether a bot with the id ${botId} exists: ${listed.reason}` };
+  const bots = botRecords(listed.result);
+  if (bots === undefined) return { state: "refused", reason: "orca-ide bot list --json answered without a bot list" };
+  const record = bots.find((entry) => entry.id === botId);
+  if (record === undefined) {
     return {
       state: "missingBot",
-      bot,
-      reason: `Create bot ${bot} in Orca with + New bot, then install again.`,
+      bot: botId,
+      reason: `No bot in Orca has the id ${botId}. Set the lead's bot to the id of a bot that exists in Orca, which orca-ide bot list reports, then install again.`,
     };
   }
+  const botName = record.name;
 
-  const botDir = join(deps.roots.orcaRoot, "bots", bot);
+  const botsDir = join(deps.roots.orcaRoot, "bots");
   requireDirectory(deps.roots.orcaRoot, deps.writeFs);
-  requireDirectory(join(deps.roots.orcaRoot, "bots"), deps.writeFs);
+  requireDirectory(botsDir, deps.writeFs);
+  const folder = findBotFolder(botsDir, botId, deps.readFs);
+  if (folder.kind === "none") {
+    return {
+      state: "refused",
+      reason: `bot ${botName} is listed in Orca, but no folder under ${botsDir} holds a bot.json carrying the id ${botId}, so there is no bot folder to install into`,
+    };
+  }
+  if (folder.kind === "ambiguous") {
+    return {
+      state: "refused",
+      reason: `more than one folder under ${botsDir} holds a bot.json carrying the id of bot ${botName}: ${folder.folders.join(", ")}. Install writes into one folder and will not guess between them`,
+    };
+  }
+  const botDir = folder.dir;
   requireDirectory(botDir, deps.writeFs);
   checkWritableParents(botDir, deps.writeFs);
 
@@ -171,12 +221,12 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
     files.push({ ...file, ...current });
   }
 
-  const tools = await run(deps, ["bot", "tools", "--bot", bot]);
-  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${bot}: ${failureText(tools)}` };
+  const tools = await run(deps, ["bot", "tools", "--bot", botId]);
+  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${botName}: ${failureText(tools)}` };
   const hasTool = tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME));
   const registerTool = !hasTool;
-  const previewHash = hashPlan(bot, files, registerTool, serverPath);
-  return { bot, files, serverPath, registerTool, previewHash };
+  const previewHash = hashPlan(botId, files, registerTool, serverPath);
+  return { bot: botId, botName, files, serverPath, registerTool, previewHash };
 }
 
 export async function previewBotInstall(

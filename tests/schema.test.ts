@@ -307,13 +307,13 @@ test("a writer that is disabled or named-only leaves the team with no one to dis
   assertClean(validateTeam(secondWriter, host()));
 });
 
-test("lead.bot must be a slug, because it selects a bot folder (amendment 7)", () => {
+test("lead.bot must be the bot's Orca id, as orca-ide bot list reports it", () => {
   for (const bot of ["Lead Bot", "lead/bot", "../elsewhere", "-lead", "réf", "", "a".repeat(65)]) {
     const team = base();
     team.lead.bot = bot;
-    assert.match(issueAt(validateTeam(team, host()), "lead.bot").message, /slug/, `rejected: ${JSON.stringify(bot)}`);
+    assert.match(issueAt(validateTeam(team, host()), "lead.bot").message, /Orca id/, `rejected: ${JSON.stringify(bot)}`);
   }
-  for (const bot of ["lead", "lead2", "a", "0", "lead-bot-9"]) {
+  for (const bot of ["lead", "lead2", "a", "0", "lead-bot-9", "6f9d2a34-1c7b-4a1e-9b52-0d4c8e7a3f11"]) {
     const team = base();
     team.lead.bot = bot;
     assertClean(validateTeam(team, host()), `accepted: ${bot}`);

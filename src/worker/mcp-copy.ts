@@ -620,7 +620,7 @@ function singleQuoted(text: string): string {
  * rebuilt either line would be free to name a file the worker never confirmed. `botToolCommand`
  * throws for a path a shell could act on, and that refusal is the answer: no half line, and no
  * escaping invented here to stand in for the refusal. The bot arrives out of the saved file, and
- * the schema confines `lead.bot` to a plain slug today, so it is quoted rather than trusted: the
+ * the schema confines `lead.bot` to a plain lowercase bot id, and it is quoted rather than trusted: the
  * line is pasted into a shell, and a quoting that leaned on that rule would break the day the
  * rule moved.
  */
@@ -631,7 +631,7 @@ export function botToolLines(options: {
   teamFile: string;
   /** The name the tool is registered under, which is the plugin's own id. */
   toolName: string;
-  /** The lead bot the saved file names. */
+  /** The lead bot's Orca id, as the saved file names it. */
   bot: string;
 }): { addCommand: string; removeCommand: string } {
   const { serverPath, teamFile, toolName, bot } = options;
