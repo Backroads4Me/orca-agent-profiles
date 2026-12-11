@@ -818,7 +818,7 @@ test("the Team tab draws Save above the form and its two groups in the order the
     drawnRun(view, [
       "Save",
       "heading:Team", "Name", "Description",
-      "heading:Lead", "Name", "Bot", "Agent", "Model", "Role prompt",
+      "heading:Lead", "Name", "Bot", "Agent", "Effort", "Model", "Role prompt",
     ]);
   } finally {
     await view.unmount();
@@ -893,10 +893,9 @@ test("the lead's model holds a row of its own and its agent's row is where an ef
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     const laid = boxRows(view).map((row) => row.labels.join(", "));
     assert.ok(laid.includes("Name, Bot"), `the lead's name and its bot share a row; the rows are ${laid.join(" | ")}`);
-    // The lead has no effort to offer yet, so this row holds one control today. It is written as the
-    // effort's row as much as the agent's, which is what lets the field drop in beside its partner
-    // when `leadSchema` grows one, with nothing about the layout to re-decide then.
-    assert.ok(laid.includes("Agent"), `the agent and the effort belong to one row; the rows are ${laid.join(" | ")}`);
+    // The effort says how hard the agent runs this lead, so it rides the agent's row exactly as a
+    // member's does; the model keeps the width to itself, for the same reason a member's does.
+    assert.ok(laid.includes("Agent, Effort"), `the agent and the effort share a row; the rows are ${laid.join(" | ")}`);
     assert.ok(laid.includes("Model"), `and the model holds a row to itself, for the same reason a member's does; the rows are ${laid.join(" | ")}`);
   } finally {
     await view.unmount();

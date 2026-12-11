@@ -49,6 +49,10 @@ export type TeamField = {
   kind: FieldKind;
   /** Set when the field is chosen from a list the host answered rather than typed. */
   choice?: ChoiceKind;
+  /** Set on a field the block draws inside a nested object. It names that object to the list of
+   *  changes, which has nothing above it; the screen needs nothing, because the section the field
+   *  sits in says where it is. */
+  group?: string;
   /** Whether the schema lets this key be absent, which is what decides what an empty
    * value means: an optional field cleared loses its key, as `setField` rules. */
   optional: boolean;
@@ -89,6 +93,10 @@ type Entry = readonly [
   description?: string,
   /** Set when the control is the host-list picker for this key rather than a typed box. */
   choice?: ChoiceKind,
+  /** The word naming the object a nested field sits in. Only the list of changes reads it: the
+   *  section above the control already says where the field is, and the list has no such word
+   *  beside it, where "agent" alone would name two fields of one member at once. */
+  group?: string,
 ];
 
 /**
@@ -108,6 +116,24 @@ export type FieldBlock = {
   rows: readonly (readonly TeamField[])[];
   /** The boxes a person writes sentences into, drawn one to a row in this order. */
   sentences: readonly TeamField[];
+  /** The closed sections below the block, one per object the entry nests. Orca keeps a closed
+   *  section's contents out of the tree, so a field inside one is on the screen only after
+   *  somebody opens it; the list of changes holds them whatever the section's state, because an
+   *  edit is a fact about the draft and not about what is drawn. */
+  sections: readonly FieldSection[];
+};
+
+/** One closed section of a block: the words on its handle, and the fields it holds. */
+export type FieldSection = {
+  title: string;
+  /** The one line saying what the fields inside are for, drawn on the section's own handle so a
+   *  person decides whether to open it without opening it. */
+  description?: string;
+  /** The block of fields the section holds. */
+  block: FieldBlock;
+  /** The document path of the object the section edits - `members.0.fallback` - which is what
+   *  tells one member's open section from another's. */
+  path: string;
 };
 
 /** The team's own fields. `description` is the one the schema lets be absent, so clearing it takes
@@ -116,14 +142,14 @@ export type FieldBlock = {
 const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", false]]];
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
-/** The lead's fields. Its `model` and `instructions` are the ones the schema leaves out when the
- * file has nothing to say about them. The model holds a row to itself: a model id is the longest
- * value on this screen, and a narrow column cut a real one off where it could not be read. The row
- * holding the agent is where an effort joins it when the lead grows one - `leadSchema` has no
- * `effort` yet - because both say how the lead runs and neither of them is long. */
+/** The lead's fields. Its `model`, `effort` and `instructions` are the ones the schema leaves out
+ * when the file has nothing to say about them. The model holds a row to itself: a model id is the
+ * longest value on this screen, and a narrow column cut a real one off where it could not be read.
+ * The effort rides the agent's row, as a member's does: both say how the host runs this profile and
+ * neither of them is long. */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
   [["name", "Name", "text", false], ["bot", "Bot", "text", false]],
-  [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
+  [["agent", "Agent", "text", false, undefined, undefined, "agent"], ["effort", "Effort", "text", true, undefined, undefined, "effort"]],
   [["model", "Model", "text", true, undefined, undefined, "model"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own
@@ -156,6 +182,49 @@ const MEMBER_SENTENCES: readonly Entry[] = [
   ["instructions", "Role prompt", "multiline", true, 6, "Put at the top of every task this member is given"],
 ];
 
+/** The run a member falls back to, read and written under that member's `fallback` key. The same
+ * four answers about a host the member's own block carries, so they keep the same controls and the
+ * same layout: the agent and its effort share a row and the model takes the width to itself. The
+ * schema needs `when` to say something, because it is the sentence that tells the lead when this
+ * run takes over, so it is a sentence box with the member's own sentences. */
+const FALLBACK_ROWS: readonly (readonly Entry[])[] = [
+  [["agent", "Agent", "text", false, undefined, undefined, "agent", "fallback"], ["effort", "Effort", "text", true, undefined, undefined, "effort", "fallback"]],
+  [["model", "Model", "text", true, undefined, undefined, "model", "fallback"]],
+];
+const FALLBACK_SENTENCES: readonly Entry[] = [
+  ["when", "When", "multiline", false, 2, "When the lead should run this member on this other agent instead", undefined, "fallback"],
+];
+
+/** The objects a member's block edits in a closed section of their own: the member's key that
+ * holds the object, the words on the section's handle, and the fields drawn under it. A section
+ * carries what the schema declares, which is why the team-level `fallbacks` list has no entry
+ * here: no control exists for it, so Save leaves that key exactly as the file holds it. */
+const MEMBER_SECTIONS: readonly {
+  key: string;
+  title: string;
+  description: string;
+  rows: readonly (readonly Entry[])[];
+  sentences: readonly Entry[];
+}[] = [
+  {
+    key: "fallback",
+    title: "Fallback",
+    description: "the other agent, model and effort to run this member on, and when the lead should reach for them",
+    rows: FALLBACK_ROWS,
+    sentences: FALLBACK_SENTENCES,
+  },
+];
+
+/** The sections by the member key they edit, which is the third part of such a field's path. */
+const MEMBER_SECTION_BY_KEY: Readonly<Record<string, (typeof MEMBER_SECTIONS)[number]>> = Object.fromEntries(
+  MEMBER_SECTIONS.map((section) => [section.key, section]),
+);
+
+/** Every key one section holds, in the order its entries list them. */
+function sectionKeys(section: (typeof MEMBER_SECTIONS)[number]): readonly string[] {
+  return [...section.rows.flat(), ...section.sentences].map(([key]) => key);
+}
+
 /** The fields of one object the document holds, each read out of that object and rooted at `prefix`
  * in the document. */
 function fieldsOf(
@@ -163,11 +232,12 @@ function fieldsOf(
   prefix: readonly string[],
   entries: readonly Entry[],
 ): TeamField[] {
-  return entries.map(([key, label, kind, optional, rows, description, choice]) => ({
+  return entries.map(([key, label, kind, optional, rows, description, choice, group]) => ({
     path: [...prefix, key].join("."),
     label,
     kind,
     ...(choice === undefined ? {} : { choice }),
+    ...(group === undefined ? {} : { group }),
     optional,
     ...(rows === undefined ? {} : { rows }),
     ...(description === undefined ? {} : { description }),
@@ -184,13 +254,38 @@ function blockOf(
   switches: readonly Entry[],
   rows: readonly (readonly Entry[])[],
   sentences: readonly Entry[],
+  /** The closed sections below the sentences, empty for every block that nests nothing. */
+  sections: readonly FieldSection[] = [],
 ): FieldBlock {
   return {
     heading,
     switches: fieldsOf(holder, prefix, switches),
     rows: rows.map((row) => fieldsOf(holder, prefix, row)),
     sentences: fieldsOf(holder, prefix, sentences),
+    sections,
   };
+}
+
+/** The object one member holds under `key`, or an empty one where the file holds no such object.
+ * Reading the section of a member that has no fallback shows every field of it blank, which is the
+ * file's own silence; putting the object in the file is `applyEdit`'s, and only a value does that. */
+function nestedHolder(holder: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = holder[key];
+  return isRecord(value) ? value : {};
+}
+
+/** The closed sections of one member: each edits the object the member holds under its key, read
+ * out of that object and rooted below the member in the document. */
+function sectionsOf(member: Record<string, unknown>, prefix: readonly string[]): FieldSection[] {
+  return MEMBER_SECTIONS.map((section) => {
+    const at = [...prefix, section.key];
+    return {
+      title: section.title,
+      description: section.description,
+      block: blockOf(null, nestedHolder(member, section.key), at, [], section.rows, section.sentences),
+      path: at.join("."),
+    };
+  });
 }
 
 /** The team's own block: its name and description. */
@@ -232,7 +327,15 @@ export function memberEntries(document: Record<string, unknown>): readonly Membe
     return {
       heading,
       enabled: member["enabled"] !== false,
-      block: blockOf(null, member, ["members", String(index)], MEMBER_SWITCHES, MEMBER_ROWS, MEMBER_SENTENCES),
+      block: blockOf(
+        null,
+        member,
+        ["members", String(index)],
+        MEMBER_SWITCHES,
+        MEMBER_ROWS,
+        MEMBER_SENTENCES,
+        sectionsOf(member, ["members", String(index)]),
+      ),
     };
   });
 }
@@ -240,22 +343,10 @@ export function memberEntries(document: Record<string, unknown>): readonly Membe
 /** Every field of one document, in the order the panel draws them: the team's, then the lead's, then
  * each member's. This is what a caller that only needs to name a field asks for. */
 export function fieldsFor(document: Record<string, unknown>): readonly TeamField[] {
-  const members = memberEntries(document).flatMap((entry) => [
-    ...entry.block.switches,
-    ...entry.block.rows.flat(),
-    ...entry.block.sentences,
-  ]);
+  const members = memberEntries(document).flatMap((entry) => blockFields(entry.block));
   const team = teamBlock(document);
   const lead = leadBlock(document);
-  return [
-    ...team.switches,
-    ...team.rows.flat(),
-    ...team.sentences,
-    ...lead.switches,
-    ...lead.rows.flat(),
-    ...lead.sentences,
-    ...members,
-  ];
+  return [...blockFields(team), ...blockFields(lead), ...members];
 }
 
 /**
@@ -264,16 +355,34 @@ export function fieldsFor(document: Record<string, unknown>): readonly TeamField
  * invented container would be a key nobody declared, and the shape rules would refuse
  * the file for it.
  */
+/** The member one path's position names, or nothing when the file holds no member there. */
+function memberAt(document: Record<string, unknown>, position: string | undefined): Record<string, unknown> | null {
+  const at = Number(position);
+  const members = document["members"];
+  if (!Number.isInteger(at) || at < 0 || !Array.isArray(members)) return null;
+  const member = members[at];
+  return isRecord(member) ? member : null;
+}
+
+/** Whether a value a nested object holds says nothing: the key being gone, or text with no words. */
+function holdsNothing(value: unknown): boolean {
+  return value === undefined || value === "";
+}
+
 export function holderFor(document: Record<string, unknown>, path: string): Record<string, unknown> | null {
   const parts = path.split(".");
   const [root, middle] = parts;
   if (root === "members") {
-    if (parts.length !== 3) return null;
-    const at = Number(middle);
-    const members = document["members"];
-    if (!Number.isInteger(at) || at < 0 || !Array.isArray(members)) return null;
-    const member = members[at];
-    return isRecord(member) ? member : null;
+    const member = memberAt(document, middle);
+    if (member === null) return null;
+    if (parts.length === 3) return member;
+    // A field of one member's nested object, such as `members.0.fallback.agent`: the object is the
+    // file's to hold or not to hold, and a file that holds none has no such field to read.
+    if (parts.length === 4) {
+      const nested = member[parts[2] ?? ""];
+      return isRecord(nested) ? nested : null;
+    }
+    return null;
   }
   if ((root === "team" || root === "lead") && parts.length === 2) {
     const holder = document[root];
@@ -291,12 +400,34 @@ export function holderFor(document: Record<string, unknown>, path: string): Reco
  * loses its key rather than holding `""`, and `enabled` follows the one rule the
  * command line's `member enable|disable` follows, so the two surfaces cannot drift apart
  * on it. A path whose holder the file does not hold changes nothing, because there is
- * nothing there to change.
+ * nothing there to change. A field of a nested object such as a member's `fallback` is written
+ * into that object, which arrives with the first value left in it and leaves when every key of it
+ * is empty again, so a person who fills the section in and clears it again hands back the file's
+ * original silence rather than an empty object.
  */
 export function applyEdit(document: Record<string, unknown>, field: TeamField, value: string | boolean): void {
+  const key = field.path.slice(field.path.lastIndexOf(".") + 1);
+  const parts = field.path.split(".");
+  // A field of one member's nested object. The object is the file's to hold or not to hold, so
+  // this is the one place that decides when it appears and when it goes: the first value a person
+  // leaves behind puts it there, and the last one taken out takes it with the value, which is the
+  // same silence as never having had it. Clearing a field of an object the file never held has
+  // nothing to clear, and writes nothing.
+  if (parts.length === 4 && parts[0] === "members") {
+    const member = memberAt(document, parts[1]);
+    const section = parts[2] === undefined ? undefined : MEMBER_SECTION_BY_KEY[parts[2]];
+    if (member === null || section === undefined) return;
+    const held = member[section.key];
+    const nested = isRecord(held) ? held : null;
+    if (nested === null && value === "") return;
+    const holder: Record<string, unknown> = nested ?? {};
+    if (nested === null) member[section.key] = holder;
+    setField(holder, key, value, field.optional ? [] : [key]);
+    if (sectionKeys(section).every((each) => holdsNothing(holder[each]))) delete member[section.key];
+    return;
+  }
   const holder = holderFor(document, field.path);
   if (holder === null) return;
-  const key = field.path.slice(field.path.lastIndexOf(".") + 1);
   setField(holder, key, value, field.optional ? [] : [key]);
 }
 
@@ -317,13 +448,24 @@ function describeValue(value: string | boolean): string {
  * goes in front and the label's own first letter follows in lower case: "Team name", "Lead bot",
  * "Verifier when to use".
  */
-function changeLabel(owner: string, label: string): string {
-  return `${owner} ${label.slice(0, 1).toLowerCase()}${label.slice(1)}`;
+function changeLabel(owner: string, field: TeamField): string {
+  // A field inside a nested object is named by that object first: the section above the control
+  // says where it sits, and this list has no such word beside it, where two "agent" entries of one
+  // member would be indistinguishable.
+  const words = field.group === undefined ? field.label : `${field.group} ${field.label.toLowerCase()}`;
+  return `${owner} ${words.slice(0, 1).toLowerCase()}${words.slice(1)}`;
 }
 
 /** The fields of one block, in the order the panel draws them. */
 function blockFields(block: FieldBlock): readonly TeamField[] {
-  return [...block.switches, ...block.rows.flat(), ...block.sentences];
+  return [
+    ...block.switches,
+    ...block.rows.flat(),
+    ...block.sentences,
+    // A section's fields belong to the block as much as a row's do: an edit inside a closed
+    // section is still held by the draft, and still has to be listed.
+    ...block.sections.flatMap((section) => blockFields(section.block)),
+  ];
 }
 
 /**
@@ -348,7 +490,7 @@ export function changesFor(
     blockFields(after).forEach((field, at) => {
       const value = field.read(draft);
       const was = before === undefined ? undefined : blockFields(before)[at]?.read(file);
-      if (was !== value) changes.push({ label: changeLabel(owner, field.label), value: describeValue(value as string | boolean) });
+      if (was !== value) changes.push({ label: changeLabel(owner, field), value: describeValue(value as string | boolean) });
     });
   };
   compare("Team", beforeTeam, afterTeam);
