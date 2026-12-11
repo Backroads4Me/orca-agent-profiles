@@ -136,7 +136,11 @@ function statusForTeam(answer: TeamAnswer): WorkerStatus {
   return worker.statusFrom(answer, problems, []);
 }
 
-/** Every request the panel makes, answered. A name left out rejects, and the panel says so. */
+/**
+ * Every request the panel makes, answered. A name left out rejects, and the panel says so. A field
+ * the worker would leave absent is left out of the answer too, rather than held `undefined`: the
+ * panel reads such an answer as no answer at all, and draws the card for a worker that never replied.
+ */
 function answers(overrides: Partial<MockRequests> = {}): MockRequests {
   const chosen = overrides[TEAM_STATUS_REQUEST];
   const team = typeof chosen === "function" || chosen === undefined ? CLEAN_TEAM : chosen;
@@ -192,6 +196,33 @@ async function openFile(view: TestPanel, path: string): Promise<void> {
   assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
   await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
   await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
+
+/** The member picker's choices, in the order the file holds the roster. */
+function memberChoices(view: TestPanel): { value: string; label: string }[] {
+  const picker = view.find({ type: "Select", label: "Member" });
+  return (picker?.props["options"] ?? []) as { value: string; label: string }[];
+}
+
+/**
+ * The choices the `Open a team file` picker offers, in the order it offers them: the team files the
+ * worker listed, then the files opened most recently that the listing does not already hold.
+ */
+function fileChoices(view: TestPanel): { value: string; label: string }[] {
+  const picker = view.find({ type: "Select", label: "Open a team file" });
+  return (picker?.props["options"] ?? []) as { value: string; label: string }[];
+}
+
+/** Choose a file the way a person does without typing: stand on File & setup and pick it from the
+ *  picker. */
+async function chooseFile(view: TestPanel, path: string): Promise<void> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  const choices = fileChoices(view);
+  if (!choices.some((option) => option.value === path)) {
+    assert.fail(`the file picker holds no choice for "${path}"; it offers ${choices.map((option) => option.value).join(", ")}`);
+  }
+  await view.select({ type: "Select", label: "Open a team file" }, path);
   await view.settled();
 }
 
@@ -647,12 +678,14 @@ test("the path in the Team file box travels with every request the screen makes"
 
     // The one thing a panel keeps for the next one is the path of the last Open, and it is kept
     // in the plugin's own persisted state. Plugin storage is where no team fact goes at all, and
-    // a remembered path is a path only: no bytes of the file travel with it.
+    // a remembered path is a path only: no bytes of the file travel with it. The files opened most
+    // recently live beside it, and what joins them is the file the worker handed over - here the
+    // one this mock reads for every aim.
     assert.deepEqual(Object.keys(view.persisted.storage), [], "and nothing about the aim reaches the plugin's storage");
     assert.deepEqual(
       view.persisted.plugin,
-      { [panel.OPENED_TEAM_FILE_KEY]: path },
-      "the last Open is kept for the next panel, by path alone",
+      { [panel.OPENED_TEAM_FILE_KEY]: path, [panel.RECENT_TEAM_FILES_KEY]: [CHECKED_TEAM] },
+      "the last Open is kept for the next panel, by path alone, with the file it opened among the recent ones",
     );
   } finally {
     await view.unmount();
@@ -807,13 +840,13 @@ test("the panel and the worker agree on one host, through the real handlers", as
       await view.settled();
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
       await showTab(view, "members");
-      // The roster lists the members the file holds, and the editor below it holds the one the list
-      // picked out - the first, until somebody presses a row. Its two switches are the file's own
+      // The picker offers the members the file holds, and the editor below it holds the one the
+      // picker stands on - the first, until somebody moves it. Its two switches are the file's own
       // `enabled` and `writes`; the roster writes nothing, so this is the only place either exists.
       assert.deepEqual(
-        view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+        memberChoices(view).map((option) => option.label),
         ["Engineer", "Reviewer"],
-        "the roster lists the members the file holds, in the file's order",
+        "the picker offers the members the file holds, in the file's order",
       );
       assert.deepEqual(
         view.findAll({ type: "Switch" }).map((element) => element.label),
@@ -1290,7 +1323,7 @@ test("the folder button moves the screen to the file's own setup", async () => {
   }
 });
 
-test("a row of the found team files opens the file it names, and Enter in the box does the same", async () => {
+test("a choice from the found team files opens the file it names, and Enter in the box does the same", async () => {
   const other = "/project/work/other.team.json";
   const asked: unknown[] = [];
   const view = await openPanel(
@@ -1303,13 +1336,12 @@ test("a row of the found team files opens the file it names, and Enter in the bo
     }),
   );
   try {
-    // Pressing the row is choosing a file, which is the same act as typing the path and pressing
-    // Open; a listing a person can read but not press leaves the file they want unopenable.
+    // Choosing a file from the picker is the same act as typing its path and pressing Open; a
+    // listing a person can read but not choose leaves the file they want unopenable.
     assert.equal(await showTab(view, "file"), true, "the listing is on File & setup");
-    await view.press({ type: "ListItem", label: "other.team.json" });
-    await view.settled();
-    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "pressing the row aimed the screen at that file");
-    assert.equal(view.valueOf({ type: "Tabs" }), "team", "and the screen lands on the team that file holds, not on the listing it was pressed from");
+    await chooseFile(view, other);
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "choosing the file aimed the screen at it");
+    assert.equal(view.valueOf({ type: "Tabs" }), "team", "and the screen lands on the team that file holds, not on the picker it was chosen from");
     await showTab(view, "file");
     assert.equal(view.valueOf({ type: "Input", label: "Team file" }), other, "the box shows the file the press settled on, as though it had been typed");
 
@@ -1338,11 +1370,107 @@ test("opening a file from the listing carries no half-typed text with it", async
   try {
     await showTab(view, "file");
     await view.type({ type: "Input", label: "Team file" }, "/project/work/half-typed.team.json", { replace: true });
-    await view.press({ type: "ListItem", label: "other.team.json" });
-    await view.settled();
-    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "the press asked about the row, not about the text beside it");
+    await chooseFile(view, other);
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "the choice asked about the file, not about the text beside it");
     await showTab(view, "file");
     assert.equal(view.valueOf({ type: "Input", label: "Team file" }), other, "and the box holds the file that was opened, not what was left typed in it");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the picker offers the files the worker listed beside the files opened most recently, and choosing one opens it", async () => {
+  const dir = "/project/work";
+  const listed = `${dir}/listed.team.json`;
+  const remembered = `${dir}/remembered.team.json`;
+  const asked: unknown[] = [];
+  const view = await openPanel(
+    answers({
+      [TEAM_LIST_REQUEST]: { current: listed, dir, files: [listed] },
+      [TEAM_STATUS_REQUEST]: (input: unknown) => {
+        asked.push(structuredClone(input));
+        return CLEAN_TEAM;
+      },
+    }),
+    { persisted: { plugin: { [panel.RECENT_TEAM_FILES_KEY]: [remembered, listed] } } },
+  );
+  try {
+    assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+    const choices = fileChoices(view);
+    assert.deepEqual(
+      choices.map((option) => option.value),
+      [listed, remembered],
+      "the worker's own listing comes first, and a file already listed is not offered twice",
+    );
+    assert.deepEqual(
+      choices.map((option) => option.label),
+      ["listed.team.json", "remembered.team.json"],
+      "each file is named by its own name, which is what a person scans a picker by",
+    );
+    await chooseFile(view, remembered);
+    assert.equal(
+      (asked.at(-1) as { target?: { path: string } })?.target?.path,
+      remembered,
+      "choosing a file the listing does not hold opens it all the same",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a path the worker refused to open does not join the files opened most recently", async () => {
+  const dir = "/project/work";
+  const refused = `${dir}/notes.json`;
+  const view = await openPanel(
+    answers({
+      [TEAM_LIST_REQUEST]: { dir, files: [], aimed: { path: refused, listed: false, reason: "not a team file name" } },
+      [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "the worker read no bytes for that path", team: CLEAN_TEAM } satisfies TeamDocumentAnswer,
+    }),
+  );
+  try {
+    await openFile(view, refused);
+    assert.deepEqual(
+      view.persisted.plugin,
+      { [panel.OPENED_TEAM_FILE_KEY]: refused },
+      "the last Open is remembered by path, and the path the worker refused never joins the files opened most recently",
+    );
+    assert.ok(
+      drawn(view).some((text) => text.includes(refused)),
+      "and the card still says what the worker did with the path that was typed",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the files opened most recently are kept newest first, five at most", async () => {
+  const dir = "/project/work";
+  const six = ["one", "two", "three", "four", "five", "six"].map((name) => `${dir}/${name}.team.json`);
+  const view = await openPanel(
+    answers({
+      [TEAM_LIST_REQUEST]: { dir, files: [] },
+      [TEAM_DOCUMENT_REQUEST]: (input: unknown) => {
+        const target = (input as { target?: { path?: string } })?.target;
+        return target?.path === undefined
+          ? ({ state: "unavailable", reason: "the search found nothing to read", team: CLEAN_TEAM } satisfies TeamDocumentAnswer)
+          : ({ state: "document", path: target.path, text: validTeamText(), hash: "a".repeat(64) } satisfies TeamDocumentAnswer);
+      },
+    }),
+  );
+  try {
+    for (const path of six) await openFile(view, path);
+    const kept = [...six].reverse().slice(0, 5);
+    assert.deepEqual(
+      view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY],
+      kept,
+      "the five files opened most recently are kept, the newest first, and the one opened before them is gone",
+    );
+    await showTab(view, "file");
+    assert.deepEqual(
+      fileChoices(view).map((option) => option.value),
+      kept,
+      "and those are the files the picker goes on offering, though the worker's listing holds none",
+    );
   } finally {
     await view.unmount();
   }

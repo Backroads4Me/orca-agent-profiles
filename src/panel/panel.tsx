@@ -54,6 +54,7 @@ import {
   List,
   ListItem,
   Row,
+  Select,
   Stack,
   Switch,
   Tab,
@@ -201,9 +202,9 @@ const TAB_FILE = "file";
  */
 const tab = atom<string>(TAB_TEAM);
 /**
- * Which member of the draft the Members tab is editing. Memory scope, like the tab: which row a
- * person last pressed belongs to the panel that pressed it, and a remembered row would name a
- * member of a file this panel has not read. Nothing here is trusted to be inside the list: the
+ * Which member of the draft the Members tab is editing. Memory scope, like the tab: which member a
+ * person last picked belongs to the panel that picked it, and a remembered pick would name a member
+ * of a file this panel has not read. Nothing here is trusted to be inside the list: the
  * roster is what decides, through `chosenMember`, so an add or a remove can never leave the editor
  * beside a member that is not there.
  */
@@ -226,6 +227,18 @@ const target = atom<TeamRequestTarget | undefined>(undefined);
 /** The key the path of the last Open is kept under. The next panel of this plugin opens on it. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
 const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
+/**
+ * The files opened most recently, newest first, in the plugin's own storage beside the last Open's
+ * path. The Team file card's picker offers these with the team files the worker listed, so a file
+ * reached from an earlier panel is still chosen after the search has moved on. Only a file the
+ * worker handed over is written here: a path `Open` refused never joins it.
+ */
+export const RECENT_TEAM_FILES_KEY = "recentTeamFiles";
+
+/** How many of the files opened most recently the picker keeps offering. */
+const RECENT_TEAM_FILES = 5;
+
+const recentTeamFiles = atom<string[]>(RECENT_TEAM_FILES_KEY, [], { persist: "plugin" });
 /**
  * The screen a check fixture asks to be drawn. `orca plugin check` mounts the panel and reads what
  * it draws without pressing anything, and the new-team box is a press, so the fixture names the
@@ -344,6 +357,15 @@ function freshDraft(next: TeamDocumentAnswer & { state: "document" }, aim: TeamR
 }
 
 /**
+ * Record a file the person opened, newest first, for the picker on the Team file card. The worker
+ * handing its bytes over is what makes a file an opened one, so the answer that carries no bytes -
+ * a path `Open` refused - never puts a path here.
+ */
+function rememberRecentTeamFile(path: string): void {
+  update(recentTeamFiles, (held) => [path, ...held.filter((each) => each !== path)].slice(0, RECENT_TEAM_FILES));
+}
+
+/**
  * The document answer the panel keeps, and the one place a draft is replaced.
  *
  * A draft belongs to the bytes it was made from. Another file, or the same file as it now
@@ -355,6 +377,9 @@ function freshDraft(next: TeamDocumentAnswer & { state: "document" }, aim: TeamR
 function keepDocument(next: TeamDocumentAnswer, aim: TeamRequestTarget | undefined): void {
   const held = read(draft);
   set(document, next);
+  // Bytes the worker handed over are an opened file. A refusal answers for the path it was asked
+  // about and carries none, so a path `Open` refused never joins the files opened most recently.
+  if (next.state === "document") rememberRecentTeamFile(next.path);
   const against = next.state === "document" ? `${next.path}|${next.hash}` : null;
   if (held !== null && held.against === against) {
     // The same bytes, asked for again: the draft stays, and a save follows the latest aim that reached them.
@@ -397,8 +422,8 @@ function editDraft(change: (doc: Record<string, unknown>, origin: (number | null
  * place in the list, or nothing when the document holds no member list to add to.
  *
  * The member that went on the end is the one the Members tab edits: whoever asked for a member has a
- * name and a sentence to write next, and making them find the new row in the list first would be a
- * second press for what their first press already said.
+ * name and a sentence to write next, and making them find the new member in the picker first would
+ * be a second press for what their first press already said.
  */
 export function addMember(): number | null {
   let at: number | null = null;
@@ -418,8 +443,8 @@ export function addMember(): number | null {
  * Take one member out of the draft. The last member stays, because the schema needs one. The
  * member's values leave with it; no other member takes them over.
  *
- * What is left of the list then decides who is edited: the member that stood below moves up into the
- * row, and a member taken off the end leaves the tab on the list's last row.
+ * What is left of the list then decides who is edited: the member that stood below takes its place in
+ * the picker, and a member taken off the end leaves the tab on the list's last member.
  */
 export function removeMember(index: number): boolean {
   let left = 0;
@@ -462,6 +487,13 @@ async function load(): Promise<void> {
     // Every request has come back by now, answered or not, which is what lets the body tell
     // "still waiting" apart from "asked and got nothing".
     set(asked, true);
+    // The card draws one box and no line of its own about the path, so the file the screen is
+    // reading names itself in that box. Only an empty box is filled: text a person is working on is
+    // left exactly as they left it, and pressing Open is what settles on it.
+    if (read(targetDraft) === "") {
+      const found = openPath();
+      if (found !== null) set(targetDraft, found);
+    }
     const answer = read(detail);
     if (!tabPlaced && answer !== null) {
       tabPlaced = true;
@@ -563,7 +595,7 @@ export function setup(ctx: PanelContext): () => void {
   // closed, not to the one that opens.
   set(tab, TAB_TEAM);
   tabPlaced = false;
-  // and on the first member, for the same reason: the row somebody last pressed is not a fact this
+  // and on the first member, for the same reason: the member somebody last picked is not a fact this
   // run has earned.
   set(member, 0);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
@@ -577,8 +609,8 @@ export function setup(ctx: PanelContext): () => void {
   if (seeded === CHECK_NEW_TEAM_SCREEN) {
     openNewTeamSection(ask, options);
   } else if (seeded === CHECK_MEMBERS_SCREEN) {
-    // The same for the two presses that pick a member out of the roster: the tab, then its row. The
-    // member named here is the one the printed screen is meant to be editing, and `chosenMember`
+    // The same for the two gestures that pick a member out of the roster: the tab, then the picker.
+    // The member named here is the one the printed screen is meant to be editing, and `chosenMember`
     // keeps it inside whatever list the worker's answer turns out to hold.
     set(tab, TAB_MEMBERS);
     set(member, CHECK_MEMBERS_MEMBER);
@@ -975,33 +1007,33 @@ function openPath(): string | null {
  * branch and display name and no path of its own, there is no document to read a file from, and
  * there is no picker to choose one with, so a path has to be something a person types. Pressing
  * Open and pressing Enter in the box settle on the same text; that text is what the requests
- * carry, and the worker is never told it exists. The listing's rows press for the same reason
- * choosing a file is a press: a row the person cannot press leaves the path they want on the
- * screen and unopenable.
+ * carry, and the worker is never told it exists. Choosing a file from the picker below is a press
+ * for the same reason: a name the person cannot press leaves the path they want on the screen and
+ * unopenable.
  */
 function teamFileCard(): OrcaNode {
   const known = read(listing);
-  const path = openPath();
   return (
     <Card
       title="Team file"
       description={clipProp("the file the fields are filled from; Open and Enter in the box both settle on the text they hold")}
     >
       <Stack gap="sm">
-        {/* The path moved here from the top of the panel: it says where a file lives, which is
-            setup, not anything about the team the owner is reading. Drawn as a text child, so a
-            path longer than a prop may carry still reaches the screen whole. */}
-        {path === null ? null : <Code block>{clip(path)}</Code>}
+        {/* The one box holds both the file the screen is reading and what a person types into it
+            next. The card draws no second line about the path: this box says which file it is, Enter
+            in it opens what it holds, and `Open` beside it is the same press. */}
         <Row gap="sm" align="end" wrap>
-          <Input
-            label="Team file"
-            placeholder="a team name, or an absolute path to a .team.json file"
-            value={read(targetDraft)}
-            disabled={read(busy)}
-            maxLength={MAX_PROP}
-            onChange={(value) => set(targetDraft, value)}
-            onSubmit={() => openTyped()}
-          />
+          <Box grow>
+            <Input
+              label="Team file"
+              placeholder="a team name, or an absolute path to a .team.json file"
+              value={read(targetDraft)}
+              disabled={read(busy)}
+              maxLength={MAX_PROP}
+              onChange={(value) => set(targetDraft, value)}
+              onSubmit={() => openTyped()}
+            />
+          </Box>
           <Button icon="search" variant="outline" disabled={read(busy)} onPress={() => openTyped()}>
             Open
           </Button>
@@ -1009,6 +1041,75 @@ function teamFileCard(): OrcaNode {
         {teamFiles(known)}
       </Stack>
     </Card>
+  );
+}
+
+/**
+ * What the picker holds: the team files the worker listed, then the files opened most recently that
+ * the listing does not already hold. A path the worker refused to list is in neither, because the
+ * worker said it is not a team file it can open.
+ */
+function openFileChoices(known: TeamList): { found: string[]; opened: string[] } {
+  const aimed = known.aimed;
+  const refusedPath = aimed !== undefined && !aimed.listed ? aimed.path : null;
+  const found = known.files.filter((file) => file !== refusedPath);
+  const listed = new Set(found);
+  return {
+    found,
+    opened: read(recentTeamFiles).filter((file) => !listed.has(file) && file !== refusedPath),
+  };
+}
+
+/**
+ * The one line saying where the picker's choices came from. "The plugin's own resolution" is true of
+ * a search and false of a path a person typed, and using it for the second case would dress their
+ * own file in the plugin's authority. The files opened most recently are the panel's own record, so
+ * they are said as the panel's own, and only when they add a choice the listing does not hold.
+ */
+function choicesLine(known: TeamList): string {
+  const fromListing =
+    known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution");
+  const { opened } = openFileChoices(known);
+  if (opened.length === 0) return fromListing;
+  return `${fromListing}, and the ${String(opened.length)} team ${opened.length === 1 ? "file" : "files"} opened most recently`;
+}
+
+/**
+ * The picker's words for one file: its own name, or its whole path when another choice carries the
+ * same name. Two folders can each hold a `team.team.json`, and a picker that called both "team"
+ * would leave a person choosing by guesswork.
+ */
+function fileLabel(path: string, all: readonly string[]): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return all.some((other) => other !== path && other.slice(other.lastIndexOf("/") + 1) === name) ? path : name;
+}
+
+/**
+ * The one control that chooses a file to read. It shows the file the screen holds rather than the
+ * last thing pressed, so what the picker says matches the fields above it.
+ */
+function filePicker(known: TeamList): OrcaNode {
+  const { found, opened } = openFileChoices(known);
+  // A picker's whole list of choices travels to the host as one prop, and the host drops any prop
+  // over 1,024 characters - taking every other choice down with it. A path too long to be carried
+  // is therefore left out of the picker rather than offered, and said of, so a listing that holds
+  // one does not lose the files a person can still choose.
+  const paths = [...found, ...opened].filter((path) => path.length <= MAX_PROP);
+  if (paths.length === 0) {
+    return found.length + opened.length === 0 ? null : (
+      <Text muted>{clip("A team file here has a path too long for this screen to offer; type its path into the Team file box and press Open.")}</Text>
+    );
+  }
+  const open = openPath();
+  return (
+    <Select
+      label="Open a team file"
+      placeholder="choose a team file"
+      value={open !== null && paths.includes(open) ? open : undefined}
+      options={paths.map((path) => ({ value: path, label: clipProp(fileLabel(path, paths)) }))}
+      disabled={read(busy)}
+      onChange={(value) => openTeamFile(value)}
+    />
   );
 }
 
@@ -1029,14 +1130,20 @@ function teamFiles(known: TeamList | null): OrcaNode {
     // path holds is not an answer about that path, and drawing those files here reads as though
     // the aimed path itself had been read. The search's sentence about finding nothing belongs to
     // a search, and no search ran.
-    return <Text muted>{clip(aimedSentence(aimed))}</Text>;
+    return (
+      <Stack gap="xs">
+        <Text muted>{clip(aimedSentence(aimed))}</Text>
+        {/* The listing is withheld, and the files this panel opened before are its own record, not a
+            claim about this directory, so the picker stays open to them. */}
+        {filePicker(known)}
+      </Stack>
+    );
   }
   return (
     <Stack gap="xs">
-      {/* The listing says how it got the file it is listing. "The plugin's own resolution" is
-          true of a search and false of a path a person typed, and using it for the second case
-          would dress their own file in the plugin's authority. */}
-      <Text muted>{clipProp(known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution"))}</Text>
+      {/* One line says where the choices came from, because the worker's search and a path somebody
+          typed are two different facts. */}
+      <Text muted>{clipProp(choicesLine(known))}</Text>
       {/* A readable file under the wrong name is still a file in this directory, so its reason
           is said above the directory's own team files rather than instead of them. */}
       {refused ? <Text muted>{clip(aimedSentence(aimed))}</Text> : null}
@@ -1051,19 +1158,8 @@ function teamFiles(known: TeamList | null): OrcaNode {
             ? `No team file was found. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open.`
             : `No team file was found at or above ${known.searchedFrom}. Type the path of a ${TEAM_FILE_SUFFIX} file into the Team file box and press Open, or keep one there.`}
         </Text>
-      ) : (
-        <List label="Team files">
-          {known.files.map((file, index) => (
-            <ListItem
-              key={positionKey("team-file", index)}
-              title={clipProp(file.slice(file.lastIndexOf("/") + 1))}
-              description={clipProp(file)}
-              current={file === known.current}
-              onPress={() => openTeamFile(file)}
-            />
-          ))}
-        </List>
-      )}
+      ) : null}
+      {filePicker(known)}
     </Stack>
   );
 }
@@ -1218,19 +1314,14 @@ function draftDocument(): Record<string, unknown> | null {
   return held.doc;
 }
 
-/** The member the Members tab edits: the row last pressed, kept inside the list the draft actually
- *  holds, and the first member when nobody has pressed a row. Clamped where it is read rather than
- *  stored clamped, so a press of Add member can put the selection on the new member and a press of
- *  Remove can pull it back inside the shortened list without two rules for what a valid row is. */
+/** The member the Members tab edits: the one the picker holds, kept inside the list the draft
+ *  actually holds, and the first member when nobody has touched the picker. Clamped where it is read
+ *  rather than stored clamped, so a press of Add member can put the selection on the new member and a
+ *  press of Remove can pull it back inside the shortened list without two rules for what a valid
+ *  choice is. */
 function chosenMember(count: number): number {
   if (count === 0) return 0;
   return Math.min(Math.max(read(member), 0), count - 1);
-}
-
-/** The member list's second line: the member's own sentence joined onto one line, because a row of a
- *  list is one line tall and a person scanning the roster is comparing members, not reading them. */
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
 }
 
 /** The tab that reads the team: the section that starts one at the top, then the team's own two
@@ -1255,9 +1346,13 @@ function TeamTab(): OrcaNode {
   );
 }
 
-/** The roster, and below it the one member the roster has picked out. The list is how a person says
- *  which member they mean; the editor holds that member alone, so the page is as long as one member
- *  whatever the team's size, and the values a person typed into one member belong to that member. */
+/**
+ * The roster, and below it the one member the roster has picked out. The picker is how a person says
+ * which member they mean, and it carries that member's position rather than its name: while a name
+ * is being edited two members can hold the same words, and two options reading alike must still mean
+ * two members. The editor holds the picked member alone, so the page is as long as one member
+ * whatever the team's size, and the values a person typed into one member belong to that member.
+ */
 function MembersTab(): OrcaNode {
   const doc = draftDocument();
   if (doc === null) return null;
@@ -1266,24 +1361,22 @@ function MembersTab(): OrcaNode {
   const chosen = entries[at];
   return (
     <Stack gap="md">
-      {entries.length === 0 ? (
-        <Text muted>This file holds no member yet, so there is nothing to pick out. Add member puts the first one in.</Text>
-      ) : (
-        <List label="Members">
-          {entries.map((entry, index) => (
-            <ListItem
-              key={positionKey("member", index)}
-              title={clipProp(entry.enabled ? entry.heading : `${entry.heading} (off)`)}
-              description={clipProp(oneLine(entry.whenToUse))}
-              current={index === at}
-              onPress={() => set(member, index)}
-            />
-          ))}
-        </List>
-      )}
-      <Row gap="sm" align="center" wrap>
-        {/* Two presses reach every member: the list picks one, Add member puts a new one on the end,
-            and Remove takes the picked one out. Nothing is written until Save is pressed. */}
+      <Row gap="sm" align="end" wrap>
+        {/* Three presses reach every member: the picker picks one, Add member puts a new one on the
+            end, and Remove takes the picked one out. They stand on one row because they are the three
+            things a person does with the roster, and the editor follows them directly. Nothing is
+            written until Save is pressed. */}
+        <Select
+          label="Member"
+          placeholder="no member to pick yet"
+          value={entries.length === 0 ? undefined : String(at)}
+          options={entries.map((entry, index) => ({
+            value: String(index),
+            label: clipProp(entry.enabled ? entry.heading : `${entry.heading} (off)`),
+          }))}
+          disabled={read(busy) || entries.length === 0}
+          onChange={(value) => pickMember(value)}
+        />
         <Button variant="outline" tone="accent" icon="add" disabled={read(busy)} onPress={() => addMember()}>
           Add member
         </Button>
@@ -1297,9 +1390,22 @@ function MembersTab(): OrcaNode {
           Remove
         </Button>
       </Row>
+      {entries.length === 0 ? (
+        <Text muted>This file holds no member yet, so there is nothing to pick out. Add member puts the first one in.</Text>
+      ) : null}
       {chosen === undefined ? null : <FieldGroup block={chosen.block} doc={doc} />}
     </Stack>
   );
+}
+
+/**
+ * Stand the editor on the member the picker names. The choice carries the member's position, so two
+ * members holding the same words in their name cannot be confused for each other, and an edit a
+ * person typed stays with the member it was typed for.
+ */
+function pickMember(value: string): void {
+  const at = Number(value);
+  if (Number.isInteger(at) && at >= 0) set(member, at);
 }
 
 /** The file, the command that binds the lead, and the entries this host could not answer for. */
@@ -1327,16 +1433,16 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
  * control may carry is shown cut short and disabled, because a save of half a value would write a
  * file nobody wrote.
  *
- * A member's block carries no heading. The roster row a person pressed named the member, and the
- * Name box at the top of the block holds those words as the value they can edit, so a heading over
- * it would print the member's name a third time on one screen without saying anything new. What
+ * A member's block carries no heading. The picker named the member, and the Name box at the top of
+ * the block holds those words as the value they can edit, so a heading over it would print the
+ * member's name a third time on one screen without saying anything new. What
  * stands at the top of a member's block instead is the two decisions about it: whether it is on at
  * all, and whether it may write files.
  */
 function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unknown> }): OrcaNode {
   const switches = block.switches.map((field) => fieldControl(field, doc));
   // The row that opens the block: the words saying whose fields follow, with the switches beside
-  // them. A member's block carries no such words - the roster row above named the member - and then
+  // them. A member's block carries no such words - the picker above named the member - and then
   // the row holds the two switches alone.
   const heading = block.heading === null ? null : <Heading level={3}>{clip(block.heading)}</Heading>;
   const opening =

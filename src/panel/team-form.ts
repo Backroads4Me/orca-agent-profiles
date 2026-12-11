@@ -10,8 +10,8 @@
 //
 // A field's label names the field and nothing else, because whatever stands over it says whose
 // field it is: "Name" under "Lead" is the lead's name, and the "Name" box of one member is that
-// member's, which is why a member's block carries no heading of its own - the roster row a person
-// pressed already named the member, and the Name box holds the same words again. Where a list has
+// member's, which is why a member's block carries no heading of its own - the member the picker names
+// already said which one is meant, and the Name box holds the same words again. Where a list has
 // nothing standing over it - the account of what Save would write - the owner's name goes back in
 // front of the label, so the same field stays recognisable there.
 //
@@ -76,8 +76,8 @@ type Entry = readonly [key: string, label: string, kind: FieldKind, optional: bo
 /**
  * One block of the form: what stands over it, and the controls under it, sorted into the three
  * places the panel puts them. The team's and the lead's blocks are headed by whose fields they are;
- * a member's block is not, because the roster row a person pressed named the member and the Name
- * box below holds those words again.
+ * a member's block is not, because the picker named the member and the Name box below holds those
+ * words again.
  */
 export type FieldBlock = {
   /** The words over the block - "Team" or "Lead" - or nothing for a member's own block. */
@@ -187,17 +187,15 @@ export function leadBlock(document: Record<string, unknown>): FieldBlock {
   return blockOf("Lead", lead, ["lead"], [], LEAD_ROWS, LEAD_SENTENCES);
 }
 
-/** One member as the roster lists it, together with the block that edits it. The panel draws the
- * list and the editor from the same entry, so the row a person presses and the fields that appear
+/** One member as the roster names it, together with the block that edits it. The panel draws the
+ * picker and the editor from the same entry, so the member a person picks and the fields that appear
  * under it cannot describe two different members. */
 export type MemberEntry = {
-  /** The list row's title, and the words the list of changes puts in front of this member's fields:
-   *  the member's own name as the file spells it, or its place in the file when the file leaves it
-   *  unnamed. The editor itself carries no heading, because the row just pressed already said which
+  /** The picker's label for this member, and the words the list of changes puts in front of its
+   *  fields: the member's own name as the file spells it, or its place in the file when the file
+   *  leaves it unnamed. The editor itself carries no heading, because the picker already said which
    *  member is meant and the Name box below holds the same words again. */
   heading: string;
-  /** The list row's second line: the sentence that says when to use this member. */
-  whenToUse: string;
   /** Whether the file has this member on; an absent `enabled` is on, as the schema rules. */
   enabled: boolean;
   /** The block that edits this member. */
@@ -214,7 +212,6 @@ export function memberEntries(document: Record<string, unknown>): readonly Membe
     const heading = name === "" ? `Member ${String(index + 1)}` : name;
     return {
       heading,
-      whenToUse: textAt(member, "whenToUse"),
       enabled: member["enabled"] !== false,
       block: blockOf(null, member, ["members", String(index)], MEMBER_SWITCHES, MEMBER_ROWS, MEMBER_SENTENCES),
     };
@@ -297,7 +294,7 @@ function describeValue(value: string | boolean): string {
 /**
  * The words one change is listed under. A control's label names only the field, because whatever
  * stands over it on the screen says whose it is - the heading of the team's or the lead's group, or
- * the roster row a member was picked out by; this list has neither beside it, so the owner's name
+ * the member the picker was stood on; this list has neither beside it, so the owner's name
  * goes in front and the label's own first letter follows in lower case: "Team name", "Lead bot",
  * "Verifier when to use".
  */

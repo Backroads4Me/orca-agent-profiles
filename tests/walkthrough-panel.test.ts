@@ -77,19 +77,6 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
-/** Every props bag in the tree, for the claims a string cannot carry: a width, a truncate, a wrap. */
-function propsBags(view: TestPanel): Record<string, unknown>[] {
-  const bags: Record<string, unknown>[] = [];
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) node.forEach(walk);
-    else if (node !== null && typeof node === "object") {
-      bags.push(node as Record<string, unknown>);
-      Object.values(node).forEach(walk);
-    }
-  };
-  walk(view.tree());
-  return bags;
-}
 
 /** The listing the worker gives under a refused aim: nothing listed, and the reason it gave. */
 function refusedList(reason: AimedPathRefusal | undefined): TeamList {
@@ -166,12 +153,20 @@ test("an aimed path the worker refused is answered with the reason the worker me
 test("a mis-named file says why it is not among the team files, and keeps the team files", async () => {
   const view = await screen(TEAM, aimedListing([SIBLING], { path: AIMED, listed: false, reason: "not a team file name" }));
   try {
+    // The picker is a control on File & setup, and a control on a tab that is not standing is not
+    // there to choose from, so the screen stands on that tab before its choices are read.
+    await view.select({ type: "Tabs" }, "file");
+    await view.settled();
     const onScreen = drawn(view).join("\n");
     assert.match(onScreen, /does not end in \.team\.json/, "the refusal did not name the rule");
     assert.ok(onScreen.includes("keepme.team.json"), "the directory's real team file was withheld with it");
-    // The aimed path is explained, not offered: it is not one of the entries a person can pick.
-    const entries = propsBags(view).filter((bag) => bag["current"] !== undefined && typeof bag["title"] === "string");
-    assert.ok(!entries.some((bag) => bag["title"] === AIMED), "the mis-named path was offered as a team file to choose");
+    // The aimed path is explained, not offered: it is not one of the files a person can choose.
+    const offered = (view.find({ type: "Select", label: "Open a team file" })?.props["options"] ?? []) as { value: string; label: string }[];
+    assert.ok(offered.length > 0, "the picker drew no file to choose from, so the directory's real team file was withheld with the refusal");
+    assert.ok(
+      !offered.some((option) => option.value === AIMED),
+      `the mis-named path was offered as a team file to choose; the picker offers ${offered.map((option) => option.value).join(", ")}`,
+    );
   } finally {
     await view.unmount();
   }
