@@ -19,6 +19,7 @@ import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
   AgentChoices,
   BindCommandAnswer,
+  BotChoices,
   BotInstallAnswer,
   NewTeamPreview,
   SetMemberResult,
@@ -95,6 +96,13 @@ const CHOICES: AgentChoices = {
       "modelEfforts": {"hosted-one":["high"]},
     },
     {"agent":"claude","models":"unlistable","efforts":["low","medium","high","xhigh","max"]},
+  ],
+};
+const BOT_CHOICES: BotChoices = {
+  "state": "ready",
+  "bots": [
+    {"id":"lead-bot","name":"Lead bot"},
+    {"id":"9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13","name":"Second bot"},
   ],
 };
 const STATUS_HEALTHY: WorkerStatus = {
@@ -239,10 +247,7 @@ const BIND: BindCommandAnswer = {
   "addCommand": "orca-ide bot tools add 'node \"/project/work/.orca/scripts/agent-profiles/mcp-server.mjs\" --team \"/project/work/team.team.json\"' --name agent-profiles --bot 'lead-bot'",
   "removeCommand": "orca-ide bot tools rm agent-profiles --bot 'lead-bot'",
 };
-const BOT_INSTALL: BotInstallAnswer = {
-  "state": "refused",
-  "reason": "could not check whether a bot with the id lead-bot exists: orca-ide bot list --json exited 127 without a JSON answer: unexpected arguments",
-};
+const BOT_INSTALL: BotInstallAnswer = {"state":"refused","reason":"/project/work/.orca/bots is absent, not an existing directory"};
 const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,
   "team": {
@@ -556,6 +561,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND_ABSENT,
       "agent-profiles.botInstall": BOT_INSTALL_ABSENT,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
   /** A file that reads, with two members: the fields, the roster of two, and the two lines that bind the lead. */
@@ -572,6 +578,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND,
       "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
   /** The roster with the second member picked out of it: the list, and that one member's editor below it. */
@@ -588,6 +595,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND,
       "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN },
   },
@@ -605,6 +613,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND,
       "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
   /** A file the shape rules refused, with the two entries they raised listed on it. */
@@ -621,6 +630,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND_REFUSED,
       "agent-profiles.botInstall": BOT_INSTALL_REFUSED,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
   /** The new-team box open over the file on screen, with the presets the worker has on offer. */
@@ -637,6 +647,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND,
       "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN },
   },
@@ -654,6 +665,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.bindCommand": BIND,
       "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
+      "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
 };

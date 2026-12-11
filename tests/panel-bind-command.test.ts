@@ -44,8 +44,10 @@ import {
   type TeamAnswer,
   type TeamDocumentAnswer,
   type TeamList,
+  type BotChoices,
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
@@ -75,6 +77,16 @@ const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
 const LEAD_BOT = "team-delivery";
+/** The owner's bots, as the worker's reading of the bot listing answered them: the one the file's
+ *  lead names, and the one a test chooses in its place. The picker writes the id, so this is where
+ *  a test says which ids the owner's Orca has. */
+const BOTS: BotChoices = {
+  state: "ready",
+  bots: [
+    { id: LEAD_BOT, name: "Delivery bot" },
+    { id: "crew-two", name: "Crew two" },
+  ],
+};
 
 /** The stable copy the command starts, as the worker would name it. */
 const STABLE_SERVER = "/srv/owner/.orca/scripts/agent-profiles/mcp-server.mjs";
@@ -206,6 +218,7 @@ function panelRequests(
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: BOTS,
     [BIND_COMMAND_REQUEST]: (input: TargetedRequest | undefined): BindCommandAnswer => {
       bindInputs.push(structuredClone(input));
       const path = pathOf(input);
@@ -389,7 +402,7 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
     assert.ok(atRest !== undefined, "the line is on the screen before anyone edits");
     assert.ok(atRest.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the bot the saved file holds");
 
-    await view.type(await field(view, "lead", "Bot"), "crew-two", { replace: true });
+    await view.select(await field(view, "lead", "Bot"), "crew-two");
     await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
 
@@ -409,7 +422,7 @@ test("an edit that was never saved changes no part of the command", async () => 
   try {
     const before = addLine(view);
     assert.ok(before !== undefined, "the line is on the screen before anyone edits");
-    await view.type(await field(view, "lead", "Bot"), "crew-two", { replace: true });
+    await view.select(await field(view, "lead", "Bot"), "crew-two");
     await view.settled();
     assert.equal(saved.length, 0, "typing saves nothing, so the file the command describes is the file on disk");
     assert.equal(addLine(view), before, "and the line the owner would paste is the one that was there before the edit");

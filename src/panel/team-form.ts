@@ -38,9 +38,11 @@ export type FieldKind = "text" | "multiline" | "switch";
 /**
  * What a field is chosen from when it is not typed. `agent` answers to the agents this
  * computer has installed; `model` answers to the models the chosen agent offers; `effort`
- * answers to the effort levels it takes. A field with no kind is typed into a box.
+ * answers to the effort levels it takes; `bot` answers to the bots this Orca install has,
+ * where the words on the choice are the bot's name and the value it writes is the bot's id.
+ * A field with no kind is typed into a box.
  */
-export type ChoiceKind = "agent" | "model" | "effort";
+export type ChoiceKind = "agent" | "model" | "effort" | "bot";
 
 export type TeamField = {
   /** The field's path in the document. */
@@ -145,11 +147,13 @@ export type FieldSection = {
 const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", false]]];
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
-/** The lead's fields. The lead runs as an Orca bot, and Orca's own bot settings choose its model
- * and effort, so the form offers neither. `instructions` is the one the schema leaves out when the
- * file has nothing to say about it. */
+/** The lead's fields. The Bot control lists the owner's Orca bots by name and writes the
+ * chosen bot's id, because the id is what ties the file to the bot's folder. The lead runs
+ * as an Orca bot, and Orca's own bot settings choose its model and effort, so the form
+ * offers neither. `instructions` is the one the schema leaves out when the file has nothing
+ * to say about it. */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
-  [["name", "Name", "text", false], ["bot", "Bot", "text", false]],
+  [["name", "Name", "text", false], ["bot", "Bot", "text", false, undefined, undefined, "bot"]],
   [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own

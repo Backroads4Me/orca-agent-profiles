@@ -72,6 +72,8 @@ export const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand" as const;
 export const BOT_INSTALL_REQUEST = "agent-profiles.botInstall" as const;
 /** Ask which agents, models and efforts this host can offer a profile, from the last gather. */
 export const AGENT_CHOICES_REQUEST = "agent-profiles.agentChoices" as const;
+/** Ask which bots this Orca install has, for the field that chooses the lead's bot. */
+export const BOT_CHOICES_REQUEST = "agent-profiles.botChoices" as const;
 
 /** The worker posts this after it has written a team file, so open panels re-read (D18). */
 export const TEAM_CHANGED_EVENT = "agent-profiles.teamChanged" as const;
@@ -87,7 +89,8 @@ export type PanelRequestName =
   | typeof CREATE_TEAM_REQUEST
   | typeof BIND_COMMAND_REQUEST
   | typeof BOT_INSTALL_REQUEST
-  | typeof AGENT_CHOICES_REQUEST;
+  | typeof AGENT_CHOICES_REQUEST
+  | typeof BOT_CHOICES_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
 export const PANEL_REQUESTS: readonly PanelRequestName[] = [
@@ -102,6 +105,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   BIND_COMMAND_REQUEST,
   BOT_INSTALL_REQUEST,
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
 ];
 
 /** The tones Orca's status bar item and badges accept; the worker may not invent others. */
@@ -614,6 +618,22 @@ export type AgentChoice = {
 export type AgentChoices =
   | { state: "ready"; agents: AgentChoice[] }
   | { state: "failed"; reason: string };
+
+/**
+ * One of the owner's bots, as `orca-ide bot list --json` reports it.
+ *
+ * The id is what a team file holds in `lead.bot` and what every bot command names the bot
+ * by; the name is the owner's own words for it, which is what a screen shows beside it.
+ */
+export type BotChoice = {
+  id: string;
+  name: string;
+};
+
+/** The bots this Orca install has, or the reason its listing could not be read. */
+export type BotChoices =
+  | { state: "ready"; bots: BotChoice[] }
+  | { state: "failed"; reason: string };
 /**
  * Every request name the worker answers, and the only names it answers. Handler
  * registration is driven from this list, so a name outside it reaches no handler
@@ -647,6 +667,8 @@ declare module "orca" {
     [BOT_INSTALL_REQUEST]: { input: BotInstallInput; output: BotInstallAnswer };
     // The agent choices read the worker's cached host gather and run nothing themselves.
     [AGENT_CHOICES_REQUEST]: { input: undefined; output: AgentChoices };
+    // The bot choices read the owner's bot listing, which the worker asks Orca for and never writes.
+    [BOT_CHOICES_REQUEST]: { input: undefined; output: BotChoices };
   }
 
   interface PluginPanelEvents {

@@ -40,6 +40,7 @@ import { nodeReadFs } from "../src/shared/team-target.ts";
 import {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_CHOICES_REQUEST,
   BOT_INSTALL_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -52,6 +53,7 @@ import {
   TEAM_STATUS_REQUEST,
   type AgentChoices,
   type BindCommandAnswer,
+  type BotChoices,
   type BotInstallAnswer,
   type NewTeamPreview,
   type PanelRequestName,
@@ -214,6 +216,20 @@ function fakeHostCli(): FakeCli {
           result: { agents: [{ id: "pi" }, { id: "antigravity" }, { id: "claude" }] },
         }),
       },
+      // The owner's bots, as `orca-ide bot list --json` reports them: the id the team file holds
+      // in `lead.bot`, and the name the owner typed for it. The fixture's lead is one of them, so
+      // the printed screens name that bot rather than marking it as one Orca does not have.
+      [JSON.stringify(["bot", "list", "--json"])]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            bots: [
+              { id: "lead-bot", name: "Lead bot", agent: "pi", paused: false, linked: false, specialty: "", chats: [] },
+              { id: "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13", name: "Second bot", agent: "pi", paused: true, linked: false, specialty: "", chats: [] },
+            ],
+          },
+        }),
+      },
     },
     pi: {
       [JSON.stringify(["--list-models"])]: {
@@ -265,6 +281,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     const preview = await ask<NewTeamPreview>(orca, NEW_TEAM_PREVIEW_REQUEST, undefined);
     const recheck = await ask<WorkerStatus>(orca, RECHECK_REQUEST, undefined);
     const choices = await ask<AgentChoices>(orca, AGENT_CHOICES_REQUEST, undefined);
+    const bots = await ask<BotChoices>(orca, BOT_CHOICES_REQUEST, undefined);
 
     // The two requests a press sends. A screen that was not drawn by that press still carries an
     // answer the worker really gives: the file's own bytes handed back earn `unchanged`, and a
@@ -288,6 +305,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       [BIND_COMMAND_REQUEST]: bind,
       [BOT_INSTALL_REQUEST]: botInstall,
       [AGENT_CHOICES_REQUEST]: choices,
+      [BOT_CHOICES_REQUEST]: bots,
       [NEW_TEAM_PREVIEW_REQUEST]: preview,
       [RECHECK_REQUEST]: recheck,
       [SAVE_DOCUMENT_REQUEST]: unchanged,
@@ -350,6 +368,7 @@ const ANSWER_TYPE: Record<PanelRequestName, string> = {
   [BIND_COMMAND_REQUEST]: "BindCommandAnswer",
   [BOT_INSTALL_REQUEST]: "BotInstallAnswer",
   [AGENT_CHOICES_REQUEST]: "AgentChoices",
+  [BOT_CHOICES_REQUEST]: "BotChoices",
 };
 
 /** The const each request's answer is held under, named for the file it was read from. */
@@ -365,6 +384,7 @@ const ANSWER_CONST: Record<PanelRequestName, string> = {
   [BIND_COMMAND_REQUEST]: "BIND",
   [BOT_INSTALL_REQUEST]: "BOT_INSTALL",
   [AGENT_CHOICES_REQUEST]: "CHOICES",
+  [BOT_CHOICES_REQUEST]: "BOT_CHOICES",
 };
 /** What the file behind a scenario is called, in the names of its answers. */
 const FIXTURE_NAME: Record<Fixture, string> = {
@@ -474,6 +494,7 @@ import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
   AgentChoices,
   BindCommandAnswer,
+  BotChoices,
   BotInstallAnswer,
   NewTeamPreview,
   SetMemberResult,

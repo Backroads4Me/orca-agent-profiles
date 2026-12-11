@@ -72,6 +72,7 @@ import {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   BOT_INSTALL_REQUEST,
+  BOT_CHOICES_REQUEST,
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
   UNVERIFIED_WORD,
@@ -94,6 +95,8 @@ import {
   type TeamStatusIssue,
   type AgentChoices,
   type BindCommandAnswer,
+  type BotChoice,
+  type BotChoices,
   type BotInstallAnswer,
   type BotInstallInput,
   type TeamDocumentAnswer,
@@ -159,6 +162,14 @@ const botInstall = atom<BotInstallAnswer | null>(null);
  * reason.
  */
 const agentChoices = atom<AgentChoices | null>(null);
+/**
+ * The owner's bots, as the worker's reading of `orca-ide bot list` answered them: each with the
+ * id a team file holds in `lead.bot` and the name Orca shows for it. The panel asks no bot
+ * command of its own; `botChoices` is its only window onto the bot list, and it is asked with
+ * every other request, so a Reload asks the listing again. No answer keeps the Bot field the box
+ * it is until an answer arrives, and an answer of `failed` says why in the worker's own reason.
+ */
+const botChoices = atom<BotChoices | null>(null);
 /**
  * The field paths whose picker stands on "Other…", which is when the typed box below it is
  * drawn. Memory scope, like the tab and the picked member: which box somebody opened belongs
@@ -559,6 +570,9 @@ async function load(): Promise<void> {
       // The agent, model and effort pickers draw from the worker's last host gather; the panel
       // asks the host through no door but this one.
       ask(AGENT_CHOICES_REQUEST, () => plugin.request(AGENT_CHOICES_REQUEST, undefined, options()), (next) => set(agentChoices, next)),
+      // The Bot picker draws from the worker's reading of the owner's bot list, which the panel
+      // reaches through no door but this one, so a Reload re-reads the listing with the file.
+      ask(BOT_CHOICES_REQUEST, () => plugin.request(BOT_CHOICES_REQUEST, undefined, options()), (next) => set(botChoices, next)),
     ]);
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
@@ -1676,7 +1690,7 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
     // picker still offers what the same field offers on a member that has one, and the first value
     // chosen or typed is what puts the object in the file.
     const holder = holderFor(doc, field.path) ?? {};
-    const spec = choiceSpec(field, holder);
+    const spec = choiceSpec(field, holder, typeof value === "string" ? value : "");
     if (spec !== null) return choiceControl(field, doc, spec);
   }
   const props = {
@@ -1702,7 +1716,7 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
   return (
     <Stack key={positionKey(`editor.${field.path}`, 0)} gap="xs">
       {control}
-      {field.choice === undefined ? null : gatherNote()}
+      {field.choice === undefined ? null : gatherNote(field)}
       {field.description === undefined ? null : <Text muted>{field.description}</Text>}
     </Stack>
   );
@@ -1720,10 +1734,13 @@ const CLAUDE_MODELS: readonly string[] = ["opus", "sonnet", "haiku"];
 /** The effort levels offered when nothing this computer asked said what the agent takes. */
 const UNKNOWN_EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
 
-/** What one host-list picker holds: the choices the gather gave, and the ones the picker adds. */
+/** One choice a picker offers: the value a save writes, and the words the choice reads as. */
+type ChoiceOption = { value: string; label: string };
+
+/** What one host-list picker holds: the choices the host gave, and the ones the picker adds. */
 type ChoiceSpec = {
-  /** The host's own choices for this field, in the order it gave them. */
-  list: readonly string[];
+  /** The picker's choices, in the order it lists them, each with the words it reads as. */
+  options: readonly ChoiceOption[];
   /** Whether "Agent default" is offered; choosing it takes the key out of the file. */
   allowDefault: boolean;
   /** Whether "Other…" is offered; choosing it reveals a box to type a value in. */
@@ -1733,27 +1750,69 @@ type ChoiceSpec = {
 };
 
 /**
- * What the gather's answer offers for one field, or nothing when the host has not answered
+ * The host's own values, each reading as itself, with the file's value beside them when none of
+ * the host's choices carries it. A value the file holds has to stay choosable, because the draft
+ * is the file's parse and a picker that could not name a value would drop it on the next save.
+ */
+function optionsFor(list: readonly string[], value: string): ChoiceOption[] {
+  return [
+    ...list.map((each) => ({ value: each, label: each })),
+    ...(value !== "" && !list.includes(value) ? [{ value, label: value }] : []),
+  ];
+}
+
+/**
+ * The owner's bots as picker choices: each reads as the bot's name and writes the bot's id,
+ * because the id is what the file holds and what every bot command names the bot by. Two bots
+ * that share a name are told apart by the id beside it, the way two team files of one name are
+ * told apart by their paths. The file's own value stays on the list even when no bot carries
+ * it - the presets' placeholder among them - marked as no such bot, so a person can open a file
+ * whose lead names a bot Orca does not have, change another field, and save it unchanged.
+ */
+function botOptions(bots: readonly BotChoice[], value: string): ChoiceOption[] {
+  const shared = new Set<string>();
+  const named = new Set<string>();
+  for (const bot of bots) {
+    if (named.has(bot.name)) shared.add(bot.name);
+    named.add(bot.name);
+  }
+  const options = bots.map((bot) => ({
+    value: bot.id,
+    label: shared.has(bot.name) ? `${bot.name} (${bot.id})` : bot.name,
+  }));
+  if (value !== "" && !options.some((option) => option.value === value)) {
+    options.push({ value, label: `${value} (no such bot)` });
+  }
+  return options;
+}
+
+/**
+ * What the host's answers offer for one field, or nothing when the host has not answered
  * (which leaves the field the box it is until it does). The picker follows the agent the
  * holder names, so a model list, an effort list and the agent box cannot end up describing
  * two different agents.
  */
-function choiceSpec(field: TeamField, holder: Record<string, unknown>): ChoiceSpec | null {
+function choiceSpec(field: TeamField, holder: Record<string, unknown>, value: string): ChoiceSpec | null {
+  if (field.choice === "bot") {
+    const listed = read(botChoices);
+    if (listed === null || listed.state !== "ready") return null;
+    return { options: botOptions(listed.bots, value), allowDefault: false, allowOther: false };
+  }
   const answers = read(agentChoices);
   if (answers === null || answers.state !== "ready") return null;
   if (field.choice === "agent") {
-    return { list: answers.agents.map((entry) => entry.agent), allowDefault: false, allowOther: false };
+    return { options: optionsFor(answers.agents.map((entry) => entry.agent), value), allowDefault: false, allowOther: false };
   }
   const named = holder["agent"];
   const agent = typeof named === "string" ? named : "";
   const record = answers.agents.find((entry) => entry.agent === agent);
   if (field.choice === "model") {
-    if (agent === "claude") return { list: CLAUDE_MODELS, allowDefault: true, allowOther: true };
-    if (record === undefined) return { list: [], allowDefault: true, allowOther: true };
-    if (Array.isArray(record.models)) return { list: record.models, allowDefault: true, allowOther: true };
-    if (record.models === "unlistable") return { list: [], allowDefault: true, allowOther: true };
+    if (agent === "claude") return { options: optionsFor(CLAUDE_MODELS, value), allowDefault: true, allowOther: true };
+    if (record === undefined) return { options: optionsFor([], value), allowDefault: true, allowOther: true };
+    if (Array.isArray(record.models)) return { options: optionsFor(record.models, value), allowDefault: true, allowOther: true };
+    if (record.models === "unlistable") return { options: optionsFor([], value), allowDefault: true, allowOther: true };
     return {
-      list: [],
+      options: optionsFor([], value),
       allowDefault: true,
       allowOther: true,
       note: `${agent} should list its models, and this computer could not read them: ${record.models.failure}`,
@@ -1762,7 +1821,7 @@ function choiceSpec(field: TeamField, holder: Record<string, unknown>): ChoiceSp
   // The model the holder names narrows the list to what that model accepts, as validation does.
   const model = typeof holder["model"] === "string" ? holder["model"].trim() : "";
   const forModel = model === "" ? undefined : record?.modelEfforts?.[model];
-  return { list: forModel ?? record?.efforts ?? UNKNOWN_EFFORTS, allowDefault: true, allowOther: false };
+  return { options: optionsFor(forModel ?? record?.efforts ?? UNKNOWN_EFFORTS, value), allowDefault: true, allowOther: false };
 }
 
 /**
@@ -1780,10 +1839,10 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
   const value = typeof field.read(doc) === "string" ? String(field.read(doc)) : "";
   const seen = new Set<string>();
   const listed: { value: string; label: string }[] = [];
-  for (const each of [...spec.list, ...(value === "" || spec.list.includes(value) ? [] : [value])]) {
-    if (each === "" || each.length > MAX_PROP || seen.has(each)) continue;
-    seen.add(each);
-    listed.push({ value: each, label: clipProp(each) });
+  for (const each of spec.options) {
+    if (each.value === "" || each.value.length > MAX_PROP || each.label.length > MAX_PROP || seen.has(each.value)) continue;
+    seen.add(each.value);
+    listed.push({ value: each.value, label: clipProp(each.label) });
   }
   // The agent picker of a nested object carries the choice that ends the object whole. The schema
   // needs that object to name an agent and a sentence, so an agent taken out of it on its own would
@@ -1802,7 +1861,7 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
     <Stack key={positionKey(`editor.${field.path}`, 0)} gap="xs">
       <Select
         label={clipProp(field.label)}
-        placeholder={field.choice === "agent" ? "choose an agent" : undefined}
+        placeholder={field.choice === "agent" ? "choose an agent" : field.choice === "bot" ? "choose a bot" : undefined}
         value={value === "" ? (endsObject ? CHOICE_NONE : spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
         options={options}
         disabled={read(busy)}
@@ -1835,12 +1894,23 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
 }
 
 /**
- * The worker's reason the host could not be asked, drawn under a field that is a box
- * because of it. No answer draws nothing here: the lines above the body already name a
- * request nobody answered, and a second claim about the same silence would be one more
- * than this panel owns.
+ * The worker's reason a list this field wants could not be read, drawn under the field that is a
+ * box because of it. No answer draws nothing here: the lines above the body already name a
+ * request nobody answered, and a second claim about the same silence would be one more than this
+ * panel owns. A field that failed for its own reason - the bot listing is the worker's read, not
+ * the host gather - says that reason, and says what the person may still do: the box keeps the
+ * value the file holds, so another field can be edited and saved around it.
  */
-function gatherNote(): OrcaNode {
+function gatherNote(field: TeamField): OrcaNode {
+  if (field.choice === "bot") {
+    const listed = read(botChoices);
+    if (listed === null || listed.state !== "failed") return null;
+    return (
+      <Text muted>
+        {clip(`This computer could not say which bots Orca has: ${listed.reason}. The box keeps the id the file holds, and Reload asks Orca again.`)}
+      </Text>
+    );
+  }
   const answers = read(agentChoices);
   if (answers === null || answers.state !== "failed") return null;
   return (
@@ -2008,6 +2078,23 @@ function installDiffChunks(diff: string): string[] | undefined {
   return chunks;
 }
 
+/**
+ * The words this screen has for one bot: the name Orca's own listing gives that id, with the id
+ * beside it, because the id is what the team file holds and what a pasted command names the bot
+ * by. A listing that never answered, or that holds no such id, leaves this screen only the id to
+ * say, and it says that rather than nothing.
+ */
+function botWords(id: string): string {
+  const listed = read(botChoices);
+  const known = listed?.state === "ready" ? listed.bots.find((bot) => bot.id === id) : undefined;
+  return known === undefined ? id : `${known.name} (${id})`;
+}
+
+/** The line naming the bot an install answer is about, drawn inside that answer. */
+function botLine(id: string): OrcaNode {
+  return <Text muted>{clip(`Lead bot: ${botWords(id)}`)}</Text>;
+}
+
 function BotInstallCard(): OrcaNode {
   const answer = read(botInstall);
   const held = read(draft);
@@ -2031,6 +2118,7 @@ function BotInstallCard(): OrcaNode {
         {answer === null ? null : answer.state === "missingBot" ? (
           <Callout tone="warning" title="Create the lead bot first" icon="warning">
             <Text muted>{clip(answer.reason)}</Text>
+            {botLine(answer.bot)}
           </Callout>
         ) : answer.state === "refused" ? (
           <Callout tone="warning" title="Install preview refused" icon="warning">
@@ -2052,10 +2140,12 @@ function BotInstallCard(): OrcaNode {
             <Stack gap="xs">
               {answer.files.map((file, index) => <Text key={positionKey("bot-install-result", index)}>{`${file.wrote ? "Written" : "Already matched"}: ${clip(file.path)}`}</Text>)}
               <Text muted>{answer.registeredTool ? "The profiles MCP tool was registered." : "The profiles MCP tool was already registered."}</Text>
+              {botLine(answer.bot)}
             </Stack>
           </Callout>
         ) : answer.state === "preview" ? (
           <Stack gap="sm">
+            {botLine(answer.bot)}
             {answer.files.map((file, index) => {
               const chunks = diffs[index]?.chunks;
               return (

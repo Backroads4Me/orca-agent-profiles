@@ -41,9 +41,10 @@ import {
   type TeamList,
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -184,6 +185,7 @@ function panelRequests(
       return { state: "document", path, text: file.text, hash: file.hash };
     },
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: ownerBots(),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult | Promise<SetMemberResult> => {
       saved.push(structuredClone(input));
       const answer: SaveAnswer =
@@ -402,7 +404,7 @@ test("an edit is listed by label with the value it holds, and only an edit makes
   const view = await openPanel(requests);
   const edits: readonly (readonly [listedAs: string, owner: string, label: string, value: string])[] = [
     ["Team name", "team", "Name", "Delivery, renamed"],
-    ["Lead bot", "lead", "Bot", "team-delivery-two"],
+    ["Lead bot", "lead", "Bot", "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13"],
   ];
   try {
     assert.deepEqual(view.errors, [], "the panel drew the file without throwing");

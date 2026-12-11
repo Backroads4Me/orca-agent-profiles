@@ -38,9 +38,10 @@ import {
   type TeamList,
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const FILE_B = "/project/work/nightly.team.json";
@@ -233,6 +234,7 @@ function editorRequests(
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusFor(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: ownerBots(),
   };
   return { requests, saved, asked };
 }
@@ -641,9 +643,10 @@ test("every control a person types into stops them at the length the panel can s
     }
     assert.ok(typed.length > 0, "the panel draws controls a person types into");
     const labels = typed.map((control) => String(control.props["label"]));
-    // The three fields the host answers for are pickers in this scenario, not boxes, and the
-    // picker's own contract is proven in `tests/panel-choices.test.ts`.
-    const picked = new Set(["Agent", "Model", "Effort"]);
+    // The four fields this scenario answers for are pickers, not boxes - three from the host
+    // gather, and the lead's bot from Orca's own listing - and the picker's own contract is
+    // proven in `tests/panel-choices.test.ts`.
+    const picked = new Set(["Agent", "Bot", "Model", "Effort"]);
     for (const [, label] of TEXT_FIELDS) {
       if (picked.has(label)) {
         assert.ok(pickedLabels.has(label), `the file's field "${label}" is drawn as a picker, not a box`);

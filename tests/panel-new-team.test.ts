@@ -48,9 +48,10 @@ import {
   type TeamList,
   type WorkerStatus,
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 /** Where the worker's own search runs, which is the directory a `none` answer names. */
 const SEARCHED_FROM = "/project/work";
@@ -202,6 +203,7 @@ function panelRequests(
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(answerFor(input)),
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: ownerBots(),
     // This screen creates a new file and edits none, so a save that reached the worker here is a
     // bug on the screen and is refused rather than left to answer a file nobody is editing.
     [SAVE_DOCUMENT_REQUEST]: { status: "refused", reason: "this screen edits no existing file", team: NO_TEAM },

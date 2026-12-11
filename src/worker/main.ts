@@ -67,6 +67,7 @@ import {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   BOT_INSTALL_REQUEST,
+  BOT_CHOICES_REQUEST,
   FILE_LEFT_AS_IT_IS,
   NEW_TEAM_PREVIEW_REQUEST,
   RECHECK_REQUEST,
@@ -84,6 +85,7 @@ import {
   UNVERIFIED_WORD,
   type BindCommandAnswer,
   type BotInstallInput,
+  type BotChoices,
   type BotInstallAnswer,
   type AgentChoices,
   type CreateTeamInput,
@@ -98,7 +100,7 @@ import {
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
-import { installToBot, previewBotInstall } from "./bot-install.ts";
+import { installToBot, listBots, previewBotInstall } from "./bot-install.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
@@ -132,6 +134,7 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 export {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_CHOICES_REQUEST,
   BOT_INSTALL_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -1527,6 +1530,23 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // read from the worker's cached host gather. Nothing here runs a command; the gather
   // behind this answer is the one the worker starts when it loads and on Check again.
   registerRequest(AGENT_CHOICES_REQUEST, () => agentFacts.choices());
+
+  // The lead's Bot picker: the owner's bots, read the way the install reads them, so the names on
+  // the screen and the folder the install writes come from one listing. The listing is asked when
+  // a panel asks, which is what makes Reload ask it again. A plugin check starts no commands, so
+  // under the guard the host is never asked and the answer carries that reason.
+  registerRequest(BOT_CHOICES_REQUEST, async () => {
+    if (underPluginCheck(deps.env)) {
+      return {
+        state: "failed",
+        reason: "a plugin check starts no commands, so Orca was never asked for its bots",
+      } satisfies BotChoices;
+    }
+    return listBots({
+      env: deps.env,
+      ...(deps.runAgentCommand === undefined ? {} : { run: deps.runAgentCommand }),
+    });
+  });
 
   // The other half of the boundary: the list is not allowed to drift from what is
   // registered in either direction. A request the protocol names and the worker does

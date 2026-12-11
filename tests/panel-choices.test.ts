@@ -23,6 +23,8 @@ import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
+  BOT_INSTALL_REQUEST,
   BIND_COMMAND_REQUEST,
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
@@ -31,7 +33,9 @@ import {
   TEAM_STATUS_REQUEST,
   RECHECK_REQUEST,
   type AgentChoices,
+  type BotChoices,
   type BindCommandAnswer,
+  type BotInstallAnswer,
   type SaveDocumentInput,
   type SetMemberResult,
   type TeamAnswer,
@@ -41,7 +45,7 @@ import {
 } from "../src/shared/protocol.ts";
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -114,7 +118,11 @@ const BIND: BindCommandAnswer = {
  * answered `saved` with the worker's own reading of the sent document, so the panel follows
  * the bytes it just wrote exactly as it does in the sidebar.
  */
-function panelRequests(text: string, choices: AgentChoices = installedAgentChoices()): { requests: MockRequests; saved: SaveDocumentInput[] } {
+function panelRequests(
+  text: string,
+  choices: AgentChoices = installedAgentChoices(),
+  bots: BotChoices = ownerBots(),
+): { requests: MockRequests; saved: SaveDocumentInput[] } {
   const saved: SaveDocumentInput[] = [];
   const doc = JSON.parse(text) as Doc;
   const answer = teamAnswerFor(doc);
@@ -128,6 +136,7 @@ function panelRequests(text: string, choices: AgentChoices = installedAgentChoic
     [TEAM_DOCUMENT_REQUEST]: document,
     [RECHECK_REQUEST]: status,
     [AGENT_CHOICES_REQUEST]: choices,
+    [BOT_CHOICES_REQUEST]: bots,
     [BIND_COMMAND_REQUEST]: BIND,
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
@@ -139,8 +148,12 @@ function panelRequests(text: string, choices: AgentChoices = installedAgentChoic
   return { requests, saved };
 }
 
-async function openPanel(text: string, choices?: AgentChoices): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
-  const { requests, saved } = panelRequests(text, choices);
+async function openPanel(
+  text: string,
+  choices?: AgentChoices,
+  bots?: BotChoices,
+): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
+  const { requests, saved } = panelRequests(text, choices, bots);
   const view = await mount(panel, { host: mockHost({ requests }) });
   await view.settled();
   return { view, saved };
@@ -396,6 +409,193 @@ test("when the host was never asked, the three fields stay boxes and the worker'
     assert.ok(
       JSON.stringify(view.tree()).includes("the gather timed out"),
       "and the field says in the worker's own words why there is no list",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The lead's Bot field. It is a picker like the other three, with one
+// difference worth testing on its own: the words on the choice are the bot's
+// name and the value a save writes is the bot's id, because the id is what
+// ties the team file to the bot's folder.
+// ---------------------------------------------------------------------------
+
+/** The lead of a file whose bot is the first of `ownerBots()`. */
+const LISTED_LEAD = { name: "Coordinator", bot: "lead-bot", agent: "pi" };
+
+test("the Bot field lists the owner's bots by name, and choosing one writes that bot's id", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER], LISTED_LEAD), undefined, ownerBots());
+  try {
+    await showTab(view, "team");
+    assert.deepEqual(
+      optionsOf(view, "Bot").map((option) => option.label),
+      ["Lead bot", "Second bot"],
+      "each choice reads as the bot's own name, with the id it writes kept out of the words a person reads",
+    );
+    assert.equal(picker(view, "Bot").props["value"], "lead-bot", "and the picker stands on the id the file holds");
+    await choose(view, "Bot", "Second bot");
+    await pressSave(view);
+    assert.equal(saved.length, 1, "one save went out");
+    assert.equal(
+      (saved[0]?.doc as Doc)["lead"]["bot"],
+      "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13",
+      "the choice wrote that bot's id, not its name",
+    );
+    assert.equal((saved[0]?.doc as Doc)["lead"]["name"], "Coordinator", "and every key the picker did not touch");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("two bots that share a name are told apart by their ids, and each choice writes its own id", async () => {
+  // The file names the first of the two, so choosing the second is a real edit and the id it
+  // writes is the claim rather than a no-op the screen would answer with a disabled Save.
+  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LISTED_LEAD, bot: "2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c" }), undefined, {
+    state: "ready",
+    bots: [
+      { id: "2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c", name: "Lead bot" },
+      { id: "lead-bot", name: "Lead bot" },
+    ],
+  });
+  try {
+    await showTab(view, "team");
+    assert.deepEqual(
+      optionsOf(view, "Bot").map((option) => option.label),
+      ["Lead bot (2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c)", "Lead bot (lead-bot)"],
+      "two choices that would read alike each carry the id that tells them apart",
+    );
+    await choose(view, "Bot", "Lead bot (lead-bot)");
+    await pressSave(view);
+    assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead-bot", "the second of the two wrote the second bot's id");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a bot the file names that Orca does not have is offered marked as no such bot, and survives a save made for another field", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LISTED_LEAD, bot: "lead" }), undefined, ownerBots());
+  try {
+    await showTab(view, "team");
+    assert.deepEqual(
+      optionsOf(view, "Bot").map((option) => option.label),
+      ["Lead bot", "Second bot", "lead (no such bot)"],
+      "the value the file carries is offered even when no bot carries it, marked as one Orca does not have",
+    );
+    assert.equal(picker(view, "Bot").props["value"], "lead", "and the picker stands on it rather than on a bot of Orca's");
+    await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
+    await pressSave(view);
+    assert.equal((saved[0]?.doc as Doc)["team"]["name"], "Delivery, renamed", "the field that was edited is saved");
+    assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead", "and the bot the file named went back to the file unchanged");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("when the bot list cannot be read, the Bot field keeps the file's value, says why, and another field still saves", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER], LISTED_LEAD), undefined, {
+    state: "failed",
+    reason: "orca-ide bot list --json exited 1 without a JSON answer",
+  });
+  try {
+    await showTab(view, "team");
+    assert.equal(view.find({ type: "Select", label: "Bot" }), null, "a listing that never arrived draws no picker");
+    const box = view.find({ type: "Input", label: "Bot" });
+    assert.ok(box !== null, "the Bot field is the box it is until the listing can be read");
+    assert.equal(box?.props["value"], "lead-bot", "and the box holds the id the file carries");
+    assert.ok(
+      JSON.stringify(view.tree()).includes("orca-ide bot list --json exited 1 without a JSON answer"),
+      "the screen says in the worker's own words why there is no list",
+    );
+    await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
+    await pressSave(view);
+    assert.equal(saved.length, 1, "the unread listing did not hold the save back");
+    assert.equal((saved[0]?.doc as Doc)["team"]["name"], "Delivery, renamed", "the field that was edited is saved");
+    assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead-bot", "and the lead's bot is the file's own, unchanged");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Reload asks Orca for its bots again, the way it asks for the other lists", async () => {
+  let asked = 0;
+  const { requests } = panelRequests(fileText([VERIFIER], LISTED_LEAD));
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        ...requests,
+        [BOT_CHOICES_REQUEST]: () => {
+          asked += 1;
+          return ownerBots();
+        },
+      },
+    }),
+  });
+  try {
+    await view.settled();
+    assert.equal(asked, 1, "opening the panel asks the worker for the bot list");
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.ok(asked >= 2, `a Reload asked the worker for the bot list again (asked ${String(asked)} times)`);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the install preview names the bot its files are for, by the name Orca gives it", async () => {
+  const { requests } = panelRequests(fileText([VERIFIER], LISTED_LEAD), undefined, {
+    state: "ready",
+    bots: [{ id: "lead-bot", name: "Delivery lead" }],
+  });
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        ...requests,
+        [BOT_INSTALL_REQUEST]: {
+          state: "preview",
+          bot: "lead-bot",
+          previewHash: "a".repeat(64),
+          files: [{ path: "/fake/.orca/bots/lead/SOUL.md", before: "old\n", after: "new\n", unchanged: false }],
+          registerTool: true,
+        } satisfies BotInstallAnswer,
+      },
+    }),
+  });
+  try {
+    await showTab(view, "team");
+    await view.press({ type: "Button", text: "Preview install" });
+    await view.settled();
+    assert.ok(
+      JSON.stringify(view.tree()).includes("Lead bot: Delivery lead (lead-bot)"),
+      "the preview says which bot it writes, in the words the owner gave that bot",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the missing-bot callout names the bot the file holds, since Orca has no name for it", async () => {
+  const { requests } = panelRequests(fileText([VERIFIER], { ...LISTED_LEAD, bot: "lead" }), undefined, ownerBots());
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        ...requests,
+        [BOT_INSTALL_REQUEST]: {
+          state: "missingBot",
+          bot: "lead",
+          reason: "No bot in Orca has the id lead. Set the lead's bot to the id of a bot that exists in Orca, then install again.",
+        } satisfies BotInstallAnswer,
+      },
+    }),
+  });
+  try {
+    await showTab(view, "team");
+    await view.press({ type: "Button", text: "Preview install" });
+    await view.settled();
+    assert.ok(
+      JSON.stringify(view.tree()).includes("Lead bot: lead"),
+      "with nothing to name it, the card still says which bot the file is about, by the only words it has",
     );
   } finally {
     await view.unmount();

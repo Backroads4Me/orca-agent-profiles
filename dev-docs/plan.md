@@ -293,6 +293,10 @@ Completed after the MVP handoff:
    host tests verify both prompts reach `SOUL.md` through the confirmed three-file install.
 5. Lead bot by id: `lead.bot` holds the bot's Orca id as `orca-ide bot list` reports it, and
    install writes into the `bots/` folder whose `bot.json` carries that id.
+6. The lead's Bot field is a picker of the owner's Orca bots, asked through
+   `agent-profiles.botChoices`: each choice reads as the bot's name and writes its id, a value no
+   bot carries stays on the list marked as no such bot, an unread listing leaves the field the
+   file's box and says why, Reload re-reads the listing, and the install card names the bot.
 
 Left to do:
 

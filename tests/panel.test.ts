@@ -27,6 +27,7 @@ import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   BIND_COMMAND_REQUEST,
+  BOT_CHOICES_REQUEST,
   BOT_INSTALL_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   PANEL_REQUESTS,
@@ -49,7 +50,7 @@ import {
 } from "../src/shared/protocol.ts";
 import { validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam, validTeamText } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam, validTeamText } from "./team-fixtures.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -161,6 +162,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     [BIND_COMMAND_REQUEST]: bindAnswerFor(team),
     [BOT_INSTALL_REQUEST]: { state: "refused", reason: "a plugin check writes no files and does not run bot commands" } satisfies BotInstallAnswer,
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: ownerBots(),
     ...overrides,
   };
 }
@@ -644,6 +646,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
     [
       "agent-profiles.agentChoices",
       "agent-profiles.bindCommand",
+      "agent-profiles.botChoices",
       "agent-profiles.botInstall",
       "agent-profiles.createTeam",
       "agent-profiles.newTeamPreview",

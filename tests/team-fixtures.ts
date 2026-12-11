@@ -8,7 +8,7 @@
 import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import type { ReadFs } from "../src/worker/teams.ts";
 import { nodeReadFs } from "../src/shared/team-target.ts";
-import type { AgentChoices } from "../src/shared/protocol.ts";
+import type { AgentChoices, BotChoices } from "../src/shared/protocol.ts";
 
 /**
  * The real filesystem, for a test whose fixture tree is already on disk.
@@ -243,6 +243,22 @@ export function installedAgentChoices(): AgentChoices {
       { agent: "pi", models: ["local-model", "local-model-two"], efforts },
       { agent: "antigravity", models: ["hosted-model"], efforts },
       { agent: "claude", models: "unlistable", efforts },
+    ],
+  };
+}
+
+/**
+ * The `botChoices` answer of an Orca with two bots, in the shape the worker's reading of
+ * `orca-ide bot list --json` gives it. The first carries the id every fixture team's lead names,
+ * so a healthy screen can show that lead by name; the second is there because a picker of one
+ * choice says nothing about choosing.
+ */
+export function ownerBots(): BotChoices {
+  return {
+    state: "ready",
+    bots: [
+      { id: "lead-bot", name: "Lead bot" },
+      { id: "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13", name: "Second bot" },
     ],
   };
 }

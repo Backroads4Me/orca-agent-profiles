@@ -27,6 +27,7 @@ import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   AGENT_CHOICES_REQUEST,
+  BOT_CHOICES_REQUEST,
   RECHECK_REQUEST,
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
@@ -42,7 +43,7 @@ import {
 } from "../src/shared/protocol.ts";
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import * as worker from "../src/worker/main.ts";
-import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -142,6 +143,7 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
     [TEAM_DOCUMENT_REQUEST]: document,
     [RECHECK_REQUEST]: status,
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
+    [BOT_CHOICES_REQUEST]: ownerBots(),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult => {
       saved.push(structuredClone(input));
       return { status: "saved", team: teamAnswerFor(input.doc) };

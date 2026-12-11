@@ -23,7 +23,7 @@ import {
   type WriteFs,
 } from "./fs-writer.ts";
 import { botToolCommand } from "./mcp-copy.ts";
-import type { BotInstallAnswer } from "../shared/protocol.ts";
+import type { BotChoices, BotInstallAnswer } from "../shared/protocol.ts";
 import { type ReadFs } from "../shared/team-target.ts";
 
 export type BotInstallDeps = {
@@ -52,11 +52,36 @@ function failureText(result: CliResult): string {
   return stderrText(result) || `exited ${String(result.exit)}`;
 }
 
-async function run(deps: BotInstallDeps, args: readonly string[]): Promise<CliResult> {
+/** What asking Orca for its bots needs: the environment, and the stand-in runner a test brings. */
+export type BotListDeps = Pick<BotInstallDeps, "env" | "run">;
+
+async function run(deps: BotListDeps, args: readonly string[]): Promise<CliResult> {
   const command = resolveOrcaCli(deps.env);
   return deps.run === undefined
     ? runCliAsync(command, args, { env: deps.env, timeoutMs: COMMAND_TIMEOUT_MS })
     : deps.run(command, args);
+}
+
+/**
+ * The owner's bots, as `orca-ide bot list --json` reports them: `.result.bots[]`, each record
+ * carrying at least an `id`, and a `name` the owner typed. The listing holds no folder field, so
+ * a bot's folder comes from the disk alone (see `findBotFolder`); this answers only who the bots
+ * are. A listing that could not be read, or that arrived without one, is a `failed` carrying the
+ * reason rather than an empty list, because the two say different things to a screen.
+ */
+export async function listBots(deps: BotListDeps): Promise<BotChoices> {
+  const listArgs = ["bot", "list", "--json"];
+  let result: CliResult;
+  try {
+    result = await run(deps, listArgs);
+  } catch (error) {
+    return { state: "failed", reason: error instanceof Error ? error.message : String(error) };
+  }
+  const listed = readEnvelope(listArgs, result);
+  if (!listed.ok) return { state: "failed", reason: listed.reason };
+  const bots = botRecords(listed.result);
+  if (bots === undefined) return { state: "failed", reason: "orca-ide bot list --json answered without a bot list" };
+  return { state: "ready", bots };
 }
 
 /**
@@ -164,11 +189,11 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
 
 async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
   const botId = team.team.lead.bot;
-  const listArgs = ["bot", "list", "--json"];
-  const listed = readEnvelope(listArgs, await run(deps, listArgs));
-  if (!listed.ok) return { state: "refused", reason: `could not check whether a bot with the id ${botId} exists: ${listed.reason}` };
-  const bots = botRecords(listed.result);
-  if (bots === undefined) return { state: "refused", reason: "orca-ide bot list --json answered without a bot list" };
+  const listed = await listBots(deps);
+  if (listed.state === "failed") {
+    return { state: "refused", reason: `could not check whether a bot with the id ${botId} exists: ${listed.reason}` };
+  }
+  const bots = listed.bots;
   const record = bots.find((entry) => entry.id === botId);
   if (record === undefined) {
     return {
