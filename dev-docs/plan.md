@@ -13,7 +13,7 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 - [x] U0 Delete import/export. Suite: 704 tests, all passing.
 - [x] U1 Truthful panel check. Suite: 709 tests, all passing.
-- [ ] U2 Draft document
+- [x] U2 Draft document. Suite: 719 tests, all passing.
 - [ ] U3 Shell: header, callouts, the three tabs
 - [ ] U4 Team tab and Members tab. U1's check prints the roster of two; U4 adds the Members tab scenario with the second member selected, which needs the tabs to exist.
 - [ ] Your live check 1 (Members tab)
