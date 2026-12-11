@@ -30,6 +30,7 @@
 // file's own parse.
 
 import { setField } from "../shared/proposal.ts";
+import { nameKey } from "../shared/slots.ts";
 
 /** What a control is: a one-line box, a multi-line box, or a switch. */
 export type FieldKind = "text" | "multiline" | "switch";
@@ -197,8 +198,8 @@ const FALLBACK_SENTENCES: readonly Entry[] = [
 
 /** The objects a member's block edits in a closed section of their own: the member's key that
  * holds the object, the words on the section's handle, and the fields drawn under it. A section
- * carries what the schema declares, which is why the team-level `fallbacks` list has no entry
- * here: no control exists for it, so Save leaves that key exactly as the file holds it. */
+ * carries what the schema declares for one member; the team-level `fallbacks` list is drawn by
+ * `fallbackEntries` instead, because each of its entries names the members it covers. */
 const MEMBER_SECTIONS: readonly {
   key: string;
   title: string;
@@ -301,6 +302,111 @@ export function leadBlock(document: Record<string, unknown>): FieldBlock {
   return blockOf("Lead", lead, ["lead"], [], LEAD_ROWS, LEAD_SENTENCES);
 }
 
+/** One entry of the team-level `fallbacks` list: the run a group of members falls back to. The
+ * same agent, model and effort controls a member's own fallback carries, in the same layout. The
+ * members it covers are not a box: `fallbackCovers` lists them and `setFallbackCover` changes
+ * them, one member at a time, so a name is only ever one the roster holds or one the file holds. */
+const TEAM_FALLBACK_ROWS: readonly (readonly Entry[])[] = [
+  [["agent", "Agent", "text", false, undefined, undefined, "agent"], ["effort", "Effort", "text", true, undefined, undefined, "effort"]],
+  [["model", "Model", "text", true, undefined, undefined, "model"]],
+];
+const TEAM_FALLBACK_SENTENCES: readonly Entry[] = [
+  ["when", "When", "multiline", false, 2, "When the lead should run the members ticked above on this other agent instead"],
+];
+
+/** The file's team-level fallback list, which may be absent or hold entries that are not objects. */
+function fallbackList(document: Record<string, unknown>): readonly Record<string, unknown>[] {
+  const fallbacks = document["fallbacks"];
+  if (!Array.isArray(fallbacks)) return [];
+  return fallbacks.map((entry) => (isRecord(entry) ? entry : {}));
+}
+
+/** One team-level fallback, numbered from 1 in the file's own order, with the block that edits it. */
+export type FallbackEntry = {
+  heading: string;
+  block: FieldBlock;
+};
+
+export function fallbackEntries(document: Record<string, unknown>): readonly FallbackEntry[] {
+  return fallbackList(document).map((entry, index) => ({
+    heading: `Fallback ${String(index + 1)}`,
+    block: blockOf(null, entry, ["fallbacks", String(index)], [], TEAM_FALLBACK_ROWS, TEAM_FALLBACK_SENTENCES),
+  }));
+}
+
+/** One name a team-level fallback can cover, and whether it does. */
+export type FallbackCover = {
+  name: string;
+  covered: boolean;
+  /** Set on a name the fallback holds that no member of the draft carries, so it can be unticked. */
+  unknown?: true;
+};
+
+/** The names one team-level fallback's `for` holds. */
+function coveredNames(entry: Record<string, unknown>): string[] {
+  const names = entry["for"];
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+}
+
+/**
+ * Every member of the draft, in the roster's order, with whether the fallback at `index` covers
+ * it; then every name the fallback holds that no member carries. Names are compared the way the
+ * validator compares them, trimmed and ignoring case.
+ */
+export function fallbackCovers(document: Record<string, unknown>, index: number): readonly FallbackCover[] {
+  const entry = fallbackList(document)[index];
+  if (entry === undefined) return [];
+  const held = coveredNames(entry);
+  const heldKeys = new Set(held.map((name) => nameKey(name)));
+  const memberKeys = new Set<string | undefined>();
+  const covers: FallbackCover[] = [];
+  for (const member of memberList(document)) {
+    const name = textAt(member, "name");
+    const key = nameKey(name);
+    if (key === undefined || memberKeys.has(key)) continue;
+    memberKeys.add(key);
+    covers.push({ name, covered: heldKeys.has(key) });
+  }
+  for (const name of held) {
+    if (!memberKeys.has(nameKey(name))) covers.push({ name, covered: true, unknown: true });
+  }
+  return covers;
+}
+
+/** Put one name into the `for` of the fallback at `index`, or take it out. */
+export function setFallbackCover(document: Record<string, unknown>, index: number, name: string, covered: boolean): boolean {
+  const fallbacks = document["fallbacks"];
+  if (!Array.isArray(fallbacks)) return false;
+  const entry: unknown = fallbacks[index];
+  if (!isRecord(entry)) return false;
+  const key = nameKey(name);
+  if (key === undefined) return false;
+  const held = coveredNames(entry);
+  const has = held.some((each) => nameKey(each) === key);
+  if (has === covered) return false;
+  entry["for"] = covered ? [...held, name.trim()] : held.filter((each) => nameKey(each) !== key);
+  return true;
+}
+
+/** Put a new team-level fallback on the end of the list, starting the list when the file has none.
+ *  It covers nobody and names no agent or when, which the schema refuses until they are filled in. */
+export function appendFallback(document: Record<string, unknown>): number | null {
+  const held = document["fallbacks"];
+  if (held !== undefined && !Array.isArray(held)) return null;
+  const fallbacks: unknown[] = Array.isArray(held) ? held : [];
+  document["fallbacks"] = fallbacks;
+  return fallbacks.push({ for: [], agent: "", when: "" }) - 1;
+}
+
+/** Take the team-level fallback at `index` out, and the list with it when it was the last. */
+export function deleteFallback(document: Record<string, unknown>, index: number): boolean {
+  const fallbacks = document["fallbacks"];
+  if (!Array.isArray(fallbacks) || !Number.isInteger(index) || index < 0 || index >= fallbacks.length) return false;
+  fallbacks.splice(index, 1);
+  if (fallbacks.length === 0) delete document["fallbacks"];
+  return true;
+}
+
 /** One member as the roster names it, together with the block that edits it. The panel draws the
  * picker and the editor from the same entry, so the member a person picks and the fields that appear
  * under it cannot describe two different members. */
@@ -346,7 +452,8 @@ export function fieldsFor(document: Record<string, unknown>): readonly TeamField
   const members = memberEntries(document).flatMap((entry) => blockFields(entry.block));
   const team = teamBlock(document);
   const lead = leadBlock(document);
-  return [...blockFields(team), ...blockFields(lead), ...members];
+  const fallbacks = fallbackEntries(document).flatMap((entry) => blockFields(entry.block));
+  return [...blockFields(team), ...blockFields(lead), ...members, ...fallbacks];
 }
 
 /**
@@ -383,6 +490,10 @@ export function holderFor(document: Record<string, unknown>, path: string): Reco
       return isRecord(nested) ? nested : null;
     }
     return null;
+  }
+  if (root === "fallbacks" && parts.length === 3) {
+    const entry: unknown = Array.isArray(document["fallbacks"]) ? document["fallbacks"][Number(middle)] : undefined;
+    return isRecord(entry) ? entry : null;
   }
   if ((root === "team" || root === "lead") && parts.length === 2) {
     const holder = document[root];
@@ -528,5 +639,23 @@ export function changesFor(
   beforeMembers.forEach((entry, index) => {
     if (!kept.has(index)) changes.push({ label: entry.heading, value: "removed" });
   });
+  // Team-level fallbacks have no identity but their place, so they are compared place by place.
+  const beforeFallbacks = fallbackEntries(file);
+  const afterFallbacks = fallbackEntries(draft);
+  const beforeLists = fallbackList(file);
+  const afterLists = fallbackList(draft);
+  afterFallbacks.forEach((entry, index) => {
+    const was = beforeFallbacks[index];
+    if (was === undefined) {
+      changes.push({ label: entry.heading, value: "added" });
+      return;
+    }
+    const covers = coveredNames(afterLists[index] ?? {}).join(", ");
+    if (coveredNames(beforeLists[index] ?? {}).join(", ") !== covers) {
+      changes.push({ label: `${entry.heading} for`, value: covers === "" ? "(nobody)" : covers });
+    }
+    compare(entry.heading, was.block, entry.block);
+  });
+  beforeFallbacks.slice(afterFallbacks.length).forEach((entry) => changes.push({ label: entry.heading, value: "removed" }));
   return changes;
 }

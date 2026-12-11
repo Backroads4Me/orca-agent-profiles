@@ -44,6 +44,7 @@ import {
   Button,
   Callout,
   Card,
+  Checkbox,
   Code,
   Collapsible,
   EmptyState,
@@ -98,12 +99,17 @@ import {
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
 import {
+  appendFallback,
   applyEdit,
   changesFor,
+  deleteFallback,
   dropSection,
+  fallbackCovers,
+  fallbackEntries,
   holderFor,
   leadBlock,
   memberEntries,
+  setFallbackCover,
   teamBlock,
   type Change,
   type FieldBlock,
@@ -501,6 +507,27 @@ export function removeMember(index: number): boolean {
   if (!removed) return false;
   set(member, Math.max(0, Math.min(read(member), left - 1)));
   return true;
+}
+
+/** Put a new team-level fallback on the end of the draft's list. Gives its place, or nothing when the
+ *  file holds a `fallbacks` key that is not a list. */
+export function addFallback(): number | null {
+  let at: number | null = null;
+  editDraft((doc) => {
+    at = appendFallback(doc);
+    return at !== null;
+  });
+  return at;
+}
+
+/** Take the team-level fallback at `index` out of the draft. */
+export function removeFallback(index: number): boolean {
+  return editDraft((doc) => deleteFallback(doc, index));
+}
+
+/** Tick or untick one member in the `for` of the team-level fallback at `index`. */
+export function coverFallback(index: number, name: string, covered: boolean): boolean {
+  return editDraft((doc) => setFallbackCover(doc, index, name, covered));
 }
 
 async function load(): Promise<void> {
@@ -1393,7 +1420,53 @@ function TeamTab(): OrcaNode {
       <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
       {doc === null ? null : <FieldGroup block={teamBlock(doc)} doc={doc} />}
       {doc === null ? null : <FieldGroup block={leadBlock(doc)} doc={doc} />}
+      {doc === null ? null : <TeamFallbacks doc={doc} />}
     </Stack>
+  );
+}
+
+/**
+ * The team-level fallbacks: each one a run that the members ticked in it fall back to, and the
+ * sentence that tells the lead when. A member's own Fallback section is for one member; these are
+ * for a run several members share.
+ */
+function TeamFallbacks({ doc }: { doc: Record<string, unknown> }): OrcaNode {
+  const entries = fallbackEntries(doc);
+  return (
+    <Box border radius="md" padding="md">
+      <Stack gap="sm">
+        <Row gap="sm" align="center" wrap>
+          <Heading level={3}>Team fallbacks</Heading>
+          <Button variant="outline" tone="accent" icon="add" disabled={read(busy)} onPress={() => addFallback()}>
+            Add fallback
+          </Button>
+        </Row>
+        <Text muted>Another agent, model and effort that the ticked members run on, and when the lead should switch to it.</Text>
+        {entries.map((entry, index) => (
+          <Stack key={positionKey("team.fallback", index)} gap="sm">
+            <Row gap="sm" align="center" wrap>
+              <Text>{clip(entry.heading)}</Text>
+              <Button variant="ghost" tone="danger" icon="delete" disabled={read(busy)} onPress={() => removeFallback(index)}>
+                Remove
+              </Button>
+            </Row>
+            <Text muted>For these members:</Text>
+            <Row gap="sm" wrap>
+              {fallbackCovers(doc, index).map((cover, at) => (
+                <Checkbox
+                  key={positionKey(`team.fallback.${String(index)}.for`, at)}
+                  label={clipProp(cover.unknown === true ? `${cover.name} (no such member)` : cover.name)}
+                  checked={cover.covered}
+                  disabled={read(busy)}
+                  onChange={(next: boolean) => coverFallback(index, cover.name, next)}
+                />
+              ))}
+            </Row>
+            {blockLines(entry.block, doc)}
+          </Stack>
+        ))}
+      </Stack>
+    </Box>
   );
 }
 
