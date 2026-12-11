@@ -884,8 +884,8 @@ test("the panel and the worker agree on one host, through the real handlers", as
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
       await showTab(view, "members");
       // The picker offers the members the file holds, and the editor below it holds the one the
-      // picker stands on - the first, until somebody moves it. Its two switches are the file's own
-      // `enabled` and `writes`; the roster writes nothing, so this is the only place either exists.
+      // picker stands on - the first, until somebody moves it. Its three switches are the file's own
+      // `enabled`, `pinned` and `writes`; the roster writes nothing, so this is the only place they exist.
       assert.deepEqual(
         memberChoices(view).map((option) => option.label),
         ["Engineer", "Reviewer"],
@@ -893,8 +893,8 @@ test("the panel and the worker agree on one host, through the real handlers", as
       );
       assert.deepEqual(
         view.findAll({ type: "Switch" }).map((element) => element.label),
-        ["Enabled", "Can write files"],
-        "the member on screen carries the file's two switches, and no other member carries any",
+        ["Enabled", "Pinned", "Can write files"],
+        "the member on screen carries its three switches, and no other member carries any",
       );
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 

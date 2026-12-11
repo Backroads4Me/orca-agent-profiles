@@ -1548,7 +1548,7 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
 
 /**
  * One bordered group of the form: what stands over it, and the controls the block names under it -
- * the two switches together on the top row, the one-line boxes a row at a time in grids that fold
+ * the switches together on the top row, the one-line boxes a row at a time in grids that fold
  * away in a narrow panel, and the sentences one to a row in the order the file is read.
  *
  * The draft is the document the worker handed over, parsed, and every control reads and edits it,
@@ -1559,8 +1559,8 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
  * A member's block carries no heading. The picker named the member, and the Name box at the top of
  * the block holds those words as the value they can edit, so a heading over it would print the
  * member's name a third time on one screen without saying anything new. What
- * stands at the top of a member's block instead is the two decisions about it: whether it is on at
- * all, and whether it may write files.
+ * stands at the top of a member's block instead are its three switches: whether it is on, whether
+ * its run is pinned to its chosen model, and whether it may write files.
  */
 function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unknown> }): OrcaNode {
   return (
@@ -1583,7 +1583,7 @@ function blockLines(block: FieldBlock, doc: Record<string, unknown>): OrcaNode[]
   const switches = block.switches.map((field) => fieldControl(field, doc));
   // The row that opens the block: the words saying whose fields follow, with the switches beside
   // them. A member's block carries no such words - the picker above named the member - and then
-  // the row holds the two switches alone.
+  // the row holds the switches alone.
   const heading = block.heading === null ? null : <Heading level={3}>{clip(block.heading)}</Heading>;
   const opening =
     block.heading === null && switches.length === 0 ? null : (

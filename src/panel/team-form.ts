@@ -98,6 +98,8 @@ type Entry = readonly [
    *  section above the control already says where the field is, and the list has no such word
    *  beside it, where "agent" alone would name two fields of one member at once. */
   group?: string,
+  /** The switch value when the file does not carry the key. */
+  defaultWhenAbsent?: boolean,
 ];
 
 /**
@@ -157,11 +159,11 @@ const LEAD_SENTENCES: readonly Entry[] = [["instructions", "Role prompt", "multi
 /** The member fields, in the order a person reads one member. A member
  * cannot be written without its name, its whenToUse, its agent and its writes; the rest the
  * schema leaves out when the file has nothing to say. What a member is for and what it is not for
- * are sentences, so both are boxes a person writes several lines into. A switch the file says
- * nothing about is on: that is the schema's answer to an absent `enabled` or `writes`, and the form
- * shows the member as it holds it. */
+ * are sentences, so both are boxes a person writes several lines into. An absent `enabled` means
+ * on, while an absent `pinned` means off; each switch shows the schema's answer for its own key. */
 const MEMBER_SWITCHES: readonly Entry[] = [
   ["enabled", "Enabled", "switch", false],
+  ["pinned", "Pinned", "switch", true, undefined, undefined, undefined, undefined, false],
   ["writes", "Can write files", "switch", false],
 ];
 /** The one-line boxes, a row at a time. The agent and the effort share a row: both say how the host
@@ -230,7 +232,7 @@ function fieldsOf(
   prefix: readonly string[],
   entries: readonly Entry[],
 ): TeamField[] {
-  return entries.map(([key, label, kind, optional, rows, description, choice, group]) => ({
+  return entries.map(([key, label, kind, optional, rows, description, choice, group, defaultWhenAbsent]) => ({
     path: [...prefix, key].join("."),
     label,
     kind,
@@ -239,7 +241,11 @@ function fieldsOf(
     optional,
     ...(rows === undefined ? {} : { rows }),
     ...(description === undefined ? {} : { description }),
-    read: () => (kind === "switch" ? holder[key] !== false : textAt(holder, key)),
+    read: () => {
+      if (kind !== "switch") return textAt(holder, key);
+      if (holder[key] === undefined) return defaultWhenAbsent ?? true;
+      return holder[key] !== false;
+    },
   }));
 }
 

@@ -228,6 +228,33 @@ test("a panel that opens edits the first member of the file", async () => {
   }
 });
 
+test("Pinned starts off when absent and saves only the member whose switch was changed", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER, BUILDER]));
+  try {
+    await pickMember(view, "Verifier");
+    assert.equal(controlFor(view, "Pinned").props["checked"], false, "an absent pinned key means off");
+    await view.toggle(controlFor(view, "Pinned"));
+    await view.settled();
+    assert.equal(controlFor(view, "Pinned").props["checked"], true, "the picked member's switch turns on");
+
+    await pickMember(view, "Builder");
+    assert.equal(controlFor(view, "Pinned").props["checked"], false, "the other member keeps its own default");
+    await pickMember(view, "Verifier");
+    assert.equal(controlFor(view, "Pinned").props["checked"], true, "the first member keeps its edit when selected again");
+
+    const save = view.find({ type: "Button", text: /^Save/ });
+    assert.ok(save !== null, "the panel draws Save");
+    if (save !== null) await view.press(save);
+    await view.settled();
+    const doc = saved[0]?.doc as { members: Record<string, unknown>[] } | undefined;
+    assert.ok(doc !== undefined, "Save carries the draft document");
+    assert.equal(doc?.members[0]?.["pinned"], true, "the selected member's pinned key is written");
+    assert.equal("pinned" in (doc?.members[1] ?? {}), false, "the untouched member remains unpinned");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("picking another member moves the editor, and each member keeps what was typed into it", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER, BUILDER]));
   try {

@@ -137,13 +137,14 @@ const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: stri
   ["Builder", "Role prompt", MEMBER_2.instructions],
 ];
 
-/** The two switches of a member. Verifier's `enabled` is absent from the file, so it shows on, and
- *  Builder's is in the file as off. Both ride the one row that opens the member's block. */
+/** The member switches. An absent `enabled` shows on, while an absent `pinned` shows off. */
 const SWITCH_FIELDS: readonly (readonly [owner: string, label: string, value: boolean])[] = [
   ["Verifier", "Can write files", false],
   ["Verifier", "Enabled", true],
+  ["Verifier", "Pinned", false],
   ["Builder", "Can write files", true],
   ["Builder", "Enabled", false],
+  ["Builder", "Pinned", false],
 ];
 
 /** Keys the file carries that no field is offered for, each with the word its label would carry. */
@@ -823,17 +824,17 @@ test("the Team tab draws Save above the form and its two groups in the order the
   }
 });
 
-test("the Members tab offers the roster in one picker and edits one member, whose two switches open its block", async () => {
+test("the Members tab offers the roster in one picker and edits one member, whose switches open its block", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     await chooseMember(view, "Builder");
-    // One member's editor, in the order a person reads one member: the two decisions about it, the
+    // One member's editor, in the order a person reads one member: its three switches, the
     // one-line boxes it runs on, then the sentences written for it. The member's name heads nothing -
     // the picker above said which member this is, and the Name box holds those words as the value a
     // person can edit.
     drawnRun(view, [
-      "Enabled", "Can write files",
+      "Enabled", "Pinned", "Can write files",
       "Name", "Agent", "Effort", "Model",
       "When to use", "Not for", "Role prompt",
     ]);
@@ -917,7 +918,7 @@ test("each role prompt says what it is for, beside the box it is written into", 
     await view.unmount();
   }
 });
-test("a member's block carries no heading, and its two switches open it on one row", async () => {
+test("a member's block carries no heading, and its switches open it on one row", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
@@ -929,8 +930,8 @@ test("a member's block carries no heading, and its two switches open it on one r
     );
     assert.deepEqual(
       switchRows(view),
-      [["Enabled", "Can write files"]],
-      "the two decisions about the member ride one row, and it is the only row of switches the block draws",
+      [["Enabled", "Pinned", "Can write files"]],
+      "the three switches ride one row, and it is the only row of switches the block draws",
     );
   } finally {
     await view.unmount();
