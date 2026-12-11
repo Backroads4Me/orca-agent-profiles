@@ -176,10 +176,15 @@ async function pressRow(view: TestPanel, name: string): Promise<void> {
   await view.settled();
 }
 
-/** The heading over the editor: the name of the member the roster has picked out. */
-function editorHeading(view: TestPanel): string {
-  const heading = view.findAll({ type: "Heading" }).map((element) => String(element.text ?? "")).find((text) => text !== "Delivery");
-  return heading ?? "";
+/**
+ * The name the editor holds, read out of the Name box.
+ *
+ * Nothing inside a member's block says which member it is - the roster row a person pressed does
+ * that, and a heading over the block would say the same words a third time - so the box holding the
+ * member's own name is what a test reads to tell which member the editor turned to.
+ */
+function editorName(view: TestPanel): string {
+  return String(view.valueOf(controlFor(view, "Name")) ?? "");
 }
 
 /** Press the button whose own word is `word`, and say what the screen drew when there is none. */
@@ -204,7 +209,7 @@ test("a panel that opens edits the first member of the file", async () => {
     assert.deepEqual(rosterRows(view), ["Verifier", "Builder (off)"], "the roster lists the file's two members and marks the one it holds off");
     const current = view.findAll({ type: "ListItem" }).filter((row) => row.props["current"] === true).map((row) => String(row.label));
     assert.deepEqual(current, ["Verifier"], "and the member it edits before anybody has pressed a row is the file's first");
-    assert.equal(editorHeading(view), "Verifier", "the editor is headed by that member's own name");
+    assert.equal(editorName(view), "Verifier", "and the fields on screen are that member's own");
   } finally {
     await view.unmount();
   }
@@ -214,17 +219,17 @@ test("pressing a row moves the editor, and each member keeps what was typed into
   const { view, saved } = await openPanel(fileText([VERIFIER, BUILDER]));
   try {
     await pressRow(view, "Builder");
-    assert.equal(editorHeading(view), "Builder", "the pressed member is the one the editor now holds");
-    await view.type(controlFor(view, "Instructions"), "Build it twice and compare.", { replace: true });
+    assert.equal(editorName(view), "Builder", "the pressed member is the one the editor now holds");
+    await view.type(controlFor(view, "Role prompt"), "Build it twice and compare.", { replace: true });
 
     // Selecting another member is not an edit and drops none: the screen turns to the other member,
     // and the words typed into the first one stay with the member they were typed into.
     await pressRow(view, "Verifier");
-    assert.equal(editorHeading(view), "Verifier", "the editor followed the row that was pressed");
-    assert.equal(view.valueOf(controlFor(view, "Instructions")), VERIFIER.instructions, "the member nobody typed into still holds the file");
+    assert.equal(editorName(view), "Verifier", "the editor followed the row that was pressed");
+    assert.equal(view.valueOf(controlFor(view, "Role prompt")), VERIFIER.instructions, "the member nobody typed into still holds the file");
     await pressRow(view, "Builder");
     assert.equal(
-      view.valueOf(controlFor(view, "Instructions")),
+      view.valueOf(controlFor(view, "Role prompt")),
       "Build it twice and compare.",
       "and the edit a person typed is where they left it, though the screen went and came back",
     );
@@ -244,13 +249,17 @@ test("Add member puts the new member on the end of the list and edits it", async
       ["Verifier", "Builder (off)", "New member"],
       "the new member is on the list, on the end, and the rows a person pressed are still there",
     );
-    assert.equal(editorHeading(view), "New member", "the screen turned to the member that has nothing filled in yet");
+    assert.deepEqual(
+      view.findAll({ type: "ListItem" }).filter((row) => row.props["current"] === true).map((row) => String(row.label)),
+      ["New member"],
+      "the screen turned to the member that has nothing filled in yet",
+    );
     assert.equal(view.valueOf(controlFor(view, "Name")), "New member", "and its fields are the ones on screen");
 
     // The member that was on screen before the press keeps its own values, and the member above it
     // keeps its own: a new row takes its place from the end of the list, not from beside them.
     await pressRow(view, "Builder");
-    assert.equal(view.valueOf(controlFor(view, "Instructions")), BUILDER.instructions, "the member that was edited before the press holds the file still");
+    assert.equal(view.valueOf(controlFor(view, "Role prompt")), BUILDER.instructions, "the member that was edited before the press holds the file still");
     await pressRow(view, "Verifier");
     assert.equal(view.valueOf(controlFor(view, "Agent")), VERIFIER.agent, "and so does the member that was never touched");
   } finally {
@@ -264,8 +273,8 @@ test("Remove takes the picked member out with its own values and leaves the othe
     await pressRow(view, "Verifier");
     await pressButton(view, "Remove");
     assert.deepEqual(rosterRows(view), ["Builder (off)"], "the member that was pressed left the list, and the other stayed");
-    assert.equal(editorHeading(view), "Builder", "the editor is on the member that is left");
-    assert.equal(view.valueOf(controlFor(view, "Instructions")), BUILDER.instructions, "which kept its own instructions through the removal");
+    assert.equal(editorName(view), "Builder", "the editor is on the member that is left");
+    assert.equal(view.valueOf(controlFor(view, "Role prompt")), BUILDER.instructions, "which kept its own instructions through the removal");
     assert.equal(
       view.findAll({ type: "ListItem" }).filter((row) => row.props["current"] === true).length,
       1,

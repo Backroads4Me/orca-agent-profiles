@@ -1318,29 +1318,46 @@ function FileSetupTab({ answer }: { answer: TeamAnswer }): OrcaNode {
 }
 
 /**
- * One bordered group of the form: the heading a person reads, and the controls the block names under
- * it - the switches on the heading's own row, the one-line boxes in a grid that folds away in a
- * narrow panel, and the sentences one to a row in the order the file is read.
+ * One bordered group of the form: what stands over it, and the controls the block names under it -
+ * the two switches together on the top row, the one-line boxes a row at a time in grids that fold
+ * away in a narrow panel, and the sentences one to a row in the order the file is read.
  *
  * The draft is the document the worker handed over, parsed, and every control reads and edits it,
  * so a key no control shows stays in it as the file holds it. A field whose value is longer than a
  * control may carry is shown cut short and disabled, because a save of half a value would write a
  * file nobody wrote.
  *
- * The heading is drawn from the block, and the block for a member is that member's own name, so the
- * two decisions about a member - whether it is on and whether it may write files - are read beside
- * the name they belong to instead of two rows further down.
+ * A member's block carries no heading. The roster row a person pressed named the member, and the
+ * Name box at the top of the block holds those words as the value they can edit, so a heading over
+ * it would print the member's name a third time on one screen without saying anything new. What
+ * stands at the top of a member's block instead is the two decisions about it: whether it is on at
+ * all, and whether it may write files.
  */
 function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unknown> }): OrcaNode {
+  const switches = block.switches.map((field) => fieldControl(field, doc));
+  // The row that opens the block: the words saying whose fields follow, with the switches beside
+  // them. A member's block carries no such words - the roster row above named the member - and then
+  // the row holds the two switches alone.
+  const heading = block.heading === null ? null : <Heading level={3}>{clip(block.heading)}</Heading>;
+  const opening =
+    block.heading === null && switches.length === 0 ? null : (
+      <Row gap="sm" align="center" wrap>
+        {heading}
+        {switches}
+      </Row>
+    );
   return (
     <Box border radius="md" padding="md">
       <Stack gap="sm">
-        <Row gap="sm" align="center" wrap>
-          <Heading level={3}>{clip(block.heading)}</Heading>
-          {block.switches.map((field) => fieldControl(field, doc))}
-        </Row>
-        {block.cells.length === 0 ? null : (
-          <Grid minItemWidth="sm">{block.cells.map((field) => fieldControl(field, doc))}</Grid>
+        {opening}
+        {/* One Grid per row of the table, so the pair in a row sits beside its partner and a row
+            holding one control gives that control the whole width of the box. */}
+        {block.rows.map((row, index) =>
+          row.length === 0 ? null : (
+            <Grid key={positionKey("row", index)} minItemWidth="sm">
+              {row.map((field) => fieldControl(field, doc))}
+            </Grid>
+          ),
         )}
         {block.sentences.map((field) => fieldControl(field, doc))}
       </Stack>
@@ -1348,7 +1365,11 @@ function FieldGroup({ block, doc }: { block: FieldBlock; doc: Record<string, unk
   );
 }
 
-/** One control for one field, reading the draft and editing a copy of it. */
+/**
+ * One control for one field, reading the draft and editing a copy of it, with the sentence saying
+ * what the field is for drawn under it when the field carries one. The words belong to the field
+ * rather than to this screen, so the lead's role prompt and a member's each say what theirs does.
+ */
 function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode {
   const value = field.read(doc);
   const tooLong = typeof value === "string" && value.length > MAX_PROP;
@@ -1364,12 +1385,19 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
   // drawing at, so nobody is left holding an edit the screen cannot show them whole. The
   // value an edit holds therefore never exceeds what a control may carry as a prop.
   const typedProps = { ...props, maxLength: MAX_PROP };
-  return field.kind === "switch" ? (
-    <Switch key={positionKey(`editor.${field.path}`, 0)} {...props} checked={shown === true} />
-  ) : field.kind === "multiline" ? (
-    <Textarea key={positionKey(`editor.${field.path}`, 0)} {...typedProps} rows={field.rows ?? 3} value={String(shown)} />
-  ) : (
-    <Input key={positionKey(`editor.${field.path}`, 0)} {...typedProps} value={String(shown)} />
+  const control =
+    field.kind === "switch" ? (
+      <Switch {...props} checked={shown === true} />
+    ) : field.kind === "multiline" ? (
+      <Textarea {...typedProps} rows={field.rows ?? 3} value={String(shown)} />
+    ) : (
+      <Input {...typedProps} value={String(shown)} />
+    );
+  return (
+    <Stack key={positionKey(`editor.${field.path}`, 0)} gap="xs">
+      {control}
+      {field.description === undefined ? null : <Text muted>{field.description}</Text>}
+    </Stack>
   );
 }
 
