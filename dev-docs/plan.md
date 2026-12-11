@@ -5,25 +5,50 @@ line of a slice when it passes. The previous plan, decision record and review
 notes are archived outside git in `local/archive/`, and the full pre-overhaul
 tree is the `pre-overhaul` tag.
 
+## UI redesign checklist
+
+The owner's list for the panel redesign. `dev-docs/ui-redesign.md` holds each
+slice, what it builds, and when it is done. All of it sits on the local branch
+`ui`; nothing is pushed.
+
+- [x] U0 Delete import/export. Suite: 704 tests, all passing.
+- [x] U1 Truthful panel check. Suite: 709 tests, all passing.
+- [x] U2 Draft document. Suite: 719 tests, all passing.
+- [x] U3 Shell: header, callouts, the three tabs. Suite: 725 tests, all passing.
+- [x] U4 Team tab and Members tab. Suite: 732 tests, all passing. The check now prints the Members tab with the second member's editor open.
+- [x] U4b The owner's 12 fixes. The agent, model and effort fields become pickers answered by the host, for the lead, a member, and a member's `fallback`; the lead carries an `effort` of its own; the roster, the found team files and New team sit at the top of their tabs; the header holds one Reload and the save button, and the path moves to File & setup. Suite: 783 tests, all passing.
+- [ ] Your live check 1 (Members tab)
+- [ ] U5 Effort everywhere
+- [ ] U6 Advanced fields
+- [ ] U7 New team at the top, and empty states
+- [ ] Your live check 2 (New team)
+- [ ] U8 Polish
+- [ ] R: Sonnet review
+
 ## Needs you
 
-The shape of the suite on `main`, and the calls that are the owner's alone.
+The panel's live check, now that U4b has drawn it. Orca needs no restart: the plugin runs as a dev
+plugin from this folder and reloads its worker after `npm run build`. Close and reopen the panel,
+open a team file and try:
 
-- `main` holds the trimmed suite: 816 tests, all passing, down from 898, and it carries `dev-docs/ui-plan.md`. The 82 tests that came out were 39 on schema, presets, privacy and paths, 19 on the team CLI and the CLI, 15 on the panel, editor, worker and save, and 9 on install and dispatch.
-- A mutation run broke the code in 65 ways, and both the old suite and the trimmed one caught every one of them. 33 of those breaks are now caught by fewer tests than before, and one, near `src/shared/presets.ts:220`, went from 2 tests to 1.
-- Only 198 of the 816 tests sit in files that hold no save, safety, install or dispatch behavior, so most of the suite guards behavior. Cutting further means giving up tests that are not about wording, not duplicates, and not about code that is already gone.
-- Two calls are the owner's: whether to cut the suite further, and where; and which UI problems in `dev-docs/ui-plan.md` to fix first. The owner is reading that plan and has chosen no fix yet, including whether the lead gets an effort field, which is entry 8 and a decision before it is a control.
-
-The four deletion passes left these questions open, each checked against the code:
-
-- Are the deferred CLI features still wanted? In `src/`, `src/shared/scrubber.ts` and `src/shared/model-sources.ts` are reached only from `src/cli/team-cli.ts` and `src/shared/host-facts.ts`, and 51 tests sit in their two files, `tests/scrubber.test.ts` and `tests/model-sources.test.ts`. `src/shared/preset-provider.ts` and `src/shared/presets.ts` are not in that set: the worker reaches them for the panel's new-team flow.
-- If that CLI chain stays, can `src/shared/flags.ts` thin to `launchFlags` alone? Its `launchArgv`, `workerStartArgv`, `flagValue` and its model and effort prefix fields have no caller in `src/`.
-- Does the suite want its doc-comment rule back as a lint step? Nothing now fails when a doc comment stops sitting above the code it describes.
-- Does `productionDeps` want a wiring test of its own? Only `tests/install-skills.test.ts` and `tests/team-cli-artifact.test.ts` reach it today, each for its own reason.
-- Should the build-contract checks stay in `tests/panel.test.ts`? Three of them read `orca-plugin.json`, `build.mjs` and the built bundle as text, which is build behavior rather than panel behavior.
-- Should a test pin that a shipped preset leaves the lead's `dispatchSkill` unset, so the plugin's own default decides it? `src/shared/defaults.ts` makes that default enabled, and nothing now says the presets stay silent about the key.
-- Should the installer get a permission test of its own? `tests/mcp-copy.test.ts` pins the widened-bits and unverified answers and `tests/fs-writer.test.ts` pins the writer's rule, but no test writes over a file standing at unusual bits and reads those bits back at the installer level.
-- Should `tests/mcp-copy.test.ts` keep the test that reads the installer's own source with regular expressions? Its note says swapping the policy door for the writer's own would change no observable outcome, so it guards structure rather than behavior.
+- The Team tab: choose an Effort beside the lead's Agent and save. A lead's effort saves without a
+  model. The level goes into the file, and the dispatch skill does not read it yet: the lead still
+  runs as the bot tool launched it, which is U5's to wire.
+- The header: edit a field and press "Discard changes", which puts every field back to the file.
+  "Reload" is a worded button beside Save that re-reads the file and checks it again.
+- The Model pickers list pi's models. Agent commands are looked up on the worker's PATH and then on
+  the PATH of the account's interactive login shell, where pi's installer adds its folder.
+- File & setup: settings that could not be checked on this computer fold into one line, "Couldn't
+  check N settings on this computer", which opens to one line for each cause.
+- The Members tab: press a member's "Fallback" handle, fill in the agent, model, effort and when, and
+  save. The when has to say something, because it is the sentence that tells the lead when the other
+  run takes over, and Save refuses a fallback without one. To take the whole fallback back out, choose
+  "None" in its Agent picker and save: the member is left as a file that never mentioned one.
+- The rest of the fixes in one pass: press Reload and watch the badge and the pickers answer again,
+  read each "Role prompt" line beside the box it describes, choose from the agent, model, effort,
+  roster and "Open a team file" lists, and switch members in the member picker.
+- The team-level `fallbacks` list has no control anywhere in the panel. A file that carries one keeps
+  every entry through a save, and the panel neither shows nor edits the list.
 
 ## Goal: the MVP
 
@@ -32,9 +57,9 @@ members, saves the team file, binds the lead to it, and the lead dispatches a
 member through the existing MCP server and dispatch skill. Nothing else is in
 scope until the owner has checked that path live.
 
-Deferred until after the MVP, in this order: model picker from installed
-agents, import and export with the privacy scrubber, legacy roster conversion,
-installed-copy drift reporting, the rest of the CLI.
+Deferred until after the MVP, in this order: the model picker from installed
+agents, legacy roster conversion, installed-copy drift reporting, the rest of
+the CLI.
 
 ## Rules
 
@@ -74,9 +99,9 @@ installed-copy drift reporting, the rest of the CLI.
 
 ## Later
 
-- Remove now-unused modules once S3 lands: scrubber, secret rules, model
-  sources, host facts, preset provider indirection, if nothing on the MVP
-  path imports them.
+- `src/shared/preset-provider.ts` is one layer more than the panel and the team
+  CLI need; drop it if reading `src/shared/presets.ts` directly answers the
+  same question.
 - A folder passed as a team file is reported as unreadable, not as a directory.
 - A write into a read-only folder names a temp file that was never created.
 - A file that appears during a create is reported as `write-failed`, not as
@@ -92,9 +117,20 @@ installed-copy drift reporting, the rest of the CLI.
 - A cancelled save request still writes: the worker's `saveDocument` handler never reads the
   request's abort signal, so a save the person abandons after pressing Save has its bytes on
   disk whatever the screen does next.
-- The save runs no secret scan: `saveTeam` judges the document at the save gate alone,
-  which filters structure issues. The scan returns with the privacy scrubber, whose rules
-  it would apply.
+- The save runs no secret scan: `saveTeam` judges the document at the save gate
+  alone, which filters structure issues. Nothing in the plugin reads a team
+  file for a credential or a private path before it is written, so a file
+  holding one is refused by nothing. A scan needs its own rules, its own gate,
+  and its own answer for what a possible match means.
+- The team command asks no host, so `validate` can no longer reach `is clean`:
+  a chosen agent leaves its host rules unanswered, which reads `is not
+  verified`. `dispatch.runnable` keeps the same three answers, and the panel's
+  "Not checked on this computer" list on File & setup is where those entries are listed.
+- The bar's text still names the identity classes a check could not read
+  (`home directory`, `host name`, `user name`) in `hostFactsUnavailable`, from
+  `barSays` in `src/shared/protocol.ts`. Nothing checks those classes now, and
+  the panel no longer repeats them: its header badge says only what the check
+  counted, so the clause is the bar's to drop.
 - A write by someone else between `saveTeam`'s hash read and its rename is overwritten and
   the save still answers `ok`, because the check and the rename are two steps. The save
   `saveTeam` replaced had the same limit.
@@ -124,6 +160,9 @@ installed-copy drift reporting, the rest of the CLI.
 - A team of about 100 members makes the panel refuse to draw.
 - The form offers no control for a member's `selection`, the lead's `projectMode` or
   `dispatchSkill`, so a person cannot set them from the panel and the file keeps what it holds.
+- The panel fixtures name the lead's bot `orca/team-delivery`, which `leadSchema` refuses: a bot names
+  its own folder, so it has to be a slug. No panel test can read the bytes a save would write through
+  the save gate until the fixture spells the bot the way the rules allow.
 - A stray `*.team.json` file under `/tmp` joins the worker's own upward search, so a test that
   runs the worker from a temporary directory can be answered with that file and fail for bytes
   nobody wrote.
@@ -131,6 +170,16 @@ installed-copy drift reporting, the rest of the CLI.
   so a save in one window decides which file the next panel in another window opens.
 - A path that Open refused is remembered like one that worked, so a mistyped path stays in the
   box until it is typed over or the box is cleared and Open is pressed again.
+- A team file whose path runs past the 1,024 characters a control may carry is left out of the "Open
+  a team file" list: the picker drops an oversized choice rather than take the whole list down with
+  it, and nothing on the screen says the file is there. The only way to it is to type its path.
+
+- A team-changed event that arrives while a save is still out can make the panel say edits were
+  dropped when they were written. `plugin.on(TEAM_CHANGED_EVENT)` re-reads the file, and a
+  `teamDocument` answer bearing a new hash drops the draft whose `against` no longer matches it,
+  so the screen announces lost work above the bytes its own press put on disk. The save's answer
+  arrives afterwards, and nothing connects the two: the event is not held behind the request it
+  describes, so the order the two answers land in decides which of them the person reads last.
 
 - `WriteFs.symlink` has no caller: the install makes no links anywhere, so the writer's
   one link-making step is code nothing runs.
@@ -189,3 +238,18 @@ installed-copy drift reporting, the rest of the CLI.
 - The key order of a team written from a preset has no test of its own.
 
 - The suite keeps its writes out of the real home folder by one test-mode check alone: `APS_TESTING` arms the tripwire in `src/shared/paths-node.ts`. When that check is broken, as in a mutation run, a test installs its stand-in server over the real one under `~/.orca/scripts/agent-profiles/`, so the test runner should also point `HOME` at a temporary folder.
+
+- Nothing fails when a doc comment stops sitting above the code it describes; the suite had that
+  rule and it is not back as a lint step.
+- `productionDeps` has no wiring test of its own. Only `tests/install-skills.test.ts` and
+  `tests/team-cli-artifact.test.ts` reach it today, each for its own reason.
+- Three checks in `tests/panel.test.ts` read `orca-plugin.json`, `build.mjs` and the built bundle
+  as text, which is build behavior rather than panel behavior.
+- No test pins that a shipped preset leaves the lead's `dispatchSkill` unset, so the plugin's own
+  default decides it. `src/shared/defaults.ts` makes that default enabled.
+- The installer has no permission test of its own. `tests/mcp-copy.test.ts` pins the widened-bits
+  and unverified answers and `tests/fs-writer.test.ts` pins the writer's rule, but no test writes
+  over a file standing at unusual bits and reads those bits back at the installer level.
+- `tests/mcp-copy.test.ts` holds a test that reads the installer's own source with regular
+  expressions. Its note says swapping the policy door for the writer's own would change no
+  observable outcome, so it guards structure rather than behavior.

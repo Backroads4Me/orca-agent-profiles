@@ -81,7 +81,7 @@ function browserReachableSharedModules(): string[] {
     // `team-target.ts` belongs to the Node half: it is the resolver the worker, the CLI and
     // the MCP server share, and its default filesystem surface reads the disk. The panel and
     // the editor reach team files only through the worker, so it stays out of their bundles.
-    .filter((name) => name.endsWith(".ts") && !["paths-node.ts", "cli.ts", "model-sources.ts", "team-target.ts"].includes(name))
+    .filter((name) => name.endsWith(".ts") && !["paths-node.ts", "cli.ts", "team-target.ts"].includes(name))
     .sort();
 }
 
@@ -185,7 +185,7 @@ test("the modules the panel and the editor reach build for the browser", () => {
   const shared = browserReachableSharedModules();
   assert.deepEqual(
     shared,
-    ["badges.ts", "defaults.ts", "flags.ts", "host-facts.ts", "locators.ts", "paths.ts", "preset-provider.ts", "presets.ts", "proposal.ts", "protocol.ts", "report.ts", "schema.ts", "scrubber.ts", "secret-rules.ts", "slots.ts"],
+    ["badges.ts", "defaults.ts", "paths.ts", "preset-provider.ts", "presets.ts", "proposal.ts", "protocol.ts", "report.ts", "schema.ts", "slots.ts"],
     "every module in src/shared except the Node half is browser-reachable; a new one belongs in this check",
   );
   const entry = shared.map((module) => `export * from "./src/shared/${module}";`).join("\n");

@@ -62,7 +62,7 @@ async function pressSave(
   await handle.refresh();
   const handler = orca.requests.get(SAVE_DOCUMENT_REQUEST);
   assert.ok(handler !== undefined, "the worker registers no handler for the editor's Save request");
-  return { answer: handler(input) as SetMemberResult, posts: orca.posts };
+  return { answer: (await handler(input)) as SetMemberResult, posts: orca.posts };
 }
 
 /**
@@ -325,6 +325,50 @@ test("the document is written as given, so the keys the editor does not show sur
     assert.deepEqual(member["fallback"], expected["fallback"], "and the member's fallback, which the editor does not draw either");
     assert.equal(member["icon"], "compass", "with the icon and the color no screen offers a field for");
     assert.equal(member["color"], "teal");
+  } finally {
+    tree.remove();
+  }
+});
+
+// The panel's "Add member" starts a member with a name only, so the first save of one is the
+// save gate's to judge: an empty `whenToUse` and a name another member already holds are each
+// refused, with the validator's path for the field, and nothing reaches the disk. An empty
+// `agent` alone is not refused: the schema reads it as no agent chosen.
+for (const [what, added, paths] of [
+  ["an empty whenToUse", { name: "New member", whenToUse: "", agent: "", writes: false }, ["members.2.whenToUse"]],
+  ["a name another member holds", { name: "Engineer", whenToUse: "Does the second share of the work.", agent: "pi", writes: false }, ["members.2.name"]],
+] as const) {
+  test(`a save with a new member that has ${what} is refused and writes nothing`, async () => {
+    const tree = tempTree("agent-profiles-save-document-");
+    try {
+      const text = validTeamText();
+      const path = tree.write("crew.team.json", text);
+      const writer = recordingWriteFs();
+      const doc = validTeam();
+      (doc["members"] as unknown[]).push({ ...added });
+      const input: SaveDocumentInput = { baseHash: fileHash(text), doc };
+      const { answer, posts } = await pressSave(depsFor(tree, { writeFs: writer }), input);
+      assert.equal(answer.status, "refused", `a member the rules refuse was saved: ${JSON.stringify(answer)}`);
+      for (const issuePath of paths) assert.ok((answer.reason ?? "").includes(issuePath), `the reason names ${issuePath}: ${answer.reason ?? "no reason"}`);
+      assert.deepEqual(saveWrites(writer, path), [], "nothing was written");
+      assert.equal(readFileSync(path, "utf8"), text, "and the file holds the bytes that went in");
+      assert.deepEqual(posts, [], "no panel is told to re-read");
+    } finally {
+      tree.remove();
+    }
+  });
+}
+
+test("a new member with a whenToUse and an empty agent is saved", async () => {
+  const tree = tempTree("agent-profiles-save-document-");
+  try {
+    const text = validTeamText();
+    const path = tree.write("crew.team.json", text);
+    const doc = validTeam();
+    (doc["members"] as unknown[]).push({ name: "New member", whenToUse: "Takes the work nobody else is for.", agent: "", writes: false });
+    const { answer } = await pressSave(depsFor(tree, { writeFs: nodeWriteFs }), { baseHash: fileHash(text), doc });
+    assert.equal(answer.status, "saved", `the member was refused: ${answer.reason ?? "no reason given"}`);
+    assert.equal(readFileSync(path, "utf8"), teamFileText(doc), "the file holds the member with its empty agent");
   } finally {
     tree.remove();
   }

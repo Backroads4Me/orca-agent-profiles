@@ -346,6 +346,9 @@ export function runCliAsync(command: string, args: readonly string[], opts: RunO
         resolve({ exit: null, stdout, stderr, spawnError: String(error.code ?? error.message) });
       }
     });
+    // A child may exit without reading its stdin; the EPIPE that follows says nothing the
+    // exit status does not, so it is not raised as an uncaught error.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(opts.input);
     if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
       timer = setTimeout(() => {

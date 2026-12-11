@@ -47,9 +47,10 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
 /** Where the worker's own search runs, which is the directory a `none` answer names. */
 const SEARCHED_FROM = "/project/work";
@@ -200,6 +201,7 @@ function panelRequests(
       return { state: "document", path, text: file.text, hash: file.hash };
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(answerFor(input)),
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     // This screen creates a new file and edits none, so a save that reached the worker here is a
     // bug on the screen and is refused rather than left to answer a file nobody is editing.
     [SAVE_DOCUMENT_REQUEST]: { status: "refused", reason: "this screen edits no existing file", team: NO_TEAM },
@@ -222,16 +224,98 @@ async function openPanel(requests: MockRequests): Promise<TestPanel> {
   return view;
 }
 
+/** The three tabs, in the order the strip draws them. */
+const TABS = ["team", "members", "file"] as const;
+
+/** Move the screen to one of the three tabs and wait for it to draw. A tab the panel disabled is
+ *  refused by Orca, so a test asks first: a field of a file that is not a team cannot be reached,
+ *  and reaching for it is the panel's business, not the test's. */
+async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promise<boolean> {
+  const drawn = view.findAll({ type: "Tab" }).at(TABS.indexOf(tab));
+  if (drawn === undefined || drawn.disabled === true) return false;
+  await view.select({ type: "Tabs" }, tab);
+  await view.settled();
+  return true;
+}
+
+/** The member picker's choices, in the order the file holds the roster. */
+function memberChoices(view: TestPanel): { value: string; label: string }[] {
+  const picker = view.find({ type: "Select", label: "Member" });
+  return (picker?.props["options"] ?? []) as { value: string; label: string }[];
+}
+
+/**
+ * Pick a member out of the roster the way a person does: stand on the Members tab and choose it from
+ * the picker.
+ *
+ * The panel edits one member at a time, so a member's fields are on screen only after the picker has
+ * been stood on it, and the picker is what a person uses to say which member they mean.
+ */
+async function chooseMember(view: TestPanel, name: string): Promise<void> {
+  assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
+  const choices = memberChoices(view);
+  const at = choices.findIndex((option) => option.label.startsWith(name));
+  if (at < 0) {
+    assert.fail(`the member picker holds no choice for "${name}"; it offers ${choices.map((option) => option.label).join(", ")}`);
+  }
+  await view.select({ type: "Select", label: "Member" }, String(at));
+  await view.settled();
+}
+
+/**
+ * The control that edits one field, reached as a person reaches it.
+ *
+ * `owner` is whose field it is - "team", "lead", or one member's own name - and `label` is the short
+ * words on the control: "Name", "Bot", "When to use". The screen needs both, because a control's
+ * label names only the field and the heading over it says whose it is, and a test naming a field has
+ * to read the same two things. A member's fields are drawn for one member at a time, so naming a
+ * member presses its row in the roster first.
+ */
+async function field(view: TestPanel, owner: string, label: string): Promise<TestElement> {
+  if (owner === "team" || owner === "lead") {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    if (label.toLowerCase() !== "name") return controlFor(view, label);
+    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
+    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    const boxes = view.findAll({ type: "Input", label: "Name" });
+    assert.equal(
+      boxes.length,
+      2,
+      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+    );
+    return owner === "team" ? boxes[0]! : boxes[1]!;
+  }
+  await chooseMember(view, owner);
+  return controlFor(view, label);
+}
+
+/** The box that aims the screen at a file, on the tab that draws it. */
+async function fileBox(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  return controlFor(view, "Team file");
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  await view.type(await fileBox(view), path, { replace: true });
+  await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
+
+/** The control carrying this label, whatever case the words are written on the screen in. A test
+ *  names a field the way it reads - "When to use" - and may write it in lower case, because the
+ *  words are the claim and their capitalisation is not. */
 function controlFor(view: TestPanel, label: string): TestElement {
-  const found = view.find({ label });
+  const wanted = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  const found = view.find({ label: wanted });
   if (found === null) {
     assert.fail(`the panel draws no control labelled "${label}"; the controls are ${view.findAll({}).map((element) => element.label ?? element.type).join(", ")}`);
   }
   return found;
 }
 
-function valueOf(view: TestPanel, label: string): unknown {
-  return view.valueOf(controlFor(view, label));
+async function valueOf(view: TestPanel, owner: string, label: string): Promise<unknown> {
+  return view.valueOf(await field(view, owner, label));
 }
 
 /** Every string the panel drew, so a claim about the screen is a claim about the tree. */
@@ -240,27 +324,33 @@ function drawn(view: TestPanel): string[] {
   const walk = (node: unknown): void => {
     if (typeof node === "string") strings.push(node);
     else if (Array.isArray(node)) node.forEach(walk);
-    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+    else if (node !== null && typeof node === "object") Object.entries(node).forEach(([name, value]) => {
+      if (name !== "key") walk(value);
+    });
   };
   walk(view.tree());
   return strings;
 }
 
-/** The section's own title, so a claim about it is a claim about a control Orca draws. */
-function newTeamSection(view: TestPanel): TestElement {
-  // A Collapsible's title is what the kit reports as its label, and a closed one keeps its
-  // contents out of the tree entirely, so the section is found by its title and its controls are
-  // only findable once a person has opened it.
+/**
+ * The section's own title, so a claim about it is a claim about a control Orca draws.
+ *
+ * The section sits at the top of the Team tab, and Orca draws only the tab stood on, so reaching it
+ * begins by standing there, the way a person reaches it. A closed Collapsible keeps its contents out
+ * of the tree entirely, so the section is found by its title and its controls are findable only
+ * once a person has opened it.
+ */
+async function newTeamSection(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "team"), true, "the Team tab is open, whatever the file the panel is reading");
   const found = view.find({ type: "Collapsible", label: "New team" });
   assert.ok(
     found !== null,
-    `the panel draws no collapsible section titled "New team"; the sections are ${view.findAll({ type: "Collapsible" }).map((element) => element.label ?? element.text).join(" | ") || "none"}`,
+    `the Team tab draws no collapsible section titled "New team"; the sections are ${view.findAll({ type: "Collapsible" }).map((element) => element.label ?? element.text).join(" | ") || "none"}`,
   );
   return found;
 }
-
 async function openNewTeam(view: TestPanel): Promise<void> {
-  const section = newTeamSection(view);
+  const section = await newTeamSection(view);
   await view.toggle(section);
   await view.settled();
 }
@@ -278,7 +368,7 @@ function createButton(view: TestPanel): TestElement | null {
 }
 
 async function typeNewPath(view: TestPanel, path: string = NEW_PATH): Promise<void> {
-  await view.type(controlFor(view, "New team name"), path, { replace: true });
+  await view.type(await { type: "Input", label: "New team name" }, path, { replace: true });
 }
 
 /** Choose a preset and wait for the worker to be asked about it, as a slow preview would. */
@@ -303,6 +393,7 @@ test('the "New team" section is drawn closed, so nothing in it is on screen unti
   const view = await openPanel(requests);
   try {
     assert.deepEqual(view.errors, [], "the panel drew itself without throwing");
+    assert.equal(await showTab(view, "team"), true, "the section belongs to the Team tab, so the test stands there");
     assert.ok(drawn(view).includes("New team"), `the section is titled "New team"; the screen says ${drawn(view).join(" | ")}`);
     assert.equal(view.find({ type: "Select", label: "Preset" }), null, "a closed section draws no preset picker");
     assert.equal(view.find({ type: "Input", label: "New team name" }), null, "and no box for the new file's path");
@@ -466,12 +557,12 @@ test("a create the worker answers saved opens the new file as an Open would, and
     await until(() => documentReads.includes(NEW_PATH), "the panel to ask the worker for the new file's document");
     await view.settled();
     assert.equal(created.length, 1, "one create went out");
-    assert.equal(valueOf(view, "Team file"), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
-    assert.equal(valueOf(view, "Team name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
+    assert.equal(await view.valueOf(await fileBox(view)), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
+    assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
     assert.deepEqual(
       view.persisted.plugin,
-      { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH },
-      "the next panel of this plugin opens on the file this one created",
+      { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH, [panel.RECENT_TEAM_FILES_KEY]: [NEW_PATH] },
+      "the next panel of this plugin opens on the file this one created, which is also among the files opened most recently",
     );
   } finally {
     await view.unmount();
@@ -492,7 +583,7 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
     assert.equal(created.length, 1, "the press reached the worker once");
     const onScreen = drawn(view);
     assert.ok(onScreen.includes(reason), `the worker's reason is what a person reads; the screen says ${onScreen.join(" | ")}`);
-    assert.equal(valueOf(view, "New team name"), NEW_PATH, "the path stays where it was typed");
+    assert.equal(await view.valueOf({ type: "Input", label: "New team name" }), NEW_PATH, "the path stays where it was typed");
     assert.ok(onScreen.includes(PREVIEW_TEAM), `the chosen preset is still shown; the screen says ${onScreen.join(" | ")}`);
     for (const name of PREVIEW_MEMBERS) {
       assert.ok(onScreen.includes(name), `with the member "${name}" the person was about to create`);

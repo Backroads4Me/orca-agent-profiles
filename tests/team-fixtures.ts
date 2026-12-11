@@ -8,6 +8,7 @@
 import { nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import type { ReadFs } from "../src/worker/teams.ts";
 import { nodeReadFs } from "../src/shared/team-target.ts";
+import type { AgentChoices } from "../src/shared/protocol.ts";
 
 /**
  * The real filesystem, for a test whose fixture tree is already on disk.
@@ -226,6 +227,24 @@ export function refusedTeamText(): string {
   if (first === undefined) throw new Error("the fixture team holds no member to carry the unknown key");
   first["futureField"] = true;
   return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+/**
+ * The `agentChoices` answer of a host with `pi`, `antigravity` and `claude` installed, in
+ * the shape the agent-facts gather gives it. `pi` and `antigravity` list the very model
+ * values the fixtures put in their fields, and `claude` lists nothing, so its picker stands
+ * on the written-down list. Efforts are the levels every one of them takes.
+ */
+export function installedAgentChoices(): AgentChoices {
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  return {
+    state: "ready",
+    agents: [
+      { agent: "pi", models: ["local-model", "local-model-two"], efforts },
+      { agent: "antigravity", models: ["hosted-model"], efforts },
+      { agent: "claude", models: "unlistable", efforts },
+    ],
+  };
 }
 
 /**

@@ -26,7 +26,6 @@ import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
-import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_SENTENCE,
   OPEN_TEAM_COMMAND,
@@ -49,7 +48,7 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { SAVE_DOCUMENT_REQUEST } from "../src/shared/protocol.ts";
+import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { DISPATCH_SKILL_NAME, MCP_SERVER_FILE, SKILL_FILE, TEAM_CLI_FILE, secondSkillPath, sharedSkillDir } from "../src/shared/paths.ts";
@@ -604,56 +603,17 @@ test("host facts that could not be read are named on the line, never quietly dro
 // Host facts and the identity classes.
 // ---------------------------------------------------------------------------
 
-test("readHostFacts always offers all four identity classes", () => {
+test("readHostFacts offers the home directory, the host name and the user name", () => {
   const facts = readHostFacts({ HOME: "/srv/someone" });
-  // The three facts that are not the home directory come from the operating system, so the
-  // test compares against the same sources instead of pinning values that belong to one
-  // machine. What it insists on is that all four arrive, and that none of them is silently
-  // missing.
+  // The host name and the user name come from the operating system, so the test compares
+  // against the same sources instead of pinning values that belong to one machine. What it
+  // insists on is that all three arrive, and that none of them is silently missing.
   assert.equal(facts.home, "/srv/someone");
   assert.equal(facts.hostName, hostname());
   assert.equal(facts.userName, userInfo().username);
   assert.deepEqual(facts.unavailable, []);
-  assert.deepEqual(
-    hostFactRules({
-      home: facts.home,
-      hostName: facts.hostName,
-      userName: facts.userName,
-    }).map((rule) => rule.name).sort(),
-    ["bot folder path", "home directory", "host name", "user name"],
-  );
 });
 
-test("a text that names this machine reports all four classes, and omitting two loses them silently", () => {
-  const facts = readHostFacts({ HOME: "/srv/someone", HOSTNAME: "testbox", USER: "tester" });
-  const botFolder = join(facts.home, ".orca", "bots", "lead-bot");
-  // The text is built from the facts themselves so the four classes are really present
-  // whatever the machine reports, instead of a sentence that happens to look like them.
-  const text = `Built by ${facts.userName ?? "tester"} on ${facts.hostName ?? "testbox"} under ${facts.home}, with the bot at ${botFolder}.`;
-
-  const full = scrubValue("members.0.instructions", text, {
-    home: facts.home,
-    hostName: facts.hostName,
-    userName: facts.userName,
-  });
-  assert.deepEqual(
-    full.findings.map((finding) => finding.rule).sort(),
-    ["bot folder path", "home directory", "host name", "user name"],
-    `every identity class must reach the report: ${full.findings.map((finding) => finding.rule).join(", ")}`,
-  );
-
-  // The trap the reviewer named: `hostFactRules` reads a missing `hostName` or `userName` as
-  // "no such rule", so a worker that quietly omitted them would report a team that names its
-  // owner as clean. The worker never omits them, and this is the measurement of what
-  // omitting them would cost.
-  const quiet = scrubValue("members.0.instructions", text, {
-    home: facts.home,
-    hostName: undefined,
-    userName: undefined,
-  });
-  assert.deepEqual(quiet.findings.map((finding) => finding.rule).sort(), ["bot folder path", "home directory"]);
-  assert.equal(quiet.findings.length < full.findings.length, true, "two classes vanished with no finding to say so");
-});
 
 test("a class that cannot be read is reported as unavailable instead of vanishing", () => {
   // No HOSTNAME and no COMPUTERNAME. `os.hostname()` may still answer, so the test reads the
@@ -739,7 +699,7 @@ test("the panel can read the status and the team, and the team it reads is the v
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.bar.text, "Profiles: 3 unverified");
 
-    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     const team = rosterOf(answer);
     assert.equal(team.team, "Test team");
     assert.equal(team.lead, "Lead");
@@ -850,6 +810,24 @@ test("mountWorker activates the worker as Orca starts it, and it writes nothing 
   }
 });
 
+test("each request the worker answers is registered once, so one handler stands behind each question", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { env: { HOME: tree.dir, ORCA_PLUGIN_CHECK: "1" } }));
+    const missing = (WORKER_REQUESTS as readonly string[]).filter((name) => !orca.registrations.includes(name));
+    assert.deepEqual(missing, [], `every request the panel can ask has a registration; ${missing.join(", ")} has none`);
+    const twice = orca.registrations.filter((name, at) => orca.registrations.indexOf(name) !== at);
+    assert.deepEqual(
+      twice,
+      [],
+      `no request is registered twice; ${twice.join(", ")} was, and only one of its handlers can answer - which one is the host's choice, not the panel's: ${orca.registrations.join(", ")}`,
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
 test("the manifest declares the item and the command the worker updates", () => {
   assert.equal(manifest.contributes?.statusBarItems?.[0]?.id, STATUS_BAR_ID);
   assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: checking", "the first text is the manifest's, and the worker agrees with it");
@@ -898,7 +876,7 @@ test("a team file carrying an unknown key is refused by name and left as it was 
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
     await handle.refresh();
-    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal(answer.state, "refused", "the answer the panel gets is a refusal, not a team with a warning beside it");
     if (answer.state !== "refused") return;
     assert.match(answer.failure, /futureField/, "the answer that reaches the panel names the key it could not understand");
@@ -923,15 +901,14 @@ test("one activation answers twice from the disk, so a panel open across a save 
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
-    const ask = (): TeamAnswer => orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const ask = async (): Promise<TeamAnswer> => (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
 
-    const before = ask();
+    const before = await ask();
     assert.equal(rosterOf(before).members[1]?.whenToUse, "Runs the whole suite and reports what fails.", "the first answer is the file");
-
     // Somebody else edits the file while the panel is open: another window, a git checkout,
     // or the MCP server. The panel's next answer has to come from that text.
     teamFile(tree, VALID_TEAM.replace("Runs the whole suite and reports what fails.", "Runs the whole suite on the ci box."));
-    const after = ask();
+    const after = await ask();
     assert.equal(rosterOf(after).members[1]?.whenToUse, "Runs the whole suite on the ci box.", "the same activation, with no restart, answers from the file as it now stands");
     assert.notEqual(rosterOf(after).members[1]?.whenToUse, rosterOf(before).members[1]?.whenToUse, "nothing about the team is held for the life of the activation");
   } finally {
@@ -1038,7 +1015,7 @@ test("the line the bar carries and the screen the panel draws come from one chec
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
     const last = pushed.at(-1)?.params as { text: string };
     assert.equal(last.text, "Profiles: 3 unverified", "and the item in the host's bar is brought round to what the screen was just given");
-    const body = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const body = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
   } finally {
     tree.remove();
@@ -1166,7 +1143,7 @@ test("a save with no aim writes the file the search reaches", async () => {
     activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
 
     const doc = validTeam({ team: { name: "Edited by the search" } });
-    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc }) as SetMemberResult;
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc })) as SetMemberResult;
 
     assert.equal(result.status, "saved", `unaided, the save should write what the search found: ${result.reason ?? "no reason given"}`);
     assert.ok(readFileSync(searched, "utf8").includes("Edited by the search"), "and that file's bytes moved");
@@ -1195,11 +1172,11 @@ test("a refusal to change anything still answers for the file that was aimed at"
     // team answer drawn beside it has to be about this file and not the one the search reached.
     const doc = validTeam();
     delete (doc["members"] as Record<string, unknown>[])[0]!["whenToUse"];
-    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
       baseHash: fileHash(aimedBefore),
       doc,
       target: { path: aimed },
-    }) as SetMemberResult;
+    })) as SetMemberResult;
 
     assert.equal(result.status, "refused", "a document the save gate refuses writes nothing");
     assert.equal(readFileSync(aimed, "utf8"), aimedBefore, "and the file the refusal declined holds the bytes it held before the press");

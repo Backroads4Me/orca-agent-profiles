@@ -60,10 +60,11 @@ import {
   type Preset,
   type PresetProvider,
 } from "../shared/preset-provider.ts";
-import { gateIssues, type ValidationIssue } from "../shared/schema.ts";
+import { gateIssues, type HostFactsAnswer, type ValidationIssue } from "../shared/schema.ts";
 import { isReadCause, isTeamFileName, type AimedPathRefusal, type ReadCause } from "../shared/team-target.ts";
 import {
   CREATE_TEAM_REQUEST,
+  AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   FILE_LEFT_AS_IT_IS,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -81,6 +82,7 @@ import {
   statusTone,
   UNVERIFIED_WORD,
   type BindCommandAnswer,
+  type AgentChoices,
   type CreateTeamInput,
   type NewTeamPreview,
   type NewTeamPreviewInput,
@@ -107,6 +109,7 @@ import {
   type TeamTarget,
   type TeamTargetOrigin,
 } from "./teams.ts";
+import { createAgentFactsStore, type AsyncCommandRunner } from "./agent-facts.ts";
 
 /** The item `contributes.statusBarItems` declares, and the only one this worker updates. */
 export const STATUS_BAR_ID = "status";
@@ -123,6 +126,7 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 // The panel request and event names are the shared contract in `src/shared/protocol.ts`;
 // they are re-exported here because the worker is the side that registers them.
 export {
+  AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -165,8 +169,8 @@ export function underPluginCheck(env: Env = process.env): boolean {
   return truthy(env["ORCA_PLUGIN_CHECK"]) || truthy(env["ORCA_PLUGIN_CHECK_PANELS"]) || truthy(env["APS_TESTING"]);
 }
 
-/** The host facts the identity rules are built from, with any that could not be read named. */
-export type ScrubHostFacts = {
+/** The identity classes the status line reports on, with any that could not be read named. */
+export type IdentityHostFacts = {
   home: string;
   hostName: string | undefined;
   userName: string | undefined;
@@ -175,16 +179,13 @@ export type ScrubHostFacts = {
 };
 
 /**
- * Read the host facts the scrubber's identity rules are built from.
+ * Read the identity facts the status line names when it says what it could not establish.
  *
- * All four identity classes are always offered: the home directory, the bot folder derived
- * from it, the host name and the user name. `hostFactRules` treats a missing `hostName` or
- * `userName` as "no such rule", so a caller that quietly omitted them would lose two
- * definite identity classes with nothing in the report to say so. Nothing here may omit one
- * quietly: a value that cannot be read is named in `unavailable`, and the status tooltip
- * says which host facts were unavailable when it is not empty.
+ * The home directory, the host name and the user name are all offered. A value that cannot be
+ * read is named in `unavailable` rather than left out, because a line that quietly omitted one
+ * would read as a full report about a machine this run could only partly see.
  */
-export function readHostFacts(env: Env = process.env): ScrubHostFacts {
+export function readHostFacts(env: Env = process.env): IdentityHostFacts {
   const unavailable: string[] = [];
 
   const home = env["HOME"] ?? "";
@@ -307,7 +308,6 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
 }
 
 
-
 /**
  * How the bar came to be reading this file, as a prefix to the `Team file:` clause.
  *
@@ -375,7 +375,13 @@ export type WorkerDeps = {
   /** The `initialize` probe. */
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
-  hostFacts(env: Env): ScrubHostFacts;
+  hostFacts(env: Env): IdentityHostFacts;
+  /**
+   * Runs one host command for the agent-facts gather; `runCliAsync` under a
+   * per-command timeout when absent. Tests hand the fakes' runner here, so no
+   * suite reaches this machine's `pi`, `agy` or `claude`.
+   */
+  runAgentCommand?: AsyncCommandRunner;
   /**
    * The source the new-team requests read their presets from.
    *
@@ -512,14 +518,14 @@ function skillPhrase(name: string): string {
  * success, and it stops the probe as well, because starting the file is not how an unverifiable
  * file gets checked.
  */
-export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<CheckResult> {
+export async function runCheck(deps: WorkerDeps, target?: ReadTarget, agentFacts?: HostFactsAnswer): Promise<CheckResult> {
   const problems: string[] = [];
   const host = deps.hostFacts(deps.env);
 
   // The one answer about the team file, built once here and handed to both surfaces. Nothing
   // below re-derives a fact from it: the bar renders it through `statusFrom`, the panel switches
   // on `answer.state`, and the state's tag is what decides what either may say.
-  const { answer, loaded: team } = readTeamAnswer(deps, target);
+  const { answer, loaded: team } = readTeamAnswer(deps, target, agentFacts);
   if (answer.state === "team" && team !== undefined) {
     for (const issue of gateIssues(team.validation, "save")) {
       problems.push(`${issue.path}: ${issue.message}`);
@@ -618,9 +624,9 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget): Promise<C
  * becomes the state's tag, so "the bytes are not JSON" and "the shape rules refused" can never
  * again be drawn as each other, or as a file nobody found.
  */
-export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
+export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget, host?: HostFactsAnswer): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
   const resolved = targetFor(deps, target);
-  if ("path" in resolved) return readOne(resolved.path, resolved.origin, deps);
+  if ("path" in resolved) return readOne(resolved.path, resolved.origin, deps, host);
   if ("unlistable" in resolved) return { answer: { state: "unlistable", dir: resolved.unlistable.dir }, loaded: undefined };
   // Two or more candidates is its own state, and the worst error here is picking one: a plugin
   // that installed the team whose name sorted first would be acting on a choice nobody made.
@@ -639,8 +645,8 @@ export function readTeamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): { a
   throw new Error(resolved.error);
 }
 
-function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, "readFs">): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
-  const loaded = loadTeamFile(path, deps.readFs);
+function readOne(path: string, origin: TeamTargetOrigin, deps: Pick<WorkerDeps, "readFs">, host?: HostFactsAnswer): { answer: TeamAnswer; loaded: ReadableTeamFile | undefined } {
+  const loaded = loadTeamFile(path, deps.readFs, host);
   if (loaded.ok) return { answer: teamAnswerOf(loaded, origin), loaded };
   if (loaded.kind === "unreadable") {
     // The cause travels with the answer because the answer is what every surface renders: a
@@ -731,8 +737,8 @@ export function readFailureLines(answer: TeamAnswer): string[] {
  * they are `WorkerStatus.problems`, which the bar counts and the panel lists, and a second copy
  * here would be a second place for the two surfaces to disagree.
  */
-export function teamAnswer(deps: WorkerTargetDeps, target?: ReadTarget): TeamAnswer {
-  return readTeamAnswer(deps, target).answer;
+export function teamAnswer(deps: WorkerTargetDeps, target?: ReadTarget, host?: HostFactsAnswer): TeamAnswer {
+  return readTeamAnswer(deps, target, host).answer;
 }
 
 /**
@@ -803,13 +809,13 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
  *
  * Nothing here writes, so the panel can open a file under `plugin check` too (D29).
  */
-export function teamDocument(deps: Pick<WorkerDeps, "readFs" | "writeFs">, team: TeamAnswer): TeamDocumentAnswer {
+export function teamDocument(deps: Pick<WorkerDeps, "readFs" | "writeFs">, team: TeamAnswer, host?: HostFactsAnswer): TeamDocumentAnswer {
   if (team.state !== "team") return { state: "unavailable", reason: documentRefusal(team), team };
   const bytes = deps.writeFs.read(team.path);
   if (bytes !== undefined && !isUtf8Text(bytes)) {
     return { state: "unavailable", reason: `${team.path} holds bytes that are not valid UTF-8, so no text of it is the file a save would write back`, team };
   }
-  const loaded = loadTeamFile(team.path, deps.readFs);
+  const loaded = loadTeamFile(team.path, deps.readFs, host);
   if (!loaded.ok) return { state: "unavailable", reason: loaded.failure, team };
   return { state: "document", path: loaded.path, text: loaded.text, hash: fileHash(loaded.text) };
 }
@@ -1002,12 +1008,12 @@ const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "enviro
  * - `unconfirmed` is a refusal about a write that may or may not have reached the disk. It promises
  *   nothing about what stands at the path, because a failed write may have left bytes there.
  */
-function writeRefusals(deps: WorkerDeps, target: ReadTarget): {
+function writeRefusals(deps: WorkerDeps, target: ReadTarget, host?: HostFactsAnswer): {
   refused: (reason: string) => SetMemberResult;
   noFile: (reason: string) => SetMemberResult;
   unconfirmed: (reason: string) => SetMemberResult;
 } {
-  const team = (): TeamAnswer => teamAnswer(deps, target);
+  const team = (): TeamAnswer => teamAnswer(deps, target, host);
   return {
     refused: (reason: string) => ({ status: "refused", reason: `${reason}. ${FILE_LEFT_AS_IT_IS}`, team: team() }),
     noFile: (reason: string) => ({ status: "refused", reason, team: team() }),
@@ -1033,7 +1039,7 @@ function invalidSave(path: string, issues: readonly ValidationIssue[]): string {
  * request and the file the plugin resolved are one file, and whether the file can be read and
  * parsed at all.
  */
-function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: ReadableTeamFile } | { ok: false; namesFile: boolean; reason: string } {
+function writeTarget(deps: WorkerDeps, target: ReadTarget, host?: HostFactsAnswer): { ok: true; loaded: ReadableTeamFile } | { ok: false; namesFile: boolean; reason: string } {
   const located = resolveTeamFile(deps, target);
   if (located === undefined) return { ok: false, namesFile: false, reason: refusalFor(teamAnswer(deps, target)) };
   // A path a person named is written to only if its name is a team file's name, the rule the
@@ -1053,7 +1059,7 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
   if (target !== undefined && resolve(deps.cwd, target) !== located.path) {
     return { ok: false, namesFile: true, reason: `the change named ${target}, which is not the file the plugin reads (${located.path})` };
   }
-  const loaded = loadTeamFile(located.path, deps.readFs);
+  const loaded = loadTeamFile(located.path, deps.readFs, host);
   if (!loaded.ok) {
     // A path `stat` answered nothing about has no file to leave alone, so that refusal is the plain
     // one; every other failure is about bytes that are there and were not touched.
@@ -1082,10 +1088,10 @@ function writeTarget(deps: WorkerDeps, target: ReadTarget): { ok: true; loaded: 
  * the file is a save that could not be confirmed: its bytes may have arrived, or may not have, and
  * only the disk knows which.
  */
-export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefined): SetMemberResult {
+export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefined, host?: HostFactsAnswer): SetMemberResult {
   const aim = typedTeamFile(deps.roots, typedText(input));
   const target = aim.kind === "file" ? aim.path : undefined;
-  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  const { refused, noFile, unconfirmed } = writeRefusals(deps, target, host);
   if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
   // The hash is the whole safety of the write, so a request missing either half of what it asks
   // for is refused outright rather than answered with a weaker save: an absent hash is not "the
@@ -1101,12 +1107,12 @@ export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefi
   // a team-file write gets, because `saveTeam` carries none: a check that saved the editor's
   // document would be changing the machine it was only asked to look at.
   if (underPluginCheck(deps.env)) return refused("a plugin check writes no files");
-  const aimed = writeTarget(deps, target);
+  const aimed = writeTarget(deps, target, host);
   if (!aimed.ok) return aimed.namesFile ? refused(aimed.reason) : noFile(aimed.reason);
   const { loaded } = aimed;
   // The document is judged on its own before the file is asked anything, so a screen holding a
   // team the rules refuse is told what is wrong with it rather than that its hash went stale.
-  const issues = saveGateIssues(input.doc);
+  const issues = saveGateIssues(input.doc, host);
   if (issues.length > 0) return refused(invalidSave(loaded.path, issues));
   const standing = fileHash(loaded.text);
   if (standing !== input.baseHash) return refused(staleSave(loaded.path));
@@ -1114,9 +1120,9 @@ export function saveDocument(deps: WorkerDeps, input: SaveDocumentInput | undefi
   // document renders to the bytes already standing at the path, the file holds what the editor is
   // showing and there is nothing to write: that is `unchanged`, and it is decided here because a
   // save that was never needed must leave no temp file and no rename beside the target.
-  if (fileHash(teamFileText(input.doc)) === standing) return { status: "unchanged", team: teamAnswer(deps, target) };
-  const saved = saveTeam(loaded.path, input.baseHash, input.doc, deps.writeFs);
-  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
+  if (fileHash(teamFileText(input.doc)) === standing) return { status: "unchanged", team: teamAnswer(deps, target, host) };
+  const saved = saveTeam(loaded.path, input.baseHash, input.doc, deps.writeFs, host);
+  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target, host) };
   if (saved.reason === "stale") return refused(staleSave(loaded.path));
   if (saved.reason === "invalid") return refused(invalidSave(loaded.path, saved.issues));
   // A save that could not be confirmed says nothing about what the disk holds now: the bytes may
@@ -1208,11 +1214,11 @@ export async function newTeamPreview(deps: WorkerDeps, input: NewTeamPreviewInpu
  * arrived and come back different, so that answer says the create went unconfirmed and promises
  * nothing about the path.
  */
-export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamInput | undefined): Promise<SetMemberResult> {
+export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamInput | undefined, host?: HostFactsAnswer): Promise<SetMemberResult> {
   const aim = typedTeamFile(deps.roots, typedText(input));
   const target = aim.kind === "file" ? aim.path : undefined;
   const typedName = aim.kind === "file" ? aim.name : undefined;
-  const { refused, noFile, unconfirmed } = writeRefusals(deps, target);
+  const { refused, noFile, unconfirmed } = writeRefusals(deps, target, host);
   const presetId = requestedPresetId(input);
   if (presetId === "") return noFile("the request names no preset to create a team from");
   if (aim.kind === "empty") return noFile(emptyNameRefusal(deps.roots));
@@ -1244,13 +1250,13 @@ export async function createTeamFromPreset(deps: WorkerDeps, input: CreateTeamIn
   // The name the person typed is the team's own: it is what they will call it by and what every
   // surface lists. A create aimed at a path was handed no name, so the preset keeps its own.
   if (typedName !== undefined) doc.team = { ...doc.team, name: typedName };
-  const issues = saveGateIssues(doc);
+  const issues = saveGateIssues(doc, host);
   if (issues.length > 0) return refused(invalidSave(path, issues));
   // `null` is the hash of no file at all, which is what makes this a create: `saveTeam` compares it
   // with the bytes standing at the path now, so a file that arrived since the question above was
   // asked wins the name and this create is refused.
-  const saved = saveTeam(path, null, doc, deps.writeFs);
-  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target) };
+  const saved = saveTeam(path, null, doc, deps.writeFs, host);
+  if (saved.ok) return { status: "saved", team: teamAnswer(deps, target, host) };
   if (saved.reason === "stale") return refused(`${path} holds a file, and creating a team from a preset never replaces what is there`);
   if (saved.reason === "invalid") return refused(invalidSave(path, saved.issues));
   return unconfirmed(`the team could not be confirmed as created at ${path}: ${saved.message}`);
@@ -1274,11 +1280,11 @@ export function assertAnswerable(name: string): void {
 /** What `activateWorker` produced, so a test can look at it without Orca. */
 export type WorkerHandle = {
   status(): WorkerStatus;
-  check(): Promise<CheckResult>;
+  check(host?: HostFactsAnswer): Promise<CheckResult>;
   /** The item's command: open the team file, or say where the panel is. */
   openTeam(): Promise<string | undefined>;
   /** Run the check and return its status. Aimed at a file a person named when `target` is given. */
-  refresh(target?: ReadTarget): Promise<WorkerStatus>;
+  refresh(target?: ReadTarget, host?: HostFactsAnswer): Promise<WorkerStatus>;
   /** Every host method the worker called, in order. */
   calls(): { method: string; params: unknown }[];
 };
@@ -1297,7 +1303,17 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // finishes, and every surface has to say so: the crashed check is not the pending one, and a
   // panel that re-reads the file behind a dead check must not go on drawing it as healthy.
   let deadCheck: string | undefined;
-  const answerForPanels = (): TeamAnswer => (deadCheck === undefined ? teamAnswer(deps) : { state: "checkFailed", failure: deadCheck });
+
+  // The host facts, gathered into one plain snapshot by one runner. The worker asks
+  // when it loads and when the owner presses Check again; every other request reads
+  // the cache, and a request that arrives mid-gather waits for the gather to settle.
+  // Under a plugin check the host is never asked at all.
+  const agentFacts = createAgentFactsStore({
+    env: deps.env,
+    run: deps.runAgentCommand,
+    underGuard: underPluginCheck(deps.env),
+  });
+  const answerForPanels = (host?: HostFactsAnswer): TeamAnswer => (deadCheck === undefined ? teamAnswer(deps, undefined, host) : { state: "checkFailed", failure: deadCheck });
 
   const updateItem = (next: WorkerStatus): void => {
     status = next;
@@ -1322,9 +1338,9 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
    * own check of its own file; a panel asking about a file it named gets its own answer, and a
    * crash in one is not evidence about the other.
    */
-  const checked = async (target: ReadTarget): Promise<WorkerStatus> => {
+  const checked = async (target: ReadTarget, host?: HostFactsAnswer): Promise<WorkerStatus> => {
     try {
-      const result = await runCheck(deps, target);
+      const result = await runCheck(deps, target, host);
       if (target === undefined) deadCheck = undefined;
       return result.status;
     } catch (error) {
@@ -1339,7 +1355,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
 
   const handle: WorkerHandle = {
     status: () => status,
-    check: () => runCheck(deps),
+    check: (host?: HostFactsAnswer) => runCheck(deps, undefined, host),
     openTeam: async () => {
       // The item opens nothing, because a worker has nowhere to open to. `commands.run` accepts the
       // renderer's own fifteen alias actions and nothing else, `editor.open` takes a workspace and a
@@ -1351,8 +1367,8 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       // carry the count, and a navigation hint that repeats it can be wrong in two places at once.
       return OPEN_TEAM_SENTENCE;
     },
-    refresh: async (target?: ReadTarget) => {
-      const next = await checked(target);
+    refresh: async (target?: ReadTarget, host?: HostFactsAnswer) => {
+      const next = await checked(target, host ?? (await agentFacts.facts()));
       // Only a check that ran unaided repaints the item. A panel aiming at a file of its own is
       // asking its own question, and an answer to it must not move the line every other window
       // and the person's own status bar are reading. Clearing the box and pressing Check again
@@ -1407,36 +1423,49 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     }
   };
 
-  registerRequest(STATUS_REQUEST, (input: TargetedRequest | undefined) => {
+  registerRequest(STATUS_REQUEST, async (input: TargetedRequest | undefined) => {
     const target = requestedTarget(deps, input);
-    return target === undefined ? handle.refresh() : checked(target);
+    const host = await agentFacts.facts();
+    return target === undefined ? handle.refresh(undefined, host) : checked(target, host);
   });
   registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(deps, input)));
   // The reading both requests about the current file take. `teamStatus` answers with it, and the
   // document request carries that very value whenever a file is not a document, so a screen
   // turned away from a file is shown what the status request established about it rather than a
   // second reading the document side formed for itself.
-  const teamAnswerForRequest = (input: TargetedRequest | undefined): TeamAnswer => {
+  const teamAnswerForRequest = async (input: TargetedRequest | undefined, host?: HostFactsAnswer): Promise<TeamAnswer> => {
     const aim = typedTeamFile(deps.roots, typedText(input));
     if (aim.kind === "empty") return namelessTeamAnswer(deps);
-    return aim.kind === "file" ? teamAnswer(deps, aim.path) : answerForPanels();
+    return aim.kind === "file" ? teamAnswer(deps, aim.path, host) : answerForPanels(host);
   };
-  registerRequest(TEAM_STATUS_REQUEST, (input: TargetedRequest | undefined) => teamAnswerForRequest(input));
-  registerRequest(TEAM_DOCUMENT_REQUEST, (input: TargetedRequest | undefined) => teamDocument(deps, teamAnswerForRequest(input)));
+  registerRequest(TEAM_STATUS_REQUEST, async (input: TargetedRequest | undefined) =>
+    teamAnswerForRequest(input, await agentFacts.facts()),
+  );
+  registerRequest(TEAM_DOCUMENT_REQUEST, async (input: TargetedRequest | undefined) => {
+    const host = await agentFacts.facts();
+    return teamDocument(deps, await teamAnswerForRequest(input, host), host);
+  });
   // The bind command is built from the very reading of the file the status request gives this
   // screen, so the line names the file the owner is looking at and the lead bot that file holds.
   // The request reads and writes nothing: handing the two lines over is the whole of what it does,
   // and nothing here runs what it hands over.
-  registerRequest(BIND_COMMAND_REQUEST, (input: TargetedRequest | undefined) => bindCommand(deps, teamAnswerForRequest(input)));
-  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(deps, input)));
-
+  registerRequest(BIND_COMMAND_REQUEST, async (input: TargetedRequest | undefined) =>
+    bindCommand(deps, await teamAnswerForRequest(input, await agentFacts.facts())),
+  );
+  // Check again is the owner's act of re-asking the host: the snapshot is gathered
+  // afresh before the status is rebuilt, so the answer carries what the binaries say now.
+  registerRequest(RECHECK_REQUEST, async (input: TargetedRequest | undefined) => {
+    await agentFacts.refresh();
+    return handle.refresh(requestedTarget(deps, input));
+  });
   // The editor's Save button, which hands over the whole document the screen is showing. The
   // input arrives as one JSON value and `saveDocument` asks for both halves of it rather than
   // trusting them, because the hash is the whole safety of the write. The aim travels with the
   // request as every aimed request does: a save that dropped it would write to whatever the
   // worker's own search reached and then draw that other file's roster.
-  registerRequest(SAVE_DOCUMENT_REQUEST, (input: SaveDocumentInput | undefined) => {
-    const result = saveDocument(deps, input);
+  registerRequest(SAVE_DOCUMENT_REQUEST, async (input: SaveDocumentInput | undefined) => {
+    const host = await agentFacts.facts();
+    const result = saveDocument(deps, input, host);
     postTeamChanged(result);
     return result;
   });
@@ -1453,10 +1482,16 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // that put a file down, so it is the only one that sends a panel to re-read one; the refusals,
   // including a create whose bytes could not be confirmed, tell no panel anything.
   registerRequest(CREATE_TEAM_REQUEST, async (input: CreateTeamInput | undefined) => {
-    const result = await createTeamFromPreset(deps, input);
+    const host = await agentFacts.facts();
+    const result = await createTeamFromPreset(deps, input, host);
     if (result.status === "saved") postTeamChanged(result);
     return result;
   });
+
+  // The profile picker's choices: the installed agents, their models and their efforts,
+  // read from the worker's cached host gather. Nothing here runs a command; the gather
+  // behind this answer is the one the worker starts when it loads and on Check again.
+  registerRequest(AGENT_CHOICES_REQUEST, () => agentFacts.choices());
 
   // The other half of the boundary: the list is not allowed to drift from what is
   // registered in either direction. A request the protocol names and the worker does
@@ -1476,6 +1511,9 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   // Activation must not leave a rejection behind: `orca-ide plugin check` collects stray
   // unhandled rejections and reports them as issues against the plugin. `refresh` now reports a
   // thrown check on the item instead, so there is nothing left to reject.
+  // The host is asked as the worker loads: the first check's host layer reads the
+  // same gather every other request reads, not a second round of commands.
+  void agentFacts.refresh();
   void handle.refresh();
   return handle;
 }

@@ -222,6 +222,29 @@ test("an effort without a model is refused in a member fallback and in a team fa
   assert.match(issueAt(result, "fallbacks.0.effort").message, /together with a model/);
 });
 
+test("a lead effort without a model is clean: it grades the model the lead bot runs on", () => {
+  const team = base();
+  rawLead(team)["effort"] = "high";
+  const result = validateTeam(team, host());
+  assertClean(result, "the lead's model is the bot's, which Orca sets, so the file need not name one");
+  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and no host rule is asked of it");
+});
+
+test("a lead effort beside its model is clean, and no host rule is asked of it", () => {
+  // The lead's run is what the owner intends for the bot rather than something this machine can
+  // read back, so the pair is judged by the structure rules alone (brief 4).
+  const team = base();
+  team.lead.model = "local-model";
+  team.lead.effort = "high";
+  const result = validateTeam(team, host());
+  assertClean(result, "an effort naming how hard the lead's model runs is a value the rules accept");
+  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and the intended run is never left as a question this host could answer");
+});
+
+test("a lead effort is the lead's own key, so a file that leaves it out stays clean", () => {
+  assertClean(validateTeam(base(), host()), "a lead with no effort says the agent decides how hard it runs");
+});
+
 test("an unknown schemaVersion above this build reports that a newer plugin wrote the file", () => {
   const team = { ...base(), schemaVersion: CURRENT_SCHEMA_VERSION + 1 };
   assert.match(issueAt(validateTeam(team, host()), "schemaVersion").message, /written by a newer plugin/);
@@ -842,7 +865,7 @@ test("a disabled member is exempt from its fallback's host rules too (brief 150-
 
 test("slot validation trims agent, model and effort and case-folds agent (amendment 75)", () => {
   // Team-file strings stay untrimmed on parse (D52), so checkSlot compares them through
-  // `slotValue`/`slotListed` just like launchFlags and gatherHostFacts.
+  // `slotValue`/`slotListed`.
   const padded = base();
   padded.lead = { ...padded.lead, agent: " PI " };
   padded.members[0] = { ...architect(), agent: " pi " };
