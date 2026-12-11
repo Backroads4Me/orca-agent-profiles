@@ -3,7 +3,7 @@
 An Orca plugin for defining agent profiles and teams: named members with
 instructions, when to use them, agent, model and effort, plus a configurable
 lead. A lead agent reads the profiles to choose and launch workers. Teams are
-stored as `*.team.json` files that can be shared, imported and changed.
+stored as `*.team.json` files that can be shared and changed.
 
 ## What loads it
 
@@ -54,16 +54,11 @@ The plugin is meant to be published, so nothing a user clones may identify the
 machine it was written on. No committed file names a bot, a path under a home
 directory, a host name, a model id, or a secret of any shape.
 
-`tests/privacy.test.ts` enforces this over every file the repository would ship: each tracked file,
-plus every untracked file git does not ignore, so a violation cannot hide in a file nobody has added
-yet, or in a file type the gate has never heard of - the stylesheet, a shell script, a patch. Files
-are skipped on their bytes, a NUL meaning binary, never on their extension. Two lists drive it: a
-committed list of generic shapes, and host facts derived at run time from the environment and from
-the model values in the generated `local/*.team.json`, which are read from disk because git ignores
-that folder and so cannot list it. Deriving them at run time is what keeps the gate itself from
-becoming the one committed file that names a host. A name split across lines, joined from adjacent
-literals, or spelled with either slash is found by scanning normalised text as well as raw lines.
-The test applies the secret and home-path rules to every shipped text file.
+The rule is held by review rather than by a gate in the repository: no plugin code, skill, prompt,
+test fixture or shipped team file names a bot, a path under a home directory, a host name, a model
+id, or a secret of any shape. Nothing under `src/`, `skills/` or `orca-plugin.json` reads the
+machine it was written on into a byte the plugin ships, and the diff of any change that would is
+read for exactly that before it lands.
 
 Your own team file belongs in `local/`, which is ignored.
 

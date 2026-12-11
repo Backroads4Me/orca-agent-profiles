@@ -682,8 +682,8 @@ test("every test file that can reach the CLI layer loads the harness, so it runs
     reaching.push(name);
     assert.ok(harness.some((module) => graph.has(module)), `${name} reaches the CLI layer without loading the test harness`);
   }
-  // The walk itself must work: the two files known to spawn through the CLI layer are found.
-  for (const name of ["cli.test.ts", "model-sources.test.ts"]) {
+  // The walk itself must work: the file known to spawn through the CLI layer is found.
+  for (const name of ["cli.test.ts"]) {
     assert.ok(reaching.includes(name), `the import walk missed ${name}`);
   }
 });

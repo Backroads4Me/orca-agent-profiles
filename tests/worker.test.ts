@@ -26,7 +26,6 @@ import { mountWorker } from "orca/testing";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { entryKindOfLstatError, GUARDED_WRITE_APIS } from "../src/worker/fs-writer.ts";
-import { hostFactRules, scrubValue } from "../src/shared/scrubber.ts";
 import {
   OPEN_TEAM_SENTENCE,
   OPEN_TEAM_COMMAND,
@@ -604,56 +603,17 @@ test("host facts that could not be read are named on the line, never quietly dro
 // Host facts and the identity classes.
 // ---------------------------------------------------------------------------
 
-test("readHostFacts always offers all four identity classes", () => {
+test("readHostFacts offers the home directory, the host name and the user name", () => {
   const facts = readHostFacts({ HOME: "/srv/someone" });
-  // The three facts that are not the home directory come from the operating system, so the
-  // test compares against the same sources instead of pinning values that belong to one
-  // machine. What it insists on is that all four arrive, and that none of them is silently
-  // missing.
+  // The host name and the user name come from the operating system, so the test compares
+  // against the same sources instead of pinning values that belong to one machine. What it
+  // insists on is that all three arrive, and that none of them is silently missing.
   assert.equal(facts.home, "/srv/someone");
   assert.equal(facts.hostName, hostname());
   assert.equal(facts.userName, userInfo().username);
   assert.deepEqual(facts.unavailable, []);
-  assert.deepEqual(
-    hostFactRules({
-      home: facts.home,
-      hostName: facts.hostName,
-      userName: facts.userName,
-    }).map((rule) => rule.name).sort(),
-    ["bot folder path", "home directory", "host name", "user name"],
-  );
 });
 
-test("a text that names this machine reports all four classes, and omitting two loses them silently", () => {
-  const facts = readHostFacts({ HOME: "/srv/someone", HOSTNAME: "testbox", USER: "tester" });
-  const botFolder = join(facts.home, ".orca", "bots", "lead-bot");
-  // The text is built from the facts themselves so the four classes are really present
-  // whatever the machine reports, instead of a sentence that happens to look like them.
-  const text = `Built by ${facts.userName ?? "tester"} on ${facts.hostName ?? "testbox"} under ${facts.home}, with the bot at ${botFolder}.`;
-
-  const full = scrubValue("members.0.instructions", text, {
-    home: facts.home,
-    hostName: facts.hostName,
-    userName: facts.userName,
-  });
-  assert.deepEqual(
-    full.findings.map((finding) => finding.rule).sort(),
-    ["bot folder path", "home directory", "host name", "user name"],
-    `every identity class must reach the report: ${full.findings.map((finding) => finding.rule).join(", ")}`,
-  );
-
-  // The trap the reviewer named: `hostFactRules` reads a missing `hostName` or `userName` as
-  // "no such rule", so a worker that quietly omitted them would report a team that names its
-  // owner as clean. The worker never omits them, and this is the measurement of what
-  // omitting them would cost.
-  const quiet = scrubValue("members.0.instructions", text, {
-    home: facts.home,
-    hostName: undefined,
-    userName: undefined,
-  });
-  assert.deepEqual(quiet.findings.map((finding) => finding.rule).sort(), ["bot folder path", "home directory"]);
-  assert.equal(quiet.findings.length < full.findings.length, true, "two classes vanished with no finding to say so");
-});
 
 test("a class that cannot be read is reported as unavailable instead of vanishing", () => {
   // No HOSTNAME and no COMPUTERNAME. `os.hostname()` may still answer, so the test reads the

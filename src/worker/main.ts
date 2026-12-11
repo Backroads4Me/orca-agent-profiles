@@ -165,8 +165,8 @@ export function underPluginCheck(env: Env = process.env): boolean {
   return truthy(env["ORCA_PLUGIN_CHECK"]) || truthy(env["ORCA_PLUGIN_CHECK_PANELS"]) || truthy(env["APS_TESTING"]);
 }
 
-/** The host facts the identity rules are built from, with any that could not be read named. */
-export type ScrubHostFacts = {
+/** The identity classes the status line reports on, with any that could not be read named. */
+export type IdentityHostFacts = {
   home: string;
   hostName: string | undefined;
   userName: string | undefined;
@@ -175,16 +175,13 @@ export type ScrubHostFacts = {
 };
 
 /**
- * Read the host facts the scrubber's identity rules are built from.
+ * Read the identity facts the status line names when it says what it could not establish.
  *
- * All four identity classes are always offered: the home directory, the bot folder derived
- * from it, the host name and the user name. `hostFactRules` treats a missing `hostName` or
- * `userName` as "no such rule", so a caller that quietly omitted them would lose two
- * definite identity classes with nothing in the report to say so. Nothing here may omit one
- * quietly: a value that cannot be read is named in `unavailable`, and the status tooltip
- * says which host facts were unavailable when it is not empty.
+ * The home directory, the host name and the user name are all offered. A value that cannot be
+ * read is named in `unavailable` rather than left out, because a line that quietly omitted one
+ * would read as a full report about a machine this run could only partly see.
  */
-export function readHostFacts(env: Env = process.env): ScrubHostFacts {
+export function readHostFacts(env: Env = process.env): IdentityHostFacts {
   const unavailable: string[] = [];
 
   const home = env["HOME"] ?? "";
@@ -307,7 +304,6 @@ function barSays(answer: TeamAnswer, count: number, named: string): string {
 }
 
 
-
 /**
  * How the bar came to be reading this file, as a prefix to the `Team file:` clause.
  *
@@ -375,7 +371,7 @@ export type WorkerDeps = {
   /** The `initialize` probe. */
   probe(path: string, env: Env): Promise<ProbeResult>;
   /** The host facts, gathered once per check. */
-  hostFacts(env: Env): ScrubHostFacts;
+  hostFacts(env: Env): IdentityHostFacts;
   /**
    * The source the new-team requests read their presets from.
    *

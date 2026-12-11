@@ -10,9 +10,8 @@
 // What it must never do is write a file the plugin's own validator would refuse. Everything
 // therefore runs through the shared layers rather than a second implementation of them:
 // `loadTeamFile` reads and validates, `validateTeam` with the save gate judges the proposal,
-// `gateIssues` decides what blocks a write, `scrubFields` looks for private locators, and
-// `saveTeamFile` performs the only write. This module imports no fs write API of its own; every
-// byte it puts on a disk goes through `WriteFs`.
+// `gateIssues` decides what blocks a write, and `saveTeamFile` performs the only write. This
+// module imports no fs write API of its own; every byte it puts on a disk goes through `WriteFs`.
 //
 // Three rules are the reason it exists in this shape:
 //
@@ -29,7 +28,7 @@
 //     One walk means one folder cannot be answered differently by two surfaces.
 //
 // Exit codes: 0 nothing refused the file, 1 the file or the proposal fails the validator, 2 a
-// refusal (a missing target, an ambiguous one, a stale read, a private locator, a usage error).
+// refusal (a missing target, an ambiguous one, a stale read, or a usage error).
 // Report lines go to stdout; the one-line reason for a refusal goes to stderr.
 // 0 is not a claim that the team can run. A team whose lead and members all have a blank `agent`
 // is well-formed and is refused by nothing, so it exits 0; the runnability verdict is the
@@ -37,7 +36,7 @@
 // the lead can dispatch nothing from such a file. A caller that needs "usable" reads those.
 //
 // Usage:
-//   team-cli validate [--file <path>] [--host] [--json]
+//   team-cli validate [--file <path>] [--json]
 //   team-cli show [--file <path>] [--json]
 //   team-cli create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]
 //   team-cli member add <name> --agent <id> --whenToUse <text> --writes <true|false> [fields] [--file <path>] [--yes]
@@ -55,19 +54,15 @@
 // schema declares would make a one-field change show up as a change to every line of a file that
 // is reviewed and shared through git.
 
-import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runCli, type CliResult, type RunOptions } from "../shared/cli.ts";
 import { SELECTIONS } from "../shared/defaults.ts";
-import { identityHostFacts, type IdentityHostFacts } from "../shared/host-facts.ts";
-import { gatherHostFacts } from "../shared/model-sources.ts";
 import { copyPreset } from "../shared/presets.ts";
 import { codePresetProvider, listPresets, selectPreset, type PresetProvider } from "../shared/preset-provider.ts";
 import { reportEntries, reportLayers } from "../shared/report.ts";
-import { gateIssues, validateTeam, type HostFacts, type TeamFile, type ValidationResult } from "../shared/schema.ts";
-import { scrubFields, scrubFieldsOf, unresolved } from "../shared/scrubber.ts";
+import { gateIssues, validateTeam, type TeamFile, type ValidationResult } from "../shared/schema.ts";
 import { nameKey, slotValue } from "../shared/slots.ts";
 import {
   MEMBER_KEY_ORDER,
@@ -93,7 +88,7 @@ import { createTeamFile, loadTeamFile, saveTeamFile, teamFileText, type CreateOu
 export const EXIT_OK = 0;
 /** The file, or the proposal, fails the validator. */
 export const EXIT_INVALID = 1;
-/** A refusal: a missing or ambiguous target, a stale read, a private locator, a usage error. */
+/** A refusal: a missing or ambiguous target, a stale read, or a usage error. */
 export const EXIT_REFUSED = 2;
 
 /** Every line that is not a report line or a diff carries this, so the output stays grep-able. */
@@ -152,7 +147,6 @@ const CONTROL_FLAGS: Record<string, FlagSpec> = {
   file: { kind: "text" },
   yes: { kind: "boolean-text" },
   json: { kind: "boolean-text" },
-  host: { kind: "boolean-text" },
   index: { kind: "integer" },
   preset: { kind: "text" },
   from: { kind: "text" },
@@ -177,7 +171,7 @@ export function usageText(cwd: string): string[] {
     `${bin} reads and edits one team file, the JSON document that names a lead and the members it dispatches.`,
     "",
     "Usage:",
-    `  ${bin} validate [--file <path>] [--host] [--json]`,
+    `  ${bin} validate [--file <path>] [--json]`,
     `  ${bin} show [--file <path>] [--json]`,
     `  ${bin} create --list`,
     `  ${bin} create (--preset <id> | --from <path>) --file <path> [--team-name <name>] [--yes]`,
@@ -205,10 +199,11 @@ export function usageText(cwd: string): string[] {
     "What the lines mean, and what the command returns:",
     "  a plain line    a failure of the file's own shape: it fails the run.",
     "  ! a line        a value the team leaves unchosen, such as a blank agent: reported, never failed.",
-    "  ? a line        a host rule this machine could not answer: reported, never failed.",
-    "  exit 0          nothing refused the file. `is clean` appears only when the team is",
-    "                  configured and every host check answered. `dispatch.runnable` is",
-    "                  true, false, or null when host checks remain unverified.",
+    "  ? a line        a host rule this command cannot ask: reported, never failed.",
+    "  exit 0          nothing refused the file. The verdict line says what that is worth:",
+    "                  `is not clean: ...` when the lead or every switched-on member has no",
+    "                  agent, and `is not verified: ...` while host rules stay unasked, which",
+    "                  is where they all sit because this command asks no host.",
     "  exit 1          the file or the proposal fails the validator.",
     "  exit 2          a refusal: no file found, two candidates, a stale read, or a usage error.",
   ];
@@ -216,7 +211,7 @@ export function usageText(cwd: string): string[] {
 
 /** A command the argument list named. */
 export type Command =
-  | { verb: "validate"; file?: string; host: boolean; json: boolean }
+  | { verb: "validate"; file?: string; json: boolean }
   | { verb: "show"; file?: string; json: boolean }
   | { verb: "create"; list: true }
   | { verb: "create"; preset?: string; from?: string; file?: string; teamName?: string; yes: boolean }
@@ -363,7 +358,7 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
   const yes = bool("yes");
   const fileField = file === undefined ? {} : { file };
 
-  if (verb === "validate") return { verb, ...fileField, host: bool("host"), json: bool("json") };
+  if (verb === "validate") return { verb, ...fileField, json: bool("json") };
   if (verb === "show") return { verb, ...fileField, json: bool("json") };
   if (verb === "create") {
     if (positionals.length > 0) return { usage: "create takes no argument; its source is --preset or --from" };
@@ -427,15 +422,10 @@ export type CliDeps = {
   out(line: string): void;
   /** A status or refusal line. */
   err(line: string): void;
-  /** The identity classes the private-locator rules are built from. */
-  identity(): IdentityHostFacts;
-  /** The host facts the validator's host rules need, or why nothing answered. */
-  hostFacts(): { host?: HostFacts; reason?: string };
   /**
    * A reviewable diff between the file's current bytes and the proposed text. The proposal is
-   * handed over as text, not as a path: a scratch file beside the team file would hold unscrubbed
-   * bytes under a name this run can only clear by pathname, which is how somebody else's file
-   * gets deleted.
+   * handed over as text, not as a path: a scratch file beside the team file would be a name this
+   * run could only clear by pathname, which is how somebody else's file gets deleted.
    */
   diff(current: string, proposed: string): DiffResult;
   /** The clock a backup's name is taken from. */
@@ -448,22 +438,13 @@ export type CliDeps = {
   presets: PresetProvider;
 };
 
-function systemText(read: () => string): string | undefined {
-  try {
-    const value = read();
-    return value === "" ? undefined : value;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * The git diff between a file and a proposed text, through the shared command runner.
  *
  * The proposal reaches `git` on standard input as `-`, so no copy of it is ever put on the disk.
- * A scratch file beside the team file would carry a proposal whose private locators may not have
- * been scrubbed yet, and the only ways out of such a name are to delete it by pathname, which can
- * land on a file another process made, or to leave it there; neither is asked of this run.
+ * A scratch file beside the team file would be a name this run could only clear by pathname,
+ * which can land on a file another process made, or leave it there; neither is asked of this run.
  * `git diff --no-index` exits 1 when the two sides differ and 0 when they do not, so an exit of 1
  * is the answer rather than a failure - but only beside a patch. A git that could not read one
  * side also exits 1, with nothing on stdout and its complaint on stderr, and that, like an exit
@@ -514,15 +495,6 @@ export function productionDeps(overrides: Partial<CliDeps> = {}): CliDeps {
     writeFs: nodeWriteFs,
     out: (line) => console.log(line),
     err: (line) => console.error(line),
-    identity: () =>
-      identityHostFacts(env, {
-        hostname: () => systemText(() => hostname()),
-        userName: () => systemText(() => userInfo().username),
-      }),
-    hostFacts: () => {
-      const gathered = gatherHostFacts({}, { env });
-      return "reason" in gathered ? { reason: gathered.reason } : { host: gathered };
-    },
     diff: gitDiffRunner(),
     now: () => new Date(),
     presets: codePresetProvider(),
@@ -748,25 +720,6 @@ export function readRefusal(loaded: Extract<LoadedTeamFile, { ok: false }>): str
   }
 }
 
-/** What the private-locator scan says about a proposal. */
-type Scan = { ok: true; warnings: string[] } | { ok: false; reasons: string[] };
-
-function scanProposal(proposed: unknown, deps: CliDeps): Scan {
-  const facts = deps.identity();
-  const findings = unresolved(scrubFields(scrubFieldsOf(proposed), facts));
-  const definite = findings.filter((finding) => finding.tier === "definite");
-  if (definite.length > 0) {
-    return { ok: false, reasons: definite.map((finding) => `${finding.path} matches ${finding.rule}; rewrite the field and run again.`) };
-  }
-  // A possible match is not a refusal: the scrubber's own rule is that a person decides, and a
-  // CLI that refused on a guess would have an owner edit their team to satisfy a maybe.
-  return {
-    ok: true,
-    warnings: findings
-      .filter((finding) => finding.tier === "possible")
-      .map((finding) => `${finding.path} may match ${finding.rule}; read the field before this team is shared`),
-  };
-}
 
 /** The proposal's diff against the file it would replace, printed for whoever is watching. */
 function printDiff(deps: CliDeps, path: string, text: string, isNew: boolean): void {
@@ -800,10 +753,6 @@ function confirmWrite(deps: CliDeps, path: string): number {
     return EXIT_INVALID;
   }
   printReport(deps, after.validation);
-  const facts = deps.identity();
-  if (facts.unavailable.length > 0) {
-    deps.err(`${MESSAGE_PREFIX} note: ${facts.unavailable.join(", ")} could not be read, so no private locator of those classes was checked`);
-  }
   return gateIssues(after.validation, "save").length > 0 ? EXIT_INVALID : EXIT_OK;
 }
 
@@ -871,10 +820,9 @@ export function unrunnableVerdict(answer: Dispatchability): string {
   return `is not clean: ${what}, so the lead can dispatch nothing from it`;
 }
 
-function unverifiedVerdict(count: number, hostAsked: boolean): string {
+function unverifiedVerdict(count: number): string {
   const checks = count === 1 ? "host check" : "host checks";
-  const result = hostAsked ? "could not be completed" : "were not checked";
-  return `is not verified: ${String(count)} ${checks} ${result}; no runnability claim is available`;
+  return `is not verified: ${String(count)} ${checks} were not checked; no runnability claim is available`;
 }
 
 function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliDeps): number {
@@ -884,18 +832,10 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
   if (!loaded.ok) return refuse(deps, readRefusal(loaded));
 
   // Which findings block is the validator's answer, not this command's opinion: the save gate
-  // decides structure, and a host layer only counts when the run was told to ask the host. A
-  // host rule that could not be answered stays unverified, which is amendment 2's rule for a
-  // read-only consumer. Asking the host re-runs the same validator on the team the validator
-  // itself produced, the way the worker's own checks do; nothing is re-parsed here.
-  let answer = loaded.validation;
-  let hostReason: string | undefined;
-  if (command.host) {
-    const gathered = deps.hostFacts();
-    if ("host" in gathered) answer = validateTeam(loaded.team, gathered.host);
-    else hostReason = gathered.reason;
-  }
-  const blocking = [...gateIssues(answer, "save"), ...(command.host ? answer.issues.filter((issue) => issue.layer === "host") : [])];
+  // decides structure. A host rule the command cannot ask stays unverified, which is amendment
+  // 2's rule for a read-only consumer: an unanswered host rule is never a failure.
+  const answer = loaded.validation;
+  const blocking = gateIssues(answer, "save");
   const ready = dispatchability(loaded.team, answer);
   const clean = blocking.length === 0 && ready.runnable === true;
   if (command.json) {
@@ -905,7 +845,6 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
           path: target.path,
           origin: target.origin,
           gate: "save",
-          host: command.host,
           // The same verdict the text branch prints, so a machine reading `clean` is not handed
           // the structure-only answer a person is no longer given. `dispatch` carries the counts
           // behind it and the reason, so a caller can tell a dead team from an unasked check.
@@ -930,12 +869,9 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
         ? "is clean"
         : ready.runnable === false
           ? unrunnableVerdict(ready)
-          : unverifiedVerdict(answer.unverified.length, command.host);
+          : unverifiedVerdict(answer.unverified.length);
       deps.out(`${MESSAGE_PREFIX} ${target.path} ${verdict}`);
     }
-  }
-  if (hostReason !== undefined) {
-    deps.err(`${MESSAGE_PREFIX} host facts could not be read (${hostReason}); every host rule is unverified`);
   }
   // The exit-code rule, as implemented here: `validate` exits 1 when something refuses the file
   // and 0 when nothing does. A team whose profiles have no agent is well-formed and unchosen, and
@@ -1052,12 +988,6 @@ async function runCreate(command: WriteTeam, deps: CliDeps): Promise<number> {
     deps.out(`${MESSAGE_PREFIX} nothing was written`);
     return EXIT_INVALID;
   }
-  const scan = scanProposal(built.proposed, deps);
-  if (!scan.ok) {
-    for (const reason of scan.reasons) deps.err(`${MESSAGE_PREFIX} refusing to write ${path}: ${reason}`);
-    return EXIT_REFUSED;
-  }
-  for (const warning of scan.warnings) deps.err(`${MESSAGE_PREFIX} warning: ${warning}`);
 
   const text = teamFileText(built.proposed);
   deps.out(`${MESSAGE_PREFIX} would create ${path} from ${built.summary}`);
@@ -1147,12 +1077,6 @@ function runEdit(command: Extract<Command, { verb: "member" | "lead" }>, deps: C
     return EXIT_INVALID;
   }
 
-  const scan = scanProposal(edit.proposed, deps);
-  if (!scan.ok) {
-    for (const reason of scan.reasons) deps.err(`${MESSAGE_PREFIX} refusing to write ${path}: ${reason}`);
-    return EXIT_REFUSED;
-  }
-  for (const warning of scan.warnings) deps.err(`${MESSAGE_PREFIX} warning: ${warning}`);
 
   const text = teamFileText(edit.proposed);
   if (text === loaded.text) {
