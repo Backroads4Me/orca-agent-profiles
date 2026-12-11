@@ -44,6 +44,8 @@
 //   team-cli member remove <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli member enable|disable <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli lead set [--name <n>] [--bot <slug>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]
+//   team-cli log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]
+//   team-cli summary [--local <model> ...] [--file <path>]
 //
 // Fields a member verb accepts: --whenToUse, --notFor, --agent, --model, --effort,
 // --instructions, --writes, --folders, --selection, --enabled, --icon, --color. Naming an
@@ -54,10 +56,11 @@
 // schema declares would make a one-field change show up as a change to every line of a file that
 // is reviewed and shared through git.
 
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { runCli, type CliResult, type RunOptions } from "../shared/cli.ts";
+import { runCli, runOrcaJson, type CliResult, type RunOptions } from "../shared/cli.ts";
 import { SELECTIONS } from "../shared/defaults.ts";
 import { copyPreset } from "../shared/presets.ts";
 import { codePresetProvider, listPresets, selectPreset, type PresetProvider } from "../shared/preset-provider.ts";
@@ -105,7 +108,7 @@ export type FlagValue = string | boolean | string[] | number;
 
 /** What a member verb can do to the member list. */
 /** The verbs the command takes, in the order help and every refusal lists them. */
-export const VERBS = ["validate", "show", "create", "member", "lead"] as const;
+export const VERBS = ["validate", "show", "create", "member", "lead", "log", "summary"] as const;
 
 
 export const MEMBER_ACTIONS = ["add", "set", "remove", "enable", "disable"] as const;
@@ -140,6 +143,19 @@ const LEAD_FLAGS: Record<string, FlagSpec> = {
   bot: { kind: "text" },
   agent: { kind: "text" },
   instructions: { kind: "text" },
+};
+
+/** The dispatch details `log add` records from the caller. */
+const LOG_FLAGS: Record<string, FlagSpec> = {
+  dispatch: { kind: "text" },
+  member: { kind: "text" },
+  task: { kind: "text" },
+  reason: { kind: "text" },
+};
+
+/** Repeated `--local` values identify which model counts toward the local share. */
+const SUMMARY_FLAGS: Record<string, FlagSpec> = {
+  local: { kind: "text" },
 };
 
 /** Flags every verb accepts, none of which is a team field. */
@@ -180,6 +196,8 @@ export function usageText(cwd: string): string[] {
     `  ${bin} member remove <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} lead set [--name <n>] [--bot <slug>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]`,
+    `  ${bin} log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]`,
+    `  ${bin} summary [--local <model> ...] [--file <path>]`,
     `  ${bin} help`,
     "",
     "Where the team file is, in the order it is looked for:",
@@ -192,6 +210,8 @@ export function usageText(cwd: string): string[] {
     "Fields a member verb takes:",
     `  ${FIELD_FLAG_NAMES.map((f) => `--${f}`).join(", ")}.`,
     "  Naming an optional one with an empty value clears it; --folders takes a comma-separated list.",
+    "  `log add` reads the worker's effective launch from `orchestration worker-show --dispatch <id> --json --full`.",
+    "  `summary` counts recorded runs by agent and model; repeat `--local <model>` to calculate the local share.",
     "  An agent id comes from the Orca executable's `agent installed --json`, which lists the",
     "  agent CLIs on this host: `sh dev/orca-cli.sh agent installed --json` runs it the way",
     "  this repository does, since a bare `orca` is the screen reader on Linux.",
@@ -225,6 +245,8 @@ export type Command =
       yes: boolean;
     }
   | { verb: "lead"; action: "set"; fields: Record<string, FlagValue>; file?: string; yes: boolean }
+  | { verb: "log"; action: "add"; dispatch: string; member: string; task: string; reason: string; file?: string }
+  | { verb: "summary"; file?: string; local: string[] }
   | { verb: "help" };
 
 /** `create --list`: name the shipped presets, reading and writing nothing. */
@@ -238,6 +260,8 @@ export type UsageFailure = { usage: string };
 function fieldFlagsFor(verb: string): Record<string, FlagSpec> {
   if (verb === "member") return MEMBER_FLAGS;
   if (verb === "lead") return LEAD_FLAGS;
+  if (verb === "log") return LOG_FLAGS;
+  if (verb === "summary") return SUMMARY_FLAGS;
   return {};
 }
 
@@ -318,7 +342,7 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
       break;
     }
     if (!token.startsWith("--")) {
-      if (verb === "member" || verb === "lead") {
+      if (verb === "member" || verb === "lead" || verb === "log") {
         if (rawAction === undefined) rawAction = token;
         else positionals.push(token);
         continue;
@@ -345,7 +369,10 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
     }
     const invalid = invalidFlagValue(typed, raw, spec);
     if (invalid !== undefined) return { usage: invalid };
-    if (field !== undefined) fields[field] = readFlagValue(raw, spec);
+    if (field === "local") {
+      const previous = fields["local"];
+      fields["local"] = [...(Array.isArray(previous) ? previous : []), raw];
+    } else if (field !== undefined) fields[field] = readFlagValue(raw, spec);
     else if (controlName !== undefined) control[controlName] = readFlagValue(raw, spec);
   }
 
@@ -380,6 +407,34 @@ export function parseCommand(argv: readonly string[]): Command | UsageFailure {
       ...(teamName === undefined ? {} : { teamName }),
       yes,
     };
+  }
+
+  if (verb === "summary") {
+    if (positionals.length > 0) return { usage: "summary takes no argument; use --local to name a model" };
+    const local = fields["local"];
+    return {
+      verb,
+      ...fileField,
+      local: Array.isArray(local) ? local.filter((value): value is string => typeof value === "string") : [],
+    };
+  }
+
+  if (verb === "log") {
+    if (rawAction !== "add") return { usage: `log has no "${rawAction ?? ""}" action; try add` };
+    if (positionals.length > 0) return { usage: "log add takes no positional arguments; name its values with flags" };
+    const required = (key: string): string | undefined => {
+      const value = fields[key];
+      return typeof value === "string" && value.trim() !== "" ? value : undefined;
+    };
+    const dispatch = required("dispatch");
+    const member = required("member");
+    const task = required("task");
+    const reason = required("reason");
+    if (dispatch === undefined) return { usage: "log add needs --dispatch <id>" };
+    if (member === undefined) return { usage: "log add needs --member <name>" };
+    if (task === undefined) return { usage: "log add needs --task <line>" };
+    if (reason === undefined) return { usage: "log add needs --reason <why>" };
+    return { verb, action: "add", dispatch, member, task, reason, ...fileField };
   }
 
   if (verb === "member") {
@@ -897,6 +952,145 @@ function runShow(command: Extract<Command, { verb: "show" }>, deps: CliDeps): nu
   return EXIT_OK;
 }
 
+type LaunchValues = { agent: string; model: string; readError?: string };
+
+function hashKey(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+/** A log folder is private to this plugin and keyed by the canonical team-file path. */
+function routingLogDir(home: string, teamPath: string): string {
+  return join(home, ".orca", "scripts", "agent-profiles", "dispatch-log", hashKey(resolvePath(teamPath)));
+}
+
+function workerLaunchValues(dispatch: string, deps: CliDeps): LaunchValues {
+  try {
+    const answer = runOrcaJson(
+      ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"],
+      { env: deps.env },
+    );
+    if (!answer.ok) return { agent: "unconfirmed", model: "unconfirmed", readError: answer.reason };
+    const result = asRecord(answer.result);
+    const worker = asRecord(result["worker"]);
+    const launch = asRecord(result["launch"] ?? worker["launch"]);
+    const effective = asRecord(launch["effective"]);
+    const agent = effective["agent"];
+    const model = effective["model"];
+    if (typeof agent !== "string" || agent.trim() === "" || typeof model !== "string" || model.trim() === "") {
+      return {
+        agent: "unconfirmed",
+        model: "unconfirmed",
+        readError: "worker-show did not report an effective agent and model",
+      };
+    }
+    return { agent, model };
+  } catch (error) {
+    return { agent: "unconfirmed", model: "unconfirmed", readError: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function runLogAdd(command: Extract<Command, { verb: "log" }>, deps: CliDeps): number {
+  const target = targetOf(command, deps);
+  if ("refusal" in target) return refuse(deps, target.refusal);
+  const loaded = loadTeamFile(target.path, deps.readFs);
+  if (!loaded.ok) return refuse(deps, readRefusal(loaded));
+  if (!loaded.team.members.some((member) => nameKey(member.name) === nameKey(command.member))) {
+    return refuse(deps, `${target.path} has no member named ${command.member}; no routing entry was written`);
+  }
+
+  const home = deps.env["HOME"];
+  if (home === undefined || home.trim() === "") return refuse(deps, "HOME is unset; no routing entry was written");
+
+  const launch = workerLaunchValues(command.dispatch, deps);
+  const entry = {
+    recordedAt: deps.now().toISOString(),
+    dispatch: command.dispatch,
+    member: command.member,
+    task: command.task,
+    reason: command.reason,
+    agent: launch.agent,
+    model: launch.model,
+    launchRead: launch.readError === undefined ? "confirmed" : "unconfirmed",
+    ...(launch.readError === undefined ? {} : { readError: launch.readError }),
+  };
+  const directory = routingLogDir(home, target.path);
+  const path = join(directory, `${hashKey(command.dispatch)}.json`);
+  try {
+    deps.writeFs.mkdir(directory);
+    deps.writeFs.createExclusive(path, bytesOf(`${JSON.stringify(entry)}\n`), 0o600);
+  } catch (error) {
+    if (isExistsError(error)) return refuse(deps, `${command.dispatch} already has a routing entry; nothing was overwritten`);
+    const reason = error instanceof Error ? error.message : String(error);
+    return refuse(deps, `${path} could not be written (${reason})`);
+  }
+
+  deps.out(`${MESSAGE_PREFIX} logged dispatch ${command.dispatch} for ${command.member}`);
+  if (launch.readError !== undefined) {
+    deps.err(`${MESSAGE_PREFIX} launch values are unconfirmed: ${launch.readError}`);
+  }
+  return EXIT_OK;
+}
+
+type RoutingEntry = { agent: string; model: string };
+
+function isRoutingEntry(value: unknown): value is RoutingEntry {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  return typeof entry["agent"] === "string" && typeof entry["model"] === "string";
+}
+
+function runSummary(command: Extract<Command, { verb: "summary" }>, deps: CliDeps): number {
+  const target = targetOf(command, deps);
+  if ("refusal" in target) return refuse(deps, target.refusal);
+  const loaded = loadTeamFile(target.path, deps.readFs);
+  if (!loaded.ok) return refuse(deps, readRefusal(loaded));
+  const home = deps.env["HOME"];
+  if (home === undefined || home.trim() === "") return refuse(deps, "HOME is unset; no routing summary is available");
+
+  const directory = routingLogDir(home, target.path);
+  const listed = deps.readFs.list(directory);
+  const cause = listed === undefined ? deps.readFs.cause?.(directory) : undefined;
+  if (listed === undefined && cause !== "no file at this path") {
+    return refuse(deps, `${directory} could not be listed (${cause ?? "the filesystem did not answer"})`);
+  }
+  const files = listed ?? [];
+
+  const entries: RoutingEntry[] = [];
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    const path = join(directory, file);
+    if (deps.writeFs.entry(path).kind !== "file") {
+      return refuse(deps, `${path} is not a regular routing entry; no partial summary was printed`);
+    }
+    const bytes = deps.writeFs.readNoFollow(path);
+    if (bytes === undefined) return refuse(deps, `${path} could not be read as a regular routing entry`);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return refuse(deps, `${path} is not valid JSON; no partial summary was printed`);
+    }
+    if (!isRoutingEntry(parsed)) return refuse(deps, `${path} has no agent and model fields; no partial summary was printed`);
+    entries.push(parsed);
+  }
+
+  const counts = (key: keyof RoutingEntry): [string, number][] => {
+    const totals = new Map<string, number>();
+    for (const entry of entries) totals.set(entry[key], (totals.get(entry[key]) ?? 0) + 1);
+    return [...totals.entries()].sort(([left], [right]) => left.localeCompare(right));
+  };
+  const localModels = new Set(command.local);
+  const localRuns = entries.filter((entry) => localModels.has(entry.model)).length;
+  const localPercent = entries.length === 0 ? 0 : Math.round((localRuns / entries.length) * 100);
+
+  const dispatchWord = entries.length === 1 ? "logged dispatch" : "logged dispatches";
+  deps.out(`${MESSAGE_PREFIX} ${loaded.team.team.name}: ${entries.length} ${dispatchWord}`);
+  for (const [agent, count] of counts("agent")) deps.out(`agent ${agent}: ${count}`);
+  for (const [model, count] of counts("model")) deps.out(`model ${model}: ${count}`);
+  deps.out(`local share: ${localRuns}/${entries.length} (${String(localPercent)}%)`);
+  return EXIT_OK;
+}
+
 /**
  * The write verbs' guard on a file name a person gave with `--file`.
  *
@@ -1143,6 +1337,8 @@ export async function run(command: Command, deps: CliDeps): Promise<number> {
   if (command.verb === "show") return runShow(command, deps);
   if (command.verb === "create") return "list" in command ? runListPresets(deps) : runCreate(command, deps);
   if (command.verb === "help") return runHelp(deps);
+  if (command.verb === "log") return runLogAdd(command, deps);
+  if (command.verb === "summary") return runSummary(command, deps);
   return runEdit(command, deps);
 }
 

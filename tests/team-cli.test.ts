@@ -9,6 +9,7 @@
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
+import { fakeCli, listFiles } from "../dev/fake-cli.ts";
 import { faultedCreateFs } from "./team-fixtures.ts";
 import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
 import { gateIssues, validateTeam } from "../src/shared/schema.ts";
@@ -322,6 +324,120 @@ test("show prints the file's own bytes, and --json the team the validator read",
   each.tree.remove();
 });
 
+test("log add records the effective launch under the team file's private routing log", async () => {
+  const each = harness();
+  const dispatch = "dispatch-one";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "pi", model: "local-model" } } } }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    assert.match(run.out, /logged dispatch dispatch-one for Engineer/);
+    assert.deepEqual(cli.calls(), [{ command: "orca-ide", args }], "the actual launch is read back once with the required full JSON command");
+
+    const logRoot = join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log");
+    const files = listFiles(logRoot);
+    assert.equal(files.length, 1, "one dispatch creates one entry beneath the plugin-owned log folder");
+    assert.equal(statSync(files[0] ?? "").mode & 0o777, 0o600, "routing details stay private");
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["dispatch"], dispatch);
+    assert.equal(entry["member"], "Engineer");
+    assert.equal(entry["task"], "Trace the report");
+    assert.equal(entry["reason"], "The code path matches");
+    assert.equal(entry["agent"], "pi");
+    assert.equal(entry["model"], "local-model");
+    assert.equal(entry["launchRead"], "confirmed");
+    const teamKey = createHash("sha256").update(each.target).digest("hex");
+    assert.ok(files[0]?.includes(teamKey), "the log directory is keyed by the resolved team file");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("log add retains the dispatch and marks launch values unconfirmed when worker-show fails", async () => {
+  const each = harness();
+  const dispatch = "dispatch-unavailable";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({ ok: false, error: { code: "Unavailable", message: "worker-show did not answer" } }),
+        exit: 1,
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    assert.match(run.err, /launch values are unconfirmed/);
+    const files = listFiles(join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log"));
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["dispatch"], dispatch);
+    assert.equal(entry["agent"], "unconfirmed");
+    assert.equal(entry["model"], "unconfirmed");
+    assert.equal(entry["launchRead"], "unconfirmed");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("summary counts each recorded agent and model and accepts repeated local models", async () => {
+  const each = harness();
+  const first = ["orchestration", "worker-show", "--dispatch", "dispatch-local", "--json", "--full"];
+  const second = ["orchestration", "worker-show", "--dispatch", "dispatch-hosted", "--json", "--full"];
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(first)]: {
+        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "pi", model: "local-model" } } } }),
+      },
+      [JSON.stringify(second)]: {
+        stdout: JSON.stringify({ ok: true, result: { launch: { effective: { agent: "antigravity", model: "hosted-model" } } } }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    for (const [dispatch, reason] of [["dispatch-local", "Runs on the local tier"], ["dispatch-hosted", "Needs a hosted model"]]) {
+      const logged = await each.run(
+        ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Implement the change", "--reason", reason ?? "", "--file", each.target],
+        { env },
+      );
+      assert.equal(logged.code, EXIT_OK, `${logged.out}\n${logged.err}`);
+    }
+
+    const summary = await each.run(
+      ["summary", "--local", "local-model", "--local", "other-local", "--file", each.target],
+      { env },
+    );
+    assert.equal(summary.code, EXIT_OK, summary.err);
+    assert.match(summary.out, /2 logged dispatches/);
+    assert.match(summary.out, /agent antigravity: 1/);
+    assert.match(summary.out, /agent pi: 1/);
+    assert.match(summary.out, /model hosted-model: 1/);
+    assert.match(summary.out, /model local-model: 1/);
+    assert.match(summary.out, /local share: 1\/2 \(50%\)/);
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
 test("create --preset writes a team that reads back valid and records where it came from", async () => {
   const each = harness();
   const into = join(each.tree.dir, "new/team.team.json");
@@ -385,6 +501,9 @@ test("the usage text names every verb and every flag the parser actually accepts
   }
   for (const field of ["agent", "model", "effort", "whenToUse", "notFor", "instructions", "writes", "folders", "selection", "enabled"]) {
     assert.match(run.out, mentions(field), `a member verb takes --${field} and the usage text does not mention it`);
+  }
+  for (const field of ["dispatch", "member", "task", "reason", "local"]) {
+    assert.match(run.out, mentions(field), `a routing-log command takes --${field} and the usage text does not mention it`);
   }
   each.tree.remove();
 });

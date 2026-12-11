@@ -53,6 +53,21 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
 - **When nothing fits**, say which member you fell back to and why, or ask the owner. A silent
   substitution is a decision nobody approved.
 
+## Record each started worker
+
+After each `worker-start` that returns a dispatch id, add a routing-log entry for that run:
+
+```sh
+node "$HOME/.orca/scripts/agent-profiles/team-cli.mjs" log add \
+  --dispatch <dispatch-id> --member "<member name>" --task "<original task>" \
+  --reason "<why this member or fallback was chosen>" --file "<canonical team file>"
+```
+
+Log retries and fallback runs separately, using each new dispatch id. For a fallback, the reason
+names the provider error that caused the switch. Do not invent an id when the host did not start a
+worker. The command reads the effective agent and model from `worker-show`; if that read fails, it
+still records the run and marks those values `unconfirmed`.
+
 ## When the worker hits a provider error
 
 `get_profile` answers `pinned` and `fallbacks`: the runs to try, in order, each with its own
