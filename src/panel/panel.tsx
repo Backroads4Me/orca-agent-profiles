@@ -91,7 +91,8 @@ import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
 import { applyEdit, fieldsFor, sectionsFor, type TeamField } from "./team-form.ts";
 
-import { NewTeamSection, resetNewTeam } from "./new-team.tsx";
+import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
+import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "./check-screen.ts";
 // ---------------------------------------------------------------------------
 // State. The screen is rebuilt from the worker's answers, and the one value here that outlives
 // the panel is the path of the last Open.
@@ -165,6 +166,25 @@ const target = atom<TeamRequestTarget | undefined>(undefined);
 /** The key the path of the last Open is kept under. The next panel of this plugin opens on it. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
 const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
+/**
+ * The screen a check fixture asks to be drawn. `orca plugin check` mounts the panel and reads what
+ * it draws without pressing anything, and the new-team box is a press, so the fixture names the
+ * screen here and `setup` opens it. Nothing in Orca writes the key, and a mount that reads it
+ * clears it: an ordinary panel, and every mount after the seeded one, starts with the box closed
+ * and nothing asked.
+ */
+const checkScreen = atom<string>(CHECK_SCREEN_KEY, "", { persist: "storage" });
+
+/**
+ * The screen this mount was seeded with, and nothing for the next one. The clear is what keeps the
+ * seam to the one mount that asked: the panel that follows a seeded one reads an empty key, so its
+ * box is closed and nothing has been asked of the worker.
+ */
+function takeCheckScreen(): string {
+  const screen = read(checkScreen);
+  if (screen !== "") set(checkScreen, "");
+  return screen;
+}
 
 /** Aborts the panel's outstanding requests when Orca closes it. */
 let signal: AbortSignal | undefined;
@@ -477,6 +497,11 @@ export function setup(ctx: PanelContext): () => void {
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
+  // One screen is a press rather than a reading, and `orca plugin check` sends no gestures: a
+  // fixture that named it in the plugin's storage is mounted with the new-team box open, asked
+  // for its listing exactly as the press asks. Nothing in Orca writes that key, and the read
+  // clears it, so no ordinary panel and no later mount arrives this way.
+  if (takeCheckScreen() === CHECK_NEW_TEAM_SCREEN) openNewTeamSection(ask, options);
   // The file the last Open settled on is the file this panel reads, so coming back to the plugin
   // screen shows that team again. The worker answers a remembered file that has moved or gone the
   // same way it answers a path typed now, and an empty key leaves its own search in force.

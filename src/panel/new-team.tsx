@@ -185,23 +185,41 @@ function presetSaid(chosenId: string, answer: NewTeamPreview | null): OrcaNode {
 }
 
 /**
+/** The host options every request the section sends carries: the panel's abort signal. */
+type AskOptions = () => { signal?: AbortSignal } | undefined;
+
+/**
+ * Ask the worker what it has on offer. The listing is the picker's only source, and an answer that
+ * carries none leaves it empty.
+ */
+function askForListing(ask: AskRequest, options: AskOptions): void {
+  void ask(NEW_TEAM_PREVIEW_REQUEST, () => plugin.request(NEW_TEAM_PREVIEW_REQUEST, undefined, options()), (answer) => {
+    set(presets, Array.isArray(answer.presets) ? answer.presets : []);
+    set(listingLine, answer.refusal ?? null);
+  });
+}
+
+/**
+ * Open the box the way its title does, and ask for the listing as a press does, so the screen that
+ * opens is the one a press leaves rather than a box over an empty picker. `orca plugin check`
+ * renders the panel without a gesture, and the fixture that names this screen is mounted open
+ * through here; a person's press goes through `onToggle` below.
+ */
+export function openNewTeamSection(ask: AskRequest, options: AskOptions): void {
+  set(sectionOpen, true);
+  if (read(presets).length === 0 && read(listingLine) === null) askForListing(ask, options);
+}
+
+/**
  * The section's shell. A closed one draws nothing at all beside its title: the kit keeps a closed
  * Collapsible's contents out of what it draws, and holding them back here as well keeps the tree free
  * of a picker and a button that nobody has asked for yet, which is what the panel's own sweep over
  * the labels in the tree reads. Opening is also what asks the worker what it has on offer.
  */
 export function NewTeamSection(props: NewTeamSectionProps): OrcaNode {
-  const askForListing = (): void => {
-    void props.ask(NEW_TEAM_PREVIEW_REQUEST, () => plugin.request(NEW_TEAM_PREVIEW_REQUEST, undefined, props.options()), (answer) => {
-      // The listing is the picker's only source, and an answer that carries none leaves it empty.
-      set(presets, Array.isArray(answer.presets) ? answer.presets : []);
-      set(listingLine, answer.refusal ?? null);
-    });
-  };
-
   const onToggle = (open: boolean): void => {
     set(sectionOpen, open);
-    if (open && read(presets).length === 0 && read(listingLine) === null) askForListing();
+    if (open && read(presets).length === 0 && read(listingLine) === null) askForListing(props.ask, props.options);
   };
 
   const open = read(sectionOpen);

@@ -397,7 +397,7 @@ test("the check fixture answers the names the worker registers", () => {
  * this, `dist/panel.check.ts` could still show a screen the panel stopped drawing: the
  * check would pass on a stale picture of the plugin.
  */
-test("the check fixture on disk is the hand-written fixture the build copies", () => {
+test("the check fixture on disk is the generated fixture the build copies", () => {
   const entry = manifestPanelEntry();
   const fixture = `${entry.replace(/\.[^./]+$/, "")}.check.ts`;
   const onDisk = readFileSync(join(repoRoot, fixture), "utf8");
