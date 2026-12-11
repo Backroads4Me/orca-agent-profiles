@@ -16,6 +16,7 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 - [x] U2 Draft document. Suite: 719 tests, all passing.
 - [x] U3 Shell: header, callouts, the three tabs. Suite: 725 tests, all passing.
 - [x] U4 Team tab and Members tab. Suite: 732 tests, all passing. The check now prints the Members tab with the second member's editor open.
+- [x] U4b The owner's 12 fixes. The agent, model and effort fields become pickers answered by the host, for the lead, a member, and a member's `fallback`; the lead carries an `effort` of its own; the roster, the found team files and New team sit at the top of their tabs; the header holds one Reload and the save button, and the path moves to File & setup. Suite: 782 tests, all passing.
 - [ ] Your live check 1 (Members tab)
 - [ ] U5 Effort everywhere
 - [ ] U6 Advanced fields
@@ -23,6 +24,19 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 - [ ] Your live check 2 (New team)
 - [ ] U8 Polish
 - [ ] R: Sonnet review
+
+## Needs you
+
+The panel's live check, now that U4b has drawn it. Open a team file and try:
+
+- The Team tab: choose an Effort beside the lead's Agent and save. The level goes into the file, and
+  the dispatch skill does not read it yet: the lead still runs as the bot tool launched it, which is
+  U5's to wire.
+- The Members tab: press a member's "Fallback" handle and fill in the agent, model, effort and when,
+  then save. Emptying all four takes the `fallback` key out of the file again, so a member ends the
+  way it started.
+- The team-level `fallbacks` list has no control anywhere in the panel. A file that carries one keeps
+  every entry through a save, and the panel neither shows nor edits the list.
 
 ## Goal: the MVP
 
@@ -134,6 +148,13 @@ the CLI.
 - A team of about 100 members makes the panel refuse to draw.
 - The form offers no control for a member's `selection`, the lead's `projectMode` or
   `dispatchSkill`, so a person cannot set them from the panel and the file keeps what it holds.
+- A member's `fallback` cannot be emptied from the panel once its agent has been chosen: that picker
+  offers no blank, the way the member's own agent picker does, so `model`, `effort` and `when` can all
+  be cleared while the agent stays and the `fallback` key stays with it. A person who picks an agent
+  and changes their mind has to edit the file to get the member back to holding no fallback.
+- The panel fixtures name the lead's bot `orca/team-delivery`, which `leadSchema` refuses: a bot names
+  its own folder, so it has to be a slug. No panel test can read the bytes a save would write through
+  the save gate until the fixture spells the bot the way the rules allow.
 - A stray `*.team.json` file under `/tmp` joins the worker's own upward search, so a test that
   runs the worker from a temporary directory can be answered with that file and fail for bytes
   nobody wrote.
@@ -141,6 +162,9 @@ the CLI.
   so a save in one window decides which file the next panel in another window opens.
 - A path that Open refused is remembered like one that worked, so a mistyped path stays in the
   box until it is typed over or the box is cleared and Open is pressed again.
+- A team file whose path runs past the 1,024 characters a control may carry is left out of the "Open
+  a team file" list: the picker drops an oversized choice rather than take the whole list down with
+  it, and nothing on the screen says the file is there. The only way to it is to type its path.
 
 - A team-changed event that arrives while a save is still out can make the panel say edits were
   dropped when they were written. `plugin.on(TEAM_CHANGED_EVENT)` re-reads the file, and a
