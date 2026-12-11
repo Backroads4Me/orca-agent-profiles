@@ -8,10 +8,12 @@
 // position its member holds in the file's own order, which is the order the roster lists them in,
 // and it is that position - never a name - that ties a control to the member it edits.
 //
-// A field's label names the field and nothing else, because the heading over its block says whose
-// it is: "Name" under "Lead" is the lead's name, and "Name" inside one member's block is that
-// member's. Where a list has no heading beside it - the account of what Save would write - the
-// block's own heading goes back in front of the label, so the same field stays recognisable there.
+// A field's label names the field and nothing else, because whatever stands over it says whose
+// field it is: "Name" under "Lead" is the lead's name, and the "Name" box of one member is that
+// member's, which is why a member's block carries no heading of its own - the roster row a person
+// pressed already named the member, and the Name box holds the same words again. Where a list has
+// nothing standing over it - the account of what Save would write - the owner's name goes back in
+// front of the label, so the same field stays recognisable there.
 //
 // The file is the source of every value. A key the file does not carry reads as
 // absent, and no default is invented here: the panel shows the empty value, and
@@ -44,6 +46,10 @@ export type TeamField = {
   /** The lines a multi-line box shows; nothing on any other control. How many lines a sentence
    * needs is a fact about that sentence, so it is written down once here. */
   rows?: number;
+  /** The sentence saying what the field is for, drawn under the control; nothing on a field that
+   * needs no saying. It is written down once here because it belongs to the field, not to the
+   * screen that happens to draw it. */
+  description?: string;
   /** The value as the file holds it. Absent, null, and a value of another type all read as absent. */
   read: (document: Record<string, unknown>) => unknown;
 };
@@ -64,37 +70,47 @@ function memberList(document: Record<string, unknown>): readonly Record<string, 
 }
 
 /** One row of a field table: the key inside its holder, the label, the control, whether the schema
- * lets the key be absent, and the lines a multi-line box shows. */
-type Entry = readonly [key: string, label: string, kind: FieldKind, optional: boolean, rows?: number];
+ * lets the key be absent, the lines a multi-line box shows, and the sentence under the control. */
+type Entry = readonly [key: string, label: string, kind: FieldKind, optional: boolean, rows?: number, description?: string];
 
-/** One block of the form: the heading a person reads and the controls under it, sorted into the
- * three places the panel puts them. A block whose row holds the heading - one member's - is the
- * only one with switches, which is why `switches` is empty for the team and the lead. */
+/**
+ * One block of the form: what stands over it, and the controls under it, sorted into the three
+ * places the panel puts them. The team's and the lead's blocks are headed by whose fields they are;
+ * a member's block is not, because the roster row a person pressed named the member and the Name
+ * box below holds those words again.
+ */
 export type FieldBlock = {
-  /** The words over the block: "Team", "Lead", or one member's own name as the file spells it. */
-  heading: string;
-  /** The switches, drawn on the same row as the heading. */
+  /** The words over the block - "Team" or "Lead" - or nothing for a member's own block. */
+  heading: string | null;
+  /** The switches, drawn together on the block's own top row. */
   switches: readonly TeamField[];
-  /** The one-line boxes, drawn in a grid that folds away in a narrow panel. */
-  cells: readonly TeamField[];
+  /** The one-line boxes, one entry per row. The controls of a row share it in a grid that folds
+   * away in a narrow panel, and a row holding one control gives that control the whole width -
+   * which is where a long value such as a model id gets the room it needs. */
+  rows: readonly (readonly TeamField[])[];
   /** The boxes a person writes sentences into, drawn one to a row in this order. */
   sentences: readonly TeamField[];
 };
 
 /** The team's own fields. `description` is the one the schema lets be absent, so clearing it takes
- * the key out. */
-const TEAM_CELLS: readonly Entry[] = [["name", "Name", "text", false]];
+ * the key out. The name holds a row to itself: it is the value the header and the roster both show,
+ * and a box beside nothing would be a narrower box than the screen has room for. */
+const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", false]]];
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
 /** The lead's fields. Its `model` and `instructions` are the ones the schema leaves out when the
- * file has nothing to say about them. */
-const LEAD_CELLS: readonly Entry[] = [
-  ["name", "Name", "text", false],
-  ["bot", "Bot", "text", false],
-  ["agent", "Agent", "text", false],
-  ["model", "Model", "text", true],
+ * file has nothing to say about them. The model holds a row to itself: a model id is the longest
+ * value on this screen, and a narrow column cut a real one off where it could not be read. The row
+ * holding the agent is where an effort joins it when the lead grows one - `leadSchema` has no
+ * `effort` yet - because both say how the lead runs and neither of them is long. */
+const LEAD_ROWS: readonly (readonly Entry[])[] = [
+  [["name", "Name", "text", false], ["bot", "Bot", "text", false]],
+  [["agent", "Agent", "text", false]],
+  [["model", "Model", "text", true]],
 ];
-const LEAD_SENTENCES: readonly Entry[] = [["instructions", "Instructions", "multiline", true, 6]];
+/** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own
+ * reader and the command line both use; these are the words a person at this panel reads. */
+const LEAD_SENTENCES: readonly Entry[] = [["instructions", "Role prompt", "multiline", true, 6, "Read by the lead bot"]];
 
 /** The member fields, in the order a person reads one member. A member
  * cannot be written without its name, its whenToUse, its agent and its writes; the rest the
@@ -106,16 +122,20 @@ const MEMBER_SWITCHES: readonly Entry[] = [
   ["enabled", "Enabled", "switch", false],
   ["writes", "Can write files", "switch", false],
 ];
-const MEMBER_CELLS: readonly Entry[] = [
-  ["name", "Name", "text", false],
-  ["agent", "Agent", "text", false],
-  ["model", "Model", "text", true],
-  ["effort", "Effort", "text", true],
+/** The one-line boxes, a row at a time. The agent and the effort share a row: both say how the host
+ * runs this member and neither is long. The model holds a row alone, for the same reason the lead's
+ * does - a model id is the longest value on this screen. */
+const MEMBER_ROWS: readonly (readonly Entry[])[] = [
+  [["name", "Name", "text", false]],
+  [["agent", "Agent", "text", false], ["effort", "Effort", "text", true]],
+  [["model", "Model", "text", true]],
 ];
+/** The sentences of one member. The `instructions` box is that member's role prompt - the words put
+ * at the top of every task the lead hands it - while the key in the file stays `instructions`. */
 const MEMBER_SENTENCES: readonly Entry[] = [
   ["whenToUse", "When to use", "multiline", false, 3],
   ["notFor", "Not for", "multiline", true, 2],
-  ["instructions", "Instructions", "multiline", true, 6],
+  ["instructions", "Role prompt", "multiline", true, 6, "Put at the top of every task this member is given"],
 ];
 
 /** The fields of one object the document holds, each read out of that object and rooted at `prefix`
@@ -125,30 +145,31 @@ function fieldsOf(
   prefix: readonly string[],
   entries: readonly Entry[],
 ): TeamField[] {
-  return entries.map(([key, label, kind, optional, rows]) => ({
+  return entries.map(([key, label, kind, optional, rows, description]) => ({
     path: [...prefix, key].join("."),
     label,
     kind,
     optional,
     ...(rows === undefined ? {} : { rows }),
+    ...(description === undefined ? {} : { description }),
     read: () => (kind === "switch" ? holder[key] !== false : textAt(holder, key)),
   }));
 }
 
-/** Every field the form draws, in the order the panel draws them: the heading's switches, the grid,
- * then the sentences. */
+/** Every field the form draws, in the order the panel draws them: the switches on the block's top
+ * row, the one-line boxes a row at a time, then the sentences. */
 function blockOf(
-  heading: string,
+  heading: string | null,
   holder: Record<string, unknown>,
   prefix: readonly string[],
   switches: readonly Entry[],
-  cells: readonly Entry[],
+  rows: readonly (readonly Entry[])[],
   sentences: readonly Entry[],
 ): FieldBlock {
   return {
     heading,
     switches: fieldsOf(holder, prefix, switches),
-    cells: fieldsOf(holder, prefix, cells),
+    rows: rows.map((row) => fieldsOf(holder, prefix, row)),
     sentences: fieldsOf(holder, prefix, sentences),
   };
 }
@@ -156,22 +177,24 @@ function blockOf(
 /** The team's own block: its name and description. */
 export function teamBlock(document: Record<string, unknown>): FieldBlock {
   const team = isRecord(document["team"]) ? document["team"] : {};
-  return blockOf("Team", team, ["team"], [], TEAM_CELLS, TEAM_SENTENCES);
+  return blockOf("Team", team, ["team"], [], TEAM_ROWS, TEAM_SENTENCES);
 }
 
-/** The lead's block: the bot the lead runs as, the agent and model it runs on, and its
- * instructions. */
+/** The lead's block: the bot the lead runs as, the agent and model it runs on, and the role prompt
+ * the lead bot reads. */
 export function leadBlock(document: Record<string, unknown>): FieldBlock {
   const lead = isRecord(document["lead"]) ? document["lead"] : {};
-  return blockOf("Lead", lead, ["lead"], [], LEAD_CELLS, LEAD_SENTENCES);
+  return blockOf("Lead", lead, ["lead"], [], LEAD_ROWS, LEAD_SENTENCES);
 }
 
 /** One member as the roster lists it, together with the block that edits it. The panel draws the
  * list and the editor from the same entry, so the row a person presses and the fields that appear
  * under it cannot describe two different members. */
 export type MemberEntry = {
-  /** The list row's title and the heading over the block: the member's own name as the file spells
-   * it, or its place in the file when the file leaves it unnamed. */
+  /** The list row's title, and the words the list of changes puts in front of this member's fields:
+   *  the member's own name as the file spells it, or its place in the file when the file leaves it
+   *  unnamed. The editor itself carries no heading, because the row just pressed already said which
+   *  member is meant and the Name box below holds the same words again. */
   heading: string;
   /** The list row's second line: the sentence that says when to use this member. */
   whenToUse: string;
@@ -193,7 +216,7 @@ export function memberEntries(document: Record<string, unknown>): readonly Membe
       heading,
       whenToUse: textAt(member, "whenToUse"),
       enabled: member["enabled"] !== false,
-      block: blockOf(heading, member, ["members", String(index)], MEMBER_SWITCHES, MEMBER_CELLS, MEMBER_SENTENCES),
+      block: blockOf(null, member, ["members", String(index)], MEMBER_SWITCHES, MEMBER_ROWS, MEMBER_SENTENCES),
     };
   });
 }
@@ -203,17 +226,17 @@ export function memberEntries(document: Record<string, unknown>): readonly Membe
 export function fieldsFor(document: Record<string, unknown>): readonly TeamField[] {
   const members = memberEntries(document).flatMap((entry) => [
     ...entry.block.switches,
-    ...entry.block.cells,
+    ...entry.block.rows.flat(),
     ...entry.block.sentences,
   ]);
   const team = teamBlock(document);
   const lead = leadBlock(document);
   return [
     ...team.switches,
-    ...team.cells,
+    ...team.rows.flat(),
     ...team.sentences,
     ...lead.switches,
-    ...lead.cells,
+    ...lead.rows.flat(),
     ...lead.sentences,
     ...members,
   ];
@@ -272,18 +295,19 @@ function describeValue(value: string | boolean): string {
 }
 
 /**
- * The words one change is listed under. A control's label names only the field, because the heading
- * over its block says whose it is; this list has no heading beside it, so the heading goes in front
- * and the label's own first letter follows in lower case: "Team name", "Lead bot",
+ * The words one change is listed under. A control's label names only the field, because whatever
+ * stands over it on the screen says whose it is - the heading of the team's or the lead's group, or
+ * the roster row a member was picked out by; this list has neither beside it, so the owner's name
+ * goes in front and the label's own first letter follows in lower case: "Team name", "Lead bot",
  * "Verifier when to use".
  */
-function changeLabel(heading: string, label: string): string {
-  return `${heading} ${label.slice(0, 1).toLowerCase()}${label.slice(1)}`;
+function changeLabel(owner: string, label: string): string {
+  return `${owner} ${label.slice(0, 1).toLowerCase()}${label.slice(1)}`;
 }
 
 /** The fields of one block, in the order the panel draws them. */
 function blockFields(block: FieldBlock): readonly TeamField[] {
-  return [...block.switches, ...block.cells, ...block.sentences];
+  return [...block.switches, ...block.rows.flat(), ...block.sentences];
 }
 
 /**
@@ -304,15 +328,15 @@ export function changesFor(
   const beforeMembers = memberEntries(file);
   const afterMembers = memberEntries(draft);
   const changes: Change[] = [];
-  const compare = (before: FieldBlock | undefined, after: FieldBlock): void => {
+  const compare = (owner: string, before: FieldBlock | undefined, after: FieldBlock): void => {
     blockFields(after).forEach((field, at) => {
       const value = field.read(draft);
       const was = before === undefined ? undefined : blockFields(before)[at]?.read(file);
-      if (was !== value) changes.push({ label: changeLabel(after.heading, field.label), value: describeValue(value as string | boolean) });
+      if (was !== value) changes.push({ label: changeLabel(owner, field.label), value: describeValue(value as string | boolean) });
     });
   };
-  compare(beforeTeam, afterTeam);
-  compare(beforeLead, afterLead);
+  compare("Team", beforeTeam, afterTeam);
+  compare("Lead", beforeLead, afterLead);
   const kept = new Set<number>();
   afterMembers.forEach((entry, index) => {
     const was = origin[index] ?? null;
@@ -321,7 +345,7 @@ export function changesFor(
       return;
     }
     kept.add(was);
-    compare(beforeMembers[was]?.block, entry.block);
+    compare(entry.heading, beforeMembers[was]?.block, entry.block);
   });
   beforeMembers.forEach((entry, index) => {
     if (!kept.has(index)) changes.push({ label: entry.heading, value: "removed" });

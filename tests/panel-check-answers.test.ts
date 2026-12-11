@@ -138,9 +138,11 @@ test("the screen the check seeds for a member is the screen the two presses leav
   const seeded = await mount(panel, { host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }) });
   await seeded.settled();
   assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two presses leave");
+  // The member's own name is no longer drawn as a heading over its block, so the box that edits
+  // that name is what says the editor - and not merely the roster - is on the printed screen.
   assert.equal(
-    seeded.findAll({ type: "Heading" }).some((element) => String(element.text ?? "").includes("Reviewer")),
-    true,
+    seeded.find({ type: "Input", label: "Name" })?.props["value"],
+    "Reviewer",
     "and the screen the check prints holds the member's own editor, not just the list",
   );
   await seeded.unmount();

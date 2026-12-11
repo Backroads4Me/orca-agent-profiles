@@ -112,7 +112,8 @@ const TEXT_REWRITTEN = fileText({ ...TEAM_A, name: "Delivery, rewritten" }, LEAD
 
 /** What the panel reads out of a file: whose field, the short words on its control, and the value
  *  the file holds in it. A control's label names the field alone - "Name", "When to use" - because
- *  the heading over it says whose it is, so a field is named here by both, as it is on the screen. */
+ *  whatever stands over it says whose it is: the heading of a group, or the roster row a member was
+ *  picked out by. A field is named here by both, as it is on the screen. */
 const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: string])[] = [
   ["team", "Name", TEAM_A.name],
   ["team", "Description", TEAM_A.description],
@@ -120,25 +121,25 @@ const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: stri
   ["lead", "Bot", LEAD_A.bot],
   ["lead", "Agent", LEAD_A.agent],
   ["lead", "Model", LEAD_A.model],
-  ["lead", "Instructions", LEAD_A.instructions],
+  ["lead", "Role prompt", LEAD_A.instructions],
   ["Verifier", "Name", MEMBER_1.name],
   ["Verifier", "When to use", MEMBER_1.whenToUse],
   ["Verifier", "Not for", MEMBER_1.notFor],
   ["Verifier", "Agent", MEMBER_1.agent],
   ["Verifier", "Model", MEMBER_1.model],
   ["Verifier", "Effort", MEMBER_1.effort],
-  ["Verifier", "Instructions", MEMBER_1.instructions],
+  ["Verifier", "Role prompt", MEMBER_1.instructions],
   ["Builder", "Name", MEMBER_2.name],
   ["Builder", "When to use", MEMBER_2.whenToUse],
   ["Builder", "Not for", MEMBER_2.notFor],
   ["Builder", "Agent", MEMBER_2.agent],
   ["Builder", "Model", MEMBER_2.model],
   ["Builder", "Effort", MEMBER_2.effort],
-  ["Builder", "Instructions", MEMBER_2.instructions],
+  ["Builder", "Role prompt", MEMBER_2.instructions],
 ];
 
 /** The two switches of a member. Verifier's `enabled` is absent from the file, so it shows on, and
- *  Builder's is in the file as off. Both ride the row that carries the member's own name. */
+ *  Builder's is in the file as off. Both ride the one row that opens the member's block. */
 const SWITCH_FIELDS: readonly (readonly [owner: string, label: string, value: boolean])[] = [
   ["Verifier", "Can write files", false],
   ["Verifier", "Enabled", true],
@@ -314,9 +315,9 @@ async function chooseMember(view: TestPanel, name: string): Promise<void> {
  *
  * `owner` is whose field it is - "team", "lead", or one member's own name - and `label` is the short
  * words on the control: "Name", "Bot", "When to use". The screen needs both, because a control's
- * label names only the field and the heading over it says whose it is, and a test naming a field has
- * to read the same two things. A member's fields are drawn for one member at a time, so naming a
- * member presses its row in the roster first.
+ * label names only the field and whatever stands over it says whose it is - a group's heading, or
+ * the roster row of a member - and a test naming a field has to read the same two things. A member's
+ * fields are drawn for one member at a time, so naming a member presses its row in the roster first.
  */
 async function field(view: TestPanel, owner: string, label: string): Promise<TestElement> {
   if (owner === "team" || owner === "lead") {
@@ -430,9 +431,9 @@ test("a refresh that answers another hash drops the edits, and says so", async (
   try {
     await refresh(view);
     const atRest = new Set(drawn(view));
-    await view.type(await field(view, "lead", "Instructions"), "Add a line about the release.", { replace: true });
+    await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
     assert.equal(
-      await valueOf(view, "lead", "Instructions"),
+      await valueOf(view, "lead", "Role prompt"),
       "Add a line about the release.",
       "the edit is on screen while the file stands where it was read",
     );
@@ -443,7 +444,7 @@ test("a refresh that answers another hash drops the edits, and says so", async (
       "Delivery, rewritten",
       "the screen follows the bytes that are there now, not the ones that were read",
     );
-    assert.equal(await valueOf(view, "lead", "Instructions"), LEAD_A.instructions, "the edit is gone with the hash it was read from");
+    assert.equal(await valueOf(view, "lead", "Role prompt"), LEAD_A.instructions, "the edit is gone with the hash it was read from");
     assert.ok(
       editLinesSince(view, atRest).length > 0,
       `an edit that was dropped is said on the screen; the new lines were ${editLinesSince(view, atRest).join(" | ")}`,
@@ -478,7 +479,7 @@ test("a value past the limit is cut short, its control is disabled, and it never
   const { requests } = editorRequests(files);
   const view = await openPanel(requests);
   try {
-    const control = await field(view, "Builder", "Instructions");
+    const control = await field(view, "Builder", "Role prompt");
     assert.equal(control.disabled, true, "the control nobody may safely edit is not offered for editing");
     const shown = control.props["value"];
     assert.ok(
@@ -544,7 +545,7 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
   const view = await openPanel(requests);
   try {
     const stored = structuredClone(view.persisted);
-    await view.type(await field(view, "lead", "Instructions"), "Add a line about the release.", { replace: true });
+    await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
     await view.type(await field(view, "Builder", "Effort"), "low", { replace: true });
     await view.toggle(await field(view, "Verifier", "Can write files"));
     await view.settled();
@@ -563,7 +564,7 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
     const cards = view.findAll({ type: "Card" }).map((card) => card.label);
     assert.ok(cards.includes("Team file"), `the Team file card is still drawn beside the fields; the cards are ${cards.join(", ")}`);
     await showTab(view, "team");
-    assert.equal(await valueOf(view, "lead", "Instructions"), "Add a line about the release.", "and the edit survived the walk to the file and back");
+    assert.equal(await valueOf(view, "lead", "Role prompt"), "Add a line about the release.", "and the edit survived the walk to the file and back");
   } finally {
     await view.unmount();
   }
@@ -724,6 +725,62 @@ function drawnOrder(view: TestPanel): string[] {
   return marks;
 }
 
+/**
+ * The rows the panel laid its one-line boxes out in: one entry per Grid it drew, with the labels of
+ * the controls inside it and the width the grid was told to fold at. Which controls share a row is a
+ * claim about the props the host lays out from, so this reads them out of the tree; the form nests
+ * no grid inside another, so one walk finds every row.
+ */
+function boxRows(view: TestPanel): { minItemWidth: unknown; labels: string[] }[] {
+  const rows: { minItemWidth: unknown; labels: string[] }[] = [];
+  const labelsUnder = (node: TreeSnapshot | string): string[] => {
+    const found: string[] = [];
+    const collect = (each: TreeSnapshot | string): void => {
+      if (typeof each === "string") return;
+      const label = each.props?.["label"];
+      if (FILLED_IN.has(each.type) && typeof label === "string") found.push(label);
+      (each.children ?? []).forEach(collect);
+    };
+    collect(node);
+    return found;
+  };
+  const walk = (node: TreeSnapshot | string): void => {
+    if (typeof node === "string") return;
+    if (node.type === "Grid") {
+      rows.push({ minItemWidth: node.props?.["minItemWidth"], labels: labelsUnder(node) });
+      return;
+    }
+    (node.children ?? []).forEach(walk);
+  };
+  const tree = view.tree();
+  if (tree !== null) walk(tree);
+  return rows;
+}
+
+/** The rows that hold a switch, as the labels of the switches each one holds. */
+function switchRows(view: TestPanel): string[][] {
+  const rows: string[][] = [];
+  const walk = (node: TreeSnapshot | string): void => {
+    if (typeof node === "string") return;
+    if (node.type === "Row") {
+      const held: string[] = [];
+      const collect = (each: TreeSnapshot | string): void => {
+        if (typeof each === "string") return;
+        const label = each.props?.["label"];
+        if (each.type === "Switch" && typeof label === "string") held.push(label);
+        (each.children ?? []).forEach(collect);
+      };
+      collect(node);
+      if (held.length > 0) rows.push(held);
+      return;
+    }
+    (node.children ?? []).forEach(walk);
+  };
+  const tree = view.tree();
+  if (tree !== null) walk(tree);
+  return rows;
+}
+
 test("the Team tab draws Save above the form and its two groups in the order the file is read", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
@@ -735,25 +792,26 @@ test("the Team tab draws Save above the form and its two groups in the order the
     drawnRun(view, [
       "Save",
       "heading:Team", "Name", "Description",
-      "heading:Lead", "Name", "Bot", "Agent", "Model", "Instructions",
+      "heading:Lead", "Name", "Bot", "Agent", "Model", "Role prompt",
     ]);
   } finally {
     await view.unmount();
   }
 });
 
-test("the Members tab lists the roster and edits one member, whose switches ride the row of its name", async () => {
+test("the Members tab lists the roster and edits one member, whose two switches open its block", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     await chooseMember(view, "Builder");
-    // One member's editor, in the order a person reads one member: its own name, the two decisions
-    // taken beside that name, the one-line boxes it runs on, then the sentences written for it.
+    // One member's editor, in the order a person reads one member: the two decisions about it, the
+    // one-line boxes it runs on, then the sentences written for it. The member's name heads nothing -
+    // the row just pressed said which member this is, and the Name box holds those words as the
+    // value a person can edit.
     drawnRun(view, [
-      "heading:Builder",
       "Enabled", "Can write files",
-      "Name", "Agent", "Model", "Effort",
-      "When to use", "Not for", "Instructions",
+      "Name", "Agent", "Effort", "Model",
+      "When to use", "Not for", "Role prompt",
     ]);
 
     // The list is how a member is picked, so both members are on screen as rows and only one of them
@@ -773,6 +831,85 @@ test("the Members tab lists the roster and edits one member, whose switches ride
       drawn(view).some((line) => line.includes(MEMBER_1.notFor)),
       false,
       "the member nobody pressed has no fields on the screen",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a member's model holds a row of its own and its agent shares one with its effort", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    await chooseMember(view, "Verifier");
+    const rows = boxRows(view);
+    const laid = rows.map((row) => row.labels.join(", "));
+    // A model id is the longest value on this screen. In a grid that folded two boxes onto one row
+    // it was cut at the point where nobody could read the rest of it, so it now has the width to
+    // itself; the two short answers about how the host runs the member keep each other company.
+    assert.ok(laid.includes("Model"), `the model holds a row to itself, which is the width it needs; the rows are ${laid.join(" | ")}`);
+    assert.ok(laid.includes("Agent, Effort"), `the agent and the effort share a row; the rows are ${laid.join(" | ")}`);
+    assert.ok(laid.includes("Name"), `the name holds a row to itself rather than being squeezed beside anything; the rows are ${laid.join(" | ")}`);
+    for (const row of rows) {
+      assert.equal(
+        row.minItemWidth,
+        "sm",
+        `a row that is not told a width to fold at cannot give way in a narrow panel; it held ${row.labels.join(", ")}`,
+      );
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+test("the lead's model holds a row of its own and its agent's row is where an effort joins it", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    const laid = boxRows(view).map((row) => row.labels.join(", "));
+    assert.ok(laid.includes("Name, Bot"), `the lead's name and its bot share a row; the rows are ${laid.join(" | ")}`);
+    // The lead has no effort to offer yet, so this row holds one control today. It is written as the
+    // effort's row as much as the agent's, which is what lets the field drop in beside its partner
+    // when `leadSchema` grows one, with nothing about the layout to re-decide then.
+    assert.ok(laid.includes("Agent"), `the agent and the effort belong to one row; the rows are ${laid.join(" | ")}`);
+    assert.ok(laid.includes("Model"), `and the model holds a row to itself, for the same reason a member's does; the rows are ${laid.join(" | ")}`);
+  } finally {
+    await view.unmount();
+  }
+});
+test("each role prompt says what it is for, beside the box it is written into", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    assert.ok(
+      drawn(view).includes("Read by the lead bot"),
+      `the lead's role prompt says the lead bot reads it; the screen says ${drawn(view).join(" | ")}`,
+    );
+    await chooseMember(view, "Verifier");
+    assert.ok(
+      drawn(view).includes("Put at the top of every task this member is given"),
+      `a member's role prompt says those words go at the top of every task the member is given; the screen says ${drawn(view).join(" | ")}`,
+    );
+    assert.equal(controlOrNull(view, "Instructions"), null, "and no control is still labelled by the key's own name");
+  } finally {
+    await view.unmount();
+  }
+});
+test("a member's block carries no heading, and its two switches open it on one row", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    await chooseMember(view, "Builder");
+    const headings = view.findAll({ type: "Heading" }).map((heading) => String(heading.text));
+    assert.ok(
+      !headings.includes("Builder"),
+      `the block draws no heading saying the member's name a second time, since the roster row above it says which member is meant; the headings are ${headings.join(", ")}`,
+    );
+    assert.deepEqual(
+      switchRows(view),
+      [["Enabled", "Can write files"]],
+      "the two decisions about the member ride one row, and it is the only row of switches the block draws",
     );
   } finally {
     await view.unmount();

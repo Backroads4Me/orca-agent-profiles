@@ -436,7 +436,7 @@ test("the document sent is the file's own text with only the edited fields chang
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
-    await view.type(await field(view, "Verifier", "Instructions"), "Quote the file and the line.", { replace: true });
+    await view.type(await field(view, "Verifier", "Role prompt"), "Quote the file and the line.", { replace: true });
     await pressSave(view);
     const expected = JSON.parse(TEXT_A) as Doc;
     asRecord(expected["team"])["name"] = "Delivery, renamed";
@@ -453,7 +453,7 @@ test("a value too long for a control goes back whole", async () => {
   });
   const view = await openPanel(requests);
   try {
-    assert.equal((await field(view, "Builder", "Instructions")).disabled, true, "the field nobody may edit is shown cut short");
+    assert.equal((await field(view, "Builder", "Role prompt")).disabled, true, "the field nobody may edit is shown cut short");
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
     await pressSave(view);
     assert.equal(memberAt(saved[0]?.doc, 2)["instructions"], TOO_LONG, "the value the panel could not show is sent as the file holds it");
@@ -552,15 +552,15 @@ test("a refusal keeps every edit and says the worker's own reason", async () => 
   });
   const view = await openPanel(requests);
   try {
-    await view.type(await field(view, "lead", "Instructions"), "Add a line about the release.", { replace: true });
+    await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
     await view.toggle(await field(view, "Builder", "Enabled"));
     await pressSave(view);
     assert.equal(saved.length, 1, "the press reached the worker once");
     assert.ok(drawn(view).includes(reason), `the worker's reason is what a person reads; the screen says ${drawn(view).join(" | ")}`);
-    assert.equal(await valueOf(view, "lead", "Instructions"), "Add a line about the release.", "the typed edit stays where it was typed");
+    assert.equal(await valueOf(view, "lead", "Role prompt"), "Add a line about the release.", "the typed edit stays where it was typed");
     assert.equal(await valueOf(view, "Builder", "Enabled"), true, "and the flipped switch stays flipped");
     const listed = lines(view);
-    assert.ok(listed.some((line) => line.includes("Lead instructions")), "both are still listed as changes; the screen says " + listed.join(" | "));
+    assert.ok(listed.some((line) => line.includes("Lead role prompt")), "both are still listed as changes; the screen says " + listed.join(" | "));
     assert.ok(listed.some((line) => line.includes("Builder enabled")), "including the switch");
   } finally {
     await view.unmount();

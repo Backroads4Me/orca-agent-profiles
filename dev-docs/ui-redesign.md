@@ -70,11 +70,14 @@ this tab, above the two groups: the header no longer carries a "New team" button
 drawn whatever the file is, so the section is reachable with no team file at all. Below it sit two
 bordered groups (`Box border radius="md" padding="md"`, each with a `Heading level 3`):
 - **Team**: Name (`Input`), Description (`Textarea rows=2`).
-- **Lead**: `Grid minItemWidth="sm"` holding Name, Bot, Agent, Model, Effort (`Select`),
-  Project mode (`Select`), then a `Switch` "Use the dispatch skill" on its own row, then
-  Instructions (`Textarea rows=6`) full width.
+- **Lead**: the one-line boxes a row at a time in `Grid minItemWidth="sm"` - Name and Bot together,
+  Agent in the row Effort (`Select`) joins when the lead grows one, and Model on a row of its own,
+  full width, because a model id is the longest value on the screen and a folded column cut it off.
+  Then a `Switch` "Use the dispatch skill" on its own row, then Role prompt (`Textarea rows=6`) full
+  width, described "Read by the lead bot".
 
-Labels are short ("Name", "Agent"). The group heading says whose they are.
+Labels are short ("Name", "Agent"). Whatever stands over them says whose they are: the group heading
+for the team and the lead, and the roster row just pressed for a member.
 
 ### Tab "Members (N)"
 
@@ -85,10 +88,14 @@ for the selected member, "Remove" (`ghost danger`, `delete` icon).
 
 Below: **one** member's editor in a bordered `Box`:
 
-- Header row: the member's name as `Heading level 3`, then on the same `Row` the two switches
-  "Enabled" and "Can write files".
-- `Grid minItemWidth="sm"`: Name, Agent, Model, Effort (`Select`).
-- When to use (`Textarea rows=3`), Not for (`Textarea rows=2`), Instructions (`Textarea rows=6`).
+- Top row: the two switches "Enabled" and "Can write files" together on one `Row`. The block carries
+  no heading of its own, because the roster row that was pressed already named the member and the
+  Name box below holds those words as the value a person edits.
+- The one-line boxes a row at a time in `Grid minItemWidth="sm"`: Name alone, Agent with Effort
+  (`Select`), and Model alone, full width.
+- When to use (`Textarea rows=3`), Not for (`Textarea rows=2`), and Role prompt (`Textarea rows=6`)
+  described "Put at the top of every task this member is given". The key written to the file stays
+  `instructions`, which is what the plugin's reader and the team CLI both use.
 - `Collapsible title="Advanced"` (closed): Selection (`Select`: the schema's `SELECTIONS`),
   Folders (`Input`, comma-separated relative paths), Fallback agent / model / effort / when.
 
