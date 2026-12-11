@@ -575,6 +575,25 @@ export type BindCommandAnswer =
   | { state: "refused"; reason: string };
 
 /**
+ * What one installed agent can offer a profile, from the last host gather.
+ *
+ * `models` is the agent's own list, `"unlistable"` when the agent lists none (its
+ * `--model` is free-form), or the reason a listing that should exist could not be
+ * read - which is never reported as the silence. `efforts` is the effort levels the
+ * agent's `--help` printed, or `null` when nothing said; a `null` is a question left
+ * open, not a claim that no level exists.
+ */
+export type AgentChoice = {
+  agent: string;
+  models: string[] | "unlistable" | { failure: string };
+  efforts: string[] | null;
+};
+
+/** What this host can offer a profile, or why the host was never asked. */
+export type AgentChoices =
+  | { state: "ready"; agents: AgentChoice[] }
+  | { state: "failed"; reason: string };
+/**
  * Every request name the worker answers, and the only names it answers. Handler
  * registration is driven from this list, so a name outside it reaches no handler
  * at runtime: the list is the boundary, not a description of one.
