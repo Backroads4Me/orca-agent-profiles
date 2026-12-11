@@ -60,26 +60,30 @@ export const SKILL_NAME = "agent-profiles-team";
  *
  * An owner's agent reads the editing skill to repair a team file and a lead reads this one to
  * choose and launch a member, so the two are installed together, in folders named alike. A lead
- * whose agent is claude never reads the shared root, so every skill a lead reads is installed
- * again under `claudeSkillsDir`; the editing skill keeps the shared root as its single home.
+ * whose agent is claude never reads the shared root, so this skill is installed again under
+ * `claudeSkillsDir`; the editing skill keeps the shared root as its single home.
  */
 export const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
 
 /**
- * The folder the team loop skill is installed under, beside the other two.
+ * The folder the team loop skill is installed under, inside the lead bot's own folder.
  *
  * The dispatch skill answers how a member is chosen and launched; this one answers how the work
- * itself is named, split, verified and reported. A lead reads the two together, so they share a
- * home and a reader, and the loop's text points at the dispatch skill rather than repeating it.
+ * itself is named, split, verified and reported. The lead that reads it is a bot, and Orca loads
+ * a bot's skills from that bot's folder, so `installToBot` writes it to
+ * `<orcaRoot>/bots/<folder>/skills/agent-profiles-team-loop/SKILL.md`. It is the one shipped
+ * skill with no home folder: nothing installs it under `~/.agents/skills` or `~/.claude/skills`,
+ * and the loop's text points at the dispatch skill rather than repeating it.
  */
 export const TEAM_LOOP_SKILL_NAME = "agent-profiles-team-loop";
 
 /**
- * Every skill folder the plugin's install owns, in the order it installs them.
+ * Every skill folder the plugin ships, in the order the build copies them into `dist/skills`.
  *
- * One list means one install: the same ownership rules and the same pi-shadow guard are asked of
- * each name, and a build or an install that forgets one leaves an agent reading guidance whose
- * next step points at a file nobody wrote.
+ * One list means one build: every shipped skill is copied beside the worker bundle, so a build
+ * that forgets one leaves an agent reading guidance whose next step points at a file nobody
+ * wrote. Where each of these files is installed is a second question, answered by
+ * `HOME_SKILL_NAMES` and by the bot install in `src/worker/bot-install.ts`.
  */
 export const SHIPPED_SKILL_NAMES: readonly string[] = [
   SKILL_NAME,
@@ -88,11 +92,22 @@ export const SHIPPED_SKILL_NAMES: readonly string[] = [
 ];
 
 /**
- * The skills whose reader is a lead, and that are therefore installed in claude's own skills root
- * as well as at the shared root. The editing skill is not one of them: its reader is the owner's
- * agent session, which reads the shared root like every other harness does.
+ * The skills the worker's install step writes under the shared skills root.
+ *
+ * Their readers load `~/.agents/skills`: the owner's agent session, which repairs a team file with
+ * the editing skill, and a lead whose agent reads the shared root. The team loop skill is not one
+ * of them. Its only reader is the lead bot, Orca loads a bot's skills from that bot's own folder,
+ * and the bot install in `src/worker/bot-install.ts` writes it there, so no home folder holds it.
  */
-export const LEAD_SKILL_NAMES: readonly string[] = [DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME];
+export const HOME_SKILL_NAMES: readonly string[] = [SKILL_NAME, DISPATCH_SKILL_NAME];
+/**
+ * The skills installed a second time under claude's own skills root, as a real file carrying the
+ * shared copy's bytes. claude loads a skill from that folder and from nowhere under `~/.agents`, so
+ * the dispatch skill needs the second copy and the editing skill does not: its reader is the owner's
+ * agent session, which reads the shared root like every other harness does. The team loop skill has
+ * no home folder at all, so it is not listed here either.
+ */
+export const SECOND_HOME_SKILL_NAMES: readonly string[] = [DISPATCH_SKILL_NAME];
 /** The one file a skill folder's guidance lives in. */
 export const SKILL_FILE = "SKILL.md";
 
@@ -334,8 +349,9 @@ export function teamCliPath(roots: PathRoots): string {
  * The shared skills root: `<home>/.agents/skills`.
  *
  * writes to it, so it is the single source of truth for the plugin's skills. claude reads only
- * `~/.claude/skills` and never looks under `~/.agents`, which is why every skill a lead reads
- * carries a second copy under `claudeSkillsDir`; the editing skill keeps this one home.
+ * `~/.claude/skills` and never looks under `~/.agents`, which is why the dispatch skill carries a
+ * second copy under `claudeSkillsDir`; the editing skill keeps this one home and the team loop
+ * skill has no home folder at all.
  * antigravity reads only `~/.gemini/config/skills`, no guidance of this plugin's lives there, and
  * the install creates no entry in that folder.
  */
@@ -356,11 +372,12 @@ export function skillPath(roots: PathRoots, name: string = SKILL_NAME): string {
 /**
  * The skills root a lead running on claude reads: `<home>/.claude/skills`.
  *
- * claude loads a skill from this folder and from nowhere under `~/.agents`, so the two skills a
- * lead reads are installed here as well as at the shared root. The editing skill is not: its
- * reader is the owner's agent session, and every harness that reads it reads the shared root. A
- * folder of this plugin's is created here only for the skills a lead reads, and antigravity's
- * `~/.gemini/config/skills` is never created at all.
+ * claude loads a skill from this folder and from nowhere under `~/.agents`, so the dispatch skill
+ * is installed here as well as at the shared root. The editing skill is not: its reader is the
+ * owner's agent session, and every harness that reads it reads the shared root. The team loop
+ * skill is not either: its reader is the lead bot, which Orca equips from the bot's own folder. A
+ * folder of this plugin's is created here only for the skills listed in `SECOND_HOME_SKILL_NAMES`,
+ * and antigravity's `~/.gemini/config/skills` is never created at all.
  */
 export function claudeSkillsDir(roots: PathRoots): string {
   return append(roots.home, [CLAUDE_SKILLS_DIR_NAME, "skills"]);
@@ -369,14 +386,15 @@ export function claudeSkillsDir(roots: PathRoots): string {
 /**
  * The extra home one shipped skill is installed in, beyond the shared root, or nothing.
  *
- * A skill a lead reads has one because that lead's agent may be claude, and claude loads a skill
- * only from `<home>/.claude/skills`: written there, the guidance reaches the session that chooses
- * and launches a member. Every other shipped skill's readers all read the shared root, so this
- * answers nothing and the install writes one file for it. The editing skill is the one that keeps
- * a single home.
+ * The dispatch skill has one because the lead that reads it may be running on claude, and claude
+ * loads a skill only from `<home>/.claude/skills`: written there, the guidance reaches the session
+ * that chooses and launches a member. Every other shipped skill's readers all read the shared
+ * root, so this answers nothing and the install writes one file for it. The editing skill keeps a
+ * single home, and the team loop skill has no home folder at all: the bot install writes it into
+ * the lead bot's own folder, where Orca loads a bot's skills from.
  */
 export function secondSkillPath(roots: PathRoots, name: string): string | undefined {
-  if (!LEAD_SKILL_NAMES.includes(name)) return undefined;
+  if (!SECOND_HOME_SKILL_NAMES.includes(name)) return undefined;
   return append(claudeSkillsDir(roots), [name, SKILL_FILE]);
 }
 

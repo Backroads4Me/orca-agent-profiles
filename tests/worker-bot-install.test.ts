@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -49,6 +49,8 @@ type World = {
   loopSkillPath: string;
   teamCopyPath: string;
   stablePath: string;
+  /** The fake home the worker installs into: `<home>/.agents/skills` and `<home>/.claude/skills` sit under it. */
+  home: string;
   ask(input: BotInstallInput): Promise<BotInstallAnswer>;
   calls(): ReturnType<ReturnType<typeof fakeCli>["calls"]>;
   dispose(): void;
@@ -61,10 +63,16 @@ async function world(options: {
    *  the shipped preset arrives. */
   leadBotId?: string | null;
   toolExists?: boolean;
+  /** How many `bot tools --bot` listings to queue when `toolExists` is set. One preview or install
+   *  plans with one listing, so a test that installs twice asks for more than the three planned. */
+  toolListCalls?: number;
   pluginCheck?: boolean;
   instructions?: boolean;
   team?: TeamFile;
   dispatchSkill?: boolean;
+  /** Leave `lead.dispatchSkill` out of the file altogether, which is how a team made from the
+   *  shipped preset arrives; the install then reads `DISPATCH_SKILL_DEFAULT`. */
+  dispatchSkillAbsent?: boolean;
 } = {}): Promise<World> {
   const tree = tempTree("agent-profiles-bot-install-");
   const cli = fakeCli();
@@ -101,13 +109,14 @@ async function world(options: {
   else parsed.lead.bot = options.leadBotId ?? BOT_ID;
   if (options.instructions === false) delete parsed.lead.instructions;
   else if (options.team === undefined) parsed.lead.instructions = "Choose the right member and explain the handoff.";
-  parsed.lead.dispatchSkill = options.dispatchSkill ?? true;
+  if (options.dispatchSkillAbsent === true) delete parsed.lead.dispatchSkill;
+  else parsed.lead.dispatchSkill = options.dispatchSkill ?? true;
   const teamText = `${JSON.stringify(parsed, null, 2)}\n`;
   const teamPath = tree.write("team.team.json", teamText);
   const teamCopyPath = join(botDir, "teams", `${teamFileName(parsed.team.name)}`);
   const stablePath = stableServerPath(roots);
   const toolAnswers = options.toolExists
-    ? [{ stdout: `${"agent-profiles"}\n` }, { stdout: `${"agent-profiles"}\n` }, { stdout: `${"agent-profiles"}\n` }]
+    ? Array.from({ length: options.toolListCalls ?? 3 }, () => ({ stdout: `${"agent-profiles"}\n` }))
     : [{ stdout: "No tools\n" }, { stdout: "No tools\n" }, { stdout: "agent-profiles\n" }];
   cli.setAnswers("orca-ide", {
     [JSON.stringify(["agent", "installed", "--json"])]: {
@@ -152,6 +161,7 @@ async function world(options: {
     loopSkillPath: join(botDir, "skills", "agent-profiles-team-loop", "SKILL.md"),
     teamCopyPath,
     stablePath,
+    home: cli.home,
     async ask(input) {
       const request = orca.requests.get(BOT_INSTALL_REQUEST);
       if (request === undefined) throw new Error("the worker did not register the bot install request");
@@ -236,6 +246,13 @@ test("both bundled presets install their lead instructions into a blank bot", as
       });
       assert.equal(installed.state, "installed", `${preset.id} installs`);
       assert.equal(readFileSync(subject.soulPath, "utf8"), instructions, `${preset.id} writes its lead prompt`);
+      // The lead prompt the same install writes tells the lead to follow these two skills, so the
+      // names it gives are the names of the files that landed in the bot's folder.
+      for (const path of [subject.skillPath, subject.loopSkillPath]) {
+        const written = readFileSync(path, "utf8");
+        const name = /^---\nname: (\S+)\n---/.exec(written)?.[1] ?? "";
+        assert.ok(name !== "" && instructions.includes(name), `${preset.id}'s lead prompt names the installed skill ${name} at ${path}`);
+      }
       assert.ok(subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"));
     } finally {
       subject.dispose();
@@ -584,6 +601,101 @@ test("plugin check does not query or change a bot", async () => {
     assert.equal(result.state, "refused");
     assert.equal(subject.calls().length, 0);
     assert.equal(readFileSync(subject.teamPath, "utf8").includes("Choose the right member"), true);
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("Install writes the team loop skill into the bot's own skills folder and into neither home skills root", async () => {
+  // Orca loads a bot's skills from the bot's own folder, so that folder is the only place this
+  // plugin writes the team loop skill. A copy under `~/.agents/skills` or `~/.claude/skills` would
+  // be guidance no lead reads, kept alive by an activation nobody asked for. The other two skills
+  // keep the homes they have always had.
+  const subject = await world();
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview");
+    if (preview.state !== "preview") return;
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", JSON.stringify(installed));
+    assert.ok(
+      readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"),
+      `the bot's own folder holds the skill the lead follows, at ${subject.loopSkillPath}`,
+    );
+    for (const folder of [
+      join(subject.home, ".agents", "skills", "agent-profiles-team-loop"),
+      join(subject.home, ".claude", "skills", "agent-profiles-team-loop"),
+    ]) {
+      assert.equal(existsSync(folder), false, `no team loop skill stands in the home at ${folder}`);
+    }
+    assert.ok(existsSync(join(subject.home, ".agents", "skills", "agent-profiles-team", "SKILL.md")), "the editing skill still installs at the shared root");
+    assert.ok(existsSync(join(subject.home, ".agents", "skills", "agent-profiles-dispatch", "SKILL.md")), "the dispatch skill still installs at the shared root");
+    assert.ok(existsSync(join(subject.home, ".claude", "skills", "agent-profiles-dispatch", "SKILL.md")), "and the dispatch skill still has the copy a lead on claude reads");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a team file that leaves lead.dispatchSkill out still installs the team loop skill into the bot's folder", async () => {
+  // The shipped preset's lead carries no `dispatchSkill`, so the absent key is the ordinary path for
+  // a team a new owner has just made from it. The default says install, and the lead prompt the same
+  // install writes names both skills, so both files have to be in the bot's folder.
+  const subject = await world({ dispatchSkillAbsent: true });
+  try {
+    const file = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
+    assert.equal(Object.hasOwn(file.lead, "dispatchSkill"), false, "the file says nothing about the dispatch skill");
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview");
+    if (preview.state !== "preview") return;
+    assert.deepEqual(
+      preview.files.map((entry) => entry.path),
+      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
+      "an absent flag plans the same files as the flag being on",
+    );
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", JSON.stringify(installed));
+    assert.ok(
+      readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"),
+      `the bot's own folder holds the team loop skill at ${subject.loopSkillPath}`,
+    );
+    assert.ok(
+      readFileSync(subject.skillPath, "utf8").includes("name: agent-profiles-dispatch"),
+      `and the dispatch skill beside it at ${subject.skillPath}`,
+    );
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("installing the same team twice writes no bytes the second time", async () => {
+  // A second Install is an ordinary press, not an error: with nothing changed it plans no write and
+  // performs none, the team loop skill's copy in the bot's folder included.
+  const subject = await world({ toolExists: true, toolListCalls: 4 });
+  try {
+    const first = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(first.state, "preview");
+    if (first.state !== "preview") return;
+    const firstInstall = await subject.ask({ action: "install", previewHash: first.previewHash, target: { path: subject.teamPath } });
+    assert.equal(firstInstall.state, "installed", JSON.stringify(firstInstall));
+    assert.equal(existsSync(subject.loopSkillPath), true, "the first install wrote the team loop skill");
+    const mtime = statSync(subject.loopSkillPath).mtimeMs;
+    const second = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(second.state, "preview");
+    if (second.state !== "preview") return;
+    assert.ok(second.files.every((entry) => entry.unchanged), `the second preview plans no write: ${JSON.stringify(second.files)}`);
+    const again = await subject.ask({ action: "install", previewHash: second.previewHash, target: { path: subject.teamPath } });
+    assert.deepEqual(again, {
+      state: "installed",
+      bot: BOT_ID,
+      files: [
+        { path: subject.soulPath, wrote: false },
+        { path: subject.skillPath, wrote: false },
+        { path: subject.loopSkillPath, wrote: false },
+        { path: subject.teamCopyPath, wrote: false },
+      ],
+      registeredTool: false,
+    });
+    assert.equal(statSync(subject.loopSkillPath).mtimeMs, mtime, "the team loop skill was not rewritten in place");
   } finally {
     subject.dispose();
   }

@@ -11,7 +11,7 @@ The owner's list for the current round. Each step lands on local main with its c
 
 - [x] 0) Plan update. The install live check is recorded as done under Handoff, the standing rule sits under Rules, and this checklist sits at the top of the page.
 - [x] 1) Generic defaults (parts 1a-1c landed: a member with blank agent, model and effort validates, saves, installs, is listed and fetched, and dispatches on Orca's default agent, which the lead reads from `agent installed --json` at dispatch time; the panel's new-team fields start blank and the bot picker starts empty; the shipped-file grep is done and keeps only hits that are correct for any user). Bot picker starts empty. No lead name field. Team name starts empty. Every member's agent, model and effort start blank. Blank fields must still dispatch: leave them out of the launch so Orca uses its defaults (today blank agents can't dispatch, so this is the riskiest step), and add a test where a member with all three blank dispatches. Then grep shipped files for ted, rusty, orca-agent-profiles, dev-docs, plan.md, npm, flare, qwen and make them generic.
-- [ ] 2) Team loop skill. Make it fully generic, with no repo or plan path. Wherever it says "escalate", it means stop and ask the user, and never change a member's agent, model or effort. Install it into the chosen bot's own folder (~/.orca/bots/<slug>/skills/), not ~/.claude/skills or ~/.agents/skills, and remove the copy already in the owner's home folders. If Orca doesn't load skills from the bot folder, stop this step and note it under Needs you.
+- [x] 2) Team loop skill. Make it fully generic, with no repo or plan path. Wherever it says "escalate", it means stop and ask the user, and never change a member's agent, model or effort. Install it into the chosen bot's own folder (~/.orca/bots/<slug>/skills/), not ~/.claude/skills or ~/.agents/skills, and remove the copy already in the owner's home folders. If Orca doesn't load skills from the bot folder, stop this step and note it under Needs you. Landed 2026-12-11: Orca does load a bot's skills from the bot's own folder, the skill is generic and reads the plan only where the project keeps one, Install writes it into `<orcaRoot>/bots/<folder>/skills/agent-profiles-team-loop/` alone, and the worker's install step writes only the editing and dispatch skills into the home roots.
 - [ ] 3) Install = save. One Install button saves the team and installs. Replace the Preview wall of text with a short confirm: bot, member count, and files that will change, flagging SOUL.md if it will be overwritten. Installing twice must be safe.
 - [ ] 4) Errors. With no bot chosen, Install is disabled with a short hint, and nothing errors. Any error clears on Discard or on the next change.
 - [ ] 5) Buttons. One consistent website-like theme: primary filled with the accent color, secondary outlined, no all-black buttons.
@@ -309,10 +309,13 @@ Completed after the MVP handoff:
    `agent-profiles.botChoices`: each choice reads as the bot's name and writes its id, a value no
    bot carries stays on the list marked as no such bot, an unread listing leaves the field the
    file's box and says why, Reload re-reads the listing, and the install card names the bot.
-7. The team loop skill: `agent-profiles-team-loop` ships as the plugin's third skill and is installed
-   wherever the dispatch skill is, the bot folder included under the same `dispatchSkill` flag, and
-   the shipped preset's lead prompt now follows it for how work runs and the dispatch skill for choosing
-   and launching a member.
+7. The team loop skill: `agent-profiles-team-loop` ships as the plugin's third skill. Install writes it
+   into the lead bot's own folder, `<orcaRoot>/bots/<folder>/skills/agent-profiles-team-loop/SKILL.md`,
+   under the same `dispatchSkill` flag as the dispatch skill, and Orca loads a bot's skills from that
+   folder, so no home folder holds it. The worker's install step writes only the editing skill and the
+   dispatch skill under `~/.agents/skills`, and the dispatch skill's second copy under
+   `~/.claude/skills`. The shipped preset's lead prompt follows it for how work runs and the dispatch
+   skill for choosing and launching a member, and a test ties that prompt to the two installed files.
 8. Install needs a model on every member whose agent is pi: preview and install both refuse a team
    that leaves one blank, name those members, and write nothing. The rule does not reach a fallback,
    and a blank model stays a valid file.

@@ -277,10 +277,14 @@ async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath
     filesToWrite.push({ path: join(botDir, "SOUL.md"), bytes: new TextEncoder().encode(team.team.lead.instructions) });
   }
   if (team.team.lead.dispatchSkill ?? DISPATCH_SKILL_DEFAULT) {
-    // The two skills a lead reads travel together: the dispatch skill answers who the work goes to
-    // and how it is launched, and the team loop skill answers how the work is named, split,
-    // verified and reported. One flag covers both, because a lead with only half the guidance would
-    // follow a loop that names a launch it cannot read, or a launch with no loop around it.
+    // The two skills a lead reads travel together, and this folder is where the lead bot gets both
+    // of them: the dispatch skill answers who the work goes to and how it is launched, and the team
+    // loop skill answers how the work is named, split, verified and reported. Orca loads a bot's
+    // skills from the bot's own folder, so the team loop skill lives here and nowhere under the
+    // home. One flag covers both, because a lead with only half the guidance would follow a loop
+    // that names a launch it cannot read, or a launch with no loop around it. A file that leaves the
+    // flag out takes `DISPATCH_SKILL_DEFAULT`, which is what the shipped preset does, so a team made
+    // from that preset gets both skills and its lead prompt names two installed skills.
     filesToWrite.push({
       path: join(botDir, "skills", "dispatch", "SKILL.md"),
       bytes: deps.skillBytes(DISPATCH_SKILL_NAME),

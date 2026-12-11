@@ -2,27 +2,29 @@
 //
 // A lead agent that can read a team file cannot tell its owner how to fix it, and an owner
 // told to "edit the team" in a panel they have not opened has nothing to do. The shipped
-// shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, the shipped
-// `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member and launch
-// it, and the shipped `skills/agent-profiles-team-loop/SKILL.md` is the one the same lead follows
-// to name, split, verify and report the work between those two. This module installs each named
-// skill into the shared skills root, at `~/.agents/skills/<folder>/SKILL.md`, plus every skill a
-// lead reads again under claude's own skills root, and the worker asks for one call per shipped
-// name.
+// shipped `skills/agent-profiles-team/SKILL.md` is the guidance that closes that gap, and the
+// shipped `skills/agent-profiles-dispatch/SKILL.md` is the one a lead follows to choose a member
+// and launch it. This module installs each named skill into the shared skills root, at
+// `~/.agents/skills/<folder>/SKILL.md`, plus the dispatch skill again under claude's own skills
+// root, and the worker asks for one call per name in `HOME_SKILL_NAMES`.
 //
-// The shared root holds all three skills. pi reads it directly, after its own
+// The shared root holds both skills this module installs. pi reads it directly, after its own
 // `~/.pi/agent/skills`, and Orca's own skill installer writes to that same root, so a pi session
-// or an Orca agent session is the reader this guidance is written for. The two skills a lead reads
-// have a second home because a lead running on claude reads neither: claude loads a skill only
-// from `~/.claude/skills`, so `installSkillSet` writes each of them there as well, as a second real
-// file carrying the shared copy's bytes. The editing skill keeps the one folder, and no install of
-// this plugin's creates anything under antigravity's `~/.gemini/config/skills`. Each pair of copies
-// is written from the same bytes, so neither harness can read guidance the other does not.
+// or an Orca agent session is the reader this guidance is written for. The dispatch skill has a
+// second home because a lead running on claude reads neither: claude loads a skill only from
+// `~/.claude/skills`, so `installSkillSet` writes that one there as well, as a second real file
+// carrying the shared copy's bytes. The editing skill keeps the one folder, and no install of
+// this plugin's creates anything under antigravity's `~/.gemini/config/skills`. The pair is
+// written from the same bytes, so neither harness can read guidance the other does not.
 //
-// It is not installed into a bot's folder. The reader is the owner's agent session, not the
-// lead bot, and a bot-local skill would be invisible to the very session that opens the team
-// file to fix it. The folder name carries the plugin's name for the opposite reason: the skills
-// root is shared with every other skill on the host, so `team` would collide.
+// Neither skill installed here goes into a bot's folder. Their readers are sessions outside any
+// bot - the owner's agent session, and a lead whose agent reads the shared root - and a bot-local
+// skill would be invisible to the very session that opens the team file to fix it. The third
+// shipped skill, `agent-profiles-team-loop`, is the opposite case: its only reader is the lead bot,
+// and Orca loads a bot's skills from the bot's own folder, so `src/worker/bot-install.ts` writes it
+// to `<orcaRoot>/bots/<folder>/skills/agent-profiles-team-loop/SKILL.md` and this module never
+// installs it anywhere. The two folder names carry the plugin's name for the reason the shared
+// skills root gives: it is shared with every other skill on the host, so `team` would collide.
 //
 // The file carries an ownership header, in the comment form Markdown allows, and it decides
 // the same three refusals the stable copy's header decides (`mcp-copy.ts`): a `SKILL.md` with
@@ -40,7 +42,7 @@
 // shadows the skill it is named for and leaves the other one readable.
 //
 // The worker calls this module from its install step, beside the stable server copy:
-// `installSkillSet` once for each name in `SHIPPED_SKILL_NAMES`, and `installTeamCli` for the
+// `installSkillSet` once for each name in `HOME_SKILL_NAMES`, and `installTeamCli` for the
 // command that guidance names, written executable at the path the skill's own text gives.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
@@ -222,15 +224,15 @@ function realPathOrNull(path: string): string | undefined {
 }
 
 /**
- * Write one lead-read skill's second copy where a lead running on claude reads it, or say what
+ * Write the dispatch skill's second copy where a lead running on claude reads it, or say what
  * stands in the way.
  *
  * claude loads a skill from `<home>/.claude/skills` and from nowhere under `~/.agents`, so the
- * guidance a lead follows to launch a member and to run the work around it is unreadable to that
- * lead until it stands there too. The bytes are the shared copy's bytes, so neither harness can read
- * guidance the other
- * does not, and the editing skill - whose reader is the owner's agent session, which does read the
- * shared root - is not written here at all.
+ * guidance a lead follows to choose and launch a member is unreadable to that lead until it stands
+ * there too. The bytes are the shared copy's bytes, so neither harness can read guidance the other
+ * does not. The editing skill is not written here: its reader is the owner's agent session, which
+ * does read the shared root. The team loop skill is not written here either: its reader is the lead
+ * bot, and the bot install puts it in the bot's own folder.
  *
  * The refusals are the shared root's three, asked of their own file, because this folder is the
  * owner's and holds every other skill they install for claude. The folder above the file is the
@@ -315,14 +317,15 @@ function installClaudeSkillCopy(options: {
  *
  * The guard is asked per name and the refusal covers only that name, because pi keeps the first
  * registration of a name: a folder of ours in pi's own root shadows the skill it is named for and
- * leaves the other shipped skills loading from the shared root. The worker calls this once per
- * entry of `SHIPPED_SKILL_NAMES`, which is what puts every shipped skill in `~/.agents/skills`
- * under one set of rules.
+ * leaves the other installed skill loading from the shared root. The worker calls this once per
+ * entry of `HOME_SKILL_NAMES`, which is what puts the editing skill and the dispatch skill in
+ * `~/.agents/skills` under one set of rules. The team loop skill is not one of those entries: the
+ * bot install writes it into the lead bot's own folder, and no home folder ever holds it.
  *
- * Each skill a lead reads is answered for twice, because a lead running on claude reads the shared
- * root and nothing in it. The two files are separate questions: a copy that is refused, blocked, or
- * comes back unattested is named at its own path and stops neither the copy beside it nor the rest
- * of the install.
+ * The dispatch skill is answered for twice, because a lead running on claude reads nothing in the
+ * shared root. The two files are separate questions: a copy that is refused, blocked, or comes
+ * back unattested is named at its own path and stops neither the copy beside it nor the rest of the
+ * install.
  */
 export function installSkillSet(options: {
   /** The skill's own folder under the shared root. Defaults to the editing skill's. */

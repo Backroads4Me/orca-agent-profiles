@@ -24,16 +24,21 @@ host's own guide carries every flag, so read `orca-ide skills get orchestration 
 Every assignment is a **change task** or a **research task**, and the kind decides what done means.
 A change task leaves committed work behind inside a named scope, with one command that checks it,
 and a research task leaves a written answer behind and changes nothing. A request too vague to check
-is a research task first: have one member read the plan and the code and come back with the options
+is a research task first: have one member read the plan, if the project keeps one, and the code, and
+come back with the options
 and a recommendation, then make the change task out of what that reading found.
 
-## Read the plan and the live state before dispatching
+## Read the plan, if the project has one, and the live state before dispatching
 
 1. Read the current plan, the revision the work will stand on, and the assignments already open,
    and name the plan item and the accepting case in the brief.
-2. Reconcile plan and code **before anything is built**, because a worker that implements the plan's
-   stale half leaves work to take back.
-3. Keep one piece of work inside **one Run on one Orca**: a terminal handle belongs to the server
+2. A project that keeps no written plan needs the same reading from you: read the code as it stands
+   and the owner's request, write the short plan you are working to into your report to the owner,
+   and name that plan's item and its accepting case in the brief. Nothing here assumes a plan file
+   exists, and nothing here tells a member to go looking for one.
+3. Reconcile what the plan says with what the code does **before anything is built**, because a
+   worker that implements the stale half leaves work to take back.
+4. Keep one piece of work inside **one Run on one Orca**: a terminal handle belongs to the server
    that issued it, so a worker started on another machine answers that machine's inbox.
 
 ## One outcome, one writer
@@ -49,7 +54,8 @@ and a recommendation, then make the change task out of what that reading found.
 
 ## Design only when a design is missing
 
-When the plan already says what to build and how, go straight to the work. Ask for design only when
+When the plan, or the owner's own request where the project keeps no plan, already says what to build
+and how, go straight to the work. Ask for design only when
 the approach is genuinely open, and then ask for one design cited against the files it read, with the
 options and a recommendation. Design asked for on its own costs a round trip and changes nothing.
 
@@ -90,10 +96,12 @@ options and a recommendation. Design asked for on its own costs a round trip and
 
 ## Independent review at milestones
 
-At the plan's review points, not after every commit, have **someone who did not write the work** read
+At the review points the plan names, or at the milestones you set when the project keeps no written plan,
+not after every commit, have **someone who did not write the work** read
 it at the pinned revision, in a worker of its own, started from the team file the way any member is.
 Tag each finding as a risk or as bookkeeping: a risk is fixed and read again until it is gone, and
-bookkeeping goes on the plan's later list where the owner can see it. An author reading its own change
+bookkeeping goes on the plan's later list, or into your report to the owner where the project keeps no
+plan, so the owner can see it. An author reading its own change
 finds only what it meant to write.
 
 ## Retry only on evidence, and stop and ask the owner
