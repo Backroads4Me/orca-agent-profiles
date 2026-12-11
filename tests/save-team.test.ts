@@ -120,6 +120,38 @@ test("a new team file is created with the document's own text", () => {
   }
 });
 
+test("a save keeps the lead's own name and bot, and a lead with neither saves as it stands", () => {
+  // The two keys are optional so the shipped preset can ship neither. A file that already named
+  // its lead still writes that name and that bot back: a save moves the document, not the
+  // plugin's idea of what a lead should hold.
+  const tree = tempTree("agent-profiles-save-lead-");
+  try {
+    const named = join(tree.dir, "named-lead.team.json");
+    const namedFs = recordingWriteFs();
+    const namedResult = saveTeam(named, null, validTeam(), namedFs);
+    assert.equal(namedResult.ok, true, `the file with a named lead saves: ${JSON.stringify(namedResult)}`);
+    const namedLead = (JSON.parse(bytesAt(namedFs, named) ?? "{}") as { lead: Record<string, unknown> }).lead;
+    assert.equal(namedLead["name"], "Lead", "the name the document carried is the name the file holds");
+    assert.equal(namedLead["bot"], "lead-bot", "and so is the bot it names");
+
+    const silent = join(tree.dir, "unnamed-lead.team.json");
+    const silentFs = recordingWriteFs();
+    const doc = validTeam();
+    const lead = doc["lead"] as Record<string, unknown>;
+    delete lead["name"];
+    delete lead["bot"];
+    const silentResult = saveTeam(silent, null, doc, silentFs);
+    assert.equal(silentResult.ok, true, `a lead with nothing chosen saves: ${JSON.stringify(silentResult)}`);
+    assert.deepEqual(
+      (JSON.parse(bytesAt(silentFs, silent) ?? "{}") as { lead: Record<string, unknown> }).lead,
+      { agent: "" },
+      "the file holds the lead's agent and neither of the two keys the document left out",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
 test("an edit carrying the hash it read replaces the file", () => {
   const tree = tempTree("agent-profiles-save-edit-");
   try {

@@ -9,9 +9,10 @@
 // and it is that position - never a name - that ties a control to the member it edits.
 //
 // A field's label names the field and nothing else, because whatever stands over it says whose
-// field it is: "Name" under "Lead" is the lead's name, and the "Name" box of one member is that
-// member's, which is why a member's block carries no heading of its own - the member the picker names
-// already said which one is meant, and the Name box holds the same words again. Where a list has
+// field it is: the "Name" box of one member is that member's name, which is why a member's block
+// carries no heading of its own - the member the picker names already said which one is meant,
+// and the Name box holds those words again. The lead's group has no Name box at all: the shipped
+// preset names the lead nothing, and the bot the owner binds is who the lead is. Where a list has
 // nothing standing over it - the account of what Save would write - the owner's name goes back in
 // front of the label, so the same field stays recognisable there.
 //
@@ -147,13 +148,19 @@ export type FieldSection = {
 const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", false]]];
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
-/** The lead's fields. The Bot control lists the owner's Orca bots by name and writes the
- * chosen bot's id, because the id is what ties the file to the bot's folder. The lead runs
- * as an Orca bot, and Orca's own bot settings choose its model and effort, so the form
+/**
+ * The lead's fields. There is no Name control: the shipped preset names the lead nothing, and the
+ * bot the owner binds is who the lead is, so a name is nothing the panel asks for. A file that
+ * already carries `lead.name` keeps it untouched, because the form moves only the fields it draws.
+ * The Bot control lists the owner's Orca bots by name and writes the chosen bot's id, because the
+ * id is what ties the file to the bot's folder. A team made from the preset carries no bot, so
+ * that picker starts with nothing chosen and shows its placeholder until one is picked. The lead
+ * runs as an Orca bot, and Orca's own bot settings choose its model and effort, so the form
  * offers neither. `instructions` is the one the schema leaves out when the file has nothing
- * to say about it. */
+ * to say about it.
+ */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
-  [["name", "Name", "text", false], ["bot", "Bot", "text", false, undefined, undefined, "bot"]],
+  [["bot", "Bot", "text", true, undefined, undefined, "bot"]],
   [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own

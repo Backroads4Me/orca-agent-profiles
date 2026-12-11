@@ -223,6 +223,15 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
 
 async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
   const botId = team.team.lead.bot;
+  // The shipped preset names no bot, so an install asked for before the owner has chosen one has
+  // no folder to write into. It is refused in one plain line, and no path is planned, so nothing
+  // is written and nothing is left half-installed.
+  if (botId === undefined || botId.trim() === "") {
+    return {
+      state: "refused",
+      reason: "the team names no lead bot. Choose the bot the lead runs as on the panel's Team tab, save the team, then install again.",
+    };
+  }
   const needingPiModel = membersNeedingPiModel(team.team.members);
   if (needingPiModel.length > 0) return piModelRefusal(needingPiModel);
   const listed = await listBots(deps);

@@ -123,8 +123,12 @@ export const memberSchema = z
 
 export const leadSchema = z
   .object({
-    name: requiredText("the lead's name"),
-    bot: z.string().regex(LEAD_BOT_PATTERN, "must be the bot's Orca id as orca-ide bot list reports it: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters"),
+    // Both keys are optional: the shipped preset names neither a bot nor a lead name, so a
+    // team a new user makes from it has nothing chosen until the owner chooses them. A file
+    // that carries either one keeps it, and a value that says nothing is refused where it is
+    // written rather than compared away downstream.
+    name: requiredText("the lead's name").optional(),
+    bot: z.string().regex(LEAD_BOT_PATTERN, "must be the bot's Orca id as orca-ide bot list reports it: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters").optional(),
     /** `""` is valid for the same reason a member may carry it: the shipped preset ships no lead agent. */
     agent: z.string(),
     instructions: z.string().optional(),

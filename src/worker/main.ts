@@ -49,7 +49,7 @@ import { fileURLToPath } from "node:url";
 import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
-import { MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
+import { LEAD_NAME_FALLBACK, MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
 import { DISPATCH_SKILL_NAME, SHIPPED_SKILL_NAMES, TEAM_FILE_SUFFIX, TEAM_LOOP_SKILL_NAME, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
@@ -776,10 +776,12 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
     origin,
     team: team.team.name,
     ...(team.team.description === undefined ? {} : { description: team.team.description }),
-    lead: team.lead.name,
+    // A team made from the shipped preset names its lead nothing, so the label falls back to the
+    // role; the profile below still carries the file's silence field by field.
+    lead: team.lead.name ?? LEAD_NAME_FALLBACK,
     leadProfile: {
-      name: team.lead.name,
-      bot: team.lead.bot,
+      ...(team.lead.name === undefined ? {} : { name: team.lead.name }),
+      ...(team.lead.bot === undefined ? {} : { bot: team.lead.bot }),
       agent: team.lead.agent,
       // The file's silence travels as silence. Its default belongs to the schema and the surface
       // that reads it; rewriting it here would put a fact about the owner's machine in the
@@ -875,6 +877,14 @@ export function bindCommand(deps: WorkerDeps, team: TeamAnswer): BindCommandAnsw
     };
   }
   const bot = team.leadProfile.bot;
+  // A team made from the shipped preset names no bot, so there is no bot to register a tool on.
+  // The answer is the reason with no command at all, the same rule every other "no" here follows.
+  if (bot === undefined || bot.trim() === "") {
+    return {
+      state: "refused",
+      reason: "the saved team file names no lead bot, so there is no bot to register the tool on. Choose the bot the lead runs as on the panel's Team tab, save the team, then ask for the command again.",
+    };
+  }
   try {
     const lines = botToolLines({ serverPath, teamFile: team.path, toolName: PLUGIN_OWNERSHIP.plugin, bot });
     return {

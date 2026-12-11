@@ -280,10 +280,16 @@ export type TeamStatusMember = {
   writes: boolean;
 };
 
-/** The lead as the team file describes it, including the preset the plugin would write. */
+/**
+ * The lead as the team file describes it, including the preset the plugin would write.
+ *
+ * `name` and `bot` are absent when the file names neither, which is how a team made from the
+ * shipped preset arrives: a preset cannot name anyone's bot or call anyone's lead by a name. A
+ * surface that shows one of them falls back to `LEAD_NAME_FALLBACK` rather than inventing a value.
+ */
 export type TeamStatusLead = {
-  name: string;
-  bot: string;
+  name?: string;
+  bot?: string;
   agent: string;
   /**
    * What the file says about the lead's dispatch skill, carried as the file said it. Absent is

@@ -118,7 +118,6 @@ const TEXT_REWRITTEN = fileText({ ...TEAM_A, name: "Delivery, rewritten" }, LEAD
 const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: string])[] = [
   ["team", "Name", TEAM_A.name],
   ["team", "Description", TEAM_A.description],
-  ["lead", "Name", LEAD_A.name],
   ["lead", "Bot", LEAD_A.bot],
   ["lead", "Agent", LEAD_A.agent],
   ["lead", "Role prompt", LEAD_A.instructions],
@@ -339,15 +338,17 @@ async function field(view: TestPanel, owner: string, label: string): Promise<Tes
   if (owner === "team" || owner === "lead") {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     if (label.toLowerCase() !== "name") return controlFor(view, label);
-    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
-    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    // The Team tab draws one box labelled "Name": the team's own. The lead's group carries no
+    // Name control, so there is no second box to tell this one apart from, and no lead Name box
+    // for a test to reach by mistake.
+    assert.equal(owner, "team", "the lead's group draws no Name box");
     const boxes = view.findAll({ type: "Input", label: "Name" });
     assert.equal(
       boxes.length,
-      2,
-      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+      1,
+      `the Team tab draws one Name box, the team's own; it drew ${String(boxes.length)}`,
     );
-    return owner === "team" ? boxes[0]! : boxes[1]!;
+    return boxes[0]!;
   }
   await chooseMember(view, owner);
   return controlFor(view, label);
@@ -820,7 +821,7 @@ test("the Team tab draws Save above the form and its two groups in the order the
     drawnRun(view, [
       "Save",
       "heading:Team", "Name", "Description",
-      "heading:Lead", "Name", "Bot", "Agent", "Role prompt",
+      "heading:Lead", "Bot", "Agent", "Role prompt",
     ]);
   } finally {
     await view.unmount();
@@ -888,13 +889,22 @@ test("a member's model holds a row of its own and its agent shares one with its 
     await view.unmount();
   }
 });
-test("the lead's name shares a row with its bot, and its agent holds a row alone", async () => {
+
+test("the lead offers its bot and its agent in rows of their own, and its group draws no name box", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     const laid = boxRows(view).map((row) => row.labels.join(", "));
-    assert.ok(laid.includes("Name, Bot"), `the lead's name and its bot share a row; the rows are ${laid.join(" | ")}`);
+    // The lead's file carries a name, because this fixture is an older file that wrote one, and
+    // the panel leaves that key exactly as it found it: there is no control for it, so the one
+    // Name box on this tab is the team's own.
+    assert.equal(
+      view.findAll({ type: "Input", label: "Name" }).length,
+      1,
+      "the Team tab draws one Name box, the team's own; the lead's group draws none",
+    );
+    assert.ok(laid.includes("Bot"), `the bot holds a row of its own; the rows are ${laid.join(" | ")}`);
     // Orca's bot settings choose the lead's model and effort, so the agent has no field beside it.
     assert.ok(laid.includes("Agent"), `the agent holds a row alone; the rows are ${laid.join(" | ")}`);
     assert.ok(!laid.some((row) => row.includes("Effort") && row.includes("Bot")), "and no lead row offers an effort");

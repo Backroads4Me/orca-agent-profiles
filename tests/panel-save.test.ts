@@ -264,15 +264,17 @@ async function field(view: TestPanel, owner: string, label: string): Promise<Tes
   if (owner === "team" || owner === "lead") {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     if (label.toLowerCase() !== "name") return controlFor(view, label);
-    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
-    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    // The Team tab draws one box labelled "Name": the team's own. The lead's group carries no
+    // Name control, so there is no second box to tell this one apart from, and no lead Name box
+    // for a test to reach by mistake.
+    assert.equal(owner, "team", "the lead's group draws no Name box");
     const boxes = view.findAll({ type: "Input", label: "Name" });
     assert.equal(
       boxes.length,
-      2,
-      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+      1,
+      `the Team tab draws one Name box, the team's own; it drew ${String(boxes.length)}`,
     );
-    return owner === "team" ? boxes[0]! : boxes[1]!;
+    return boxes[0]!;
   }
   await chooseMember(view, owner);
   return controlFor(view, label);

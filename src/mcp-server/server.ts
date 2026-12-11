@@ -32,7 +32,7 @@ import { MCP_SERVER_FILE, MCP_SERVER_MAIN_EXPORT } from "../shared/paths.ts";
 import { nodeReadFs, resolveTeamTarget, type ReadFs } from "../shared/team-target.ts";
 import { gateBlocked, validateTeam, type TeamFile } from "../shared/schema.ts";
 import { nameKey, nameListed, slotValue } from "../shared/slots.ts";
-import { SELECTION_DEFAULT } from "../shared/defaults.ts";
+import { LEAD_NAME_FALLBACK, SELECTION_DEFAULT } from "../shared/defaults.ts";
 
 const SERVER_NAME = "agent-profiles";
 const SERVER_VERSION = "0.1.0";
@@ -325,7 +325,9 @@ export function listProfiles(team: TeamFile): ProfileListing {
   return {
     team: team.team.name,
     ...(team.team.description === undefined ? {} : { description: team.team.description }),
-    lead: { name: team.lead.name },
+    // A team made from the shipped preset names its lead nothing, so the listing calls the lead
+    // by its role rather than printing a blank a lead would read as a gap to fill.
+    lead: { name: team.lead.name ?? LEAD_NAME_FALLBACK },
     members: enabledMembers(team).map((member) => ({
       name: member.name,
       whenToUse: member.whenToUse,

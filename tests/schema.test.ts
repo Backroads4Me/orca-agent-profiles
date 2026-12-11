@@ -320,6 +320,28 @@ test("lead.bot must be the bot's Orca id, as orca-ide bot list reports it", () =
   }
 });
 
+test("a lead that names neither a bot nor a name is valid, which is how a shipped preset arrives", () => {
+  const team = base();
+  delete rawLead(team).name;
+  delete rawLead(team).bot;
+  const result = validateTeam(team, host());
+  assertClean(result, "a lead with nothing chosen is a team a new user can save");
+  assert.deepEqual(gateIssues(result, "save"), [], "Save refuses it by nothing");
+  assert.equal("name" in (result.data?.lead ?? {}), false, "the absent name stays absent through the parse");
+  assert.equal("bot" in (result.data?.lead ?? {}), false, "and so does the absent bot");
+});
+
+test("a lead that carries a name and a bot keeps both", () => {
+  // The keys became optional so a preset can ship neither; a file that already carried them is
+  // read the same way it always was, because a plugin update must not quietly drop what a
+  // team file says about its own lead.
+  const team = base();
+  const result = validateTeam(team, host());
+  assertClean(result, "an older file that names its lead still validates");
+  assert.equal(result.data?.lead.name, "Lead", "the name the file carries is the name it keeps");
+  assert.equal(result.data?.lead.bot, "lead-bot", "and so is the bot");
+});
+
 test("a team name with nothing to slug is refused at team.name (amendment 7)", () => {
   const team = base();
   team.team.name = "!!!";
@@ -375,9 +397,9 @@ test("a required field that is missing is reported at its own path", () => {
   const team = base();
   delete rawMember(team, 0).whenToUse;
   delete rawMember(team, 0).writes;
-  delete rawLead(team).bot;
+  delete rawLead(team).agent;
   const reported = paths(validateTeam(team, host()));
-  for (const path of ["members.0.whenToUse", "members.0.writes", "lead.bot"]) {
+  for (const path of ["members.0.whenToUse", "members.0.writes", "lead.agent"]) {
     assert.ok(reported.includes(path), `${path} missing from ${JSON.stringify(reported)}`);
   }
 });

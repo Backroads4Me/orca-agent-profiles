@@ -35,23 +35,36 @@ test("the shipped preset has exactly the nine roles of brief 159-168", () => {
 // ---------------------------------------------------------------- what is blank, and what is not
 
 
-test("the shipped preset fills agent ids and leaves models and efforts blank (amendment 19)", () => {
-  const expected: Record<string, string> = {
-    Architect: "pi",
-    Engineer: "pi",
-    Verifier: "pi",
-    Reviewer: "antigravity",
-    Researcher: "antigravity",
-    Analyst: "antigravity",
-    Consultant: "pi",
-    "Senior Dev": "pi",
-    Claude: "claude",
-  };
+test("the shipped preset leaves every member's agent, model and effort blank", () => {
   for (const member of REFERENCE_TEAM.team.members) {
-    assert.equal(member.agent, expected[member.name], `${member.name}'s agent`);
+    assert.equal(member.agent, "", `${member.name}'s agent`);
     assert.equal(member.model, undefined, `${member.name} ships no model`);
     assert.equal(member.effort, undefined, `${member.name} ships no effort`);
   }
+});
+
+test("a team a new user makes from the shipped preset names no bot and no lead name", () => {
+  const copy = copyPreset(REFERENCE_TEAM);
+  // A preset cannot name anyone's bot or call anyone's lead by a name, so it ships neither key
+  // rather than a placeholder: the owner's own bot and their own words fill them in.
+  assert.equal("bot" in copy.lead, false, "the copy names no bot");
+  assert.equal("name" in copy.lead, false, "the copy names no lead");
+  assert.equal(copy.lead.agent, "", "and it names no runtime for the lead either");
+  // The offer in the picker is still named, because the label belongs to the preset and not to
+  // the team the preset hands over.
+  assert.equal(copy.preset?.name, "Reference team", "the preset keeps its own label in the picker");
+  assert.equal(copy.team.name, REFERENCE_TEAM.team.team.name, "and the copy keeps the team name the preset carries");
+});
+
+test("a team made from the shipped preset is valid and savable with nothing chosen", () => {
+  const copy = copyPreset(REFERENCE_TEAM);
+  const result = validateTeam(copy);
+  assert.deepEqual(gateIssues(result, "save"), [], "Save refuses a brand-new team by nothing");
+  assert.deepEqual(
+    result.issues.filter((issue) => issue.layer === "structure"),
+    [],
+    "a team made from the preset is structure-clean before its owner has chosen anything",
+  );
 });
 
 test("only the writer and the named member of the shipped preset write, and one of them is the lead's default", () => {
@@ -107,9 +120,19 @@ test("the shipped preset is structure-clean with no host facts, and every blank 
     // Data-driven rather than assumed: the slots whose agent is blank are the ones that are
     // unchosen, and the rest are questions no host was asked.
     const blankAgent = (value: unknown) => typeof value !== "string" || value.trim() === "";
+    const namesSomething = (value: unknown) => typeof value === "string" && value.trim() !== "";
     const blanks = [
       ...(blankAgent(preset.team.lead.agent) ? ["lead.agent"] : []),
-      ...preset.team.members.map((_member, index) => index).filter((index) => blankAgent(preset.team.members[index]?.agent)).map((index) => `members.${index}.agent`),
+      // A member whose slot names no agent, no model and no effort runs on the host's own
+      // defaults, which is a choice the file makes rather than one it owes, so only a member
+      // that names a model or an effort without an agent is reported as unchosen.
+      ...preset.team.members
+        .map((_member, index) => index)
+        .filter((index) => {
+          const member = preset.team.members[index];
+          return member !== undefined && blankAgent(member.agent) && (namesSomething(member.model) || namesSomething(member.effort));
+        })
+        .map((index) => `members.${index}.agent`),
       ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
     ];
     const asked = [
@@ -141,8 +164,13 @@ test("the shipped preset is structure-clean with no host facts, and every blank 
   }
 });
 
-test("filling the shipped preset's one blank makes it installable against a host that answers", () => {
+test("a shipped preset whose lead names an agent installs against a host that answers, every member left blank", () => {
   const team = structuredClone(REFERENCE_TEAM.team);
+  // The members are still every one of them blank when this passes: a slot that names no agent,
+  // no model and no effort is the file leaving the choice to the host, which the validator
+  // refuses nowhere, so the only agent the owner has to fill in to get an installable team is
+  // the lead's own.
+  for (const member of team.members) assert.equal(member.agent, "", `${member.name} ships no agent`);
   team.lead.agent = "pi";
   const result = validateTeam(team, {
     installedAgents: ["pi", "antigravity", "claude"],

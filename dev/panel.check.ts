@@ -64,7 +64,7 @@ const PREVIEW: NewTeamPreview = {
     {
       "id": "reference-nine",
       "name": "Reference team",
-      "description": "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank for the owner to choose: a member whose agent is pi needs a model of its own before the team will install, and the panel's Members tab is where each one is chosen.",
+      "description": "A nine-role team that starts with nothing chosen: every member has no agent, no model and no effort until the owner chooses them, and a member whose agent is pi needs a model of its own before the team will install. The panel's Members tab is where each one is chosen.",
     },
   ],
 };

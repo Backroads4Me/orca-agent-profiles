@@ -1766,8 +1766,8 @@ function optionsFor(list: readonly string[], value: string): ChoiceOption[] {
  * because the id is what the file holds and what every bot command names the bot by. Two bots
  * that share a name are told apart by the id beside it, the way two team files of one name are
  * told apart by their paths. The file's own value stays on the list even when no bot carries
- * it - the presets' placeholder among them - marked as no such bot, so a person can open a file
- * whose lead names a bot Orca does not have, change another field, and save it unchanged.
+ * it - an id a bot lost, or one a person typed - marked as no such bot, so a person can open a
+ * file whose lead names a bot Orca does not have, change another field, and save it unchanged.
  */
 function botOptions(bots: readonly BotChoice[], value: string): ChoiceOption[] {
   const shared = new Set<string>();

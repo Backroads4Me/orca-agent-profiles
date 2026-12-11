@@ -3,12 +3,12 @@
 // Presets are code, not plugin storage (brief section 5): a shipped team is
 // reviewable and versioned with the plugin, and a test can hold it to the member list it gives.
 //
-// Nothing here names a bot, a person, a machine or a model. Agent ids are the exception
-// the owner accepted (amendment 19): `pi`, `antigravity` and `claude` say which runtime a
-// member is meant for without naming a model, and models and efforts stay blank so the
-// owner chooses those for the host the preset is installed on. The guidance is written
-// about "the owner" and never about anyone by name; no text from any existing roles file
-// is copied, because those name the owner.
+// Nothing here names a bot, a person, a machine or a model. Every member leaves `agent`, `model`
+// and `effort` blank, so a team made from this preset starts with nothing chosen and dispatches
+// on the host's own defaults until the owner chooses them on the panel. The one runtime it names
+// is the team-level fallback's: the run a member goes to when its own provider is unreachable,
+// which the owner keeps or replaces. The guidance is written about "the owner" and never about
+// anyone by name; no text from any existing roles file is copied, because those name the owner.
 
 import type { TeamFile } from "./schema.ts";
 
@@ -19,13 +19,12 @@ export type Preset = {
   team: TeamFile;
 };
 
-/** The lead a shipped preset carries: a placeholder the owner replaces with their own bot. */
+/** The lead a shipped preset carries: nothing chosen, so the owner names and binds their own. */
 function presetLead(): TeamFile["lead"] {
-  // A preset cannot name anyone's bot, and the shipped preset names no agent for the lead's
-  // runtime: brief 4 leaves the lead's model to Orca and the agent's own settings.
+  // A preset cannot name anyone's bot, so it names none: the owner chooses the bot the lead runs
+  // as on the panel. It carries no name either, and no agent for the lead's runtime: brief 4
+  // leaves the lead's model to Orca and the agent's own settings.
   return {
-    name: "Lead",
-    bot: "lead",
     agent: "",
     instructions:
       "You coordinate this team for the owner; do not do the project's implementation work yourself. For how work runs, follow the installed agent-profiles-team-loop skill: name each task, read the plan and the live state before dispatching, give each assignment one checkable outcome and one writer, verify what comes back, and leave owner decisions to the owner. For each dispatch, follow the installed agent-profiles-dispatch skill: list enabled profiles first, choose by their guidance, then get settings only for the chosen member and launch it with the host's orchestration command. The profiles tool returns guidance and settings; it does not start workers. Report only launches and results you observe. This team file and those two installed skills are your whole team guidance; no other policy file is installed for this bot, so do not go looking for one.",
@@ -66,9 +65,10 @@ const NAMED_MEMBER_WHEN =
   "Launched only when the owner names it, with the owner's own words quoted in the brief. Never chosen by the lead.";
 
 /**
- * The team the plugin ships: the nine roles of brief 159-168 with their agent ids filled
- * and their models and efforts blank (amendment 19). Each member says in words what tier of model
- * it is meant for, because a blank model would otherwise leave the intent unstated.
+ * The team the plugin ships: the nine roles of brief 159-168 with every member's agent, model
+ * and effort blank, so nothing about a host is decided before the owner decides it. Each member
+ * says in words what tier of model it is meant for, because a blank model would otherwise leave
+ * the intent unstated.
  */
 export const REFERENCE_TEAM: Preset = {
   id: "reference-nine",
@@ -78,7 +78,7 @@ export const REFERENCE_TEAM: Preset = {
     team: {
       name: "Reference team",
       description:
-        "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank for the owner to choose: a member whose agent is pi needs a model of its own before the team will install, and the panel's Members tab is where each one is chosen.",
+        "A nine-role team that starts with nothing chosen: every member has no agent, no model and no effort until the owner chooses them, and a member whose agent is pi needs a model of its own before the team will install. The panel's Members tab is where each one is chosen.",
     },
     lead: presetLead(),
     members: [
@@ -86,14 +86,14 @@ export const REFERENCE_TEAM: Preset = {
         name: "Architect",
         whenToUse: `${ARCHITECT_WHEN} Intended for a local model.`,
         notFor: "Writing the code, or reviewing a change its own author has just pushed.",
-        agent: "pi",
+        agent: "",
         writes: false,
       },
       {
         name: "Engineer",
         whenToUse: `${ENGINEER_WHEN} Intended for a local model.`,
         notFor: "Wide documentation research, or reviewing its own change.",
-        agent: "pi",
+        agent: "",
         instructions: ENGINEER_INSTRUCTIONS,
         writes: true,
         folders: ["src/"],
@@ -102,7 +102,7 @@ export const REFERENCE_TEAM: Preset = {
         name: "Verifier",
         whenToUse: `${VERIFIER_WHEN} Intended for a local model.`,
         notFor: "Writing fixes, or reading a diff line by line.",
-        agent: "pi",
+        agent: "",
         instructions: VERIFIER_INSTRUCTIONS,
         writes: false,
       },
@@ -110,7 +110,7 @@ export const REFERENCE_TEAM: Preset = {
         name: "Reviewer",
         whenToUse: `${REVIEWER_WHEN} Intended for a strong hosted model.`,
         notFor: "Implementing a fix, or reviewing work it wrote itself.",
-        agent: "antigravity",
+        agent: "",
         instructions: REVIEWER_INSTRUCTIONS,
         writes: false,
       },
@@ -118,28 +118,28 @@ export const REFERENCE_TEAM: Preset = {
         name: "Researcher",
         whenToUse: `${RESEARCHER_WHEN} Intended for a strong hosted model.`,
         notFor: "Choosing between two designs, or changing files.",
-        agent: "antigravity",
+        agent: "",
         writes: false,
       },
       {
         name: "Analyst",
         whenToUse: `${ANALYST_WHEN} Intended for a strong hosted model.`,
         notFor: "Deciding an architecture, or changing files.",
-        agent: "antigravity",
+        agent: "",
         writes: false,
       },
       {
         name: "Consultant",
         whenToUse: `${CONSULTANT_WHEN} Intended for a strong hosted model.`,
         notFor: "Implementation, or a first-pass design.",
-        agent: "pi",
+        agent: "",
         writes: false,
       },
       {
         name: "Senior Dev",
         whenToUse: `${SENIOR_DEV_WHEN} Intended for a strong hosted model.`,
         notFor: "A first pass at an ordinary change, or reviewing its own work.",
-        agent: "pi",
+        agent: "",
         writes: true,
         folders: ["src/"],
       },
@@ -147,7 +147,7 @@ export const REFERENCE_TEAM: Preset = {
         name: "Claude",
         whenToUse: `${NAMED_MEMBER_WHEN} Intended for a hosted coding model.`,
         notFor: "Any work the lead may choose by itself.",
-        agent: "claude",
+        agent: "",
         writes: true,
         selection: "named-only",
         folders: ["src/"],

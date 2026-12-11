@@ -123,6 +123,11 @@ function bindAnswerFor(answer: TeamAnswer): BindCommandAnswer {
   }
   const server = "/srv/owner/.orca/scripts/agent-profiles/mcp-server.mjs";
   const bot = answer.leadProfile.bot;
+  // A file that names no bot gets no line, which is what the worker answers too, so the panel
+  // sees a refusal rather than a command built on an absent bot.
+  if (bot === undefined || bot.trim() === "") {
+    return { state: "refused", reason: "the saved team file names no lead bot, so there is no bot to register the tool on." };
+  }
   return {
     state: "ready",
     path: answer.path,
@@ -187,12 +192,12 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
   return true;
 }
 
-/** The team's own name box. The Team tab draws two boxes labelled "Name" - the team's group above
- *  the lead's - so the one the panel draws first is the team's own. */
+/** The team's own name box. The Team tab draws one box labelled "Name": the team's. The lead's
+ *  group carries no Name control, so there is no second box this one has to be told apart from. */
 async function teamNameBox(view: TestPanel): Promise<TestElement> {
   assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
   const boxes = view.findAll({ type: "Input", label: "Name" });
-  assert.equal(boxes.length, 2, `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`);
+  assert.equal(boxes.length, 1, `the Team tab draws one Name box, the team's own; it drew ${String(boxes.length)}`);
   const box = boxes[0];
   if (box === undefined) assert.fail("the Team tab draws the team's own Name box first");
   return box;

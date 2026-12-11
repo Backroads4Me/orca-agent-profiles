@@ -59,6 +59,13 @@ export const MEMBER_ENABLED_DEFAULT = true;
  */
 export const MEMBER_PINNED_DEFAULT = "not pinned";
 
+/**
+ * The words a surface calls the lead where the team file names it none. The shipped preset ships
+ * no `lead.name`, so a team a new user makes from it needs one neutral way to be spoken about
+ * until that person writes a name of their own: this names the role and no person.
+ */
+export const LEAD_NAME_FALLBACK = "the lead";
+
 
 /** What a surface says for a key the file never mentions. */
 export const NOT_SAID = "the file does not say";

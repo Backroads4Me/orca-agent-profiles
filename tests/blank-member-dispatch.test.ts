@@ -17,6 +17,8 @@ import { getProfile, listProfiles } from "../src/mcp-server/server.ts";
 import { saveTeam } from "../src/worker/save-team.ts";
 import { EXIT_OK, main, type CliDeps } from "../src/cli/team-cli.ts";
 import { codePresetProvider } from "../src/shared/preset-provider.ts";
+import { copyPreset, REFERENCE_TEAM } from "../src/shared/presets.ts";
+import { LEAD_NAME_FALLBACK } from "../src/shared/defaults.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
 /**
@@ -91,6 +93,37 @@ test("a member with no agent, no model and no effort validates, saves, installs,
   }
 });
 
+
+test("the shipped preset is a team its owner can save and its lead can read with nothing chosen", () => {
+  // The team a new user gets is this one, whole: no bot, no lead name, and every member with no
+  // agent, no model and no effort. Nothing between that file and a working lead may be filled in
+  // by a placeholder, so it is held to the same four answers as a hand-written blank team.
+  const team = copyPreset(REFERENCE_TEAM);
+  assert.equal("bot" in team.lead, false, "the preset names no bot");
+  assert.equal("name" in team.lead, false, "and no name for the lead");
+  const result = validateTeam(team);
+  assert.ok(result.data !== undefined, "the file parses as it stands");
+  assert.deepEqual(gateIssues(result, "save"), [], "the save gate lets a team with nothing chosen through");
+
+  const tree = tempTree("agent-profiles-preset-shape-");
+  try {
+    const path = join(tree.dir, "reference-team.team.json");
+    const saved = saveTeam(path, null, team);
+    assert.equal(saved.ok, true, `the save writes the new user's file: ${JSON.stringify(saved)}`);
+  } finally {
+    tree.remove();
+  }
+
+  // The lead's two reads, on the file as it shipped.
+  const listing = listProfiles(team);
+  assert.equal(listing.lead.name, LEAD_NAME_FALLBACK, "the lead the file never names is read by its role, not as a blank");
+  const first = listing.members[0];
+  assert.ok(first !== undefined, "the preset's roster is listed for choosing");
+  const json = JSON.parse(JSON.stringify(getProfile(team, first.name) ?? {})) as Record<string, unknown>;
+  for (const slot of ["agent", "model", "effort"]) {
+    assert.ok(!(slot in json), `the blank member "${first.name}" carries no ${slot} key, so the launch leaves it to the host`);
+  }
+});
 test("the team command does not call a team with blank members one that dispatches nobody", async () => {
   // The shipped-preset shape, lead included, still earns `is not clean`; this team's lead
   // named its agent, so only the host question `validate` never asks stands between the

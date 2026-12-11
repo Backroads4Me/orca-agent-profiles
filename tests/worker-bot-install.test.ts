@@ -57,7 +57,9 @@ type World = {
 async function world(options: {
   botExists?: boolean;
   folders?: FolderLayout;
-  leadBotId?: string;
+  /** The id the file's lead carries; `null` leaves the key out, which is how a team made from
+   *  the shipped preset arrives. */
+  leadBotId?: string | null;
   toolExists?: boolean;
   pluginCheck?: boolean;
   instructions?: boolean;
@@ -95,7 +97,8 @@ async function world(options: {
   }
 
   const parsed = options.team === undefined ? JSON.parse(validTeamText()) as TeamFile : structuredClone(options.team);
-  parsed.lead.bot = options.leadBotId ?? BOT_ID;
+  if (options.leadBotId === null) delete parsed.lead.bot;
+  else parsed.lead.bot = options.leadBotId ?? BOT_ID;
   if (options.instructions === false) delete parsed.lead.instructions;
   else if (options.team === undefined) parsed.lead.instructions = "Choose the right member and explain the handoff.";
   parsed.lead.dispatchSkill = options.dispatchSkill ?? true;
@@ -462,6 +465,37 @@ test("a team without a role prompt does not erase the bot's existing SOUL", asyn
     const result = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
     assert.equal(result.state, "installed");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Keep the bot's existing instructions.\n");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a team that names no lead bot is refused in one plain line and writes nothing", async () => {
+  // The shipped preset names no bot, so this is the state a team a new user just made is in.
+  // The refusal is one plain sentence, and no path is planned, so no bot folder is touched.
+  const subject = await world({ leadBotId: null });
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "refused", `a team with no bot chosen was previewed anyway: ${JSON.stringify(preview)}`);
+    if (preview.state !== "refused") return;
+    assert.match(preview.reason, /no lead bot/i, "the refusal says what is missing");
+    assert.ok(preview.reason.includes("Team tab"), "and where the bot is chosen");
+    assert.ok(preview.reason.includes("save the team"), "and that the file is saved before installing again");
+    assert.ok(!/Error|undefined|\[object/.test(preview.reason), `the reason is one plain sentence: ${preview.reason}`);
+    assert.equal(existsSync(subject.soulPath), false, "no lead prompt was written");
+    assert.equal(existsSync(subject.skillPath), false, "no dispatch skill was written");
+    assert.equal(existsSync(subject.loopSkillPath), false, "no team loop skill was written");
+    assert.equal(existsSync(subject.teamCopyPath), false, "no team copy was written");
+    assert.equal(existsSync(join(subject.botDir, "teams")), false, "and no team folder was made");
+
+    // The press that confirms a preview has no preview to confirm, and it writes nothing either.
+    const installed = await subject.ask({ action: "install", previewHash: "0".repeat(64), target: { path: subject.teamPath } });
+    assert.equal(installed.state, "refused", `a confirmed install went ahead with no bot: ${JSON.stringify(installed)}`);
+    assert.equal(existsSync(subject.teamCopyPath), false, "and still no team copy stands in any bot folder");
+    assert.ok(
+      !subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"),
+      "no tool was registered on a bot nobody chose",
+    );
   } finally {
     subject.dispose();
   }

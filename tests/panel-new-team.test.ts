@@ -277,15 +277,17 @@ async function field(view: TestPanel, owner: string, label: string): Promise<Tes
   if (owner === "team" || owner === "lead") {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     if (label.toLowerCase() !== "name") return controlFor(view, label);
-    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
-    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    // The Team tab draws one box labelled "Name": the team's own. The lead's group carries no
+    // Name control, so there is no second box to tell this one apart from, and no lead Name box
+    // for a test to reach by mistake.
+    assert.equal(owner, "team", "the lead's group draws no Name box");
     const boxes = view.findAll({ type: "Input", label: "Name" });
     assert.equal(
       boxes.length,
-      2,
-      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+      1,
+      `the Team tab draws one Name box, the team's own; it drew ${String(boxes.length)}`,
     );
-    return owner === "team" ? boxes[0]! : boxes[1]!;
+    return boxes[0]!;
   }
   await chooseMember(view, owner);
   return controlFor(view, label);
@@ -490,6 +492,32 @@ test("a preset the worker has no copy for shows the worker's reason and previews
       assert.ok(!onScreen.includes(name), `a refusal carries no team, so nothing on screen names "${name}"`);
     }
     assert.equal(createButton(view)?.disabled, true, "and with no preset shown the button still cannot be pressed");
+  } finally {
+    await view.unmount();
+  }
+});
+
+// A person starting a team names it themselves. The box arrives empty, and choosing a preset
+// previews that preset's team without writing any of its names into the box, so the file the
+// create puts down is named by the person and not by the plugin.
+test("the New team name box starts empty, and a chosen preset writes nothing into it", async () => {
+  const { requests, previewed } = panelRequests();
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await until(() => presetOptions(view).length === OFFERED.length, "the picker to hold the presets the worker offered");
+    assert.equal(await view.valueOf({ type: "Input", label: "New team name" }), "", "the box a person names their team in starts empty");
+    assert.equal(createButton(view)?.disabled, true, "and with nothing typed there is nothing to create");
+    await choosePreset(view, previewed, PRESET_A.id);
+    assert.equal(
+      await view.valueOf({ type: "Input", label: "New team name" }),
+      "",
+      `a chosen preset previews its team without writing that team's name into the box`,
+    );
+    assert.ok(
+      presetOptions(view).some((option) => option.label === PRESET_A.name),
+      "the preset keeps its own label in the picker while the box stays empty",
+    );
   } finally {
     await view.unmount();
   }

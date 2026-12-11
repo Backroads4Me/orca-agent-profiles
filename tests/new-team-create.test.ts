@@ -147,6 +147,36 @@ test("a create puts a copy of the preset at the path the request named", async (
   }
 });
 
+// The starting values a new user is handed. The plugin ships no name, no bot and no runtime, so
+// the file a create leaves behind carries nothing a person has to clear out before it works, and
+// the plugin's own checker - the one `npm run teams` runs - calls it clean as it stands.
+test("a team created from the preset has no lead bot, no lead name and every member blank", async () => {
+  const tree = tempTree("agent-profiles-new-team-create-");
+  try {
+    const preset = PRESETS[0]!;
+    const path = join(tree.dir, "first-team.team.json");
+    const { answer } = await pressCreate(depsFor(tree, { writeFs: recordingWriteFs() }), { presetId: preset.id, target: { path } });
+    assert.equal(answer.status, "saved", `the team was never created: ${answer.reason ?? "no reason given"}`);
+    const onDisk = JSON.parse(readFileSync(path, "utf8")) as { lead: Record<string, unknown>; members: Record<string, unknown>[] };
+    assert.equal("bot" in onDisk.lead, false, "the created file names no bot for the lead");
+    assert.equal("name" in onDisk.lead, false, "and no name for the lead");
+    assert.equal(onDisk.members.length > 0, true, "the created file has a roster to leave blank");
+    for (const member of onDisk.members) {
+      const named = String(member["name"]);
+      assert.equal(member["agent"], "", `"${named}" names no agent`);
+      assert.equal("model" in member, false, `"${named}" carries no model key at all`);
+      assert.equal("effort" in member, false, `"${named}" carries no effort key at all`);
+    }
+    assert.equal(
+      await checkAll({ localDir: tree.dir, presets: codePresetProvider() }),
+      0,
+      "the file a create leaves behind is one the plugin's own team checker refuses",
+    );
+  } finally {
+    tree.remove();
+  }
+});
+
 // `orca-ide plugin check` loads the worker to look at the plugin, and a create that reached the
 // disk during a check would be changing the machine it was only asked to inspect (D29). The guard
 // lives in the caller of every write path, so this request has to carry it itself.
