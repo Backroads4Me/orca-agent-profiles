@@ -585,12 +585,14 @@ export type BindCommandAnswer =
  * `--model` is free-form), or the reason a listing that should exist could not be
  * read - which is never reported as the silence. `efforts` is the effort levels the
  * agent's `--help` printed, or `null` when nothing said; a `null` is a question left
- * open, not a claim that no level exists.
+ * open, not a claim that no level exists. `modelEfforts` narrows that list for each
+ * listed model the host describes, and `[]` there means the model takes no level.
  */
 export type AgentChoice = {
   agent: string;
   models: string[] | "unlistable" | { failure: string };
   efforts: string[] | null;
+  modelEfforts?: Record<string, string[]>;
 };
 
 /** What this host can offer a profile, or why the host was never asked. */
