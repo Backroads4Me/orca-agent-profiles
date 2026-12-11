@@ -133,7 +133,7 @@ export const REFERENCE_TEAM: Preset = {
     team: {
       name: "Reference team",
       description:
-        "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank: until one is chosen, every member whose agent is pi runs pi's default model.",
+        "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank for the owner to choose: a member whose agent is pi needs a model of its own before the team will install, and the panel's Members tab is where each one is chosen.",
     },
     lead: presetLead(),
     members: [

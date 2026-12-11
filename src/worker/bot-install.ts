@@ -24,6 +24,8 @@ import {
 } from "./fs-writer.ts";
 import { botToolCommand } from "./mcp-copy.ts";
 import type { BotChoices, BotInstallAnswer } from "../shared/protocol.ts";
+import { slotValue } from "../shared/slots.ts";
+import type { Member } from "../shared/schema.ts";
 import { type ReadFs } from "../shared/team-target.ts";
 
 export type BotInstallDeps = {
@@ -176,6 +178,38 @@ function findBotFolder(
   return { kind: "found", dir: folders[0] };
 }
 
+/** The one agent whose members need a model of their own before an install. */
+const PI_AGENT = "pi";
+
+/**
+ * The members an install must refuse: every one that names agent `pi` and holds no
+ * model, absent or blank, whether or not it is enabled. A pi worker started without a
+ * model runs pi's own default, and the plugin ships no model id to stand in for one, so the
+ * model has to be the owner's choice, made on the panel's Members tab. A member's own
+ * `fallback` and a team-level `fallbacks` entry are not covered:
+ * those runs only answer a provider error, and the lead passes `--model` to `worker-start`
+ * only when the entry names one, so a blank model there is the agent's own default by design.
+ */
+function membersNeedingPiModel(members: readonly Member[]): string[] {
+  return members
+    .filter((member) => slotValue("agent", member.agent) === PI_AGENT && slotValue("model", member.model) === undefined)
+    .map((member) => member.name);
+}
+
+/** The refusal for those members, naming each of them however many there are. */
+function piModelRefusal(names: readonly string[]): BotInstallAnswer {
+  const count = `${String(names.length)} ${names.length === 1 ? "member" : "members"}`;
+  const has = names.length === 1 ? "has" : "have";
+  const listed = names.map((name) => `"${name}"`).join(", ");
+  return {
+    state: "refused",
+    reason:
+      `${count} with agent pi ${has} no model: ${listed}. A pi worker started without a model runs pi's ` +
+      "own default, and this plugin ships none, so the owner chooses every one. Choose a model for each " +
+      "of these members on the panel's Members tab, save the team, then install again.",
+  };
+}
+
 function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serverPath: string): string {
   const hash = createHash("sha256");
   hash.update(JSON.stringify({
@@ -189,6 +223,8 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
 
 async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
   const botId = team.team.lead.bot;
+  const needingPiModel = membersNeedingPiModel(team.team.members);
+  if (needingPiModel.length > 0) return piModelRefusal(needingPiModel);
   const listed = await listBots(deps);
   if (listed.state === "failed") {
     return { state: "refused", reason: `could not check whether a bot with the id ${botId} exists: ${listed.reason}` };

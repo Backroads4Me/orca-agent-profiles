@@ -208,7 +208,13 @@ test("both bundled presets install their lead instructions into a blank bot", as
   for (const preset of PRESETS) {
     const instructions = preset.team.lead.instructions;
     assert.ok(instructions, `${preset.id} gives the lead instructions`);
-    const subject = await world({ team: preset.team });
+    // A preset ships no model id, so the owner's choice is made here: each pi member takes
+    // the placeholder model the fixtures use, and every other slot stays as it shipped.
+    const team = structuredClone(preset.team);
+    for (const member of team.members) {
+      if (member.agent === "pi" && member.model === undefined) member.model = "local-model";
+    }
+    const subject = await world({ team });
     try {
       const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
       assert.equal(preview.state, "preview", `${preset.id} can be previewed`);
@@ -231,6 +237,107 @@ test("both bundled presets install their lead instructions into a blank bot", as
     } finally {
       subject.dispose();
     }
+  }
+});
+
+/**
+ * The roster the pi model rule is read against: a pi member whose model is absent, one
+ * whose model is only spaces, and one that is switched off and has neither, which are the
+ * three shapes the rule has to reach. A member on another agent and a pi member's own pi
+ * fallback both hold no model too, and neither is the rule's to refuse.
+ */
+function piModelGapTeam(): TeamFile {
+  const team = JSON.parse(validTeamText()) as TeamFile;
+  const [engineer] = team.members;
+  if (engineer === undefined) throw new Error("the fixture team has no first member");
+  engineer.fallback = { agent: "pi", when: "When the local model is busy." };
+  team.members.push(
+    { name: "Verifier", whenToUse: "Runs the builds and the tests once an implementation has settled.", agent: "pi", writes: false },
+    { name: "Librarian", whenToUse: "Reads the documentation a question points at and quotes it.", agent: "pi", model: "   ", writes: false },
+    { name: "Archivist", whenToUse: "Keeps the old reports where the lead can find them.", agent: "pi", writes: false, enabled: false },
+    { name: "Researcher", whenToUse: "Reads the wider documentation and brings the sources back.", agent: "antigravity", writes: false },
+  );
+  return team;
+}
+
+/** The same roster with a placeholder model on every pi member, which is the owner's fix. */
+function piModelChosenTeam(): TeamFile {
+  const team = piModelGapTeam();
+  for (const member of team.members) {
+    if (member.agent === "pi" && (member.model ?? "").trim() === "") member.model = "local-model";
+  }
+  return team;
+}
+
+test("an install preview names every pi member left without a model and writes nothing", async () => {
+  const subject = await world({ team: piModelGapTeam() });
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "refused");
+    if (preview.state !== "refused") return;
+    assert.match(preview.reason, /^3 members with agent pi have no model:/, "the refusal counts the members it is refusing over");
+    for (const named of ["Archivist", "Librarian", "Verifier"]) {
+      assert.ok(preview.reason.includes(`"${named}"`), `the refusal names ${named}, which is switched off or holds no model`);
+    }
+    for (const other of ["Engineer", "Researcher", "Reviewer"]) {
+      assert.ok(!preview.reason.includes(other), `the refusal leaves ${other} out: it has a model, or runs another agent, or reaches a fallback`);
+    }
+    assert.ok(preview.reason.includes("Members tab"), "the refusal says where a model is chosen");
+    assert.ok(preview.reason.includes("save the team"), "and that the file is saved before installing again");
+    assert.equal(existsSync(join(subject.botDir, "teams")), false, "the refusal made no team folder");
+    assert.equal(existsSync(subject.soulPath), false, "and no lead prompt");
+    assert.equal(existsSync(subject.skillPath), false, "and no dispatch skill");
+    assert.equal(subject.calls().some((call) => call.args[0] === "bot"), false, "Orca was never asked about bots");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("the owner chooses the missing models and the same team then previews and installs", async () => {
+  const subject = await world({ team: piModelGapTeam() });
+  try {
+    const blocked = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(blocked.state, "refused", "the roster starts out refused");
+
+    // The owner's fix, written to the file the panel holds: a placeholder model on each
+    // pi member that has none, which is what the refusal sends them to the Members tab for.
+    const fixed = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
+    for (const member of fixed.members) {
+      if (member.agent === "pi" && (member.model ?? "").trim() === "") member.model = "local-model";
+    }
+    writeFileSync(subject.teamPath, `${JSON.stringify(fixed, null, 2)}\n`);
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview", "a model on each pi member clears the refusal");
+    if (preview.state !== "preview") return;
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", "and the confirmed install goes through as it did before the rule");
+    assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the installed file is the one on disk");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("install refuses a pi member whose model was taken away after the preview", async () => {
+  const subject = await world({ team: piModelChosenTeam() });
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview");
+    if (preview.state !== "preview") return;
+    const opened = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
+    const [engineer] = opened.members;
+    if (engineer === undefined) throw new Error("the fixture team has no first member");
+    delete engineer.model;
+    writeFileSync(subject.teamPath, `${JSON.stringify(opened, null, 2)}\n`);
+
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "refused", "the confirmation asks the model question before it compares the preview");
+    if (installed.state !== "refused") return;
+    assert.ok(installed.reason.includes('"Engineer"'), "the refusal names the member that lost its model");
+    assert.equal(existsSync(join(subject.botDir, "teams")), false, "nothing was written");
+    assert.equal(existsSync(subject.skillPath), false, "neither was a skill");
+    assert.equal(subject.calls().some((call) => call.args[2] === "add"), false, "and no tool was registered");
+  } finally {
+    subject.dispose();
   }
 });
 

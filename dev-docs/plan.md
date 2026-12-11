@@ -301,6 +301,9 @@ Completed after the MVP handoff:
    wherever the dispatch skill is, the bot folder included under the same `dispatchSkill` flag, and
    both presets' lead prompt now follows it for how work runs and the dispatch skill for choosing
    and launching a member.
+8. Install needs a model on every member whose agent is pi: preview and install both refuse a team
+   that leaves one blank, name those members, and write nothing. The rule does not reach a fallback,
+   and a blank model stays a valid file.
 
 Left to do:
 

@@ -121,9 +121,12 @@ source for one.
   not pick for them, not even the obvious one: which runtime they run on is their decision, not a
   fact you can read off the job. Offer the one shortcut that keeps a first team down to a single
   question, which is the same agent for every slot still blank; it is still their answer, given once.
-- Leave `model` and `effort` alone. A member with no model runs its agent's own default, which is
-  what both shipped starters do. Put a model in only when the person names one, and then only one
-  that agent's own listing printed. `effort` travels with a model and never on its own.
+- Leave `model` and `effort` alone, except where the install asks for one. A member with no model runs
+  its agent's own default, which is what both shipped starters do. The one gap an install refuses is a
+  member whose agent is `pi` with no model: the plugin ships no model id for pi to fall back on, so ask
+  the person which model that member runs and write down the one they name. Otherwise put a model in
+  only when the person names one, and then only one that agent's own listing printed. `effort` travels
+  with a model and never on its own.
 
 ## What the host can answer
 

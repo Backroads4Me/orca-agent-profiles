@@ -69,7 +69,7 @@ const PREVIEW: NewTeamPreview = {
     {
       "id": "reference-nine",
       "name": "Reference team",
-      "description": "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank: until one is chosen, every member whose agent is pi runs pi's default model.",
+      "description": "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank for the owner to choose: a member whose agent is pi needs a model of its own before the team will install, and the panel's Members tab is where each one is chosen.",
     },
   ],
 };
@@ -247,7 +247,10 @@ const BIND: BindCommandAnswer = {
   "addCommand": "orca-ide bot tools add 'node \"/project/work/.orca/scripts/agent-profiles/mcp-server.mjs\" --team \"/project/work/team.team.json\"' --name agent-profiles --bot 'lead-bot'",
   "removeCommand": "orca-ide bot tools rm agent-profiles --bot 'lead-bot'",
 };
-const BOT_INSTALL: BotInstallAnswer = {"state":"refused","reason":"/project/work/.orca/bots is absent, not an existing directory"};
+const BOT_INSTALL: BotInstallAnswer = {
+  "state": "refused",
+  "reason": "2 members with agent pi have no model: \"Engineer\", \"Reviewer\". A pi worker started without a model runs pi's own default, and this plugin ships none, so the owner chooses every one. Choose a model for each of these members on the panel's Members tab, save the team, then install again.",
+};
 const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,
   "team": {
