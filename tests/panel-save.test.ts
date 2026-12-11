@@ -782,3 +782,65 @@ test("the last member cannot be removed, and a member that is not there is not r
     await view.unmount();
   }
 });
+
+test("a team fallback is added, given its members, run and when, and saved; one removed is gone", async () => {
+  const { requests, saved } = panelRequests(filesAsMounted(), {
+    save: (input) => ({ status: "saved", team: teamAnswerFor(input.doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    assert.deepEqual(view.findAll({ type: "Checkbox" }), [], "a file with no team fallbacks draws none");
+    await view.press({ type: "Button", text: "Add fallback" });
+    assert.deepEqual(
+      view.findAll({ type: "Checkbox" }).map((box) => [box.label, view.valueOf(box)]),
+      [["Verifier", false], ["Builder", false], ["Runner", false]],
+      "the new fallback offers every member, none ticked",
+    );
+    assert.ok(lines(view).includes("Fallback 1: added"), "the new fallback is listed as a change");
+    await view.press({ type: "Button", text: "Add fallback" });
+    assert.equal(view.findAll({ type: "Checkbox" }).length, 6, "a second fallback offers the members again");
+    await view.press(view.findAll({ type: "Button", text: "Remove" })[1]!);
+    assert.equal(view.findAll({ type: "Checkbox" }).length, 3, "Remove takes the second one off the screen");
+    assert.equal(panel.removeFallback(1), false, "and out of the draft, so it cannot be removed twice");
+    await view.toggle({ type: "Checkbox", label: "Verifier" });
+    await view.toggle({ type: "Checkbox", label: "Runner" });
+    const agents = view.findAll({ type: "Select", label: "Agent" });
+    assert.equal(agents.length, 2, "the lead's Agent picker and the fallback's");
+    await view.select(agents[1]!, "antigravity");
+    const models = view.findAll({ type: "Select", label: "Model" });
+    const hosted = ((models[1]?.props["options"] ?? []) as { value: string; label: string }[]).find((each) => each.label === "hosted-model");
+    assert.ok(hosted, "the fallback's Model picker follows its own agent");
+    await view.select(models[1]!, hosted.value);
+    const whens = view.findAll({ type: "Textarea", label: "When" });
+    await view.type(whens[whens.length - 1]!, "when the local model is down", { replace: true });
+    await pressSave(view);
+    assert.equal(saved.length, 1, "one save went out");
+    assert.deepEqual(asRecord(saved[0]?.doc)["fallbacks"], [
+      { for: ["Verifier", "Runner"], agent: "antigravity", when: "when the local model is down", model: "hosted-model" },
+    ]);
+
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a team fallback naming no member offers that name ticked, and unticking it is listed as a change", async () => {
+  const doc = JSON.parse(TEXT_A) as Doc;
+  doc["fallbacks"] = [{ for: ["verifier", "Ghost"], agent: "antigravity", when: "when the local model is down" }];
+  const { requests } = panelRequests(filesAsMounted(`${JSON.stringify(doc, null, 2)}\n`));
+  const view = await openPanel(requests);
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    assert.deepEqual(
+      view.findAll({ type: "Checkbox" }).map((box) => [box.label, view.valueOf(box)]),
+      [["Verifier", true], ["Builder", false], ["Runner", false], ["Ghost (no such member)", true]],
+      "a name is matched to its member ignoring case, and a name no member carries stays offered",
+    );
+    await view.toggle({ type: "Checkbox", label: "Ghost (no such member)" });
+    assert.ok(lines(view).includes("Fallback 1 for: verifier"), "the list of changes names what the fallback now covers");
+    assert.equal(view.findAll({ type: "Checkbox" }).length, 3, "the unticked name is gone, because no member carries it");
+  } finally {
+    await view.unmount();
+  }
+});
