@@ -98,7 +98,9 @@ Below: **one** member's editor in a bordered `Box`:
   `instructions`, which is what the plugin's reader and the team CLI both use.
 - `Collapsible title="Fallback"` (closed), built in U4b: Agent, Effort and Model as the same pickers
   the member's own block carries, following the fallback's own agent, and `When` as a sentence box.
-  Clearing all four takes the `fallback` key out. The team-level `fallbacks` list has no control.
+  Its Agent picker holds a "None" that takes the whole `fallback` key out, so a member can end the way
+  it started, and `When` has to say something for a fallback to save. The team-level `fallbacks` list
+  has no control.
 - `Collapsible` for the rest of the advanced fields (closed): Selection (`Select`: the schema's
   `SELECTIONS`) and Folders (`Input`, comma-separated relative paths).
 

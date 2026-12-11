@@ -320,6 +320,44 @@ test("filling the section in puts the fallback object in the file, and the saved
   }
 });
 
+test("None on the fallback's agent takes the whole fallback out, so a member can end as it started", async () => {
+  const { view, saved } = await openPanel(fileText([VERIFIER, BUILDER]));
+  try {
+    await chooseMember(view, "Verifier");
+    await openFallbackSection(view);
+    assert.deepEqual(
+      ((fallbackControl(view, "Agent", true).props["options"] ?? []) as { label: string }[]).map((option) => option.label),
+      ["pi", "antigravity", "claude", "None"],
+      "the picker that names the run offers the choice that ends it, after the agents the host has",
+    );
+    await chooseFallback(view, "Agent", "claude");
+    await chooseFallback(view, "Agent", "None");
+    assert.equal(
+      fallbackControl(view, "When", false).props["value"],
+      "",
+      "and the sentence inside the object went with it, so nothing half-filled is left on the screen",
+    );
+
+    // The same choice on a member that never had a fallback has to be a choice with no consequence:
+    // an empty `fallback` object would be a key nobody wrote and the save gate would refuse.
+    await chooseMember(view, "Builder");
+    await openFallbackSection(view);
+    await chooseFallback(view, "Agent", "None");
+    await view.type(controlsNamed(view, "Name")[0] as TestElement, "Site Builder", { replace: true });
+    await view.settled();
+
+    await pressSave(view);
+    assert.equal(saved.length, 1, "one save went out");
+    assert.equal("fallback" in memberAt(saved[0]?.doc, 0), false, "the member that held one is left as a file that never mentioned it");
+    assert.equal("fallback" in memberAt(saved[0]?.doc, 1), false, "and the member that never held one gains no empty object");
+    assert.equal(memberAt(saved[0]?.doc, 0)["name"], "Verifier", "every key the choice did not touch stays where the file put it");
+    assert.equal(memberAt(saved[0]?.doc, 1)["name"], "Site Builder", "beside the edit that was actually made");
+    assert.deepEqual(refused(saved[0]?.doc), [], "and the bytes it would write pass the worker's save gate");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("clearing every key of the section takes the fallback out, and the saved file validates", async () => {
   // The agent the fallback runs on is a string the schema always needs, so a file can hold it
   // blank; with nothing else left in the object, the whole key goes rather than an empty object.
