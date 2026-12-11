@@ -71,7 +71,7 @@ drawn whatever the file is, so the section is reachable with no team file at all
 bordered groups (`Box border radius="md" padding="md"`, each with a `Heading level 3`):
 - **Team**: Name (`Input`), Description (`Textarea rows=2`).
 - **Lead**: the one-line boxes a row at a time in `Grid minItemWidth="sm"` - Name and Bot together,
-  Agent in the row Effort (`Select`) joins when the lead grows one, and Model on a row of its own,
+  Agent and Effort (`Select`) together, and Model on a row of its own,
   full width, because a model id is the longest value on the screen and a folded column cut it off.
   Then a `Switch` "Use the dispatch skill" on its own row, then Role prompt (`Textarea rows=6`) full
   width, described "Read by the lead bot".
@@ -96,8 +96,11 @@ Below: **one** member's editor in a bordered `Box`:
 - When to use (`Textarea rows=3`), Not for (`Textarea rows=2`), and Role prompt (`Textarea rows=6`)
   described "Put at the top of every task this member is given". The key written to the file stays
   `instructions`, which is what the plugin's reader and the team CLI both use.
-- `Collapsible title="Advanced"` (closed): Selection (`Select`: the schema's `SELECTIONS`),
-  Folders (`Input`, comma-separated relative paths), Fallback agent / model / effort / when.
+- `Collapsible title="Fallback"` (closed), built in U4b: Agent, Effort and Model as the same pickers
+  the member's own block carries, following the fallback's own agent, and `When` as a sentence box.
+  Clearing all four takes the `fallback` key out. The team-level `fallbacks` list has no control.
+- `Collapsible` for the rest of the advanced fields (closed): Selection (`Select`: the schema's
+  `SELECTIONS`) and Folders (`Input`, comma-separated relative paths).
 
 The selected member is an atom (memory scope), clamped to the member count, and defaults to
 the first member. The page is now as long as one member, whatever the team's size. That also
@@ -142,8 +145,8 @@ are replaced by the sentence they grade, and no heading names Import or Install.
 | U2 | **Draft document.** Replace the held-edits list with a draft: a parsed copy of the opened document that every control edits. "Changes" = a diff of the draft against the file (fields plus members added or removed). Save sends the draft, and the panel keeps the answer's `saved`/`unchanged` for the Save callout. Add `addMember()` (appends `{name: "New member", whenToUse: "", agent: "", writes: false}`) and `removeMember(i)` (refused for the last member, since the schema needs one). | **Sonnet** | `panel-save` and `panel-editor` tests rewritten against the draft and passing; a test adds, edits and removes a member and saves. |
 | U3 | **Shell.** Header, Save callout, problems callout, the three Tabs, and moving the file box, file list, bind command and held entries into File & setup. Files list rows get `onPress`; the box gets `onSubmit`. No field changes yet. | local | Panel tests pass; U1 check shows the header and tabs. |
 | U4 | **Team tab and Members tab.** Short labels, the grouped Team/Lead boxes, the member list with selection, the one-member editor with the switches on one row, Add and Remove. | local | Tests select a member by pressing its row and edit it by its short label. **Owner live check 1.** |
-| U5 | **Effort everywhere.** Add optional `effort` to `leadSchema`, `--effort` for the lead in the team CLI, the Effort `Select` for lead, members and fallbacks. Check whether the bind command or the lead's launch can carry an effort. If one can, wire it. If not, the lead's effort is stored and the dispatch skill reads it, and plan.md says so. | local | Schema, CLI and panel tests for a lead effort round trip. |
-| U6 | **Advanced fields.** Selection, folders, fallback, lead project mode, dispatch skill. | local | Each field round-trips through Save in a test, and the saved file validates. |
+| U5 | **Effort everywhere.** Built in U4b: `leadSchema` carries an optional `effort` with the same "needs a model" rule a member's has, and the Effort `Select` stands beside the Agent for the lead, a member and a member's `fallback`. What is left here: `--effort` for the lead in the team CLI, and the dispatch skill reading the lead's stored effort. Check whether the bind command or the lead's launch can carry an effort. If one can, wire it. If not, the lead's effort is stored and the dispatch skill reads it, and plan.md says so. | local | CLI and dispatch-skill tests for a lead effort round trip; the panel and schema cases are U4b's. |
+| U6 | **Advanced fields.** Selection, folders, lead project mode, dispatch skill. A member's `fallback` is U4b's already, and the team-level `fallbacks` list stays without a control. | local | Each field round-trips through Save in a test, and the saved file validates. |
 | U7 | **New team, and empty states.** The section now lives at the top of the Team tab and the empty state's "Create a team" button opens it there (U4b), so what is left here is the box: it drops a preview whose preset id isn't the one now chosen (the preset race). | local | `panel-new-team` tests incl. the out-of-order answer. **Owner live check 2.** |
 | U8 | **Polish.** The 1,024-character note under a frozen field, the wording pass above, and a line in the team editor frame naming the panel as the place to edit. | local | Tests for the frozen-field note; check run clean. |
 | R | **Review** of U2 and of the finished round, as `dev-docs/plan.md` Rules assign it. | Sonnet | Findings fixed or put on Later. |
