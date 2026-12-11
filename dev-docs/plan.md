@@ -260,3 +260,37 @@ the CLI.
 - `tests/mcp-copy.test.ts` holds a test that reads the installer's own source with regular
   expressions. Its note says swapping the policy door for the writer's own would change no
   observable outcome, so it guards structure rather than behavior.
+
+## Handoff (2026-12-11)
+
+Done on local main, not pushed:
+
+- The lead carries no model or effort; Orca's bot settings choose both, and a team file naming
+  either is refused.
+- A member may be `pinned: true` (CLI `--pinned`). A pinned member holds no `fallback`, and no
+  team-level `fallbacks` entry may name it. `get_profile` answers `pinned` and `fallbacks`: the
+  member's own fallback first, then each team-level entry naming it, in file order. The dispatch
+  skill retries once, never falls back on 401 or 403, restarts on the next entry in a fresh worker
+  and reports the switch. The idea comes from oglenyaboss/llstack (herdr-delegate) and
+  Manuele-T/claude-model-router, both MIT; no code was copied. Ted's ask for an ordered list
+  overrides the brief's single-fallback shape. The panel has no Pinned switch yet.
+
+Left to do, in order:
+
+1. Ted's goal: the owner creates a bot in Orca and the plugin configures everything else,
+   including writing the lead's Role prompt into the bot's SOUL.md. Keep the Role prompt field;
+   whether to drop the lead's Agent field is Ted's decision.
+2. Routing log: a team CLI verb `log add --dispatch <id> --member <name> --task "<line>" --reason
+   "<why>"` that reads the model that ran from `orca-ide orchestration worker-show --dispatch <id>
+   --json --full`, marks values `unconfirmed` when that read fails, and stores lines under a
+   plugin-owned folder in `~/.orca` keyed by the team file. A summary verb counts runs per
+   agent and model, with a repeatable `--local <model>` flag for the local share. The dispatch skill
+   logs after each launch and each fallback switch. Tests use a fake home.
+3. A Pinned switch on the panel's member block.
+4. Live check: the shape of a provider error in worker output is unverified.
+
+Migrate a live team file whose lead names a model or effort:
+
+    f=<team file>; jq 'del(.lead.model, .lead.effort)' "$f" > "$f.new" && mv "$f.new" "$f"
+
+Test: `npm run build && timeout 600 sh dev/orca-cli.sh plugin test .`; type check: `npx tsc -p .`.
