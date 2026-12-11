@@ -48,7 +48,7 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { SAVE_DOCUMENT_REQUEST } from "../src/shared/protocol.ts";
+import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { DISPATCH_SKILL_NAME, MCP_SERVER_FILE, SKILL_FILE, TEAM_CLI_FILE, secondSkillPath, sharedSkillDir } from "../src/shared/paths.ts";
@@ -807,6 +807,24 @@ test("mountWorker activates the worker as Orca starts it, and it writes nothing 
     await worker.deactivate();
   } finally {
     await worker.deactivate();
+  }
+});
+
+test("each request the worker answers is registered once, so one handler stands behind each question", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, { env: { HOME: tree.dir, ORCA_PLUGIN_CHECK: "1" } }));
+    const missing = (WORKER_REQUESTS as readonly string[]).filter((name) => !orca.registrations.includes(name));
+    assert.deepEqual(missing, [], `every request the panel can ask has a registration; ${missing.join(", ")} has none`);
+    const twice = orca.registrations.filter((name, at) => orca.registrations.indexOf(name) !== at);
+    assert.deepEqual(
+      twice,
+      [],
+      `no request is registered twice; ${twice.join(", ")} was, and only one of its handlers can answer - which one is the host's choice, not the panel's: ${orca.registrations.join(", ")}`,
+    );
+  } finally {
+    tree.remove();
   }
 });
 

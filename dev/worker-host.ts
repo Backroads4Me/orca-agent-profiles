@@ -22,6 +22,10 @@ export type MockOrca = {
   logs: string[];
   commands: Map<string, (args: unknown) => unknown>;
   requests: Map<string, (input: unknown, context?: PanelRequestContext) => unknown>;
+  /** Every name the worker passed to `orca.panels.handle`, in the order it passed them. The map
+   *  above holds one handler per name, so a name registered twice is invisible there: this stand-in
+   *  keeps the last one and says nothing about what the real host would keep. */
+  registrations: string[];
   /** What the worker sent with `orca.panels.post`, in order: the only way a panel is told to re-read. */
   posts: { event: string; payload?: unknown }[];
   /** What `workspace.list` answers, which is how the open-team test says what Orca has. */
@@ -39,6 +43,7 @@ export function mockOrca(): MockOrca {
     logs: [],
     commands: new Map(),
     requests: new Map(),
+    registrations: [],
     posts: [],
     workspaces: [],
     failCalls: false,
@@ -53,6 +58,7 @@ export function mockOrca(): MockOrca {
     },
     panels: {
       handle: (name: string, handler: (input: unknown, context?: PanelRequestContext) => unknown) => {
+        mock.registrations.push(name);
         mock.requests.set(name, handler);
         return { dispose: () => mock.requests.delete(name) };
       },

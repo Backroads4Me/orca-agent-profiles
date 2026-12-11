@@ -871,7 +871,7 @@ function heldEntries(held: readonly TeamStatusIssue[]): OrcaNode {
   return (
     <Collapsible
       title="Couldn't check on this computer"
-      description={`${String(held.length)} this host could not answer, counted as no problem`}
+      description="what this host could not answer, counted as no problem"
       defaultOpen
     >
       {held.length === 0 ? (
