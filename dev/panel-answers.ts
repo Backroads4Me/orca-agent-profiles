@@ -31,12 +31,14 @@ import {
   type TempTree,
 } from "./fixtures.ts";
 import { mockOrca, type MockOrca } from "./worker-host.ts";
+import { fakeCli, type FakeCli } from "./fake-cli.ts";
 import { CHECK_MEMBERS_SCREEN, CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
 import { applyEdit, fieldsFor } from "../src/panel/team-form.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 import { nodeReadFs } from "../src/shared/team-target.ts";
 import {
+  AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
@@ -47,6 +49,7 @@ import {
   TEAM_DOCUMENT_REQUEST,
   TEAM_LIST_REQUEST,
   TEAM_STATUS_REQUEST,
+  type AgentChoices,
   type BindCommandAnswer,
   type NewTeamPreview,
   type PanelRequestName,
@@ -147,10 +150,19 @@ function writeFixture(tree: TempTree, fixture: Fixture): void {
  * owns, and no plugin-check guard, so the check installs its stable copy and the bind command the
  * screen hands over is the one a real check hands over. The guard reads the env this worker is
  * handed rather than the process's, so what is guarded is what this file asks for.
+ *
+ * The host this worker stands on is the fake one: the installed-agent list, the model
+ * listings and the `--help` efforts all answer through the stand-in executables of
+ * `dev/fake-cli.ts`, so the printed screens carry host facts without ever asking this
+ * machine's `orca-ide`, `pi`, `agy` or `claude`.
  */
-function depsFor(tree: TempTree): WorkerDeps {
+function depsFor(tree: TempTree, cli: FakeCli): WorkerDeps {
   return {
-    env: { HOME: tree.dir },
+    env: {
+      HOME: tree.dir,
+      PATH: cli.env["PATH"],
+      ORCA_CLI_COMMAND: join(cli.dir, "orca-ide"),
+    },
     cwd: tree.dir,
     // A directory of the plugin's own that holds nothing, so the `team.json` beside the running
     // file stays out of the answer and the search lands on the fixture.
@@ -186,17 +198,58 @@ function printedFrom<T>(value: T, treeDir: string): T {
 }
 
 /**
+ * The host the check's workers stand on. Three installed agents, a pi table with a
+ * thinking column, an agy listing with its progress line and folded effort suffixes,
+ * and the three `--help` outputs that name the effort levels. These are the shapes of
+ * the real binaries; the binaries themselves are never asked.
+ */
+function fakeHostCli(): FakeCli {
+  return fakeCli({
+    "orca-ide": {
+      [JSON.stringify(["agent", "installed", "--json"])]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: { agents: [{ id: "pi" }, { id: "antigravity" }, { id: "claude" }] },
+        }),
+      },
+    },
+    pi: {
+      [JSON.stringify(["--list-models"])]: {
+        stdout: "provider   model      context  max-out  thinking  images\ntestllm    one        8K       4K       yes       yes\ntinyllm    tiny-7b    4K       2K       no        no\n",
+      },
+      [JSON.stringify(["--help"])]: {
+        stdout: "Usage: pi [options]\n  --model <pattern>    Model pattern or ID\n  --thinking <level>   Set thinking level: off, minimal, low, medium, high, xhigh, max\n",
+      },
+    },
+    agy: {
+      [JSON.stringify(["models"])]: {
+        stdout: "Fetching available models...\nhosted-one\tHosted One\nhosted-one-high\tHosted One, high effort\nbare-hosted\tBare Hosted\n",
+      },
+      [JSON.stringify(["--help"])]: {
+        stdout: "Usage: agy [flags]\n  --effort                        Reasoning effort for the current CLI session (low|medium|high|xhigh|max)\n  --model                         Model for the current CLI session\n",
+      },
+    },
+    claude: {
+      [JSON.stringify(["--help"])]: {
+        stdout: "Usage: claude [options]\n  --effort <level>          Effort level for the current session\n                            (low, medium, high, xhigh, max)\n  --model <model>           Model for the current session\n",
+      },
+    },
+  });
+}
+/**
  * The answers one screen is drawn from, taken from one worker over one fixture tree in the order
  * the panel asks: the five its load sends together, then the two writes a press can send, then -
  * for a screen drawn after a Save - the document and the bind line it asks again once the bytes
  * are on disk.
  */
+
 async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
   const tree = tempTree("agent-profiles-panel-check-");
+  const cli = fakeHostCli();
   try {
     writeFixture(tree, spec.fixture);
     const orca = mockOrca();
-    const handle = activateWorker(orca.api, depsFor(tree));
+    const handle = activateWorker(orca.api, depsFor(tree, cli));
     // The check activation runs is the one the status bar shows; every answer below is asked after
     // it has finished, so nothing on the screen is the half-finished reading of a starting worker.
     await handle.refresh();
@@ -208,6 +261,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     const bind = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);
     const preview = await ask<NewTeamPreview>(orca, NEW_TEAM_PREVIEW_REQUEST, undefined);
     const recheck = await ask<WorkerStatus>(orca, RECHECK_REQUEST, undefined);
+    const choices = await ask<AgentChoices>(orca, AGENT_CHOICES_REQUEST, undefined);
 
     // The two requests a press sends. A screen that was not drawn by that press still carries an
     // answer the worker really gives: the file's own bytes handed back earn `unchanged`, and a
@@ -229,6 +283,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       [TEAM_STATUS_REQUEST]: team,
       [TEAM_DOCUMENT_REQUEST]: document,
       [BIND_COMMAND_REQUEST]: bind,
+      [AGENT_CHOICES_REQUEST]: choices,
       [NEW_TEAM_PREVIEW_REQUEST]: preview,
       [RECHECK_REQUEST]: recheck,
       [SAVE_DOCUMENT_REQUEST]: unchanged,
@@ -255,6 +310,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     }
     return screen;
   } finally {
+    cli.dispose();
     tree.remove();
   }
 }
@@ -288,6 +344,7 @@ const ANSWER_TYPE: Record<PanelRequestName, string> = {
   [NEW_TEAM_PREVIEW_REQUEST]: "NewTeamPreview",
   [CREATE_TEAM_REQUEST]: "SetMemberResult",
   [BIND_COMMAND_REQUEST]: "BindCommandAnswer",
+  [AGENT_CHOICES_REQUEST]: "AgentChoices",
 };
 
 /** The const each request's answer is held under, named for the file it was read from. */
@@ -301,6 +358,7 @@ const ANSWER_CONST: Record<PanelRequestName, string> = {
   [NEW_TEAM_PREVIEW_REQUEST]: "PREVIEW",
   [CREATE_TEAM_REQUEST]: "CREATE",
   [BIND_COMMAND_REQUEST]: "BIND",
+  [AGENT_CHOICES_REQUEST]: "CHOICES",
 };
 /** What the file behind a scenario is called, in the names of its answers. */
 const FIXTURE_NAME: Record<Fixture, string> = {
@@ -408,6 +466,7 @@ export async function renderPanelCheckFixture(): Promise<string> {
 import { defineCheck, type CheckScenario } from "orca/testing";
 import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
+  AgentChoices,
   BindCommandAnswer,
   NewTeamPreview,
   SetMemberResult,

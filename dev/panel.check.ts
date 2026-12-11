@@ -17,6 +17,7 @@
 import { defineCheck, type CheckScenario } from "orca/testing";
 import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
+  AgentChoices,
   BindCommandAnswer,
   NewTeamPreview,
   SetMemberResult,
@@ -76,6 +77,22 @@ const CREATE_ABSENT = {
   "team": {"state":"none","searchedFrom":"/project/work"},
 } satisfies SetMemberResult;
 const BIND_ABSENT = {"state":"noTeamFile","reason":"there is no saved team file to bind: no team file was found"} satisfies BindCommandAnswer;
+const CHOICES = {
+  "state": "ready",
+  "agents": [
+    {
+      "agent": "pi",
+      "models": ["testllm/one","tinyllm/tiny-7b"],
+      "efforts": ["off","minimal","low","medium","high","xhigh","max"],
+    },
+    {
+      "agent": "antigravity",
+      "models": ["hosted-one","bare-hosted"],
+      "efforts": ["low","medium","high","xhigh","max"],
+    },
+    {"agent":"claude","models":"unlistable","efforts":["low","medium","high","xhigh","max"]},
+  ],
+} satisfies AgentChoices;
 const STATUS_HEALTHY = {
   "checked": true,
   "team": {
@@ -102,25 +119,14 @@ const STATUS_HEALTHY = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
   "problems": [],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: 2 unverified",
-    "tone": "warning",
-    "tooltip": "Agent Profiles: the check ran and refused nothing; 2 entries are unverified, for a host that could not be asked. Team file: /project/work/team.team.json",
+    "text": "Profiles: OK",
+    "tone": "success",
+    "tooltip": "Agent Profiles: no problems. Team file: /project/work/team.team.json",
   },
 } satisfies WorkerStatus;
 const LISTING = {
@@ -154,18 +160,7 @@ const TEAM_ANSWER_HEALTHY = {
       "writes": false,
     },
   ],
-  "issues": [
-    {
-      "path": "lead.agent",
-      "message": "could not check on this host: no host facts were supplied",
-      "layer": "unverified",
-    },
-    {
-      "path": "members.0.agent",
-      "message": "could not check on this host: no host facts were supplied",
-      "layer": "unverified",
-    },
-  ],
+  "issues": [],
 } satisfies TeamAnswer;
 const DOCUMENT_HEALTHY = {
   "state": "document",
@@ -199,18 +194,7 @@ const SAVE_HEALTHY = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies SetMemberResult;
 const CREATE_HEALTHY = {
@@ -240,18 +224,7 @@ const CREATE_HEALTHY = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies SetMemberResult;
 const BIND = {
@@ -288,25 +261,14 @@ const STATUS_NO_TEXT = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
   "problems": [],
   "hostFactsUnavailable": [],
   "bar": {
-    "text": "Profiles: 2 unverified",
-    "tone": "warning",
-    "tooltip": "Agent Profiles: the check ran and refused nothing; 2 entries are unverified, for a host that could not be asked. Team file: /project/work/team.team.json",
+    "text": "Profiles: OK",
+    "tone": "success",
+    "tooltip": "Agent Profiles: no problems. Team file: /project/work/team.team.json",
   },
 } satisfies WorkerStatus;
 const TEAM_ANSWER_NO_TEXT = {
@@ -333,18 +295,7 @@ const TEAM_ANSWER_NO_TEXT = {
       "writes": false,
     },
   ],
-  "issues": [
-    {
-      "path": "lead.agent",
-      "message": "could not check on this host: no host facts were supplied",
-      "layer": "unverified",
-    },
-    {
-      "path": "members.0.agent",
-      "message": "could not check on this host: no host facts were supplied",
-      "layer": "unverified",
-    },
-  ],
+  "issues": [],
 } satisfies TeamAnswer;
 const DOCUMENT_NO_TEXT = {
   "state": "unavailable",
@@ -373,18 +324,7 @@ const DOCUMENT_NO_TEXT = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies TeamDocumentAnswer;
 const SAVE_NO_TEXT = {
@@ -414,18 +354,7 @@ const SAVE_NO_TEXT = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies SetMemberResult;
 const CREATE_NO_TEXT = {
@@ -455,18 +384,7 @@ const CREATE_NO_TEXT = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies SetMemberResult;
 const STATUS_REFUSED = {
@@ -600,18 +518,7 @@ const SAVE_HEALTHY_SAVED = {
         "writes": false,
       },
     ],
-    "issues": [
-      {
-        "path": "lead.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-      {
-        "path": "members.0.agent",
-        "message": "could not check on this host: no host facts were supplied",
-        "layer": "unverified",
-      },
-    ],
+    "issues": [],
   },
 } satisfies SetMemberResult;
 
@@ -635,6 +542,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_ABSENT,
       "agent-profiles.bindCommand": BIND_ABSENT,
+      "agent-profiles.agentChoices": CHOICES,
     },
   },
   /** A file that reads, with two members: the fields, the roster of two, and the two lines that bind the lead. */
@@ -649,6 +557,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.agentChoices": CHOICES,
     },
   },
   /** The roster with the second member picked out of it: the list, and that one member's editor below it. */
@@ -663,6 +572,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.agentChoices": CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN },
   },
@@ -678,6 +588,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_NO_TEXT,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.agentChoices": CHOICES,
     },
   },
   /** A file the shape rules refused, with the two entries they raised listed on it. */
@@ -692,6 +603,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_REFUSED,
       "agent-profiles.bindCommand": BIND_REFUSED,
+      "agent-profiles.agentChoices": CHOICES,
     },
   },
   /** The new-team box open over the file on screen, with the presets the worker has on offer. */
@@ -706,6 +618,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.agentChoices": CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN },
   },
@@ -721,6 +634,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.agentChoices": CHOICES,
     },
   },
 };

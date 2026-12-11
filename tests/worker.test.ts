@@ -699,7 +699,7 @@ test("the panel can read the status and the team, and the team it reads is the v
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.bar.text, "Profiles: 3 unverified");
 
-    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     const team = rosterOf(answer);
     assert.equal(team.team, "Test team");
     assert.equal(team.lead, "Lead");
@@ -858,7 +858,7 @@ test("a team file carrying an unknown key is refused by name and left as it was 
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { writeFs: recordingWriteFs() }));
     await handle.refresh();
-    const answer = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal(answer.state, "refused", "the answer the panel gets is a refusal, not a team with a warning beside it");
     if (answer.state !== "refused") return;
     assert.match(answer.failure, /futureField/, "the answer that reaches the panel names the key it could not understand");
@@ -883,15 +883,14 @@ test("one activation answers twice from the disk, so a panel open across a save 
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
     await handle.refresh();
-    const ask = (): TeamAnswer => orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const ask = async (): Promise<TeamAnswer> => (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
 
-    const before = ask();
+    const before = await ask();
     assert.equal(rosterOf(before).members[1]?.whenToUse, "Runs the whole suite and reports what fails.", "the first answer is the file");
-
     // Somebody else edits the file while the panel is open: another window, a git checkout,
     // or the MCP server. The panel's next answer has to come from that text.
     teamFile(tree, VALID_TEAM.replace("Runs the whole suite and reports what fails.", "Runs the whole suite on the ci box."));
-    const after = ask();
+    const after = await ask();
     assert.equal(rosterOf(after).members[1]?.whenToUse, "Runs the whole suite on the ci box.", "the same activation, with no restart, answers from the file as it now stands");
     assert.notEqual(rosterOf(after).members[1]?.whenToUse, rosterOf(before).members[1]?.whenToUse, "nothing about the team is held for the life of the activation");
   } finally {
@@ -998,7 +997,7 @@ test("the line the bar carries and the screen the panel draws come from one chec
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
     const last = pushed.at(-1)?.params as { text: string };
     assert.equal(last.text, "Profiles: 3 unverified", "and the item in the host's bar is brought round to what the screen was just given");
-    const body = orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined) as TeamAnswer;
+    const body = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
   } finally {
     tree.remove();
@@ -1126,7 +1125,7 @@ test("a save with no aim writes the file the search reaches", async () => {
     activateWorker(orca.api, depsFor(tree, { writeFs: nodeWriteFs }));
 
     const doc = validTeam({ team: { name: "Edited by the search" } });
-    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc }) as SetMemberResult;
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({ baseHash: fileHash(readFileSync(searched, "utf8")), doc })) as SetMemberResult;
 
     assert.equal(result.status, "saved", `unaided, the save should write what the search found: ${result.reason ?? "no reason given"}`);
     assert.ok(readFileSync(searched, "utf8").includes("Edited by the search"), "and that file's bytes moved");
@@ -1155,11 +1154,11 @@ test("a refusal to change anything still answers for the file that was aimed at"
     // team answer drawn beside it has to be about this file and not the one the search reached.
     const doc = validTeam();
     delete (doc["members"] as Record<string, unknown>[])[0]!["whenToUse"];
-    const result = orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
+    const result = (await orca.requests.get(SAVE_DOCUMENT_REQUEST)?.({
       baseHash: fileHash(aimedBefore),
       doc,
       target: { path: aimed },
-    }) as SetMemberResult;
+    })) as SetMemberResult;
 
     assert.equal(result.status, "refused", "a document the save gate refuses writes nothing");
     assert.equal(readFileSync(aimed, "utf8"), aimedBefore, "and the file the refusal declined holds the bytes it held before the press");
