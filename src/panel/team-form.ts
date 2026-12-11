@@ -431,6 +431,26 @@ export function applyEdit(document: Record<string, unknown>, field: TeamField, v
   setField(holder, key, value, field.optional ? [] : [key]);
 }
 
+/**
+ * Take the object one nested field's section edits out of a parsed document.
+ *
+ * This is what the "None" of a nested field's agent picker means. The schema needs that object to
+ * name both an agent and a sentence, so an agent taken out of it leaves nothing a save could write:
+ * the choice that clears the agent has to take the object with it, and the member ends holding no
+ * `fallback` at all rather than one the rules refuse. A member that holds no such object has
+ * nothing to take out, and this reports that, which is what keeps the choice from putting an empty
+ * key on a member that never had one.
+ */
+export function dropSection(document: Record<string, unknown>, field: TeamField): boolean {
+  const parts = field.path.split(".");
+  if (parts.length !== 4 || parts[0] !== "members") return false;
+  const member = memberAt(document, parts[1]);
+  const section = parts[2] === undefined ? undefined : MEMBER_SECTION_BY_KEY[parts[2]];
+  if (member === null || section === undefined || !isRecord(member[section.key])) return false;
+  delete member[section.key];
+  return true;
+}
+
 /** One difference between the draft and the file: what changed, and the value it now holds. */
 export type Change = { label: string; value: string };
 

@@ -100,6 +100,7 @@ import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 import {
   applyEdit,
   changesFor,
+  dropSection,
   holderFor,
   leadBlock,
   memberEntries,
@@ -1575,6 +1576,8 @@ function fieldControl(field: TeamField, doc: Record<string, unknown>): OrcaNode 
 const CHOICE_DEFAULT = "\u0000agent-default";
 /** The option value that reveals the typed box below the picker. */
 const CHOICE_OTHER = "\u0000other";
+/** The option value that takes a nested object out whole, offered by its agent picker. */
+const CHOICE_NONE = "\u0000none";
 
 /** The models `claude` runs on. It lists none of its own, so these are written down here. */
 const CLAUDE_MODELS: readonly string[] = ["opus", "sonnet", "haiku"];
@@ -1643,10 +1646,17 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
     seen.add(each);
     listed.push({ value: each, label: clipProp(each) });
   }
+  // The agent picker of a nested object carries the choice that ends the object whole. The schema
+  // needs that object to name an agent and a sentence, so an agent taken out of it on its own would
+  // leave an answer no save could write, and a second run a person put in and no longer wants has to
+  // be able to end as a member that never had one. A member's own agent carries no such choice: a
+  // member with no agent is still a member the file keeps.
+  const endsObject = field.group !== undefined && field.choice === "agent";
   const options = [
     ...listed,
     ...(spec.allowDefault ? [{ value: CHOICE_DEFAULT, label: "Agent default" }] : []),
     ...(spec.allowOther ? [{ value: CHOICE_OTHER, label: "Other…" }] : []),
+    ...(endsObject ? [{ value: CHOICE_NONE, label: "None" }] : []),
   ];
   const typed = read(openEnded).includes(field.path);
   return (
@@ -1654,7 +1664,7 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
       <Select
         label={clipProp(field.label)}
         placeholder={field.choice === "agent" ? "choose an agent" : undefined}
-        value={value === "" ? (spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
+        value={value === "" ? (endsObject ? CHOICE_NONE : spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
         options={options}
         disabled={read(busy)}
         onChange={(next: string) => {
@@ -1663,6 +1673,10 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
             return;
           }
           update(openEnded, (paths) => paths.filter((each) => each !== field.path));
+          if (next === CHOICE_NONE) {
+            void editDraft((target) => dropSection(target, field));
+            return;
+          }
           void editDraft((target) => (applyEdit(target, field, next === CHOICE_DEFAULT ? "" : next), true));
         }}
       />
