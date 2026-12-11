@@ -449,22 +449,34 @@ function keepDocument(next: TeamDocumentAnswer, aim: TeamRequestTarget | undefin
 }
 
 /**
- * Put the draft back to the bytes it was read from. The file is untouched; the fields show what it
- * says, and the refusal of the save that was not made goes with the change it refused.
+ * Take down every line this screen drew about a press: a save the worker refused, a request nobody
+ * answered, and the install answer with what it did or did not do. Each of those speaks about one
+ * gesture that is over, and a line left standing after the person has moved on reads as a problem
+ * the file still has. What the check says about the file is not one of these: its own list is the
+ * check's to keep, and it stands until the check says otherwise.
+ */
+function clearActionErrors(): void {
+  set(notice, []);
+  set(botInstall, null);
+}
+
+/**
+ * Put the draft back to the bytes it was read from, and take down every line the panel drew about
+ * a press. The file is untouched; the fields show what it says, and the refusal of the save that
+ * was not made goes with the change it refused.
  */
 export function discardDraft(): void {
+  // Every line about a press goes, whether or not there is a draft to put back: a request nobody
+  // answered left a line behind and no change, and this is the press that puts the screen back.
+  clearActionErrors();
   const opened = read(document);
   const held = read(draft);
   if (held === null || opened === null || opened.state !== "document") return;
   set(draft, freshDraft(opened, held.aim));
   set(saveResult, null);
-  // An install answer belongs to the draft it was asked about: the confirm a person could still
-  // answer listed the edits this press throws away, so it goes with them.
-  set(botInstall, null);
   set(openEnded, []);
   const members = opened.state === "document" ? read(draft)?.doc["members"] : undefined;
   if (Array.isArray(members)) set(member, Math.max(0, Math.min(read(member), members.length - 1)));
-  set(notice, read(notice).filter((each) => each.kind !== "refused"));
 }
 
 /** What the last save did, for the callout that reports it; nothing before a save and after the next edit. */
@@ -472,7 +484,10 @@ export function lastSave(): "saved" | "unchanged" | null {
   return read(saveResult);
 }
 
-/** Change the draft through `change`, which edits a copy; the copy replaces the draft whole. */
+/**
+ * Change the draft through `change`, which edits a copy; the copy replaces the draft whole. The
+ * press an error spoke about is over the moment the person edits, so the error goes with it.
+ */
 function editDraft(change: (doc: Record<string, unknown>, origin: (number | null)[]) => boolean): boolean {
   const held = read(draft);
   if (held === null) return false;
@@ -481,6 +496,7 @@ function editDraft(change: (doc: Record<string, unknown>, origin: (number | null
   if (!change(doc, origin)) return false;
   set(draft, { ...held, doc, origin });
   set(saveResult, null);
+  clearActionErrors();
   return true;
 }
 
@@ -713,6 +729,9 @@ async function requestInstall(): Promise<void> {
   const opened = read(document);
   const held = read(draft);
   if (opened === null || opened.state !== "document" || held === null) return;
+  // With no bot chosen there is no folder to ask the worker about, so the press sends no request;
+  // the button stands disabled for the same reason, and a hint beside it says what is missing.
+  if (chosenBot() === "") return;
   if (held.against !== `${opened.path}|${opened.hash}`) return;
   const target = held.aim === undefined ? { path: opened.path } : held.aim;
   await askBotInstall(
@@ -903,12 +922,13 @@ function headerCard(): OrcaNode {
         {statusBadge()}
       </Row>
       <Row gap="sm" align="center" wrap>
-        {/* Discard puts every field back to what the file says. It has nothing to undo, and is
-            disabled, while the draft holds no change. */}
+        {/* Discard puts every field back to what the file says, and takes the lines about presses
+            down with them. It has nothing to do, and is disabled, while the draft holds no change
+            and no press is being complained about. */}
         <Button
           variant="outline"
           icon="close"
-          disabled={changes.length === 0 || read(busy) || saving}
+          disabled={(changes.length === 0 && !pressErrorStands()) || read(busy) || saving}
           onPress={() => discardDraft()}
         >
           Discard changes
@@ -1054,6 +1074,33 @@ export function heldCauses(held: readonly TeamStatusIssue[]): { cause: string; c
     counts.set(cause, (counts.get(cause) ?? 0) + 1);
   }
   return [...counts].map(([cause, count]) => ({ cause, count }));
+}
+
+/**
+ * The lead bot the screen holds, read from the draft rather than from the file, so a bot chosen in
+ * the picker counts before any save: the install is asked about the bytes on screen, and the bot it
+ * names is the bot those bytes name. Blank is no bot, which is where a team made from a shipped
+ * preset starts.
+ */
+function chosenBot(): string {
+  const held = read(draft);
+  if (held === null) return "";
+  const lead = held.doc["lead"];
+  if (lead === null || typeof lead !== "object" || Array.isArray(lead)) return "";
+  const bot = (lead as Record<string, unknown>)["bot"];
+  return typeof bot === "string" ? bot.trim() : "";
+}
+
+/**
+ * Whether the screen is holding a complaint about one press: a save the worker refused, a request
+ * nobody answered, or an install answer that says the install did not happen. Discard is the press
+ * that puts the screen back, so it has to be reachable while one of these stands, edit or no edit.
+ * A standing confirm is not a complaint; it has its own Cancel beside it.
+ */
+function pressErrorStands(): boolean {
+  if (read(notice).length > 0) return true;
+  const answer = read(botInstall);
+  return answer !== null && answer.state !== "installed" && answer.state !== "confirm";
 }
 
 /** The held draft's changes, or none when no draft belongs to the document on screen. */
@@ -2138,24 +2185,36 @@ function confirmBotLine(bot: string, botName: string | undefined): OrcaNode {
  * list without a request of any kind, so a screen that was only looked at has written nothing. The
  * files that already hold these bytes are not listed, which is what makes an install of a team the
  * bot already holds say so in one line rather than as a wall of text.
+ *
+ * The press waits for a bot. While the draft names none there is no folder to write into, so the
+ * button is disabled and the line beside it says "Choose a bot to install"; a choice made in the
+ * Team tab's Bot picker readies it at once, saved or not, because the install is asked about the
+ * bytes on screen.
  */
 function BotInstallCard(): OrcaNode {
   const answer = read(botInstall);
   const waiting = read(busy) || saving;
   const confirming = answer?.state === "confirm";
+  const opened = read(document);
+  const hasDocument = opened !== null && opened.state === "document";
+  const chosen = chosenBot() !== "";
   return (
     <Card title="Install to bot" description={clipProp("Save the team file and install it for the lead bot. Nothing is written until you confirm.")}>
       <Stack gap="sm">
         {/* While a confirm stands this press is disabled: the list on screen is the one the person
-            was asked about, and answering it is the next thing to do. */}
-        <Button
-          variant="solid"
-          tone="accent"
-          disabled={waiting || confirming || read(document)?.state !== "document"}
-          onPress={() => void requestInstall()}
-        >
-          Install to bot
-        </Button>
+            was asked about, and answering it is the next thing to do. With no bot chosen the press
+            has no folder to write into, so it waits for the picker and says what it waits for. */}
+        <Row gap="sm" align="center" wrap>
+          <Button
+            variant="solid"
+            tone="accent"
+            disabled={waiting || confirming || !hasDocument || !chosen}
+            onPress={() => void requestInstall()}
+          >
+            Install to bot
+          </Button>
+          {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : null}
+        </Row>
         {answer === null ? null : answer.state === "confirm" ? (
           <Stack gap="xs">
             {confirmBotLine(answer.bot, answer.botName)}

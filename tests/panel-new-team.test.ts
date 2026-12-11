@@ -30,6 +30,7 @@ import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import { fullPathRefusal, teamFileSuffixRefusal } from "../src/shared/paths.ts";
 import {
+  BIND_COMMAND_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   RECHECK_REQUEST,
@@ -623,6 +624,47 @@ test("a create the worker answers saved opens the new file as an Open would, and
       { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH, [panel.RECENT_TEAM_FILES_KEY]: [NEW_PATH] },
       "the next panel of this plugin opens on the file this one created, which is also among the files opened most recently",
     );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a team the create made with no bot chosen opens with Install waiting, and nothing on it reports a failure", async () => {
+  // The shipped preset names no bot, so the file a create puts down has nothing to install into.
+  // The screen draws that team like any other: the press waits, the line beside it says what is
+  // missing, and no line claims a failure the worker never reported.
+  const noBot = previewDocument();
+  noBot["lead"] = { name: "Lead", agent: "" };
+  const { requests, files, created, previewed, documentReads } = panelRequests({
+    create: () => {
+      files.set(NEW_PATH, { text: `${JSON.stringify(noBot, null, 2)}\n`, hash: NEW_HASH });
+      return { status: "saved", team: teamAnswerFor(noBot, NEW_PATH) };
+    },
+  });
+  // The bind line for a team with no bot is the worker's reason with no command at all, which is an
+  // answer; left unhandled here it would be the failed request these tests are not about.
+  requests[BIND_COMMAND_REQUEST] = { state: "refused", reason: "the saved team file names no lead bot" };
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await choosePreset(view, previewed, PRESET_A.id);
+    await typeNewPath(view);
+    await view.press({ type: "Button", text: "Create team" });
+    await until(() => documentReads.includes(NEW_PATH), "the panel to ask the worker for the new file's document");
+    await view.settled();
+    assert.equal(created.length, 1, "one create went out");
+    assert.deepEqual(view.errors, [], "the new team drew without throwing");
+    assert.deepEqual(
+      view
+        .findAll({ type: "Callout" })
+        .filter((callout) => callout.props["tone"] === "danger")
+        .map((callout) => String(callout.props["title"] ?? "")),
+      [],
+      `nothing on the new team's screen reports a failure; the screen says ${drawn(view).join(" | ")}`,
+    );
+    const install = view.find({ type: "Button", text: /^Install/ });
+    assert.ok(install !== null && install.disabled === true, "Install waits for the bot this new team has not chosen");
+    assert.ok(drawn(view).includes("Choose a bot to install"), "and the line beside it says what is missing");
   } finally {
     await view.unmount();
   }

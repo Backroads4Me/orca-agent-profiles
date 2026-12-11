@@ -1,5 +1,6 @@
 // Putting the team file on disk and installing it from the panel: the draft a person edits, the one
-// request that writes it, and what the screen does with the answers.
+// request that writes it, and what the screen does with the answers. The Install press waits for a
+// bot the draft names, and no line about a press outlives the press it spoke about.
 //
 // Every control edits one draft: the opened document, parsed. What differs from the file is listed
 // by label with the value it now holds, and the button that sends it is the panel's one Install
@@ -30,7 +31,9 @@ import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } 
 import "../dev/fixtures.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
+  BIND_COMMAND_REQUEST,
   AGENT_CHOICES_REQUEST,
+  type BindCommandAnswer,
   BOT_CHOICES_REQUEST,
   BOT_INSTALL_REQUEST,
   RECHECK_REQUEST,
@@ -217,6 +220,23 @@ function panelRequests(
     },
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [BOT_CHOICES_REQUEST]: ownerBots(),
+    // The bind line is asked of the same bytes as everything else. A worker with no bot to name
+    // answers with its reason and no command at all, which is an answer and not a failure; left
+    // unhandled here, the request would join the lines naming a request nobody answered, and every
+    // mount in this file would carry an error callout no test here is about.
+    [BIND_COMMAND_REQUEST]: (input: TargetedRequest | undefined): BindCommandAnswer => {
+      const path = pathOf(input);
+      const bot = textOf(asRecord(docAt(path)["lead"]), "bot");
+      if (bot.trim() === "") return { state: "refused", reason: `the saved team file names no lead bot, so there is no command for ${path}` };
+      return {
+        state: "ready",
+        path,
+        bot,
+        serverPath: "/opt/agent-profiles/server.mjs",
+        addCommand: `orca-ide bot tools add '/opt/agent-profiles/server.mjs' --name agent-profiles --bot '${bot}'`,
+        removeCommand: `orca-ide bot tools remove --name agent-profiles --bot '${bot}'`,
+      };
+    },
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult | Promise<SetMemberResult> => {
       saved.push(structuredClone(input));
       const answer: SaveAnswer =
@@ -975,6 +995,252 @@ test("a team fallback naming no member offers that name ticked, and unticking it
     await view.toggle({ type: "Checkbox", label: "Ghost (no such member)" });
     assert.ok(lines(view).includes("Fallback 1 for: verifier"), "the list of changes names what the fallback now covers");
     assert.equal(view.findAll({ type: "Checkbox" }).length, 3, "the unticked name is gone, because no member carries it");
+  } finally {
+    await view.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Install waits for a bot, and no error outlives the press it spoke about.
+//
+// A team made from a shipped preset names no bot, so the one write control has no folder to
+// write into: it stands disabled, the line beside it says what is missing, and the screen asks
+// the worker for nothing and complains about nothing. The moment the Bot picker holds a choice
+// the press is ready, saved or not, because the install is asked about the bytes on screen.
+//
+// Every line the panel draws about one press - a save the worker refused, an install that did
+// not happen, a request nobody answered - is taken down by the next edit, by Discard, by Reload
+// and by opening another team. A fact the check still holds against the file is not one of
+// those lines, and it stays where the check lists it.
+// ---------------------------------------------------------------------------
+
+/** A team as a shipped preset hands it over: the lead names no bot, so nothing is chosen to install into. */
+const LEAD_NO_BOT = { name: "Coordinator", agent: "pi", instructions: "Dispatch one member at a time and wait for it." };
+const TEXT_NO_BOT = fileText(TEAM_A, LEAD_NO_BOT, [MEMBER_1, MEMBER_2, MEMBER_3]);
+/** The callouts that report something going wrong, which is what a screen with nothing to do may not draw. */
+function errorCallouts(view: TestPanel): TestElement[] {
+  return view.findAll({ type: "Callout" }).filter((callout) => callout.props["tone"] === "danger");
+}
+/** The screen says nothing is broken: nothing threw, no error callout, and no line about a press. */
+function screenIsQuiet(view: TestPanel, where: string): void {
+  assert.deepEqual(view.errors, [], `${where}: the panel threw nothing`);
+  assert.deepEqual(view.refusals, [], `${where}: the panel made no host call that failed`);
+  assert.deepEqual(
+    errorCallouts(view).map((callout) => String(callout.props["title"] ?? "")),
+    [],
+    `${where}: no error callout; the screen says ${lines(view).join(" | ")}`,
+  );
+  const said = lines(view);
+  assert.ok(!said.some((line) => line.includes("The worker could not answer")), `${where}: no request stands unanswered`);
+  assert.ok(!said.some((line) => line.includes("The worker refused the change")), `${where}: no refusal stands`);
+}
+/** The lines that name one press the worker refused or could not finish. */
+function pressErrorLines(view: TestPanel, reason: string): string[] {
+  return drawn(view).filter((line) => line.includes(reason));
+}
+
+test("Install waits for the lead bot: disabled with the reason beside it, and a chosen bot readies it", async () => {
+  const { requests, installs, saved } = panelRequests(filesAsMounted(TEXT_NO_BOT));
+  const view = await openPanel(requests);
+  try {
+    screenIsQuiet(view, "a preset team with no bot chosen");
+    const resting = installButton(view);
+    assert.ok(resting !== null, "the panel draws its one Install button");
+    assert.equal(resting.disabled, true, "and it cannot be pressed while the lead names no bot");
+    assert.ok(
+      lines(view).includes("Choose a bot to install"),
+      `the line beside the button says what is missing; it drew ${lines(view).join(" | ")}`,
+    );
+    assert.deepEqual(installs, [], "and the screen asked the worker for no install");
+    await choose(view, "lead", "Bot", "Lead bot");
+    const ready = installButton(view);
+    assert.ok(ready !== null && ready.disabled === false, "the bot chosen in the picker readies the press before any save");
+    assert.ok(!lines(view).includes("Choose a bot to install"), "and the line beside it goes with the reason");
+    assert.deepEqual(view.errors, [], "and choosing a bot threw nothing");
+    assert.deepEqual(saved, [], "choosing a bot wrote nothing of its own");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a team with no bot chosen opens, edits, discards and reloads with nothing failed and nothing thrown", async () => {
+  const { requests, installs } = panelRequests(filesAsMounted(TEXT_NO_BOT));
+  const view = await openPanel(requests);
+  try {
+    screenIsQuiet(view, "opened");
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    screenIsQuiet(view, "after an edit");
+    await view.press({ type: "Button", text: "Discard changes" });
+    await view.settled();
+    screenIsQuiet(view, "after a Discard");
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    screenIsQuiet(view, "after a Reload");
+    assert.deepEqual(installs, [], "the screen never asked the worker to install a team with no bot");
+    const resting = installButton(view);
+    assert.ok(resting !== null && resting.disabled === true, "and Install still waits for a bot through all of it");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the next edit clears the save the worker refused, and it does not come back", async () => {
+  const reason = "the file changed after this screen read it, so nothing was written";
+  const { requests } = panelRequests(filesAsMounted(), {
+    save: () => ({ status: "refused", reason, team: teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await pressInstall(view);
+    assert.ok(pressErrorLines(view, reason).length > 0, "the refusal of the save stands on the screen");
+    await view.type(await field(view, "team", "Description"), "The team that ships the change.", { replace: true });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "the next edit takes the refusal down");
+    await view.rerender();
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "and it does not come back by itself");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Discard changes clears the save the worker refused along with the edits", async () => {
+  const reason = "the file changed after this screen read it, so nothing was written";
+  const { requests, installs } = panelRequests(filesAsMounted(), {
+    save: () => ({ status: "refused", reason, team: teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await pressInstall(view);
+    assert.ok(pressErrorLines(view, reason).length > 0, "the refusal of the save stands on the screen");
+    await view.press({ type: "Button", text: "Discard changes" });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the refusal down with the edits");
+    assert.equal(holdsChanges(view), false, "and the fields are back to what the file says");
+    assert.deepEqual(installs.map((input) => (input as { action?: string }).action), ["confirm"], "and nothing was installed after the refusal");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the next edit clears an install that did not happen, and it does not come back", async () => {
+  const reason = "no folder under the bots directory carries this bot's id";
+  const { requests } = panelRequests(filesAsMounted(), {
+    install: () => ({ state: "refused", reason }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.ok(pressErrorLines(view, reason).length > 0, "the install's own refusal stands on the screen");
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "the next edit takes the failed install down");
+    await view.rerender();
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "and it does not come back by itself");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Discard changes clears an install that did not happen, with nothing held to undo", async () => {
+  const reason = "no folder under the bots directory carries this bot's id";
+  const { requests } = panelRequests(filesAsMounted(), {
+    install: () => ({ state: "refused", reason }),
+  });
+  const view = await openPanel(requests);
+  try {
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.ok(pressErrorLines(view, reason).length > 0, "the install's own refusal stands on the screen");
+    const discard = view.find({ type: "Button", text: "Discard changes" });
+    assert.ok(discard !== null && discard.disabled === false, "Discard is reachable to take the line down, though the draft holds no edit");
+    await view.press({ type: "Button", text: "Discard changes" });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the failed install down");
+    assert.equal(holdsChanges(view), false, "and the fields still say what the file says");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the next edit takes down a request nobody answered", async () => {
+  const reason = "the bot listing did not answer";
+  const { requests } = panelRequests(filesAsMounted());
+  requests[BIND_COMMAND_REQUEST] = () => {
+    throw new Error(reason);
+  };
+  const view = await openPanel(requests);
+  try {
+    assert.ok(pressErrorLines(view, reason).length > 0, "the unanswered request is named on the screen");
+    assert.deepEqual(
+      errorCallouts(view).map((callout) => String(callout.props["title"] ?? "")),
+      ["The worker could not answer"],
+      "and it is drawn as the error it is",
+    );
+    await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "the next edit takes the unanswered request down");
+    assert.equal(
+      errorCallouts(view).filter((callout) => callout.props["title"] === "The worker could not answer").length,
+      0,
+      "and the callout that named it is gone",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Discard changes takes down a request nobody answered", async () => {
+  const reason = "the bot listing did not answer";
+  const { requests } = panelRequests(filesAsMounted());
+  requests[BIND_COMMAND_REQUEST] = () => {
+    throw new Error(reason);
+  };
+  const view = await openPanel(requests);
+  try {
+    assert.ok(pressErrorLines(view, reason).length > 0, "the unanswered request is named on the screen");
+    await view.press({ type: "Button", text: "Discard changes" });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the unanswered request down");
+    assert.equal(
+      errorCallouts(view).filter((callout) => callout.props["title"] === "The worker could not answer").length,
+      0,
+      "and the callout that named it is gone",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Reload and opening another team take a stale action error down, and the check's own line stays", async () => {
+  const reason = "no folder under the bots directory carries this bot's id";
+  const checkLine = "lead.bot: the team names no lead bot";
+  const files = filesAsMounted();
+  const other = "/project/work/other.team.json";
+  files.set(other, { text: TEXT_A, hash: HASH_B });
+  const { requests } = panelRequests(files, { install: () => ({ state: "refused", reason }) });
+  const checked = (): WorkerStatus => worker.statusFrom(teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A), [checkLine], []);
+  requests[STATUS_REQUEST] = checked;
+  requests[RECHECK_REQUEST] = checked;
+  const view = await openPanel(requests);
+  try {
+    assert.ok(lines(view).includes(checkLine), "the line the check holds against the file is listed");
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.ok(pressErrorLines(view, reason).length > 0, "an install that did not happen stands on the screen");
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.deepEqual(pressErrorLines(view, reason), [], "Reload takes the stale action error down");
+    assert.ok(lines(view).includes(checkLine), "and the check still lists what it holds against the file");
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    assert.ok(pressErrorLines(view, reason).length > 0, "a second install can say the same thing again");
+    await openFile(view, other);
+    assert.deepEqual(pressErrorLines(view, reason), [], "and opening another team leaves the last team's error behind");
   } finally {
     await view.unmount();
   }
