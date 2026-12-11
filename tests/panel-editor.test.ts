@@ -1,11 +1,11 @@
 // The panel's editable fields: what it draws when the worker hands over a team file's own text.
 //
 // The contract these tests hold is the label on each control, the value read out of the file,
-// and the two things an edit owes the person who made it. It survives a refresh of the bytes it
+// and the two things the draft owes the person who made it. It survives a refresh of the bytes it
 // was read from. When the bytes behind the screen are no longer the ones that were read, either
-// because someone else wrote the file or because another file was opened, the edit is gone and
-// the panel says so; where the person made no edit there is nothing to say, and a value the
-// panel had to cut short is the file's own, not an edit. Nothing here saves: the save request is
+// because someone else wrote the file or because another file was opened, the draft is gone and
+// the panel says so; where the person changed nothing there is nothing to say, and a value the
+// panel had to cut short is the file's own, not a change. Nothing here saves: the save request is
 // answered only to record that it never came, and the cards the panel already drew stay drawn.
 //
 // `mount` runs the real panel runtime, so a control the panel does not draw is missing here the
@@ -709,5 +709,26 @@ test("a panel that opens again reads the team file the last one opened", async (
     );
   } finally {
     await cleared.unmount();
+  }
+});
+
+test("a member added to the draft stays across a refresh of the same bytes and is dropped, and said, with other bytes", async () => {
+  const files = filesAsMounted();
+  const { requests } = editorRequests(files);
+  const view = await openPanel(requests);
+  try {
+    await refresh(view);
+    const atRest = new Set(drawn(view));
+    assert.equal(panel.addMember(), 2, "the new member comes after the file's two");
+    await view.settled();
+    assert.equal(valueOf(view, "Member 3 name"), "New member", "the member is drawn like any other");
+    await refresh(view);
+    assert.equal(valueOf(view, "Member 3 name"), "New member", "a refresh that answers the same hash keeps it");
+    files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
+    await refresh(view);
+    assert.equal(view.find({ label: "Member 3 name" }), null, "the other bytes have two members, and the added one is gone");
+    assert.ok(editLinesSince(view, atRest).length > 0, "and the panel says a draft was dropped");
+  } finally {
+    await view.unmount();
   }
 });

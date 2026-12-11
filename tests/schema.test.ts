@@ -842,7 +842,7 @@ test("a disabled member is exempt from its fallback's host rules too (brief 150-
 
 test("slot validation trims agent, model and effort and case-folds agent (amendment 75)", () => {
   // Team-file strings stay untrimmed on parse (D52), so checkSlot compares them through
-  // `slotValue`/`slotListed` just like launchFlags and gatherHostFacts.
+  // `slotValue`/`slotListed`.
   const padded = base();
   padded.lead = { ...padded.lead, agent: " PI " };
   padded.members[0] = { ...architect(), agent: " pi " };

@@ -3,17 +3,17 @@
 //
 // The panel holds no copy of the team. Every fact on screen came from a worker request, and
 // where nothing has answered the screen says so, rather than claiming a state nobody established.
-// The only change it can make is the one its Save button sends: the edits the person
-// holds go back to the worker as one document, which revalidates and writes. A panel that
+// The only change it can make is the one its Save button sends: the draft goes back to
+// the worker as one document, which revalidates and writes. A panel that
 // kept its own editable team would be a second copy of a file that is shared through git,
 // and the two would disagree (brief 251-255, design part 4).
 //
-// The editable fields keep the same rule. The document the worker
-// handed over is the source of every value, and what the person types is held
-// beside it as a field path and a value, tied to the hash those bytes were read
-// under; the panel never rebuilds a document from its own form. A value longer
-// than the 1,024 characters a control may carry is drawn cut short and disabled,
-// so a half of it can never be what a save writes back.
+// The editable fields keep the same rule. The document the worker handed over is the source of
+// every value, and the panel keeps one draft beside it: that document parsed, tied to the hash
+// its bytes were read under, which every control edits. The panel never rebuilds a document from
+// its own form, so a key no control shows survives a save unchanged. A value longer than the
+// 1,024 characters a control may carry is drawn cut short and disabled, so a half of it can
+// never be what a save writes back.
 //
 // One answer, two surfaces. The worker answers `agent-profiles.teamStatus` with a `TeamAnswer`
 // and this panel switches on `answer.state`, one renderer per variant, so the words on screen
@@ -89,7 +89,7 @@ import {
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
 
-import { applyEdit, fieldsFor, sectionsFor, type TeamField } from "./team-form.ts";
+import { applyEdit, changesFor, sectionsFor, type TeamField } from "./team-form.ts";
 
 import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
 import { CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "./check-screen.ts";
@@ -122,15 +122,27 @@ const bind = atom<BindCommandAnswer | null>(null);
  * An unanswered request keeps the atom null.
  */
 const document = atom<TeamDocumentAnswer | null>(null);
+/** The draft: the opened document parsed, which every control edits. */
+type Draft = {
+  /** The file and the bytes the draft was made from, as `path|hash`. A draft belongs to these bytes alone. */
+  against: string;
+  /** The aim the document was read under, which is the aim a save is addressed to. */
+  aim: TeamRequestTarget | undefined;
+  /** The file's own parse, which the draft is set against to list the changes. */
+  file: Record<string, unknown>;
+  /** The document a save would send. Edits make a new object, so a render never sees one half changed. */
+  doc: Record<string, unknown>;
+  /** For each member of `doc`, the member of `file` it is, or `null` for one added. */
+  origin: readonly (number | null)[];
+};
 /**
- * What the person typed that the file does not hold yet, kept as a field path and
- * a value, and tied to the document it was made against. The file stays the
- * source of every field an edit does not name, so the screen can be redrawn from
- * the bytes and the edits without the panel ever holding a second copy of the
- * team. It is not persisted: an edit nobody saved is not a preference, and a
- * remembered one would be an act repeated without anyone doing it.
+ * The draft of the document on screen, or nothing when there is no document to edit. It is not
+ * persisted: an edit nobody saved is not a preference, and a remembered one would be an act
+ * repeated without anyone doing it.
  */
-let stash: { against: string; edits: Record<string, string | boolean> } | null = null;
+const draft = atom<Draft | null>(null);
+/** What the last save did, `saved` or `unchanged`, until the next edit or another file replaces it. */
+const saveResult = atom<"saved" | "unchanged" | null>(null);
 /**
  * Whether a save is out with the worker. The panel's own `busy` says a request is
  * outstanding, and a second press has to send nothing while the first is being answered,
@@ -268,27 +280,45 @@ function requested(): TargetedRequest | undefined {
   return typed === undefined ? undefined : { target: typed };
 }
 
+/** The draft for bytes the worker handed over: their parse, with every member the file's own. */
+function freshDraft(next: TeamDocumentAnswer & { state: "document" }, aim: TeamRequestTarget | undefined): Draft | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(next.text);
+  } catch {
+    // The worker read bytes this screen cannot read as a team: nothing here can say
+    // what they hold, so no field is offered and the lists above stay the account.
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const file = parsed as Record<string, unknown>;
+  const members = file["members"];
+  const origin = Array.isArray(members) ? members.map((_, index) => index) : [];
+  return { against: `${next.path}|${next.hash}`, aim, file, doc: structuredClone(file), origin };
+}
+
 /**
- * The document answer the panel keeps, and the one place the edits are dropped.
+ * The document answer the panel keeps, and the one place a draft is replaced.
  *
- * Fields the person changed belong to the bytes they were read from. Another file,
- * or the same file as it now stands under a different hash, is another document,
- * and its own text is what the fields must hold: the edits go, and their count is
- * said, because work lost quietly is work nobody can recover. The same document
- * again - a refresh of bytes nobody rewrote - keeps them exactly where they were.
+ * A draft belongs to the bytes it was made from. Another file, or the same file as it now
+ * stands under a different hash, is another document, and its own text is what the fields must
+ * hold: the draft goes, and the count of its changes is said, because work lost quietly is
+ * work nobody can recover. The same document again - a refresh of bytes nobody rewrote -
+ * keeps the draft exactly as it is. `aim` is the aim the answer was asked under.
  */
-function keepDocument(next: TeamDocumentAnswer): void {
-  const had = read(document);
-  const changed =
-    had !== null
-    && (had.state !== "document" || next.state !== "document" || had.path !== next.path || had.hash !== next.hash);
-  const lost = changed && stash !== null ? Object.keys(stash.edits).length : 0;
+function keepDocument(next: TeamDocumentAnswer, aim: TeamRequestTarget | undefined): void {
+  const held = read(draft);
   set(document, next);
-  if (lost === 0) {
-    if (changed) stash = null;
+  const against = next.state === "document" ? `${next.path}|${next.hash}` : null;
+  if (held !== null && held.against === against) {
+    // The same bytes, asked for again: the draft stays, and a save follows the latest aim that reached them.
+    if (held.aim?.path !== aim?.path) set(draft, { ...held, aim });
     return;
   }
-  stash = null;
+  const lost = held === null ? 0 : changesFor(held.file, held.doc, held.origin).length;
+  set(draft, next.state === "document" ? freshDraft(next, aim) : null);
+  if (held !== null) set(saveResult, null);
+  if (lost === 0) return;
   set(droppedEdits, [
     ...read(droppedEdits),
     {
@@ -298,40 +328,52 @@ function keepDocument(next: TeamDocumentAnswer): void {
   ]);
 }
 
-/**
- * One field the person changed, held as a path and a value against the document it
- * was read from. The edit joins nothing else: the file stays the source of every
- * field it does not name, and a value the panel had to cut short is never offered,
- * so no half of a value can ever be what a save writes back.
- */
-function recordEdit(document: TeamDocumentAnswer & { state: "document" }, path: string, value: string | boolean): void {
-  const against = `${document.path}|${document.hash}`;
-  const own = stash !== null && stash.against === against ? stash.edits : {};
-  stash = { against, edits: { ...own, [path]: value } };
+/** What the last save did, for the Save callout; nothing before a save and after the next edit. */
+export function lastSave(): "saved" | "unchanged" | null {
+  return read(saveResult);
+}
+
+/** Change the draft through `change`, which edits a copy; the copy replaces the draft whole. */
+function editDraft(change: (doc: Record<string, unknown>, origin: (number | null)[]) => boolean): boolean {
+  const held = read(draft);
+  if (held === null) return false;
+  const doc = structuredClone(held.doc);
+  const origin = [...held.origin];
+  if (!change(doc, origin)) return false;
+  set(draft, { ...held, doc, origin });
+  set(saveResult, null);
+  return true;
 }
 
 /**
- * Drop every held edit. The edits belong to the panel run that made them, so they exist only
- * while that run is open: a panel that opens has been shown nothing and typed into nothing, and
- * a panel that closes takes nothing with it. This is not the drop a person is told about, which
- * `keepDocument` says when the bytes under an open panel changed; a run that held no edit has no
- * work of its own to lose. `load()` never calls it, which is what keeps an edit on screen across
- * a refresh of bytes nobody rewrote.
+ * Add a member to the draft: a name, an empty `whenToUse` and `agent`, and no writing. The
+ * schema refuses it until the person fills in the two, and Save says so. Gives the new member's
+ * place in the list, or nothing when the document holds no member list to add to.
  */
-function forgetHeldEdits(): void {
-  stash = null;
+export function addMember(): number | null {
+  let at: number | null = null;
+  editDraft((doc, origin) => {
+    const members = doc["members"];
+    if (!Array.isArray(members)) return false;
+    at = members.push({ name: "New member", whenToUse: "", agent: "", writes: false }) - 1;
+    origin.push(null);
+    return true;
+  });
+  return at;
 }
 
 /**
- * What one control shows: the person's own value if they gave one against these
- * very bytes, and the file's own value otherwise. A value too long for a control
- * is handed over cut short, and its control is disabled, so the cut is never an
- * edit and a save can never be offered half a value.
+ * Take one member out of the draft. The last member stays, because the schema needs one. The
+ * member's values leave with it; no other member takes them over.
  */
-function fieldValue(document: TeamDocumentAnswer & { state: "document" }, path: string, fileValue: unknown): string | boolean {
-  const held = heldEdit(document, path);
-  if (held !== undefined) return held;
-  return typeof fileValue === "boolean" ? fileValue : typeof fileValue === "string" ? fileValue : "";
+export function removeMember(index: number): boolean {
+  return editDraft((doc, origin) => {
+    const members = doc["members"];
+    if (!Array.isArray(members) || members.length <= 1 || !Number.isInteger(index) || index < 0 || index >= members.length) return false;
+    members.splice(index, 1);
+    origin.splice(index, 1);
+    return true;
+  });
 }
 
 async function load(): Promise<void> {
@@ -351,7 +393,7 @@ async function load(): Promise<void> {
       ask(STATUS_REQUEST, () => plugin.request(STATUS_REQUEST, aimed, options()), (next) => set(status, next)),
       ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, aimed, options()), (next) => set(listing, next)),
       ask(TEAM_STATUS_REQUEST, () => plugin.request(TEAM_STATUS_REQUEST, aimed, options()), (next) => set(detail, next)),
-      ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), keepDocument),
+      ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, aimed, options()), (next) => keepDocument(next, aimed?.target)),
       // The command the owner pastes to bind the lead is asked of the same file as everything else
       // on this screen, so the line and the fields above it cannot end up describing two files.
       ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, aimed, options()), (next) => set(bind, next)),
@@ -379,86 +421,35 @@ function openTeamFile(path: string): void {
 }
 
 /**
- * The value the person holds for one field of these very bytes, or nothing when they left
- * the field alone. The bytes are part of the key: an edit belongs to the text it was made
- * against, and the same path in another document is a different question.
- */
-function heldEdit(opened: TeamDocumentAnswer & { state: "document" }, path: string): string | boolean | undefined {
-  return stash !== null && stash.against === `${opened.path}|${opened.hash}` ? stash.edits[path] : undefined;
-}
-
-/** Every field of this document the person changed, in the order the panel draws them. */
-function heldEdits(
-  opened: TeamDocumentAnswer & { state: "document" },
-  fields: readonly TeamField[],
-): { field: TeamField; value: string | boolean }[] {
-  const changes: { field: TeamField; value: string | boolean }[] = [];
-  for (const field of fields) {
-    const value = heldEdit(opened, field.path);
-    if (value !== undefined) changes.push({ field, value });
-  }
-  return changes;
-}
-
-/**
- * The document one press would send: the file's own text, parsed, with every held edit put
- * where its field says it belongs. The bytes are taken from the text the edits were made
- * against rather than rebuilt from the controls, so a key the form draws no control for and
- * a value too long for one go back exactly as the file holds them. Text that does not read
- * as an object gives no document, and with no document there is nothing to send.
- */
-function documentWithEdits(
-  opened: TeamDocumentAnswer & { state: "document" },
-  changes: readonly { field: TeamField; value: string | boolean }[],
-): Record<string, unknown> | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(opened.text);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const doc = parsed as Record<string, unknown>;
-  for (const each of changes) applyEdit(doc, each.field, each.value);
-  return doc;
-}
-
-/** One held value as a person reads it in the list of changes: a switch by its word, and an
- * emptied field by the fact that its key will be gone. */
-function describeValue(value: string | boolean): string {
-  if (typeof value === "boolean") return value ? "on" : "off";
-  return value === "" ? "(cleared)" : value;
-}
-
-/**
  * The one mutation the panel offers, and the only thing that establishes the `write` claim class.
  *
- * One press sends one `saveDocument`: the file on screen as its aim, the hash the edits were
- * read under, and that text parsed with only the edited fields changed. The hash is the one
- * the person was looking at and never one taken at the press, because the save is an answer
- * about the bytes they read. `saved` and `unchanged` confirm the worker put those bytes
- * through the one write path and read the file back from disk, so the held edits have done
- * their work: they leave the screen and the fields refill from what the worker found.
- * `refused` is the worker answering and declining, which is an answer and not a breakdown:
- * every edit stays where it was made and the worker's own reason is what a person reads.
+ * One press sends one `saveDocument`: the draft, the aim its document was read under, and the
+ * hash of the bytes it was made from. The hash is the one the person was looking at and never
+ * one taken at the press, because the save is an answer about the bytes they read. A draft that
+ * is not for the document on screen sends nothing. `saved` and `unchanged` confirm the worker put
+ * those bytes through the one write path and read the file back from disk, so the draft has done
+ * its work: it is replaced by a draft of what the worker found, and the answer is kept for the
+ * Save callout. `refused` is the worker answering and declining, which is an answer and not a
+ * breakdown, and a request nobody answered is neither: either way the draft stays as it is and
+ * the worker's own reason is what a person reads.
  * Nothing more is confirmed: whether the lead will now see a member is bot wiring this
  * branch does not have, and the read validates without host facts, so no line on this screen may
  * claim an agent exists.
  */
-async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fields: readonly TeamField[]): Promise<void> {
+async function saveDraft(): Promise<void> {
   // A press while a save is out with the worker sends nothing. The file is already being
   // replaced by the bytes the person meant, and writing them again would be one act done
   // twice, with two answers to show for it.
   if (saving) return;
-  const changes = heldEdits(opened, fields);
-  if (changes.length === 0) return;
-  const doc = documentWithEdits(opened, changes);
-  if (doc === null) return;
-  // The write is addressed to the file on screen. Sent wherever the worker's own search
-  // lands, it would edit a file this person is not looking at and bring back that other
+  const held = read(draft);
+  const opened = read(document);
+  if (held === null || opened === null || opened.state !== "document") return;
+  if (held.against !== `${opened.path}|${opened.hash}`) return;
+  if (changesFor(held.file, held.doc, held.origin).length === 0) return;
+  // The write is addressed to the file the draft was read from. Sent wherever the worker's own
+  // search lands, it would edit a file this person is not looking at and bring back that other
   // file's own answer to prove it.
-  const aimed = read(target);
-  const input: SaveDocumentInput = { baseHash: opened.hash, doc, ...(aimed === undefined ? {} : { target: aimed }) };
+  const input: SaveDocumentInput = { baseHash: opened.hash, doc: held.doc, ...(held.aim === undefined ? {} : { target: held.aim }) };
   set(busy, true);
   saving = true;
   try {
@@ -470,14 +461,16 @@ async function saveEdits(opened: TeamDocumentAnswer & { state: "document" }, fie
       set(notice, answer.status === "refused" ? [...kept, { kind: "refused" as const, line: clip(answer.reason ?? "the worker refused the save") }] : kept);
     });
     // The file holds those bytes now, so the screen stops calling them a change and asks the
-    // worker what the file says. A refusal keeps every edit: the file is as it was.
+    // worker what the file says. A refusal keeps the draft: the file is as it was.
     if (result !== undefined && result.status !== "refused") {
-      stash = null;
-      await ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, requested(), options()), keepDocument);
+      set(draft, null);
+      set(saveResult, result.status);
+      const reread = held.aim === undefined ? undefined : { target: held.aim };
+      await ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, reread, options()), (next) => keepDocument(next, held.aim));
       // Those bytes are what the bind command describes, so the line the owner would paste is a
       // different line now: it names the lead bot the file holds after the write, not the one the
       // person typed at the screen. A refusal wrote nothing, and is not re-asked.
-      await ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, requested(), options()), (next) => set(bind, next));
+      await ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, reread, options()), (next) => set(bind, next));
     }
   } finally {
     saving = false;
@@ -493,7 +486,8 @@ export function setup(ctx: PanelContext): () => void {
   signal = ctx.signal;
   // A run starts with no edits and ends with no edits, so the panel that opens next is never
   // the panel that was closed still holding what somebody typed into it.
-  forgetHeldEdits();
+  set(draft, null);
+  set(saveResult, null);
   // The section that starts a team begins every run closed, on no preset and with an empty path, so
   // no half-finished order carries over from the panel that was just closed.
   resetNewTeam();
@@ -514,7 +508,7 @@ export function setup(ctx: PanelContext): () => void {
   // answer it already had, so two panels and the MCP server all see one file.
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => void load()));
   void load();
-  return forgetHeldEdits;
+  return () => set(draft, null);
 }
 
 export default function Panel(): OrcaNode {
@@ -953,51 +947,41 @@ function TeamBody({ team }: { team: TeamView }): OrcaNode {
 }
 
 /**
- * The file's own text, drawn as one control per editable field, gathered into one block per
+ * The draft, drawn as one control per editable field, gathered into one block per
  * team, lead and member so a person reads one member's fields together.
  *
- * The document the worker handed over is the only source: the controls are filled from the file's
- * text, the members come in the file's own order,
- * and what the person types is held beside it as a path and a value rather than written back into
- * a copy of the document. The card opens with its Save button, so the way to write the file sits
- * above the fields rather than past the end of them: what the person changed is listed by label
- * with the value each holds, and one press hands the whole set to the worker as one document.
+ * The draft is the document the worker handed over, parsed, and every control reads and edits it:
+ * the members come in the document's own order, and a key no control shows stays in it as the
+ * file holds it. The card opens with its Save button, so the way to write the file sits above the
+ * fields rather than past the end of them: what differs from the file is listed by label with the
+ * value it now holds, and one press hands the whole draft to the worker as one document.
  * Putting bytes on disk is the worker's work, and nothing goes there before that press. With
- * nothing held there is no list, and the button cannot be pressed. A field whose value is longer
+ * no change there is no list, and the button cannot be pressed. A field whose value is longer
  * than a control may carry is shown cut short and disabled, because a save of half a value would
  * write a file nobody wrote.
  */
 function EditorCard(): OrcaNode {
   const answer = read(detail);
   const opened = read(document);
+  const held = read(draft);
   if (answer === null || answer.state !== "team" || opened === null || opened.state !== "document") {
     return null;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(opened.text);
-  } catch {
-    // The worker read bytes this screen cannot read as a team: nothing here can say
-    // what they hold, so no field is offered and the lists above stay the account.
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const doc = parsed as Record<string, unknown>;
+  if (held === null || held.against !== `${opened.path}|${opened.hash}`) return null;
+  const doc = held.doc;
   const sections = sectionsFor(doc);
-  const fields = fieldsFor(doc);
-  const changes = heldEdits(opened, fields);
+  const changes = changesFor(held.file, doc, held.origin);
   const control = (field: TeamField): OrcaNode => {
-    const fileValue = field.read(doc);
-    const tooLong = typeof fileValue === "string" && fileValue.length > MAX_PROP;
-    const value = fieldValue(opened, field.path, fileValue);
+    const value = field.read(doc);
+    const tooLong = typeof value === "string" && value.length > MAX_PROP;
     const props = {
       label: clipProp(field.label),
       disabled: tooLong || read(busy),
-      onChange: (next: string | boolean) => recordEdit(opened, field.path, next),
+      onChange: (next: string | boolean) => void editDraft((target) => (applyEdit(target, field, next), true)),
     };
-    // A value the panel cut short is shown as the file's own, never as an edit: it
-    // stays out of the stash because its control is disabled and never answers back.
-    const shown = tooLong ? clipProp(fileValue) : value;
+    // A value the panel cut short is shown as the file's own: its control is disabled and
+    // never answers back, so the cut is never an edit.
+    const shown = tooLong ? clipProp(value) : value;
     // A box a person types into stops them at `MAX_PROP`, the very length the panel stops
     // drawing at, so nobody is left holding an edit the screen cannot show them whole. The
     // value an edit holds therefore never exceeds what a control may carry as a prop.
@@ -1017,14 +1001,14 @@ function EditorCard(): OrcaNode {
           <Button
             variant="solid"
             disabled={changes.length === 0 || read(busy) || saving}
-            onPress={() => void saveEdits(opened, fields)}
+            onPress={() => void saveDraft()}
           >
             Save
           </Button>
           <Text muted>
             {changes.length === 0
-              ? "Nothing is held: the fields show what the file says."
-              : `${String(changes.length)} ${changes.length === 1 ? "field is" : "fields are"} held, and the file is written only when Save is pressed.`}
+              ? "No change: the fields show what the file says."
+              : `${String(changes.length)} ${changes.length === 1 ? "change is" : "changes are"} held, and the file is written only when Save is pressed.`}
           </Text>
         </Row>
         {changes.length === 0 ? null : (
@@ -1032,7 +1016,7 @@ function EditorCard(): OrcaNode {
             <Text muted>What Save would write:</Text>
             {changes.map((each, index) => (
               <Row key={positionKey("editor.change", index)} gap="sm" align="start">
-                <Text>{clip(`${each.field.label}: ${describeValue(each.value)}`)}</Text>
+                <Text>{clip(`${each.label}: ${each.value}`)}</Text>
               </Row>
             ))}
           </Stack>

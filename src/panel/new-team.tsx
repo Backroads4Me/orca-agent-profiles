@@ -184,7 +184,6 @@ function presetSaid(chosenId: string, answer: NewTeamPreview | null): OrcaNode {
   );
 }
 
-/**
 /** The host options every request the section sends carries: the panel's abort signal. */
 type AskOptions = () => { signal?: AbortSignal } | undefined;
 

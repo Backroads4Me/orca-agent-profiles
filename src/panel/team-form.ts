@@ -2,11 +2,10 @@
 // editable field, naming its path in the document, the label on its control, and
 // how its value is read.
 //
-// This module holds no drawing and no state. The panel maps over `fieldsFor`, so
-// a control and the path it edits cannot be written down twice and disagree, and
-// a later save can take the edited paths and values as they stand. The paths are
+// This module holds no drawing and no state. The panel maps over `sectionsFor`, so
+// a control and the path it edits cannot be written down twice and disagree. The paths are
 // the document's own (`team.name`, `members.0.model`). The form numbers members
-// from 1 in the file's own order, which is the order it draws them in.
+// from 1 in the document's own order, which is the order it draws them in.
 //
 // The file is the source of every value. A key the file does not carry reads as
 // absent, and no default is invented here: the panel shows the empty value, and
@@ -14,10 +13,13 @@
 // defaults would hand a later save bytes nobody wrote. This file is in the
 // panel's bundle, so it imports no schema and no validator.
 //
-// `applyEdit` puts one held value where its field's path says it belongs, through
-// `setField` in `src/shared/proposal.ts`, so the panel's Save and the command line's
-// write verbs cannot drift apart on what clearing a field means, or on `enabled`. That
+// `applyEdit` puts one edited value into a parsed document where its field's path says it
+// belongs, through `setField` in `src/shared/proposal.ts`, so the panel's Save and the command
+// line's write verbs cannot drift apart on what clearing a field means, or on `enabled`. That
 // module's schema import is a type, so no validator comes into this bundle with it.
+//
+// `changesFor` is the panel's list of changes: the draft the controls edit, set against the
+// file's own parse.
 
 import { setField } from "../shared/proposal.ts";
 
@@ -26,7 +28,7 @@ export type FieldKind = "text" | "multiline" | "switch";
 
 
 export type TeamField = {
-  /** The field's path in the document, which is what an edit is kept under. */
+  /** The field's path in the document. */
   path: string;
   /** The label on the control, naming the field and, for a member, its place in the file. */
   label: string;
@@ -53,7 +55,6 @@ function memberList(document: Record<string, unknown>): readonly Record<string, 
   return members.map((entry) => (isRecord(entry) ? entry : {}));
 }
 
-/** The team's and the lead's fields: the document path, the label, the control, and
 /** One block of the form: the heading a person reads and the fields under it. */
 export type FieldSection = {
   /** The words over the block: "Team", "Lead", or one member's own name as the file spells it. */
@@ -138,7 +139,7 @@ export function sectionsFor(document: Record<string, unknown>): readonly FieldSe
 /**
  * Every field of one document, in the order the panel draws them: the team's, then the lead's,
  * then each member's, members in the file's own order and numbered from 1. This is `sectionsFor`
- * laid out flat, which is what a save walks to put each held value where it belongs.
+ * laid out flat.
  */
 export function fieldsFor(document: Record<string, unknown>): readonly TeamField[] {
   return sectionsFor(document).flatMap((section) => [...section.fields]);
@@ -169,7 +170,7 @@ function holderFor(document: Record<string, unknown>, path: string): Record<stri
 }
 
 /**
- * Put one held edit into a parsed document, in place.
+ * Put one edited value into a parsed document, in place.
  *
  * The document is the file's own text, parsed, so every key the form draws no control for
  * and every value too long for a control is already where the file put it; this moves only
@@ -184,4 +185,52 @@ export function applyEdit(document: Record<string, unknown>, field: TeamField, v
   if (holder === null) return;
   const key = field.path.slice(field.path.lastIndexOf(".") + 1);
   setField(holder, key, value, field.optional ? [] : [key]);
+}
+
+/** One difference between the draft and the file: what changed, and the value it now holds. */
+export type Change = { label: string; value: string };
+
+/** A value as a person reads it in the list of changes: a switch by its word, and an emptied
+ * field by the fact that its key will be gone. */
+function describeValue(value: string | boolean): string {
+  if (typeof value === "boolean") return value ? "on" : "off";
+  return value === "" ? "(cleared)" : value;
+}
+
+/**
+ * What the draft holds that the file does not: every field whose value differs, plus the members
+ * added and removed. `origin` says which member of the file each member of the draft is, or
+ * `null` for one added, so a member is compared with itself however the list was reordered by
+ * adds and removes. A value typed and then put back is no change.
+ */
+export function changesFor(
+  file: Record<string, unknown>,
+  draft: Record<string, unknown>,
+  origin: readonly (number | null)[],
+): Change[] {
+  const before = sectionsFor(file);
+  const after = sectionsFor(draft);
+  const changes: Change[] = [];
+  const compare = (was: FieldSection | undefined, now: FieldSection): void => {
+    now.fields.forEach((field, at) => {
+      const value = field.read(draft);
+      if (was?.fields[at]?.read(file) !== value) changes.push({ label: field.label, value: describeValue(value as string | boolean) });
+    });
+  };
+  compare(before[0], after[0] as FieldSection);
+  compare(before[1], after[1] as FieldSection);
+  const kept = new Set<number>();
+  after.slice(2).forEach((section, index) => {
+    const was = origin[index] ?? null;
+    if (was === null) {
+      changes.push({ label: section.heading, value: "added" });
+      return;
+    }
+    kept.add(was);
+    compare(before[2 + was], section);
+  });
+  before.slice(2).forEach((section, index) => {
+    if (!kept.has(index)) changes.push({ label: section.heading, value: "removed" });
+  });
+  return changes;
 }
