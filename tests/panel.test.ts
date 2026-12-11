@@ -160,6 +160,28 @@ async function openPanel(requests: MockRequests, panelOptions: Parameters<typeof
   return view;
 }
 
+/** The three tabs, in the order the strip draws them. */
+const TABS = ["team", "members", "file"] as const;
+
+/** Move the screen to one of the three tabs and wait for it to draw. Orca draws only the selected
+ *  tab, so a test that reaches for a field has to stand on its tab first; a tab the panel
+ *  disabled is refused by Orca, and is reported rather than worked around. */
+async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promise<boolean> {
+  const drawn = view.findAll({ type: "Tab" }).at(TABS.indexOf(tab));
+  if (drawn === undefined || drawn.disabled === true) return false;
+  await view.select({ type: "Tabs" }, tab);
+  await view.settled();
+  return true;
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
+  await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
+
 /** Every string the panel drew, so a claim about what is on screen is a claim about the tree. */
 function drawn(view: TestPanel): string[] {
   const strings: string[] = [];
@@ -196,8 +218,8 @@ test("every problem the worker reported is on the screen", async () => {
       assert.ok(drawn(view).includes(line), `the problem list carries the worker's own line: ${line}`);
     }
     assert.ok(
-      drawn(view).some((text) => text === `${String(statusForTeam(BROKEN_TEAM).problems.length)} counted, the same lines the status line numbers`),
-      "the card numbers one list and says whose: the bar's, so the two surfaces cannot hold two counts of problems",
+      drawn(view).some((text) => text === `${String(statusForTeam(BROKEN_TEAM).problems.length)} counted, the same lines the bar numbers`),
+      "the callout numbers one list and says whose: the bar's, so the two surfaces cannot hold two counts of problems",
     );
     assert.equal(
       statusForTeam(BROKEN_TEAM).bar.text,
@@ -242,7 +264,7 @@ test("a change the worker refuses is named on the screen, and stays where it was
   );
   try {
     await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
-    await view.press({ type: "Button", text: "Save" });
+    await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
     assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
     assert.equal(view.valueOf({ type: "Input", label: "Team name" }), "Delivery, renamed", "and the change stays where it was typed");
@@ -349,8 +371,8 @@ test("a long team file still draws, with nothing dropped", async () => {
       // something drawn, not as text somewhere: a render the host rejected has no card and no
       // lines under it either, which is how this probe first came to pass over a refused panel.
       assert.ok(
-        drawn(view).includes("Held back from Import and Install"),
-        "and the held list is still a card on the screen",
+        drawn(view).includes("Not checked on this computer"),
+        "and the held list is still listed on the screen",
       );
       assert.ok(
         drawn(view).some((text) => text.startsWith("members.0.effort: could not check on this host")),
@@ -530,9 +552,7 @@ test("the path in the Team file box travels with every request the screen makes"
   const view = await openPanel(recording as MockRequests);
   try {
     const path = "/project/chosen/my.team.json";
-    await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
-    await view.press({ type: "Button", text: "Open" });
-    await view.settled();
+    await openFile(view, path);
 
     const lastAsked = (name: string): { target?: { path: string } } | undefined => (seen.get(name) ?? []).at(-1) as { target?: { path: string } } | undefined;
     for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST]) {
@@ -541,8 +561,9 @@ test("the path in the Team file box travels with every request the screen makes"
 
     // Save is the one write, and a write addressed to wherever the worker's own search
     // lands would edit a file this person is not looking at.
+    await showTab(view, "team");
     await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
-    await view.press({ type: "Button", text: "Save" });
+    await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
     const save = lastAsked(SAVE_DOCUMENT_REQUEST);
     assert.equal(save?.target?.path, path, "the save is addressed to the file on screen");
@@ -578,14 +599,13 @@ test("clearing the Team file box and pressing Open asks the plugin's own search 
   };
   const view = await openPanel(recording as MockRequests);
   try {
-    await view.type({ type: "Input", label: "Team file" }, "/project/chosen/my.team.json", { replace: true });
-    await view.press({ type: "Button", text: "Open" });
-    await view.settled();
+    await openFile(view, "/project/chosen/my.team.json");
     assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, "/project/chosen/my.team.json", "the aim is in force");
 
     // Clearing the box is the way back, and it has to be a press like any other: a panel that
     // kept the last aim it was ever given would leave a person unable to get the search back
     // without closing the sidebar.
+    await showTab(view, "file");
     await view.type({ type: "Input", label: "Team file" }, "   ", { replace: true });
     await view.press({ type: "Button", text: "Open" });
     await view.settled();
@@ -594,6 +614,7 @@ test("clearing the Team file box and pressing Open asks the plugin's own search 
     // Typing without pressing changes only the box. The screen answers the last press, so a
     // half-typed path cannot retarget the roster under somebody's cursor.
     const before = asked.length;
+    await showTab(view, "file");
     await view.type({ type: "Input", label: "Team file" }, "/project/half-typed.team.json", { replace: true });
     await view.settled();
     assert.equal(asked.length, before, "and editing the box asks nothing until Open is pressed");
@@ -713,6 +734,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
     try {
       await view.settled();
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
+      await showTab(view, "members");
       assert.deepEqual(
         view.findAll({ type: "Switch" }).map((element) => element.label),
         // The roster's two switches, then the file's two switches per member in the
@@ -727,7 +749,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 
       await view.toggle({ type: "Switch", label: "Member 1 enabled" });
-      await view.press({ type: "Button", text: "Save" });
+      await view.press({ type: "Button", text: /^Save/ });
       await view.settled();
       assert.ok(
         drawn(view).some((text) => text.includes("writes no files")),
@@ -783,7 +805,7 @@ test("a panel that stayed open across a save shows the file as it is now", async
         "the post alone brings the open panel to the file as it now stands",
       );
 
-      await view.press({ type: "Button", text: "Refresh" });
+      await view.press({ type: "IconButton", label: "Refresh" });
       await view.settled();
 
       assert.ok(
@@ -846,7 +868,7 @@ test("a file the shape rules refused is shown as refused, and nothing on it says
       );
       assert.deepEqual(
         callouts.map((element) => element.label),
-        ["The team file was refused by the shape rules"],
+        ["This file doesn't match the team format"],
         "and the one callout drawn is the refusal itself",
       );
       for (const healthy of [
@@ -894,7 +916,7 @@ test("a panel whose worker answered again stops saying it could not answer", asy
       "named by request and by the reason the host gave",
     );
 
-    await view.press({ type: "Button", text: "Refresh" });
+    await view.press({ type: "IconButton", label: "Refresh" });
     await view.settled();
 
     assert.deepEqual(
@@ -965,3 +987,148 @@ test("the panel's count is the worker's count, not the panel's own", async () =>
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// The shell: what the header owns, the three tabs a team is read through, and the file's own
+// setup. The panel draws no CSS of its own, so these are claims about the host's components and
+// the presses they carry: a header the person cannot read, a tab that cannot be reached, or a
+// file row that cannot be pressed is a shell that does not work, whatever words are on it.
+// ---------------------------------------------------------------------------
+
+test("the header holds the team's name, the one badge the check earned, and the presses the screen owns", async () => {
+  const view = await openPanel(answers());
+  try {
+    assert.equal(
+      view.find({ type: "Heading" })?.text,
+      "Delivery",
+      "the heading is the team's own name, which is what tells a person which file they are looking at",
+    );
+    assert.equal(view.findAll({ type: "Badge" }).length, 1, "the header carries one badge, not one per thing the check had to say");
+    const solid = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "solid");
+    assert.deepEqual(
+      solid.map((button) => button.text),
+      ["Save"],
+      "Save is the only solid button on the screen, which is what makes it the thing a person finds first",
+    );
+    const outline = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "outline").map((button) => button.text);
+    assert.ok(outline.includes("New team"), `starting a team is offered beside Save, not buried in a tab; the outline buttons are ${outline.join(", ")}`);
+    assert.deepEqual(
+      view.findAll({ type: "IconButton" }).map((button) => String(button.props["label"])),
+      ["Refresh", "Check again", "File & setup"],
+      "the three presses that belong to the whole screen are icons named for what they do",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the team is read through three tabs, and the members tab counts the roster the worker answered with", async () => {
+  const view = await openPanel(answers());
+  try {
+    assert.deepEqual(
+      view.findAll({ type: "Tab" }).map((tab) => String(tab.props["label"])),
+      ["Team", "Members (2)", "File & setup"],
+      "the count in the members tab is the roster on screen, so a person can see how big the team is before opening it",
+    );
+    assert.equal(view.valueOf({ type: "Tabs" }), "team", "a panel that opens starts on the team, not on its file");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a file nobody could read keeps File & setup reachable and the two field tabs shut", async () => {
+  const broken: readonly (readonly [string, TeamAnswer])[] = [
+    ["unreadable", { state: "unreadable", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file could not be read", cause: "not readable" }],
+    ["invalid", { state: "invalid", path: "/project/work/broken.team.json", origin: "working directory", failure: "the file is not JSON" }],
+    ["refused", { state: "refused", path: "/project/work/broken.team.json", origin: "working directory", failure: "the shape rules refused this file" }],
+  ];
+  for (const [state, answer] of broken) {
+    const view = await openPanel(answers({ [TEAM_STATUS_REQUEST]: answer }));
+    try {
+      const tabs = view.findAll({ type: "Tab" });
+      assert.deepEqual(
+        tabs.map((tab) => [String(tab.props["label"]), tab.disabled === true]),
+        [["Team", true], ["Members (0)", true], ["File & setup", false]],
+        `a ${state} file has no team to edit, so its two field tabs are shut and the file's own tab is not`,
+      );
+      assert.equal(view.valueOf({ type: "Tabs" }), "file", `the ${state} screen opens on the one tab that can still help`);
+      assert.notEqual(view.find({ type: "Input", label: "Team file" }), null, "and the box that names another file is on screen without anyone hunting for it");
+      assert.ok(
+        drawn(view).some((text) => text.includes("broken.team.json")),
+        `the ${state} screen says which file it could not use, in the path the worker answered with`,
+      );
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("the folder button moves the screen to the file's own setup", async () => {
+  const view = await openPanel(answers());
+  try {
+    assert.equal(view.find({ type: "Input", label: "Team file" }), null, "the box is not drawn while the person is on the team");
+    await view.press({ type: "IconButton", label: "File & setup" });
+    await view.settled();
+    assert.notEqual(view.find({ type: "Input", label: "Team file" }), null, "one press from the header stands the person on File & setup");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a row of the found team files opens the file it names, and Enter in the box does the same", async () => {
+  const other = "/project/work/other.team.json";
+  const asked: unknown[] = [];
+  const view = await openPanel(
+    answers({
+      [TEAM_LIST_REQUEST]: { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM, other] },
+      [TEAM_STATUS_REQUEST]: (input: unknown) => {
+        asked.push(structuredClone(input));
+        return CLEAN_TEAM;
+      },
+    }),
+  );
+  try {
+    // Pressing the row is choosing a file, which is the same act as typing the path and pressing
+    // Open; a listing a person can read but not press leaves the file they want unopenable.
+    assert.equal(await showTab(view, "file"), true, "the listing is on File & setup");
+    await view.press({ type: "ListItem", label: "other.team.json" });
+    await view.settled();
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "pressing the row aimed the screen at that file");
+    assert.equal(view.valueOf({ type: "Tabs" }), "team", "and the screen lands on the team that file holds, not on the listing it was pressed from");
+    await showTab(view, "file");
+    assert.equal(view.valueOf({ type: "Input", label: "Team file" }), other, "the box shows the file the press settled on, as though it had been typed");
+
+    // Enter is the same press as the button beside the box.
+    await showTab(view, "file");
+    await view.type({ type: "Input", label: "Team file" }, CHECKED_TEAM, { replace: true, submit: true });
+    await view.settled();
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, CHECKED_TEAM, "Enter in the box aimed the screen too, with no button to find");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("opening a file from the listing carries no half-typed text with it", async () => {
+  const other = "/project/work/other.team.json";
+  const asked: unknown[] = [];
+  const view = await openPanel(
+    answers({
+      [TEAM_LIST_REQUEST]: { current: CHECKED_TEAM, dir: "/project/work", files: [CHECKED_TEAM, other] },
+      [TEAM_STATUS_REQUEST]: (input: unknown) => {
+        asked.push(structuredClone(input));
+        return CLEAN_TEAM;
+      },
+    }),
+  );
+  try {
+    await showTab(view, "file");
+    await view.type({ type: "Input", label: "Team file" }, "/project/work/half-typed.team.json", { replace: true });
+    await view.press({ type: "ListItem", label: "other.team.json" });
+    await view.settled();
+    assert.equal((asked.at(-1) as { target?: { path: string } })?.target?.path, other, "the press asked about the row, not about the text beside it");
+    await showTab(view, "file");
+    assert.equal(view.valueOf({ type: "Input", label: "Team file" }), other, "and the box holds the file that was opened, not what was left typed in it");
+  } finally {
+    await view.unmount();
+  }
+});

@@ -222,6 +222,46 @@ async function openPanel(requests: MockRequests): Promise<TestPanel> {
   return view;
 }
 
+/** Which of the three tabs draws a field: the members' fields live under Members, the box for
+ *  the file under File & setup, and everything else under Team. A field outside the tabs - the
+ *  section that starts a new team - belongs to none of them, and answering `null` leaves the
+ *  screen where it is. */
+function tabFor(label: string): "team" | "members" | "file" | null {
+  if (label.startsWith("Member ")) return "members";
+  if (label === "Team file") return "file";
+  if (label.startsWith("Team name") || label.startsWith("Team description") || label.startsWith("Lead ")) return "team";
+  return null;
+}
+
+/** The three tabs, in the order the strip draws them. */
+const TABS = ["team", "members", "file"] as const;
+
+/** Move the screen to one of the three tabs and wait for it to draw. A tab the panel disabled is
+ *  refused by Orca, so a test asks first: a field of a file that is not a team cannot be reached,
+ *  and reaching for it is the panel's business, not the test's. */
+async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promise<boolean> {
+  const drawn = view.findAll({ type: "Tab" }).at(TABS.indexOf(tab));
+  if (drawn === undefined || drawn.disabled === true) return false;
+  await view.select({ type: "Tabs" }, tab);
+  await view.settled();
+  return true;
+}
+
+/** The control a person reaches for, on the tab that draws it. */
+async function field(view: TestPanel, label: string): Promise<TestElement> {
+  const tab = tabFor(label);
+  if (tab !== null) await showTab(view, tab);
+  return controlFor(view, label);
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
+  await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
+
 function controlFor(view: TestPanel, label: string): TestElement {
   const found = view.find({ label });
   if (found === null) {
@@ -230,8 +270,8 @@ function controlFor(view: TestPanel, label: string): TestElement {
   return found;
 }
 
-function valueOf(view: TestPanel, label: string): unknown {
-  return view.valueOf(controlFor(view, label));
+async function valueOf(view: TestPanel, label: string): Promise<unknown> {
+  return view.valueOf(await field(view, label));
 }
 
 /** Every string the panel drew, so a claim about the screen is a claim about the tree. */
@@ -278,7 +318,7 @@ function createButton(view: TestPanel): TestElement | null {
 }
 
 async function typeNewPath(view: TestPanel, path: string = NEW_PATH): Promise<void> {
-  await view.type(controlFor(view, "New team name"), path, { replace: true });
+  await view.type(await field(view, "New team name"), path, { replace: true });
 }
 
 /** Choose a preset and wait for the worker to be asked about it, as a slow preview would. */
@@ -466,8 +506,8 @@ test("a create the worker answers saved opens the new file as an Open would, and
     await until(() => documentReads.includes(NEW_PATH), "the panel to ask the worker for the new file's document");
     await view.settled();
     assert.equal(created.length, 1, "one create went out");
-    assert.equal(valueOf(view, "Team file"), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
-    assert.equal(valueOf(view, "Team name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
+    assert.equal(await valueOf(view, "Team file"), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
+    assert.equal(await valueOf(view, "Team name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
     assert.deepEqual(
       view.persisted.plugin,
       { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH },
@@ -492,7 +532,7 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
     assert.equal(created.length, 1, "the press reached the worker once");
     const onScreen = drawn(view);
     assert.ok(onScreen.includes(reason), `the worker's reason is what a person reads; the screen says ${onScreen.join(" | ")}`);
-    assert.equal(valueOf(view, "New team name"), NEW_PATH, "the path stays where it was typed");
+    assert.equal(await valueOf(view, "New team name"), NEW_PATH, "the path stays where it was typed");
     assert.ok(onScreen.includes(PREVIEW_TEAM), `the chosen preset is still shown; the screen says ${onScreen.join(" | ")}`);
     for (const name of PREVIEW_MEMBERS) {
       assert.ok(onScreen.includes(name), `with the member "${name}" the person was about to create`);
