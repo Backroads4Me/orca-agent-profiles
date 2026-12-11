@@ -622,7 +622,6 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget, agentFacts
 
 
 /**
-/**
  * Resolve the team file and read it: the one answer every surface speaks from.
  *
  * This is the only place that decides which file is current (D15) and the only place that turns a

@@ -962,6 +962,33 @@ function routingLogDir(home: string, teamPath: string): string {
   return join(home, ".orca", "scripts", "agent-profiles", "dispatch-log", hashKey(resolvePath(teamPath)));
 }
 
+/**
+ * One launch field, read across every place the launch record can sit.
+ *
+ * The values the run actually used are the `effective` ones, so every effective value beats every
+ * requested one, and a requested value answers only where no place carries an effective value.
+ * A blank, a null and an absent value are all the same answer: nothing was recorded.
+ */
+function launchField(records: readonly Record<string, unknown>[], field: "agent" | "model"): string | undefined {
+  for (const set of ["effective", "requested"] as const) {
+    for (const record of records) {
+      const value = asRecord(record[set])[field];
+      if (typeof value === "string" && value.trim() !== "") return value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The agent and model a dispatch ran with, for the routing log.
+ *
+ * `worker-show --json --full` answers the launch as a pair of sets, `requested` and `effective`,
+ * and it keeps that record in more than one place: beside the worker's own data, and inside the
+ * start options the worker was created with, at `result.worker.startOptions.launch`. Every place
+ * is read so a launch recorded in either one is a confirmed launch. A member dispatched with no
+ * model has nothing recorded for it, which stays unconfirmed rather than naming a model nobody
+ * ran.
+ */
 function workerLaunchValues(dispatch: string, deps: CliDeps): LaunchValues {
   try {
     const answer = runOrcaJson(
@@ -971,15 +998,15 @@ function workerLaunchValues(dispatch: string, deps: CliDeps): LaunchValues {
     if (!answer.ok) return { agent: "unconfirmed", model: "unconfirmed", readError: answer.reason };
     const result = asRecord(answer.result);
     const worker = asRecord(result["worker"]);
-    const launch = asRecord(result["launch"] ?? worker["launch"]);
-    const effective = asRecord(launch["effective"]);
-    const agent = effective["agent"];
-    const model = effective["model"];
-    if (typeof agent !== "string" || agent.trim() === "" || typeof model !== "string" || model.trim() === "") {
+    const startOptions = asRecord(worker["startOptions"]);
+    const records = [asRecord(result["launch"]), asRecord(worker["launch"]), asRecord(startOptions["launch"])];
+    const agent = launchField(records, "agent");
+    const model = launchField(records, "model");
+    if (agent === undefined || model === undefined) {
       return {
         agent: "unconfirmed",
         model: "unconfirmed",
-        readError: "worker-show did not report an effective agent and model",
+        readError: "worker-show did not report the agent and model that ran",
       };
     }
     return { agent, model };

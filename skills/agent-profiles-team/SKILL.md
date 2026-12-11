@@ -197,9 +197,9 @@ and the server it runs from: `~/.agents/skills/agent-profiles-team/` and
 `~/.agents/skills/agent-profiles-dispatch/`, one `SKILL.md` in each. An agent loads that guidance
 only where it reads the shared root. pi reads `~/.agents/skills` after its own
 `~/.pi/agent/skills`, and an Orca agent session reads the same root, so a lead running on pi or on
-an Orca agent loads the dispatch skill. claude reads only `~/.claude/skills` and antigravity only
-`~/.gemini/config/skills`, so a lead on either one never sees the copy this install writes, and
-the plugin creates nothing in those two folders.
+an Orca agent loads the dispatch skill. claude reads only `~/.claude/skills`, so the install
+carries the dispatch skill into that folder as a second copy of the shared file's bytes, and
+antigravity reads only `~/.gemini/config/skills`, where this plugin creates nothing at all.
 
 Say that in the report, next to what is configured: name the order the lead has to follow (list the
 enabled profiles, then read the launch fields for the one it chose, then launch), and name the

@@ -411,6 +411,176 @@ test("log add retains the dispatch and marks launch values unconfirmed when work
   }
 });
 
+test("log add reads the launch from the worker's start options and logs it confirmed", async () => {
+  const each = harness();
+  const dispatch = "dispatch-start-options";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  // The shape the host answers today: the launch record sits inside the start options the worker
+  // was created with, and nothing stands at the result's top level.
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worker: {
+              state: "succeeded",
+              startOptions: {
+                agent: "pi",
+                launch: {
+                  requested: { agent: "pi", model: "asked-model", effort: "high" },
+                  effective: { agent: "pi", model: "ran-model", effort: "low" },
+                },
+              },
+            },
+          },
+        }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    assert.doesNotMatch(run.err, /unconfirmed/, "a launch the host recorded is never called unconfirmed");
+    const files = listFiles(join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log"));
+    assert.equal(files.length, 1, "one dispatch creates one entry");
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["launchRead"], "confirmed", "the launch recorded in the start options is a confirmed launch");
+    assert.equal(entry["readError"], undefined, "a confirmed launch carries no read failure");
+    assert.equal(entry["agent"], "pi");
+    assert.equal(entry["model"], "ran-model", "the model that ran is the effective one, not the one that was asked for");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("log add logs a dispatch unconfirmed when neither place holds a launch record", async () => {
+  const each = harness();
+  const dispatch = "dispatch-no-launch";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: { worker: { state: "succeeded", startOptions: { agent: "pi" } } },
+        }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    assert.match(run.err, /launch values are unconfirmed/);
+    const files = listFiles(join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log"));
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["dispatch"], dispatch, "the run is still recorded, with nothing claimed about its launch");
+    assert.equal(entry["agent"], "unconfirmed");
+    assert.equal(entry["model"], "unconfirmed");
+    assert.equal(entry["launchRead"], "unconfirmed");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("log add keeps a member with no recorded model out of the confirmed column", async () => {
+  const each = harness();
+  const dispatch = "dispatch-no-model";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  // How the host records a member dispatched with no model: both sets are there, and the model
+  // and effort in each of them answer nothing.
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worker: {
+              state: "succeeded",
+              startOptions: {
+                agent: "pi",
+                launch: {
+                  requested: { agent: "pi", model: null, effort: null },
+                  effective: { agent: "pi", model: null, effort: null },
+                },
+              },
+            },
+          },
+        }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    assert.match(run.err, /launch values are unconfirmed/);
+    const files = listFiles(join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log"));
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["launchRead"], "unconfirmed", "an empty model in the record is not a model that ran");
+    assert.equal(entry["model"], "unconfirmed", "the entry names no model for a run that recorded none");
+    assert.equal(entry["agent"], "unconfirmed");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
+test("log add falls back to the requested launch where no effective value was recorded", async () => {
+  const each = harness();
+  const dispatch = "dispatch-requested-only";
+  const args = ["orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"];
+  const cli = fakeCli({
+    "orca-ide": {
+      [JSON.stringify(args)]: {
+        stdout: JSON.stringify({
+          ok: true,
+          result: {
+            worker: {
+              state: "succeeded",
+              startOptions: {
+                launch: {
+                  requested: { agent: "antigravity", model: "asked-model", effort: "high" },
+                  effective: { agent: null, model: null, effort: null },
+                },
+              },
+            },
+          },
+        }),
+      },
+    },
+  });
+  const env = { ...cli.env, HOME: cli.home, ORCA_CLI_COMMAND: join(cli.dir, "orca-ide") };
+  try {
+    const run = await each.run(
+      ["log", "add", "--dispatch", dispatch, "--member", "Engineer", "--task", "Trace the report", "--reason", "The code path matches", "--file", each.target],
+      { env },
+    );
+    assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
+    const files = listFiles(join(cli.home, ".orca", "scripts", "agent-profiles", "dispatch-log"));
+    const entry = JSON.parse(readFileSync(files[0] ?? "", "utf8")) as Record<string, unknown>;
+    assert.equal(entry["launchRead"], "confirmed");
+    assert.equal(entry["agent"], "antigravity");
+    assert.equal(entry["model"], "asked-model", "the only recorded values are the requested ones, and they are still the host's");
+  } finally {
+    cli.dispose();
+    each.tree.remove();
+  }
+});
+
 test("summary counts each recorded agent and model and accepts repeated local models", async () => {
   const each = harness();
   const first = ["orchestration", "worker-show", "--dispatch", "dispatch-local", "--json", "--full"];
