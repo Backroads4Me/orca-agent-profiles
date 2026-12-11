@@ -53,12 +53,36 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
 - **When nothing fits**, say which member you fell back to and why, or ask the owner. A silent
   substitution is a decision nobody approved.
 
+## When the worker hits a provider error
+
+`get_profile` answers `pinned` and `fallbacks`: the runs to try, in order, each with its own
+`agent`, `model`, `effort` and a `when` sentence. Use them only for a provider error, meaning the
+agent's model service refused or failed the request (an outage, a rate limit, a capacity error, a
+timeout reaching it). A task that failed on its own merits, such as a failing test, is not one.
+
+1. **Retry once on the same run.** Start the same member again with the same agent, model and
+   effort. Many provider errors pass.
+2. **Never fall back on 401 or 403.** An authentication or permission error means a key or an
+   account needs the owner. Stop and report it, with the error as the host showed it.
+3. **A pinned member never falls back.** When `pinned` is true, or `fallbacks` is empty, stop after
+   the retry and report the error to the owner.
+4. **Otherwise move to the next entry.** Stop the failed worker with
+   `orchestration worker-stop`, then start a fresh worker from the next entry in `fallbacks`, with
+   the same instructions and task. Never continue the failed worker's session on another run. When
+   that run fails the same way, move on to the entry after it; when the list is used up, report.
+5. **Report the switch.** Name the run that failed, the error that made you switch, and the run that
+   took over, in the same report as the result.
+
+If you cannot tell from the host's output whether an error came from the provider, treat it as the
+task's own failure and report it rather than falling back.
+
 ## Report what actually ran
 
 - Name the agent, and the model and effort if you passed them, and what the host returned for the
   worker: its id and its state as the host reports them. Read them back from the host when you can
   rather than repeating what you meant to launch.
-- A fallback you used is named; a fallback you did not use is not mentioned as though it ran.
+- A fallback you used is named, with the error that caused the switch; a fallback you did not use
+  is not mentioned as though it ran.
 - Nothing is reported as run that you did not observe. No id came back, or the call was refused,
   then the honest sentence is that it did not start, with the refusal.
 - Afterwards, check the write scope: run `git status --porcelain` in a `path:` worktree and report

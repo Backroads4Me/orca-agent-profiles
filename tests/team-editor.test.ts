@@ -841,6 +841,7 @@ test("the viewer draws the lead, then one row per member with the slots it choos
         Folders: NOT_SAID,
         Selectable: `auto (the default: ${NOT_SAID})`,
         Fallback: NOT_SAID,
+        Pinned: `not pinned (the default: ${NOT_SAID})`,
         Enabled: `enabled (the default: ${NOT_SAID})`,
         Icon: NOT_SAID,
         Color: NOT_SAID,
@@ -858,6 +859,7 @@ test("the viewer draws the lead, then one row per member with the slots it choos
           "Folders",
           "Selectable",
           "Fallback",
+          "Pinned",
           "Enabled",
           "Icon",
           "Color",
@@ -1750,6 +1752,7 @@ const SHARED_DEFAULT_VALUES: readonly string[] = [
 const SHARED_DEFAULT_NAMES: readonly string[] = [
   "SELECTION_DEFAULT",
   "MEMBER_ENABLED_DEFAULT",
+  "MEMBER_PINNED_DEFAULT",
   "DISPATCH_SKILL_DEFAULT",
   "PROJECT_MODE_DEFAULT",
 ];

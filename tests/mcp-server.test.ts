@@ -422,8 +422,8 @@ test("get_profile returns exactly the fields the lead copies into its launch", a
   const profile = toolValue(answers[1] ?? {});
   assert.deepEqual(
     Object.keys(profile).sort(),
-    ["agent", "effort", "folders", "fallback", "instructions", "model", "selection", "writes"].sort(),
-    "the profile is the five launch fields plus writes, folders and selection, and nothing else",
+    ["agent", "effort", "folders", "fallbacks", "instructions", "model", "pinned", "selection", "writes"].sort(),
+    "the profile is the launch fields, pinned and the ordered fallbacks, plus writes, folders and selection, and nothing else",
   );
   assert.equal(profile["agent"], "pi");
   assert.equal(profile["model"], "local-model");
@@ -463,11 +463,44 @@ test("the top-level fallbacks entry naming the member reaches the lead", async (
       })}\n`,
     },
   });
-  const profile = toolValue(answers[1] ?? {}) as { fallback?: Record<string, unknown> };
-  assert.ok(profile.fallback !== undefined, "a converted team's fallback still reaches the lead");
-  assert.equal(profile.fallback?.["agent"], "claude");
-  assert.equal(profile.fallback?.["model"], "hosted-model", "the fallback's slots are trimmed the same way");
-  assert.equal(profile.fallback?.["effort"], "low");
+  const profile = toolValue(answers[1] ?? {}) as { fallbacks: Record<string, unknown>[] };
+  assert.equal(profile.fallbacks.length, 1, "a team-level fallback reaches the lead");
+  assert.equal(profile.fallbacks[0]?.["agent"], "claude");
+  assert.equal(profile.fallbacks[0]?.["model"], "hosted-model", "the fallback's slots are trimmed the same way");
+  assert.equal(profile.fallbacks[0]?.["effort"], "low");
+});
+
+test("the fallbacks reach the lead in order: the member's own first, then each team-level entry in file order", async () => {
+  const team = validTeam();
+  const members = team["members"] as Record<string, unknown>[];
+  members[1] = { ...members[1] ?? {}, fallback: { agent: "pi", when: "first" } };
+  const answers = await serve([INIT, call(2, "get_profile", { name: "Reviewer" })], {
+    files: {
+      team: `${JSON.stringify({
+        ...team,
+        members,
+        fallbacks: [
+          { for: ["Reviewer"], agent: "claude", when: "second" },
+          { for: ["Engineer"], agent: "codex", when: "not this member's" },
+          { for: ["Engineer", "Reviewer"], agent: "codex", when: "third" },
+        ],
+      })}\n`,
+    },
+  });
+  const profile = toolValue(answers[1] ?? {}) as { pinned: boolean; fallbacks: Record<string, unknown>[] };
+  assert.equal(profile.pinned, false);
+  assert.deepEqual(profile.fallbacks.map((each) => each["when"]), ["first", "second", "third"]);
+});
+
+test("a pinned member reaches the lead pinned, with no fallbacks to try", async () => {
+  const team = validTeam();
+  const members = team["members"] as Record<string, unknown>[];
+  members[1] = { ...members[1] ?? {}, pinned: true };
+  delete members[1]["fallback"];
+  const answers = await serve([INIT, call(2, "get_profile", { name: "Reviewer" })], { files: { team: `${JSON.stringify({ ...team, members })}\n` } });
+  const profile = toolValue(answers[1] ?? {}) as { pinned: boolean; fallbacks: unknown[] };
+  assert.equal(profile.pinned, true);
+  assert.deepEqual(profile.fallbacks, []);
 });
 
 test("a member the team does not have is refused with the members it does have", async () => {
@@ -593,7 +626,7 @@ test("the built server cannot write: the bundle imports no fs write API", () => 
 // ---------------------------------------------------------------------------
 
 /** The fields only the chosen member's answer may carry. */
-const LAUNCH_FIELDS = ["agent", "model", "effort", "instructions", "fallback"] as const;
+const LAUNCH_FIELDS = ["agent", "model", "effort", "instructions", "fallbacks"] as const;
 
 /**
  * The two members Table 2 dispatches between.

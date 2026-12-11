@@ -90,7 +90,7 @@ export type FallbackView = {
 };
 
 /**
- * What `get_profile` returns for one member: exactly these eight fields.
+ * What `get_profile` returns for one member: exactly these nine fields.
  *
  * `agent`, `model` and `effort` are absent when the team leaves that choice to the host, and
  * absent means the key is not in the JSON at all, never `""`: an empty model handed to a
@@ -101,7 +101,12 @@ export type MemberProfile = {
   model?: string;
   effort?: string;
   instructions: string;
-  fallback?: FallbackView;
+  /** `true` when the member may not fall back: a provider error is reported to the owner. */
+  pinned: boolean;
+  /** The runs to try, in order, when the member's own run hits a provider error that persists
+   *  after one retry: the member's own fallback first, then each team-level entry naming it, in
+   *  file order. Empty when the member is pinned or nothing covers it. */
+  fallbacks: FallbackView[];
   writes: boolean;
   folders: string[];
   selection: string;
@@ -132,7 +137,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   list_profiles:
     "List the team's lead and its enabled members for choosing whom to dispatch: name, whenToUse, notFor, writes and selection only. Call this first to choose a member. It deliberately does not return agent, model, effort or instructions: those belong to the chosen member alone, so call get_profile for one member rather than reading every profile.",
   get_profile:
-    "Read the chosen member's launch settings - agent, model, effort, instructions, fallback - plus writes, folders and selection. Pass the exact name from list_profiles. Copy the returned agent, model and effort into the worker-start call yourself, and put the returned instructions at the top of the --spec, above the task: worker-start has no system-prompt flag, so that is the only place a worker reads them. This server never starts a worker and never writes a team file.",
+    "Read the chosen member's launch settings - agent, model, effort, instructions, pinned and the ordered fallbacks - plus writes, folders and selection. Pass the exact name from list_profiles. Copy the returned agent, model and effort into the worker-start call yourself, and put the returned instructions at the top of the --spec, above the task: worker-start has no system-prompt flag, so that is the only place a worker reads them. This server never starts a worker and never writes a team file.",
 };
 
 /** The tools, in the order `tools/list` reports them. */
@@ -342,8 +347,8 @@ export function listProfiles(team: TeamFile): ProfileListing {
  * whitespace is absent, because an empty model means the agent's default. `instructions` is
  * author text and stays verbatim.
  *
- * `fallback` is the member's own, or the top-level `fallbacks[]` entry naming the member,
- * which is how a converted team's fallback still reaches the lead.
+ * `fallbacks` is the member's own fallback first, then every top-level `fallbacks[]` entry
+ * naming the member, in file order: the order the lead tries them in.
  */
 export function getProfile(team: TeamFile, name: string): MemberProfile | undefined {
   const wanted = nameKey(name);
@@ -351,11 +356,14 @@ export function getProfile(team: TeamFile, name: string): MemberProfile | undefi
   const member = enabledMembers(team).find((each) => nameKey(each.name) === wanted);
   if (member === undefined) return undefined;
 
-  const topLevel = (team.fallbacks ?? []).find((entry) => nameListed(entry.for, name));
-  const fallback = member.fallback ?? (topLevel === undefined ? undefined : { agent: topLevel.agent, model: topLevel.model, effort: topLevel.effort, when: topLevel.when });
+  const pinned = member.pinned === true;
+  const topLevel = (team.fallbacks ?? []).filter((entry) => nameListed(entry.for, name));
+  const fallbacks = pinned ? [] : [...(member.fallback === undefined ? [] : [member.fallback]), ...topLevel];
 
   const profile: MemberProfile = {
     instructions: member.instructions ?? "",
+    pinned,
+    fallbacks: fallbacks.map(slotFallback),
     writes: member.writes,
     folders: [...(member.folders ?? [])],
     // The same value `get_profile` answers with, from the same constant; a launch that honours
@@ -368,7 +376,6 @@ export function getProfile(team: TeamFile, name: string): MemberProfile | undefi
   if (model !== undefined) profile.model = model;
   const effort = slotValue("effort", member.effort);
   if (effort !== undefined) profile.effort = effort;
-  if (fallback !== undefined) profile.fallback = slotFallback(fallback);
   return profile;
 }
 

@@ -109,6 +109,9 @@ export const memberSchema = z
     /** Absent means `auto`; the lead may choose the member. */
     selection: selectionSchema.optional(),
     fallback: memberFallbackSchema.optional(),
+    /** `true` keeps the member on its own run: it holds no fallback and no team-level fallback
+     *  names it, so a provider error is reported rather than worked around. Absent means `false`. */
+    pinned: z.boolean().optional(),
     /** Absent means enabled. `false` hides the member from the lead without deleting it. */
     enabled: z.boolean().optional(),
     icon: z.string().optional(),
@@ -315,9 +318,11 @@ export function structureRules(input: unknown): StructureIssue[] {
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();
+  const pinnedKeys = new Set<string>();
   for (const member of members) {
     const key = isRecord(member) ? nameKey(member.name) : undefined;
     if (key) memberKeys.add(key);
+    if (key && isRecord(member) && member.pinned === true) pinnedKeys.add(key);
   }
 
   let hasEnabledAutoWriter = false;
@@ -362,6 +367,9 @@ export function structureRules(input: unknown): StructureIssue[] {
     if (isRecord(member.fallback) && slotValue("effort", member.fallback.effort) !== undefined && slotValue("model", member.fallback.model) === undefined) {
       issues.push({ path: at("fallback.effort"), message: "an effort is only meaningful together with a model" });
     }
+    if (member.pinned === true && member.fallback !== undefined) {
+      issues.push({ path: at("fallback"), message: "a pinned member runs only on its own agent and model, so it holds no fallback" });
+    }
 
     if (
       member.writes === true &&
@@ -387,6 +395,8 @@ export function structureRules(input: unknown): StructureIssue[] {
         // here would show a form two lines for one box.
         if (key !== undefined && !memberKeys.has(key)) {
           issues.push({ path: at(`for.${position}`), message: `"${name}" names no member of this team, so this fallback would never be used` });
+        } else if (key !== undefined && pinnedKeys.has(key)) {
+          issues.push({ path: at(`for.${position}`), message: `"${name}" is pinned, so no fallback may name it` });
         }
       });
     }

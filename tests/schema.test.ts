@@ -238,6 +238,24 @@ test("a lead with neither a model nor an effort is clean", () => {
   assertClean(validateTeam(base(), host()), "the lead's model and effort live in Orca");
 });
 
+test("a pinned member may hold no fallback of its own", () => {
+  const team = base();
+  team.members[1] = { ...team.members[1]!, pinned: true, fallback: { agent: "pi", when: "never" } };
+  assert.match(issueAt(validateTeam(team, host()), "members.1.fallback").message, /pinned/);
+});
+
+test("a team-level fallback may not name a pinned member", () => {
+  const team = base();
+  team.members[2] = { ...team.members[2]!, pinned: true };
+  assert.match(issueAt(validateTeam(team, host()), "fallbacks.0.for.0").message, /pinned/);
+});
+
+test("a pinned member with no fallback is clean", () => {
+  const team = base();
+  team.members[1] = { ...team.members[1]!, pinned: true };
+  assertClean(validateTeam(team, host()), "pinning a member that nothing falls back from is allowed");
+});
+
 test("an unknown schemaVersion above this build reports that a newer plugin wrote the file", () => {
   const team = { ...base(), schemaVersion: CURRENT_SCHEMA_VERSION + 1 };
   assert.match(issueAt(validateTeam(team, host()), "schemaVersion").message, /written by a newer plugin/);

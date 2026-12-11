@@ -25,6 +25,7 @@
 import {
   DISPATCH_SKILL_DEFAULT,
   MEMBER_ENABLED_DEFAULT,
+  MEMBER_PINNED_DEFAULT,
   NOT_SAID,
   PROJECT_MODE_DEFAULT,
   SELECTION_DEFAULT,
@@ -148,6 +149,7 @@ export const PROFILE_FIELDS: readonly FieldSpec[] = [
   { key: "folders", label: "Folders", kind: "paths" },
   { key: "selection", label: "Selectable", kind: "text", defaultText: defaulted(SELECTION_DEFAULT) },
   { key: "fallback", label: "Fallback", kind: "fallback" },
+  { key: "pinned", label: "Pinned", kind: "boolean", words: { on: "pinned", off: "not pinned" }, defaultText: defaulted(MEMBER_PINNED_DEFAULT) },
   { key: "enabled", label: "Enabled", kind: "boolean", words: { on: "enabled", off: "disabled" }, defaultText: defaulted(MEMBER_ENABLED_DEFAULT) },
   { key: "icon", label: "Icon", kind: "text" },
   { key: "color", label: "Color", kind: "text" },

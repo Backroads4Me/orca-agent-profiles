@@ -129,6 +129,7 @@ const MEMBER_FLAGS: Record<string, FlagSpec> = {
   // The values `--selection` accepts; the schema owns the meaning, this only reads the flag.
   selection: { kind: "choice", choices: SELECTIONS },
   enabled: { kind: "boolean-text" },
+  pinned: { kind: "boolean-text" },
   icon: { kind: "text" },
   color: { kind: "text" },
 };
@@ -138,7 +139,6 @@ const LEAD_FLAGS: Record<string, FlagSpec> = {
   name: { kind: "text" },
   bot: { kind: "text" },
   agent: { kind: "text" },
-  model: { kind: "text" },
   instructions: { kind: "text" },
 };
 

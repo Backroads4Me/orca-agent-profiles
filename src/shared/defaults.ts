@@ -53,6 +53,12 @@ export const SELECTION_DEFAULT: Selection = "auto";
  */
 export const MEMBER_ENABLED_DEFAULT = true;
 
+/**
+ * What `pinned` means when the file does not say: the member may fall back. Pinning is the
+ * author's choice to forbid a fallback, so silence leaves the fallbacks the file lists in play.
+ */
+export const MEMBER_PINNED_DEFAULT = "not pinned";
+
 
 /** What a surface says for a key the file never mentions. */
 export const NOT_SAID = "the file does not say";

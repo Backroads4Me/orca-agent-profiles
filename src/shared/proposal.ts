@@ -35,6 +35,7 @@ export const MEMBER_KEY_ORDER = [
   "folders",
   "selection",
   "enabled",
+  "pinned",
   "icon",
   "color",
 ] as const;
@@ -195,6 +196,12 @@ export function setField(
   if (name === "enabled") {
     if (value === false) target["enabled"] = false;
     else delete target["enabled"];
+    return;
+  }
+  // `pinned` is the mirror of `enabled`: absent means false, so only `true` is written.
+  if (name === "pinned") {
+    if (value === true) target["pinned"] = true;
+    else delete target["pinned"];
     return;
   }
   if (isEmptyValue(value) && !required.includes(name)) {
