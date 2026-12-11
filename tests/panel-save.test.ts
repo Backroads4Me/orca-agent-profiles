@@ -224,20 +224,27 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
   return true;
 }
 
+/** The member picker's choices, in the order the file holds the roster. */
+function memberChoices(view: TestPanel): { value: string; label: string }[] {
+  const picker = view.find({ type: "Select", label: "Member" });
+  return (picker?.props["options"] ?? []) as { value: string; label: string }[];
+}
+
 /**
- * Pick a member out of the roster the way a person does: stand on the Members tab and press its row.
+ * Pick a member out of the roster the way a person does: stand on the Members tab and choose it from
+ * the picker.
  *
- * The panel edits one member at a time, so a member's fields are on screen only after its row has
- * been pressed, and the row is what a person uses to say which member they mean.
+ * The panel edits one member at a time, so a member's fields are on screen only after the picker has
+ * been stood on it, and the picker is what a person uses to say which member they mean.
  */
 async function chooseMember(view: TestPanel, name: string): Promise<void> {
   assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
-  const rows = view.findAll({ type: "ListItem" });
-  const row = rows.find((item) => item.label?.startsWith(name) === true);
-  if (row === undefined) {
-    assert.fail(`the roster holds no row for "${name}"; its rows are ${rows.map((item) => String(item.label)).join(", ")}`);
+  const choices = memberChoices(view);
+  const at = choices.findIndex((option) => option.label.startsWith(name));
+  if (at < 0) {
+    assert.fail(`the member picker holds no choice for "${name}"; it offers ${choices.map((option) => option.label).join(", ")}`);
   }
-  await view.press(row);
+  await view.select({ type: "Select", label: "Member" }, String(at));
   await view.settled();
 }
 
@@ -352,10 +359,10 @@ function saveButton(view: TestPanel): TestElement | null {
   return view.find({ type: "Button", text: /^Save/ });
 }
 
-/** The roster's rows, in the order the list draws them, each named by the member it stands for. */
+/** The picker's choices, in the order the file holds the roster, each named by the member it stands for. */
 async function rosterRows(view: TestPanel): Promise<string[]> {
   assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
-  return view.findAll({ type: "ListItem" }).map((row) => String(row.label));
+  return memberChoices(view).map((option) => option.label);
 }
 
 /** Whether the panel draws a Save that can be pressed. */

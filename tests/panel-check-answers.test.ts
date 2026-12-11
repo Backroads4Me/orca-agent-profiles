@@ -116,10 +116,10 @@ test("the screen the check seeds is the screen a press leaves", async () => {
   await seeded.unmount();
 });
 
-test("the screen the check seeds for a member is the screen the two presses leave", async () => {
+test("the screen the check seeds for a member is the screen the two gestures leave", async () => {
   // The check's Members screen stands on the tab and picks the second member out of the roster,
   // because `orca plugin check` sends no gestures. Seeding it is only honest if the screen it draws
-  // is the one a person arrives at by pressing the tab and then that member's row.
+  // is the one a person arrives at by pressing the tab and then choosing that member in the picker.
   const screens = await panelCheckScreens();
   const requests = screens["members tab, second member"]?.requests as MockRequests | undefined;
   if (requests === undefined) throw new Error("the worker answers no Members screen");
@@ -128,16 +128,19 @@ test("the screen the check seeds for a member is the screen the two presses leav
   await pressed.settled();
   await pressed.select({ type: "Tabs" }, "members");
   await pressed.settled();
-  const row = pressed.findAll({ type: "ListItem" }).find((element) => element.label?.startsWith("Reviewer") === true);
-  if (row === undefined) assert.fail(`the roster holds no row for the member the check picks out; it drew ${pressed.findAll({ type: "ListItem" }).map((element) => String(element.label)).join(", ")}`);
-  await pressed.press(row);
+  const choices = (pressed.find({ type: "Select", label: "Member" })?.props["options"] ?? []) as { value: string; label: string }[];
+  const choice = choices.find((option) => option.label.startsWith("Reviewer"));
+  if (choice === undefined) {
+    assert.fail(`the member picker holds no choice for the member the check picks out; it offers ${choices.map((option) => option.label).join(", ")}`);
+  }
+  await pressed.select({ type: "Select", label: "Member" }, choice.value);
   await pressed.settled();
   const opened = pressed.tree();
   await pressed.unmount();
 
   const seeded = await mount(panel, { host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }) });
   await seeded.settled();
-  assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two presses leave");
+  assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two gestures leave");
   // The member's own name is no longer drawn as a heading over its block, so the box that edits
   // that name is what says the editor - and not merely the roster - is on the printed screen.
   assert.equal(

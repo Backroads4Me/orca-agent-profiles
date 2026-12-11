@@ -293,20 +293,33 @@ function controlFor(view: TestPanel, label: string): TestElement {
   return found;
 }
 
+/** The member picker's choices, in the order the file holds the roster. */
+function memberChoices(view: TestPanel): { value: string; label: string }[] {
+  const picker = view.find({ type: "Select", label: "Member" });
+  return (picker?.props["options"] ?? []) as { value: string; label: string }[];
+}
+
+/** The label of the member the picker stands on, which is the member the editor below holds. */
+function pickedMember(view: TestPanel): string | undefined {
+  const at = view.valueOf({ type: "Select", label: "Member" });
+  return memberChoices(view).find((option) => option.value === String(at))?.label;
+}
+
 /**
- * Pick a member out of the roster the way a person does: stand on the Members tab and press its row.
+ * Pick a member out of the roster the way a person does: stand on the Members tab and choose it from
+ * the picker.
  *
- * The panel edits one member at a time, so a member's fields are on screen only after its row has
- * been pressed, and the row is what a person uses to say which member they mean.
+ * The panel edits one member at a time, so a member's fields are on screen only after the picker has
+ * been stood on it, and the picker is what a person uses to say which member they mean.
  */
 async function chooseMember(view: TestPanel, name: string): Promise<void> {
   assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
-  const rows = view.findAll({ type: "ListItem" });
-  const row = rows.find((item) => item.label?.startsWith(name) === true);
-  if (row === undefined) {
-    assert.fail(`the roster holds no row for "${name}"; its rows are ${rows.map((item) => String(item.label)).join(", ")}`);
+  const choices = memberChoices(view);
+  const at = choices.findIndex((option) => option.label.startsWith(name));
+  if (at < 0) {
+    assert.fail(`the member picker holds no choice for "${name}"; it offers ${choices.map((option) => option.label).join(", ")}`);
   }
-  await view.press(row);
+  await view.select({ type: "Select", label: "Member" }, String(at));
   await view.settled();
 }
 
@@ -316,8 +329,8 @@ async function chooseMember(view: TestPanel, name: string): Promise<void> {
  * `owner` is whose field it is - "team", "lead", or one member's own name - and `label` is the short
  * words on the control: "Name", "Bot", "When to use". The screen needs both, because a control's
  * label names only the field and whatever stands over it says whose it is - a group's heading, or
- * the roster row of a member - and a test naming a field has to read the same two things. A member's
- * fields are drawn for one member at a time, so naming a member presses its row in the roster first.
+ * the member the picker stands on - and a test naming a field has to read the same two things. A
+ * member's fields are drawn for one member at a time, so naming a member stands the picker on it.
  */
 async function field(view: TestPanel, owner: string, label: string): Promise<TestElement> {
   if (owner === "team" || owner === "lead") {
@@ -799,33 +812,32 @@ test("the Team tab draws Save above the form and its two groups in the order the
   }
 });
 
-test("the Members tab lists the roster and edits one member, whose two switches open its block", async () => {
+test("the Members tab offers the roster in one picker and edits one member, whose two switches open its block", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     await chooseMember(view, "Builder");
     // One member's editor, in the order a person reads one member: the two decisions about it, the
     // one-line boxes it runs on, then the sentences written for it. The member's name heads nothing -
-    // the row just pressed said which member this is, and the Name box holds those words as the
-    // value a person can edit.
+    // the picker above said which member this is, and the Name box holds those words as the value a
+    // person can edit.
     drawnRun(view, [
       "Enabled", "Can write files",
       "Name", "Agent", "Effort", "Model",
       "When to use", "Not for", "Role prompt",
     ]);
 
-    // The list is how a member is picked, so both members are on screen as rows and only one of them
-    // as fields: the page is as long as one member whatever the team's size.
-    const rows = view.findAll({ type: "ListItem" });
+    // The picker is how a member is picked, so both members are offered and only one of them has
+    // fields on the screen: the page is as long as one member whatever the team's size.
     assert.deepEqual(
-      rows.map((row) => String(row.label)),
+      memberChoices(view).map((option) => option.label),
       ["Verifier", "Builder (off)"],
-      "the roster lists both members in the file's order and marks the one the file holds off",
+      "the picker offers both members in the file's order and marks the one the file holds off",
     );
-    assert.deepEqual(
-      rows.filter((row) => row.props["current"] === true).map((row) => String(row.label)),
-      ["Builder (off)"],
-      "the row a person pressed is the one the screen marks as the member it is editing",
+    assert.equal(
+      pickedMember(view),
+      "Builder (off)",
+      "the member a person picked is the one the screen marks as the member it is editing",
     );
     assert.equal(
       drawn(view).some((line) => line.includes(MEMBER_1.notFor)),
@@ -980,11 +992,11 @@ test("a member added to the draft stays across a refresh of the same bytes and i
     await view.settled();
     await showTab(view, "members");
     // The member a person just asked for is the one on screen, because it is the one with nothing
-    // filled in: its row is in the list and its fields are the editor's.
+    // filled in: the picker offers it and its fields are the editor's.
     assert.deepEqual(
-      view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+      memberChoices(view).map((option) => option.label),
       ["Verifier", "Builder (off)", "New member"],
-      "the roster lists the new member beside the file's two",
+      "the picker offers the new member beside the file's two",
     );
     assert.equal(await valueOf(view, "New member", "Name"), "New member", "the new member is edited like any other");
     await refresh(view);
@@ -992,7 +1004,7 @@ test("a member added to the draft stays across a refresh of the same bytes and i
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
     await refresh(view);
     assert.deepEqual(
-      view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+      memberChoices(view).map((option) => option.label),
       ["Verifier", "Builder (off)"],
       "the other bytes have two members, and the added one is gone",
     );
