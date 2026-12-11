@@ -16,7 +16,7 @@ The owner's list for the current round. Each step lands on local main with its c
 - [x] 4) Errors. With no bot chosen, Install is disabled with a short hint, and nothing errors. Any error clears on Discard or on the next change. Landed 2026-12-11: the Install press reads the lead bot from the draft, so a team whose lead names none draws the button disabled with "Choose a bot to install" beside it and asks the worker for no install, and a bot chosen in the picker readies the press before any save. The refusal of a save, an install answer that says the install did not happen, and a request nobody answered all come down on the next edit, on Discard, on Reload and on opening another team, and Discard stays reachable while one of them stands with no edit held to undo. What the check still holds against the file stays in the check's own list. Suite: 852 tests, all passing.
 - [x] 5) Buttons. One consistent website-like theme: primary filled with the accent color, secondary outlined, no all-black buttons. Landed 2026-12-11: `src/shared/button-theme.ts` is the only place a button style is named, and every press the panel draws spreads one of its three: the filled press, the outlined press, and that outline in the theme's danger colour for the presses that take something away. The panel fills one press at a time, so the filled button is always the write being asked for: the confirm's Confirm while the confirm stands, Install while the screen reads a team, and the empty screen's press that starts a team while no file is open to save. Add member, Add fallback, Open, Discard, Reload, the File & setup shortcut and the section that starts a team all stand outlined, and Remove takes the danger outline. The frame's one control carries the same two styles on its `data-button` attribute, and `src/editor/team-editor.css` paints them only from the theme variables Orca hands a frame, each with a fallback, with hover, focus and disabled rules of its own. The host gives a components panel two style props and no stylesheet, and its one filled variant is painted from the theme's primary token (the paint Orca uses for its own default button): the accent fill Orca uses for its own calls to action is not passed to plugins, so a plugin's filled button is the theme's primary in light and in dark alike, and no colour a person sees was picked by the plugin. A test walks every press the panel draws and every button the frame draws against the theme file, and the stylesheet is checked for both styles, their hover, disabled and focus rules, and for any colour sitting outside a theme variable's fallback. Suite: 860 tests, all passing.
 - [x] 6) Routing log. Also read launch from result.worker.startOptions.launch, so it stops logging "unconfirmed". Landed 2026-12-11: `workerLaunchValues` reads the launch record from every place `worker-show --json --full` puts it (the result's own `launch`, the worker's `launch`, and `result.worker.startOptions.launch`), taking each field from the `effective` set first and from `requested` only where no place records an effective value, so a launch the host recorded is logged `confirmed`. A member dispatched with no model has the field empty in both sets, and that entry stays `unconfirmed` rather than naming a model nobody ran.
-- [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live-check steps (fresh bot, new team, Install, one dispatch) under "Needs you".
+- [x] Finish: one Verifier check over all steps, then a short summary and the owner's live-check steps (fresh bot, new team, Install, one dispatch) under "Needs you".
 
 ## UI redesign checklist
 
@@ -40,31 +40,64 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
+Steps 0 to 6 are on local `main`, nothing pushed. All five checks pass (868 tests). A new user's whole
+path passed against a fake home: new team, choose a bot, Install, the installed server lists the
+members, and a second Install changes nothing. Nothing was checked in the live Orca window.
+
+**Live check**
+1. Create a new bot in Orca.
+2. Close and reopen the panel. Under New team, choose the Reference team, type a name and create it.
+3. Pick the new bot in the lead's Bot list. Leave every agent, model and effort blank.
+4. Press Install. Check the confirm (bot name, 9 members, the files that will change), then Confirm.
+5. Start a new chat with the bot, so it loads its prompt, skills and tool.
+6. Ask it to give the Verifier a small read-only task.
+7. Run `orca-ide orchestration worker-show --dispatch <id> --json --full`. Under
+   `startOptions.launch.effective` the agent should be Orca's default agent and the model empty.
+
+**Decisions, after the live check**
+- Buttons: a panel plugin can only use Orca's own button styles, so the filled Install button takes
+  the theme's primary color, which is near-black in Orca's stock light theme. Keep it, or draw every
+  button outlined?
+- The preset still has a member named "Claude" ("launched only when the owner names it"). Keep it or
+  remove it?
+- The dispatch and team-editing skills still install into the home skill folders. Only the team loop
+  skill moved into the bot's folder. Move those two as well?
+- `dev-docs/` is listed in `.gitignore` but still tracked by git, so a published clone carries these
+  internal notes. Untrack it before publishing?
+
+**Choices made for you**
+- Install replaced the separate Save button. With no bot chosen, edits cannot be saved until one is.
+- Orca needs an agent to launch a worker, so a blank agent uses the one Orca marks as default.
+- The package name `orca-agent-profiles` is unchanged.
+
+## Panel live check (UI redesign)
+
 The panel's live check, now that U4b has drawn it. Orca needs no restart: the plugin runs as a dev
 plugin from this folder and reloads its worker after `npm run build`. Close and reopen the panel,
 open a team file and try:
 
-- The Team tab: the lead offers Name, Bot, Agent and Role prompt, and no Model or Effort. Orca's
+- The Team tab: the lead offers Bot, Agent and Role prompt, and no Name, Model or Effort. Orca's
   own bot settings choose the lead bot's model and effort, so a team file that names
   `lead.model` or `lead.effort` is refused with a line saying so (Ted decided this on
   2026-12-11). A file that still holds either key opens only after both are deleted from it.
 - The header: edit a field and press "Discard changes", which puts every field back to the file.
-  "Reload" is a worded button beside Save that re-reads the file and checks it again.
+  "Reload" is a worded button beside Install that re-reads the file and checks it again.
 - The Model pickers list pi's models. Agent commands are looked up on the worker's PATH and then on
   the PATH of the account's interactive login shell, where pi's installer adds its folder.
 - File & setup: settings that could not be checked on this computer fold into one line, "Couldn't
   check N settings on this computer", which opens to one line for each cause.
-- The Members tab: press a member's "Fallback" handle, fill in the agent, model, effort and when, and
-  save. The when has to say something, because it is the sentence that tells the lead when the other
-  run takes over, and Save refuses a fallback without one. To take the whole fallback back out, choose
-  "None" in its Agent picker and save: the member is left as a file that never mentioned one.
+- The Members tab: press a member's "Fallback" handle, fill in the agent, model, effort and when,
+  and press Install and Confirm. The when has to say something, because it is the sentence that
+  tells the lead when the other run takes over, and the save refuses a fallback without one. To
+  take the whole fallback back out, choose "None" in its Agent picker and press Install and
+  Confirm: the member is left as a file that never mentioned one.
 - The rest of the fixes in one pass: press Reload and watch the badge and the pickers answer again,
   read each "Role prompt" line beside the box it describes, choose from the agent, model, effort,
   roster and "Open a team file" lists, and switch members in the member picker.
 - The Team tab: under "Team fallbacks", press "Add fallback", tick the members it covers, choose its
-  agent, model and effort, write its when, and save. A name the file holds that no member carries is
-  offered ticked as "(no such member)", so it can be unticked. "Remove" takes one entry out, and the
-  last one out takes the `fallbacks` key with it.
+  agent, model and effort, write its when, and press Install and Confirm. A name the file holds that
+  no member carries is offered ticked as "(no such member)", so it can be unticked. "Remove" takes
+  one entry out, and the last one out takes the `fallbacks` key with it.
 
 ## Goal: the MVP
 
@@ -272,6 +305,9 @@ the CLI.
   observable outcome, so it guards structure rather than behavior.
 - The panel's Bot picker has no control that clears a chosen bot, and `team-cli lead set --name ""` writes a blank that the validator refuses, so neither can clear a lead's bot or name.
 - With no bot chosen, Install answers with the bind command's refusal, and the install planner's own refusal is never seen.
+- The suite has a race: tests/agent-facts.test.ts "the gather answers once for every installed
+  agent" can fail because `dev/fake-cli.ts` appends every call to one shared log, so calls made
+  concurrently read each other's lines.
 
 ## Handoff (2026-12-11)
 
