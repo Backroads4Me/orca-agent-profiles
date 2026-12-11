@@ -425,6 +425,22 @@ function keepDocument(next: TeamDocumentAnswer, aim: TeamRequestTarget | undefin
   ]);
 }
 
+/**
+ * Put the draft back to the bytes it was read from. The file is untouched; the fields show what it
+ * says, and the refusal of the save that was not made goes with the change it refused.
+ */
+export function discardDraft(): void {
+  const opened = read(document);
+  const held = read(draft);
+  if (held === null || opened === null || opened.state !== "document") return;
+  set(draft, freshDraft(opened, held.aim));
+  set(saveResult, null);
+  set(openEnded, []);
+  const members = opened.state === "document" ? read(draft)?.doc["members"] : undefined;
+  if (Array.isArray(members)) set(member, Math.max(0, Math.min(read(member), members.length - 1)));
+  set(notice, read(notice).filter((each) => each.kind !== "refused"));
+}
+
 /** What the last save did, for the Save callout; nothing before a save and after the next edit. */
 export function lastSave(): "saved" | "unchanged" | null {
   return read(saveResult);
@@ -760,17 +776,28 @@ function headerCard(): OrcaNode {
         >
           {changes.length === 0 ? "Save" : `Save ${String(changes.length)} ${changes.length === 1 ? "change" : "changes"}`}
         </Button>
+        {/* Discard puts every field back to what the file says. It has nothing to undo, and is
+            disabled, while the draft holds no change. */}
+        <Button
+          variant="outline"
+          icon="close"
+          disabled={changes.length === 0 || read(busy) || saving}
+          onPress={() => discardDraft()}
+        >
+          Discard changes
+        </Button>
         {/* One press does the two things that tell a person whether the screen is current: the
             worker re-runs its check against the file, and the panel re-reads everything it draws.
-            Splitting them into two buttons left a person choosing which of the two facts they
-            wanted, and reading a badge that had not been re-checked. */}
-        <IconButton
+            It carries its word as well as its icon, so it reads as a button at a glance. */}
+        <Button
+          variant="outline"
           icon="refresh"
-          label="Reload"
           tooltip="Re-read the team file and re-check it"
           disabled={read(busy)}
           onPress={() => void reload()}
-        />
+        >
+          Reload
+        </Button>
         {/* The file switching lives in File & setup; this is the shortcut to it, which is what
             keeps "open another file" reachable from the top of the panel in every state. */}
         <IconButton icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
@@ -866,28 +893,36 @@ function reportedLines(reported: readonly TeamStatusIssue[]): OrcaNode {
   );
 }
 
-/** The held, unverified entries, listed where the owner reads the file's own setup. */
+/**
+ * The held, unverified entries, as one line where the owner reads the file's own setup: how many
+ * settings this host could not check. The causes sit closed under it, each said once with the
+ * number of settings it holds, because one missing command holds every setting that names it.
+ */
 function heldEntries(held: readonly TeamStatusIssue[]): OrcaNode {
+  if (held.length === 0) return <Text muted>Every setting was checked on this computer.</Text>;
+  const causes = heldCauses(held);
   return (
     <Collapsible
-      title="Couldn't check on this computer"
-      description="what this host could not answer, counted as no problem"
-      defaultOpen
+      title={`Couldn't check ${String(held.length)} ${held.length === 1 ? "setting" : "settings"} on this computer`}
+      description={`${UNVERIFIED_WORD}, counted as no problem`}
     >
-      {held.length === 0 ? (
-        <Text muted>Nothing is waiting on a fact this host cannot supply.</Text>
-      ) : (
-        <Stack gap="xs">
-          {held.map((issue, index) => (
-            <Row key={positionKey("held", index)} gap="sm" align="start" wrap>
-              <Text muted>{UNVERIFIED_WORD}</Text>
-              <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
-            </Row>
-          ))}
-        </Stack>
-      )}
+      <Stack gap="xs">
+        {causes.map((each, index) => (
+          <Text key={positionKey("held", index)}>{clip(`${each.cause} (${String(each.count)})`)}</Text>
+        ))}
+      </Stack>
     </Collapsible>
   );
+}
+
+/** The distinct causes of held entries, in first-seen order, each with how many entries it holds. */
+export function heldCauses(held: readonly TeamStatusIssue[]): { cause: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const issue of held) {
+    const cause = issue.message.replace(/^could not check on this host: /, "");
+    counts.set(cause, (counts.get(cause) ?? 0) + 1);
+  }
+  return [...counts].map(([cause, count]) => ({ cause, count }));
 }
 
 /** The held draft's changes, or none when no draft belongs to the document on screen. */

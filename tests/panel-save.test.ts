@@ -594,6 +594,31 @@ test("a refusal keeps every edit and says the worker's own reason", async () => 
   }
 });
 
+test("Discard changes puts every field back to the file and writes nothing, even after a refusal", async () => {
+  const reason = "the worker would not write this";
+  const { requests, saved } = panelRequests(filesAsMounted(), {
+    save: () => ({ status: "refused", reason, team: teamAnswerFor(JSON.parse(TEXT_A) as Doc, FILE_A) }),
+  });
+  const view = await openPanel(requests);
+  const discard = (): TestElement | null => view.find({ type: "Button", text: "Discard changes" });
+  try {
+    assert.equal(discard()?.disabled, true, "with nothing held there is nothing to discard");
+    await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
+    await view.toggle(await field(view, "Builder", "Enabled"));
+    await pressSave(view);
+    assert.ok(drawn(view).includes(reason), "the refusal is on screen before the discard");
+    assert.equal(discard()?.disabled, false, "with edits held, Discard changes can be pressed");
+    await view.press({ type: "Button", text: "Discard changes" });
+    assert.equal(await valueOf(view, "lead", "Role prompt"), LEAD_A.instructions, "the typed box holds the file's text again");
+    assert.equal(await valueOf(view, "Builder", "Enabled"), false, "and the switch is back where the file has it");
+    assert.equal(pressableSave(view), false, "nothing is left for Save to send");
+    assert.ok(!drawn(view).includes(reason), "the refusal of the discarded change goes with it");
+    assert.equal(saved.length, 1, "the discard itself sent nothing");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a second press while a save is in flight sends nothing more", async () => {
   let release: ((value: SetMemberResult) => void) | undefined;
   const inFlight = new Promise<SetMemberResult>((resolve) => {
