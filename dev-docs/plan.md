@@ -10,7 +10,7 @@ tree is the `pre-overhaul` tag.
 The owner's list for the current round. Each step lands on local main with its checks passing.
 
 - [x] 0) Plan update. The install live check is recorded as done under Handoff, the standing rule sits under Rules, and this checklist sits at the top of the page.
-- [ ] 1) Generic defaults (part 1a landed: a member with blank agent, model and effort now validates, saves, installs, is listed and fetched, and dispatches on Orca's default agent, which the lead reads from `agent installed --json` at dispatch time; the personal-string grep and the panel's new-team defaults remain). Bot picker starts empty. No lead name field. Team name starts empty. Every member's agent, model and effort start blank. Blank fields must still dispatch: leave them out of the launch so Orca uses its defaults (today blank agents can't dispatch, so this is the riskiest step), and add a test where a member with all three blank dispatches. Then grep shipped files for ted, rusty, orca-agent-profiles, dev-docs, plan.md, npm, flare, qwen and make them generic.
+- [x] 1) Generic defaults (parts 1a-1c landed: a member with blank agent, model and effort validates, saves, installs, is listed and fetched, and dispatches on Orca's default agent, which the lead reads from `agent installed --json` at dispatch time; the panel's new-team fields start blank and the bot picker starts empty; the shipped-file grep is done and keeps only hits that are correct for any user). Bot picker starts empty. No lead name field. Team name starts empty. Every member's agent, model and effort start blank. Blank fields must still dispatch: leave them out of the launch so Orca uses its defaults (today blank agents can't dispatch, so this is the riskiest step), and add a test where a member with all three blank dispatches. Then grep shipped files for ted, rusty, orca-agent-profiles, dev-docs, plan.md, npm, flare, qwen and make them generic.
 - [ ] 2) Team loop skill. Make it fully generic, with no repo or plan path. Wherever it says "escalate", it means stop and ask the user, and never change a member's agent, model or effort. Install it into the chosen bot's own folder (~/.orca/bots/<slug>/skills/), not ~/.claude/skills or ~/.agents/skills, and remove the copy already in the owner's home folders. If Orca doesn't load skills from the bot folder, stop this step and note it under Needs you.
 - [ ] 3) Install = save. One Install button saves the team and installs. Replace the Preview wall of text with a short confirm: bot, member count, and files that will change, flagging SOUL.md if it will be overwritten. Installing twice must be safe.
 - [ ] 4) Errors. With no bot chosen, Install is disabled with a short hint, and nothing errors. Any error clears on Discard or on the next change.
@@ -270,6 +270,8 @@ the CLI.
 - `tests/mcp-copy.test.ts` holds a test that reads the installer's own source with regular
   expressions. Its note says swapping the policy door for the writer's own would change no
   observable outcome, so it guards structure rather than behavior.
+- The panel's Bot picker has no control that clears a chosen bot, and `team-cli lead set --name ""` writes a blank that the validator refuses, so neither can clear a lead's bot or name.
+- With no bot chosen, Install answers with the bind command's refusal, and the install planner's own refusal is never seen.
 
 ## Handoff (2026-12-11)
 
