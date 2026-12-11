@@ -40,6 +40,7 @@ import { nodeReadFs } from "../src/shared/team-target.ts";
 import {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   PANEL_REQUESTS,
@@ -51,6 +52,7 @@ import {
   TEAM_STATUS_REQUEST,
   type AgentChoices,
   type BindCommandAnswer,
+  type BotInstallAnswer,
   type NewTeamPreview,
   type PanelRequestName,
   type SetMemberResult,
@@ -259,6 +261,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     const team = await ask<TeamAnswer>(orca, TEAM_STATUS_REQUEST, undefined);
     const document = await ask<TeamDocumentAnswer>(orca, TEAM_DOCUMENT_REQUEST, undefined);
     const bind = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);
+    const botInstall = await ask<BotInstallAnswer>(orca, BOT_INSTALL_REQUEST, { action: "preview" });
     const preview = await ask<NewTeamPreview>(orca, NEW_TEAM_PREVIEW_REQUEST, undefined);
     const recheck = await ask<WorkerStatus>(orca, RECHECK_REQUEST, undefined);
     const choices = await ask<AgentChoices>(orca, AGENT_CHOICES_REQUEST, undefined);
@@ -283,6 +286,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       [TEAM_STATUS_REQUEST]: team,
       [TEAM_DOCUMENT_REQUEST]: document,
       [BIND_COMMAND_REQUEST]: bind,
+      [BOT_INSTALL_REQUEST]: botInstall,
       [AGENT_CHOICES_REQUEST]: choices,
       [NEW_TEAM_PREVIEW_REQUEST]: preview,
       [RECHECK_REQUEST]: recheck,
@@ -344,6 +348,7 @@ const ANSWER_TYPE: Record<PanelRequestName, string> = {
   [NEW_TEAM_PREVIEW_REQUEST]: "NewTeamPreview",
   [CREATE_TEAM_REQUEST]: "SetMemberResult",
   [BIND_COMMAND_REQUEST]: "BindCommandAnswer",
+  [BOT_INSTALL_REQUEST]: "BotInstallAnswer",
   [AGENT_CHOICES_REQUEST]: "AgentChoices",
 };
 
@@ -358,6 +363,7 @@ const ANSWER_CONST: Record<PanelRequestName, string> = {
   [NEW_TEAM_PREVIEW_REQUEST]: "PREVIEW",
   [CREATE_TEAM_REQUEST]: "CREATE",
   [BIND_COMMAND_REQUEST]: "BIND",
+  [BOT_INSTALL_REQUEST]: "BOT_INSTALL",
   [AGENT_CHOICES_REQUEST]: "CHOICES",
 };
 /** What the file behind a scenario is called, in the names of its answers. */
@@ -468,6 +474,7 @@ import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
   AgentChoices,
   BindCommandAnswer,
+  BotInstallAnswer,
   NewTeamPreview,
   SetMemberResult,
   TeamAnswer,

@@ -38,9 +38,9 @@
 // worker into a mock host to check the plugin, and a worker that installed its MCP server or
 // ran a probe at that moment would be changing the host during a check - and a check has to
 // be runnable anywhere, including a CI box with no Orca data and no `~/.orca` at all. The
-// guard reads the environment variables Orca and the dev harness set, and it is the only
-// guard a team-file write meets: the install in `runCheck`, the editor's save in `saveDocument`
-// and the create in `createTeamFromPreset` each consult it before they touch the disk.
+// guard reads the environment variables Orca and the dev harness set, and every write route
+// checks it before touching disk or running a bot command: the stable install, team save/create
+// and the owner's explicit bot install.
 
 import { hostname, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -66,6 +66,7 @@ import {
   CREATE_TEAM_REQUEST,
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   FILE_LEFT_AS_IT_IS,
   NEW_TEAM_PREVIEW_REQUEST,
   RECHECK_REQUEST,
@@ -82,6 +83,8 @@ import {
   statusTone,
   UNVERIFIED_WORD,
   type BindCommandAnswer,
+  type BotInstallInput,
+  type BotInstallAnswer,
   type AgentChoices,
   type CreateTeamInput,
   type NewTeamPreview,
@@ -95,6 +98,7 @@ import {
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
+import { installToBot, previewBotInstall } from "./bot-install.ts";
 import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
@@ -128,6 +132,7 @@ export const OPEN_TEAM_SENTENCE = "Agent Profiles: open the Agent Profiles panel
 export {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   CREATE_TEAM_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   RECHECK_REQUEST,
@@ -377,7 +382,7 @@ export type WorkerDeps = {
   /** The host facts, gathered once per check. */
   hostFacts(env: Env): IdentityHostFacts;
   /**
-   * Runs one host command for the agent-facts gather; `runCliAsync` under a
+   * Runs one host command for agent facts or bot installation; `runCliAsync` under a
    * per-command timeout when absent. Tests hand the fakes' runner here, so no
    * suite reaches this machine's `pi`, `agy` or `claude`.
    */
@@ -1451,6 +1456,36 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   registerRequest(BIND_COMMAND_REQUEST, async (input: TargetedRequest | undefined) =>
     bindCommand(deps, await teamAnswerForRequest(input, await agentFacts.facts())),
   );
+  registerRequest(BOT_INSTALL_REQUEST, async (input: BotInstallInput) => {
+    if (underPluginCheck(deps.env)) {
+      return { state: "refused", reason: "a plugin check writes no files and does not run bot commands" } satisfies BotInstallAnswer;
+    }
+    if (input === undefined || input === null || typeof input !== "object" || (input.action !== "preview" && input.action !== "install")) {
+      return { state: "refused", reason: "the bot install request did not name a supported action" } satisfies BotInstallAnswer;
+    }
+    if (input.action === "install" && typeof input.previewHash !== "string") {
+      return { state: "refused", reason: "the bot install request did not carry the preview being confirmed" } satisfies BotInstallAnswer;
+    }
+    const host = await agentFacts.facts();
+    const { answer, loaded } = readTeamAnswer(deps, requestedTarget(deps, input), host);
+    if (answer.state !== "team" || loaded === undefined) {
+      return { state: "refused", reason: `there is no saved team file to install: ${refusalFor(answer)}` } satisfies BotInstallAnswer;
+    }
+    const binding = bindCommand(deps, answer);
+    if (binding.state !== "ready") {
+      return { state: "refused", reason: binding.reason } satisfies BotInstallAnswer;
+    }
+    const installDeps = {
+      env: deps.env,
+      roots: deps.roots,
+      writeFs: deps.writeFs,
+      skillBytes: deps.skillBytes,
+      ...(deps.runAgentCommand === undefined ? {} : { run: deps.runAgentCommand }),
+    };
+    return input.action === "preview"
+      ? previewBotInstall(installDeps, loaded, binding.serverPath)
+      : installToBot(installDeps, loaded, binding.serverPath, input.previewHash);
+  });
   // Check again is the owner's act of re-asking the host: the snapshot is gathered
   // afresh before the status is rebuilt, so the answer carries what the binaries say now.
   registerRequest(RECHECK_REQUEST, async (input: TargetedRequest | undefined) => {

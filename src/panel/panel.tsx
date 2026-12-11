@@ -71,6 +71,7 @@ import type { OrcaNode, PanelContext } from "orca";
 import {
   AGENT_CHOICES_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   FILE_LEFT_AS_IT_IS,
   isAimedPathRefusal,
   UNVERIFIED_WORD,
@@ -93,6 +94,8 @@ import {
   type TeamStatusIssue,
   type AgentChoices,
   type BindCommandAnswer,
+  type BotInstallAnswer,
+  type BotInstallInput,
   type TeamDocumentAnswer,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -146,6 +149,7 @@ const detail = atom<TeamAnswer | null>(null);
  * An unanswered request keeps the atom null, and a state with no command draws no command.
  */
 const bind = atom<BindCommandAnswer | null>(null);
+const botInstall = atom<BotInstallAnswer | null>(null);
 /**
  * What this computer can offer a profile, as the worker's last host gather answered it:
  * the installed agents, each with the models and efforts it offers. The panel asks no host
@@ -541,6 +545,7 @@ async function load(): Promise<void> {
   // fails re-adds its own line as it fails.
   set(notice, []);
   set(droppedEdits, []);
+  set(botInstall, null);
   set(busy, true);
   try {
     await Promise.all([
@@ -639,6 +644,7 @@ async function saveDraft(): Promise<void> {
     // worker what the file says. A refusal keeps the draft: the file is as it was.
     if (result !== undefined && result.status !== "refused") {
       set(draft, null);
+      set(botInstall, null);
       set(saveResult, result.status);
       const reread = held.aim === undefined ? undefined : { target: held.aim };
       await ask(TEAM_DOCUMENT_REQUEST, () => plugin.request(TEAM_DOCUMENT_REQUEST, reread, options()), (next) => keepDocument(next, held.aim));
@@ -647,8 +653,30 @@ async function saveDraft(): Promise<void> {
       // person typed at the screen. A refusal wrote nothing, and is not re-asked.
       await ask(BIND_COMMAND_REQUEST, () => plugin.request(BIND_COMMAND_REQUEST, reread, options()), (next) => set(bind, next));
     }
+
   } finally {
     saving = false;
+    set(busy, false);
+  }
+}
+
+async function requestBotInstall(action: "preview" | "install", previewHash?: string): Promise<void> {
+  if (read(busy)) return;
+  const opened = read(document);
+  const held = read(draft);
+  if (opened === null || opened.state !== "document" || held === null) return;
+  if (changesFor(held.file, held.doc, held.origin).length > 0) return;
+  const targetRequest = held.aim === undefined ? { target: { path: opened.path } } : { target: held.aim };
+  let input: BotInstallInput;
+  if (action === "preview") input = { action, ...targetRequest };
+  else {
+    if (previewHash === undefined) return;
+    input = { action, previewHash, ...targetRequest };
+  }
+  set(busy, true);
+  try {
+    await ask(BOT_INSTALL_REQUEST, () => plugin.request(BOT_INSTALL_REQUEST, input, options()), (answer) => set(botInstall, answer));
+  } finally {
     set(busy, false);
   }
 }
@@ -1419,6 +1447,7 @@ function TeamTab(): OrcaNode {
       <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
       {doc === null ? null : <FieldGroup block={teamBlock(doc)} doc={doc} />}
       {doc === null ? null : <FieldGroup block={leadBlock(doc)} doc={doc} />}
+      {doc === null ? null : <BotInstallCard />}
       {doc === null ? null : <TeamFallbacks doc={doc} />}
     </Stack>
   );
@@ -1941,6 +1970,123 @@ function tooLongToDraw(longest: number): string {
   return `The longer of the two lines runs to ${String(longest)} characters, which is too long to show here. Pasted, a line this screen cut to fit would register a tool that starts something other than this plugin's server, so no part of it is drawn. Open the team file from a folder with a shorter name, and the lines come back.`;
 }
 
+function installDiff(file: Extract<BotInstallAnswer, { state: "preview" }>["files"][number]): string {
+  const before = file.before.split("\n");
+  const after = file.after.split("\n");
+  let prefix = 0;
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < before.length - prefix &&
+    suffix < after.length - prefix &&
+    before[before.length - suffix - 1] === after[after.length - suffix - 1]
+  ) suffix += 1;
+  return [
+    `--- ${file.path}`,
+    `+++ ${file.path}`,
+    ...before.slice(0, prefix).map((line) => ` ${line}`),
+    ...before.slice(prefix, before.length - suffix).map((line) => `-${line}`),
+    ...after.slice(prefix, after.length - suffix).map((line) => `+${line}`),
+    ...before.slice(before.length - suffix).map((line) => ` ${line}`),
+  ].join("\n");
+}
+
+function installDiffChunks(diff: string): string[] | undefined {
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const line of diff.split("\n")) {
+    if (line.length > MAX_TEXT) return undefined;
+    const next = chunk === "" ? line : `${chunk}\n${line}`;
+    if (next.length > MAX_TEXT) {
+      chunks.push(chunk);
+      chunk = line;
+    } else {
+      chunk = next;
+    }
+  }
+  if (chunk !== "") chunks.push(chunk);
+  return chunks;
+}
+
+function BotInstallCard(): OrcaNode {
+  const answer = read(botInstall);
+  const held = read(draft);
+  const dirty = held === null || changesFor(held.file, held.doc, held.origin).length > 0;
+  const diffs = answer?.state === "preview"
+    ? answer.files.map((file) => ({ file, chunks: installDiffChunks(installDiff(file)) }))
+    : [];
+  const tooLarge = diffs.some(({ chunks }) => chunks === undefined);
+  return (
+    <Card title="Install to bot" description={clipProp("Preview the files for the lead bot. Nothing is written until you confirm the preview.")}>
+      <Stack gap="sm">
+        {dirty ? <Text muted>Save the team file before previewing an install.</Text> : null}
+        <Button
+          variant="outline"
+          tone="accent"
+          disabled={read(busy) || dirty}
+          onPress={() => void requestBotInstall("preview")}
+        >
+          Preview install
+        </Button>
+        {answer === null ? null : answer.state === "missingBot" ? (
+          <Callout tone="warning" title="Create the lead bot first" icon="warning">
+            <Text muted>{clip(answer.reason)}</Text>
+          </Callout>
+        ) : answer.state === "refused" ? (
+          <Callout tone="warning" title="Install preview refused" icon="warning">
+            <Text muted>{clip(answer.reason)}</Text>
+          </Callout>
+        ) : answer.state === "stale" ? (
+          <Callout tone="warning" title="Review a fresh preview" icon="warning">
+            <Text muted>{clip(answer.reason)}</Text>
+          </Callout>
+        ) : answer.state === "partial" ? (
+          <Callout tone="warning" title="Install incomplete" icon="warning">
+            <Stack gap="xs">
+              <Text muted>{clip(answer.reason)}</Text>
+              {answer.files.map((file, index) => <Text key={positionKey("bot-install-partial", index)}>{`${file.wrote ? "Written" : "Unchanged"}: ${clip(file.path)}`}</Text>)}
+            </Stack>
+          </Callout>
+        ) : answer.state === "installed" ? (
+          <Callout tone="success" title="Bot configured" icon="check">
+            <Stack gap="xs">
+              {answer.files.map((file, index) => <Text key={positionKey("bot-install-result", index)}>{`${file.wrote ? "Written" : "Already matched"}: ${clip(file.path)}`}</Text>)}
+              <Text muted>{answer.registeredTool ? "The profiles MCP tool was registered." : "The profiles MCP tool was already registered."}</Text>
+            </Stack>
+          </Callout>
+        ) : answer.state === "preview" ? (
+          <Stack gap="sm">
+            {answer.files.map((file, index) => {
+              const chunks = diffs[index]?.chunks;
+              return (
+                <Stack key={positionKey("bot-install-preview", index)} gap="xs">
+                  <Text>{file.path}</Text>
+                  {file.unchanged
+                    ? <Text muted>Already matches.</Text>
+                    : chunks === undefined
+                      ? <Text muted>The diff is too large to show safely; this install is withheld.</Text>
+                      : chunks.map((chunk, part) => <Code key={positionKey(`bot-install-diff.${index}`, part)} block>{chunk}</Code>)}
+                </Stack>
+              );
+            })}
+            <Text muted>{answer.registerTool ? "The profiles MCP tool will also be registered on the bot." : "The profiles MCP tool is already registered."}</Text>
+            {tooLarge ? null : (
+              <Button
+                variant="solid"
+                tone="accent"
+                disabled={read(busy) || dirty}
+                onPress={() => void requestBotInstall("install", answer.previewHash)}
+              >
+                Install to bot
+              </Button>
+            )}
+          </Stack>
+        ) : null}
+      </Stack>
+    </Card>
+  );
+}
+
 /**
  * The one instruction that binds the lead's bot to the file on screen.
  *
@@ -1967,6 +2113,7 @@ function BindCommandCard(): OrcaNode {
       </Callout>
     );
   }
+
   // What one text child may carry is the bound, and this check is what lets the two commands
   // below be drawn unclipped: `clip` would end a longer line at `MAX_TEXT` with an ellipsis, and
   // the ellipsis would be the only sign the owner could see.

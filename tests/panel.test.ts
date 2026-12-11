@@ -27,6 +27,7 @@ import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
 import {
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   NEW_TEAM_PREVIEW_REQUEST,
   PANEL_REQUESTS,
   RECHECK_REQUEST,
@@ -37,6 +38,7 @@ import {
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   type BindCommandAnswer,
+  type BotInstallAnswer,
   type TeamDocumentAnswer,
   type SetMemberResult,
   type TeamList,
@@ -157,6 +159,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
     [TEAM_DOCUMENT_REQUEST]: { state: "unavailable", reason: "no document was asked for in this scenario", team } satisfies TeamDocumentAnswer,
     [RECHECK_REQUEST]: said,
     [BIND_COMMAND_REQUEST]: bindAnswerFor(team),
+    [BOT_INSTALL_REQUEST]: { state: "refused", reason: "a plugin check writes no files and does not run bot commands" } satisfies BotInstallAnswer,
     [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     ...overrides,
   };
@@ -560,6 +563,53 @@ test("the check fixture answers the names the worker registers", () => {
   }
 });
 
+test("the lead bot install is previewed before the panel confirms it", async () => {
+  const opened: TeamDocumentAnswer = {
+    state: "document",
+    path: CHECKED_TEAM,
+    text: validTeamText(),
+    hash: "a".repeat(64),
+  };
+  const inputs: unknown[] = [];
+  const view = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_INSTALL_REQUEST]: (input) => {
+      inputs.push(structuredClone(input));
+      const request = input as { action?: string };
+      return request.action === "preview"
+        ? {
+            state: "preview",
+            bot: "lead-bot",
+            previewHash: "preview-token",
+            files: [{ path: "/fake/.orca/bots/lead-bot/SOUL.md", before: "old\n", after: "new\n", unchanged: false }],
+            registerTool: true,
+          } satisfies BotInstallAnswer
+        : {
+            state: "installed",
+            bot: "lead-bot",
+            files: [{ path: "/fake/.orca/bots/lead-bot/SOUL.md", wrote: true }],
+            registeredTool: true,
+          } satisfies BotInstallAnswer;
+    },
+  }));
+  try {
+    await view.press({ type: "Button", text: "Preview install" });
+    await view.settled();
+    assert.ok(drawn(view).some((text) => text.includes("-old")), "the current SOUL text appears as a removal in the preview");
+    assert.ok(drawn(view).some((text) => text.includes("+new")), "the proposed SOUL text appears as an addition in the preview");
+    assert.equal(inputs.length, 1, "preview is a read-only request before any install");
+    assert.equal((inputs[0] as { action: string }).action, "preview");
+
+    await view.press({ type: "Button", text: "Install to bot" });
+    await view.settled();
+    assert.equal(inputs.length, 2, "the owner confirms with a separate press");
+    assert.deepEqual(inputs[1], { action: "install", previewHash: "preview-token", target: { path: CHECKED_TEAM } });
+    assert.ok(drawn(view).includes("The profiles MCP tool was registered."), "the panel shows the worker's install result");
+  } finally {
+    await view.unmount();
+  }
+});
+
 /**
  * The file `plugin check` renders from is the checked-in fixture, byte for byte. Without
  * this, `dist/panel.check.ts` could still show a screen the panel stopped drawing: the
@@ -594,6 +644,7 @@ test("the panel and the worker are wired by the names they are meant to use", ()
     [
       "agent-profiles.agentChoices",
       "agent-profiles.bindCommand",
+      "agent-profiles.botInstall",
       "agent-profiles.createTeam",
       "agent-profiles.newTeamPreview",
       "agent-profiles.recheck",

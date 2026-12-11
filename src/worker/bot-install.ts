@@ -1,0 +1,254 @@
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+
+import { DISPATCH_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
+import { assertTestSafePath } from "../shared/paths-node.ts";
+import {
+  noExitText,
+  readEnvelope,
+  resolveOrcaCli,
+  runCliAsync,
+  stderrText,
+  type CliResult,
+  type Env,
+} from "../shared/cli.ts";
+import { DISPATCH_SKILL_DEFAULT } from "../shared/defaults.ts";
+import type { ReadableTeamFile } from "./teams.ts";
+import {
+  equalBytes,
+  observedBytes,
+  preWriteState,
+  writeObservedFile,
+  type PreWriteState,
+  type WriteFs,
+} from "./fs-writer.ts";
+import { botToolCommand } from "./mcp-copy.ts";
+import type { BotInstallAnswer } from "../shared/protocol.ts";
+
+export type BotInstallDeps = {
+  env: Env;
+  roots: PathRoots;
+  writeFs: WriteFs;
+  skillBytes(name: string): Uint8Array;
+  run?: (command: string, args: readonly string[]) => Promise<CliResult>;
+};
+
+type Plan = {
+  bot: string;
+  files: Array<{ path: string; before: string; exists: boolean; bytes: Uint8Array; observed: PreWriteState }>;
+  serverPath: string;
+  registerTool: boolean;
+  previewHash: string;
+};
+
+const TOOL_NAME = "agent-profiles";
+const COMMAND_TIMEOUT_MS = 15_000;
+
+function failureText(result: CliResult): string {
+  if (result.exit === null) return noExitText(result);
+  return stderrText(result) || `exited ${String(result.exit)}`;
+}
+
+async function run(deps: BotInstallDeps, args: readonly string[]): Promise<CliResult> {
+  const command = resolveOrcaCli(deps.env);
+  return deps.run === undefined
+    ? runCliAsync(command, args, { env: deps.env, timeoutMs: COMMAND_TIMEOUT_MS })
+    : deps.run(command, args);
+}
+
+function botNames(value: unknown): string[] | undefined {
+  const records = Array.isArray(value)
+    ? value
+    : typeof value === "object" && value !== null && Array.isArray((value as { bots?: unknown }).bots)
+      ? (value as { bots: unknown[] }).bots
+      : undefined;
+  if (records === undefined) return undefined;
+  const names: string[] = [];
+  for (const record of records) {
+    if (typeof record === "string") {
+      if (record === "") return undefined;
+      names.push(record);
+      continue;
+    }
+    if (typeof record !== "object" || record === null) return undefined;
+    const item = record as { name?: unknown; id?: unknown; slug?: unknown };
+    const name = typeof item.name === "string"
+      ? item.name
+      : typeof item.id === "string"
+        ? item.id
+        : typeof item.slug === "string"
+          ? item.slug
+          : undefined;
+    if (name === undefined || name === "") return undefined;
+    names.push(name);
+  }
+  return names;
+}
+
+function currentFile(path: string, fs: WriteFs): { before: string; exists: boolean; observed: PreWriteState } {
+  const observed = preWriteState(path, fs);
+  if (observed.kind === "blocked") throw new Error(`${path} could not be observed: ${observed.cause}`);
+  const entry = fs.entry(path);
+  if (observed.kind === "absent") {
+    if (entry.kind !== "absent") throw new Error(`${path} changed while the install preview was being read`);
+    return { before: "", exists: false, observed };
+  }
+  if (entry.kind !== "file") throw new Error(`${path} is ${entry.kind}, not a regular file`);
+  const bytes = observedBytes(observed);
+  if (bytes === undefined) throw new Error(`${path} could not be read`);
+  try {
+    return { before: new TextDecoder("utf-8", { fatal: true }).decode(bytes), exists: true, observed };
+  } catch {
+    throw new Error(`${path} is not valid UTF-8 text`);
+  }
+}
+
+function requireDirectory(path: string, fs: WriteFs): void {
+  assertTestSafePath(path);
+  const entry = fs.entry(path);
+  if (entry.kind !== "directory") throw new Error(`${path} is ${entry.kind}, not an existing directory`);
+}
+
+function checkWritableParents(botDir: string, fs: WriteFs): void {
+  for (const path of [join(botDir, "skills"), join(botDir, "skills", "dispatch"), join(botDir, "teams")]) {
+    assertTestSafePath(path);
+    const kind = fs.entry(path).kind;
+    if (kind !== "absent" && kind !== "directory") throw new Error(`${path} is ${kind}, not a directory`);
+  }
+}
+
+function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serverPath: string): string {
+  const hash = createHash("sha256");
+  hash.update(JSON.stringify({
+    bot,
+    registerTool,
+    serverPath,
+    files: files.map(({ path, before, exists, bytes }) => [path, before, exists, Buffer.from(bytes).toString("base64")]),
+  }));
+  return hash.digest("hex");
+}
+
+async function makePlan(deps: BotInstallDeps, team: ReadableTeamFile, serverPath: string): Promise<Plan | BotInstallAnswer> {
+  const bot = team.team.lead.bot;
+  const listArgs = ["bot", "list", "--json"];
+  const listed = readEnvelope(listArgs, await run(deps, listArgs));
+  if (!listed.ok) return { state: "refused", reason: `could not check whether bot ${bot} exists: ${listed.reason}` };
+  const names = botNames(listed.result);
+  if (names === undefined) return { state: "refused", reason: "orca-ide bot list --json answered without a bot list" };
+  if (!names.includes(bot)) {
+    return {
+      state: "missingBot",
+      bot,
+      reason: `Create bot ${bot} in Orca with + New bot, then install again.`,
+    };
+  }
+
+  const botDir = join(deps.roots.orcaRoot, "bots", bot);
+  requireDirectory(deps.roots.orcaRoot, deps.writeFs);
+  requireDirectory(join(deps.roots.orcaRoot, "bots"), deps.writeFs);
+  requireDirectory(botDir, deps.writeFs);
+  checkWritableParents(botDir, deps.writeFs);
+
+  const teamName = teamFileName(team.team.team.name);
+  if (teamName === "") return { state: "refused", reason: "the team name cannot name an installed team file" };
+  const teamCopy = join(botDir, "teams", teamName);
+  const filesToWrite: Array<{ path: string; bytes: Uint8Array }> = [];
+  if (team.team.lead.instructions !== undefined) {
+    filesToWrite.push({ path: join(botDir, "SOUL.md"), bytes: new TextEncoder().encode(team.team.lead.instructions) });
+  }
+  if (team.team.lead.dispatchSkill ?? DISPATCH_SKILL_DEFAULT) {
+    filesToWrite.push({
+      path: join(botDir, "skills", "dispatch", "SKILL.md"),
+      bytes: deps.skillBytes(DISPATCH_SKILL_NAME),
+    });
+  }
+  filesToWrite.push({ path: teamCopy, bytes: new TextEncoder().encode(team.text) });
+
+  const files: Plan["files"] = [];
+  for (const file of filesToWrite) {
+    assertTestSafePath(file.path);
+    const current = currentFile(file.path, deps.writeFs);
+    files.push({ ...file, ...current });
+  }
+
+  const tools = await run(deps, ["bot", "tools", "--bot", bot]);
+  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${bot}: ${failureText(tools)}` };
+  const hasTool = tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME));
+  const registerTool = !hasTool;
+  const previewHash = hashPlan(bot, files, registerTool, serverPath);
+  return { bot, files, serverPath, registerTool, previewHash };
+}
+
+export async function previewBotInstall(
+  deps: BotInstallDeps,
+  team: ReadableTeamFile,
+  serverPath: string,
+): Promise<BotInstallAnswer> {
+  try {
+    const plan = await makePlan(deps, team, serverPath);
+    if ("state" in plan) return plan;
+    return {
+      state: "preview",
+      bot: plan.bot,
+      previewHash: plan.previewHash,
+      files: plan.files.map(({ path, before, exists, bytes }) => {
+        const after = new TextDecoder().decode(bytes);
+        return { path, before, after, unchanged: exists && equalBytes(new TextEncoder().encode(before), bytes) };
+      }),
+      registerTool: plan.registerTool,
+    };
+  } catch (error) {
+    return { state: "refused", reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function installToBot(
+  deps: BotInstallDeps,
+  team: ReadableTeamFile,
+  serverPath: string,
+  previewHash: string,
+): Promise<BotInstallAnswer> {
+  const written: Array<{ path: string; wrote: boolean }> = [];
+  try {
+    const plan = await makePlan(deps, team, serverPath);
+    if ("state" in plan) return plan;
+    if (plan.previewHash !== previewHash) return { state: "stale", reason: "The bot or one of its files changed after the preview. Review a new preview before installing." };
+
+    for (const file of plan.files) {
+      let outcome: ReturnType<typeof writeObservedFile>;
+      let found: Uint8Array | undefined;
+      try {
+        outcome = writeObservedFile({ path: file.path, bytes: file.bytes, fs: deps.writeFs, observed: file.observed });
+        found = deps.writeFs.read(file.path);
+      } catch (error) {
+        return {
+          state: "partial",
+          reason: `${file.path} could not be written: ${error instanceof Error ? error.message : String(error)}`,
+          files: written,
+        };
+      }
+      if (found === undefined || !equalBytes(found, file.bytes)) {
+        return { state: "partial", reason: `${file.path} could not be confirmed after writing`, files: written };
+      }
+      written.push({ path: file.path, wrote: outcome.wrote });
+    }
+
+    if (plan.registerTool) {
+      const teamFile = plan.files.find((file) => file.path.endsWith(".team.json"));
+      if (teamFile === undefined) return { state: "partial", reason: "the installed team file was not in the preview", files: written };
+      const command = botToolCommand(serverPath, teamFile.path);
+      const result = await run(deps, ["bot", "tools", "add", command, "--name", TOOL_NAME, "--bot", plan.bot]);
+      if (result.exit !== 0) return { state: "partial", reason: `the files were written, but the MCP tool could not be registered: ${failureText(result)}`, files: written };
+      const tools = await run(deps, ["bot", "tools", "--bot", plan.bot]);
+      if (tools.exit !== 0 || !tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME))) {
+        return { state: "partial", reason: "the files were written, but the MCP tool was not confirmed on the bot", files: written };
+      }
+    }
+    return { state: "installed", bot: plan.bot, files: written, registeredTool: plan.registerTool };
+  } catch (error) {
+    if (written.length > 0) {
+      return { state: "partial", reason: error instanceof Error ? error.message : String(error), files: written };
+    }
+    return { state: "refused", reason: error instanceof Error ? error.message : String(error) };
+  }
+}

@@ -19,6 +19,7 @@ import type { PluginRequestOutput, PluginRequests } from "orca";
 import type {
   AgentChoices,
   BindCommandAnswer,
+  BotInstallAnswer,
   NewTeamPreview,
   SetMemberResult,
   TeamAnswer,
@@ -77,6 +78,7 @@ const CREATE_ABSENT: SetMemberResult = {
   "team": {"state":"none","searchedFrom":"/project/work"},
 };
 const BIND_ABSENT: BindCommandAnswer = {"state":"noTeamFile","reason":"there is no saved team file to bind: no team file was found"};
+const BOT_INSTALL_ABSENT: BotInstallAnswer = {"state":"refused","reason":"there is no saved team file to install: no team file was found"};
 const CHOICES: AgentChoices = {
   "state": "ready",
   "agents": [
@@ -236,6 +238,10 @@ const BIND: BindCommandAnswer = {
   "serverPath": "/project/work/.orca/scripts/agent-profiles/mcp-server.mjs",
   "addCommand": "orca-ide bot tools add 'node \"/project/work/.orca/scripts/agent-profiles/mcp-server.mjs\" --team \"/project/work/team.team.json\"' --name agent-profiles --bot 'lead-bot'",
   "removeCommand": "orca-ide bot tools rm agent-profiles --bot 'lead-bot'",
+};
+const BOT_INSTALL: BotInstallAnswer = {
+  "state": "refused",
+  "reason": "could not check whether bot lead-bot exists: orca-ide bot list --json exited 127 without a JSON answer: unexpected arguments",
 };
 const STATUS_NO_TEXT: WorkerStatus = {
   "checked": true,
@@ -488,6 +494,10 @@ const BIND_REFUSED: BindCommandAnswer = {
   "state": "noTeamFile",
   "reason": "there is no saved team file to bind: lead.futureField: unrecognized key \"futureField\"",
 };
+const BOT_INSTALL_REFUSED: BotInstallAnswer = {
+  "state": "refused",
+  "reason": "there is no saved team file to install: lead.futureField: unrecognized key \"futureField\"",
+};
 const DOCUMENT_HEALTHY_SAVED: TeamDocumentAnswer = {
   "state": "document",
   "path": "/project/work/team.team.json",
@@ -544,6 +554,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_ABSENT,
       "agent-profiles.bindCommand": BIND_ABSENT,
+      "agent-profiles.botInstall": BOT_INSTALL_ABSENT,
       "agent-profiles.agentChoices": CHOICES,
     },
   },
@@ -559,6 +570,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
     },
   },
@@ -574,6 +586,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN },
@@ -590,6 +603,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_NO_TEXT,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
     },
   },
@@ -605,6 +619,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_REFUSED,
       "agent-profiles.bindCommand": BIND_REFUSED,
+      "agent-profiles.botInstall": BOT_INSTALL_REFUSED,
       "agent-profiles.agentChoices": CHOICES,
     },
   },
@@ -620,6 +635,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
     },
     storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN },
@@ -636,6 +652,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.newTeamPreview": PREVIEW,
       "agent-profiles.createTeam": CREATE_HEALTHY,
       "agent-profiles.bindCommand": BIND,
+      "agent-profiles.botInstall": BOT_INSTALL,
       "agent-profiles.agentChoices": CHOICES,
     },
   },

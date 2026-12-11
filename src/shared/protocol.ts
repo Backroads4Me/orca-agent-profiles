@@ -68,6 +68,8 @@ export const NEW_TEAM_PREVIEW_REQUEST = "agent-profiles.newTeamPreview" as const
 export const CREATE_TEAM_REQUEST = "agent-profiles.createTeam" as const;
 /** Ask for the command that puts this plugin's tool on the lead's bot, for the file on screen. */
 export const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand" as const;
+/** Preview or install the lead profile into the bot named by the saved team file. */
+export const BOT_INSTALL_REQUEST = "agent-profiles.botInstall" as const;
 /** Ask which agents, models and efforts this host can offer a profile, from the last gather. */
 export const AGENT_CHOICES_REQUEST = "agent-profiles.agentChoices" as const;
 
@@ -84,6 +86,7 @@ export type PanelRequestName =
   | typeof NEW_TEAM_PREVIEW_REQUEST
   | typeof CREATE_TEAM_REQUEST
   | typeof BIND_COMMAND_REQUEST
+  | typeof BOT_INSTALL_REQUEST
   | typeof AGENT_CHOICES_REQUEST;
 
 /** Every panel request name, so a test can assert the check fixture answers all of them. */
@@ -97,6 +100,7 @@ export const PANEL_REQUESTS: readonly PanelRequestName[] = [
   NEW_TEAM_PREVIEW_REQUEST,
   CREATE_TEAM_REQUEST,
   BIND_COMMAND_REQUEST,
+  BOT_INSTALL_REQUEST,
   AGENT_CHOICES_REQUEST,
 ];
 
@@ -577,6 +581,18 @@ export type BindCommandAnswer =
   | { state: "noServer"; serverPath: string; reason: string }
   | { state: "refused"; reason: string };
 
+export type BotInstallInput =
+  | ({ action: "preview" } & TargetedRequest)
+  | ({ action: "install"; previewHash: string } & TargetedRequest);
+
+export type BotInstallAnswer =
+  | { state: "preview"; bot: string; previewHash: string; files: Array<{ path: string; before: string; after: string; unchanged: boolean }>; registerTool: boolean }
+  | { state: "installed"; bot: string; files: Array<{ path: string; wrote: boolean }>; registeredTool: boolean }
+  | { state: "missingBot"; bot: string; reason: string }
+  | { state: "stale"; reason: string }
+  | { state: "partial"; reason: string; files: Array<{ path: string; wrote: boolean }> }
+  | { state: "refused"; reason: string };
+
 /**
  * What one installed agent can offer a profile, from the last host gather.
  *
@@ -628,6 +644,7 @@ declare module "orca" {
     // The bind command is a read of the file on screen and of the stable copy's path: the panel
     // draws the lines the worker composed and runs nothing.
     [BIND_COMMAND_REQUEST]: { input: TargetedRequest | undefined; output: BindCommandAnswer };
+    [BOT_INSTALL_REQUEST]: { input: BotInstallInput; output: BotInstallAnswer };
     // The agent choices read the worker's cached host gather and run nothing themselves.
     [AGENT_CHOICES_REQUEST]: { input: undefined; output: AgentChoices };
   }

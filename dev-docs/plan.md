@@ -273,21 +273,25 @@ Done on local main, not pushed:
   skill retries once, never falls back on 401 or 403, restarts on the next entry in a fresh worker
   and reports the switch. The idea comes from oglenyaboss/llstack (herdr-delegate) and
   Manuele-T/claude-model-router, both MIT; no code was copied. Ted's ask for an ordered list
-  overrides the brief's single-fallback shape. The panel has no Pinned switch yet.
+  overrides the brief's single-fallback shape. The panel now has a Pinned switch.
 
-Left to do, in order:
+Completed after the MVP handoff:
 
-1. Ted's goal: the owner creates a bot in Orca and the plugin configures everything else,
-   including writing the lead's Role prompt into the bot's SOUL.md. Keep the Role prompt field;
-   whether to drop the lead's Agent field is Ted's decision.
-2. Routing log: a team CLI verb `log add --dispatch <id> --member <name> --task "<line>" --reason
+1. Routing log: a team CLI verb `log add --dispatch <id> --member <name> --task "<line>" --reason
    "<why>"` that reads the model that ran from `orca-ide orchestration worker-show --dispatch <id>
    --json --full`, marks values `unconfirmed` when that read fails, and stores lines under a
    plugin-owned folder in `~/.orca` keyed by the team file. A summary verb counts runs per
    agent and model, with a repeatable `--local <model>` flag for the local share. The dispatch skill
    logs after each launch and each fallback switch. Tests use a fake home.
-3. A Pinned switch on the panel's member block.
-4. Live check: the shape of a provider error in worker output is unverified.
+2. A Pinned switch on the panel's member block.
+3. Lead bot setup: the owner creates the bot in Orca. **Install to bot** previews the bot files and
+   registers the profiles MCP tool only after confirmation; it writes the lead's Role prompt to
+   `SOUL.md` when instructions are present, installs the dispatch skill and team file, and leaves
+   byte-identical files and an already registered tool alone. Keep the lead Agent field.
+
+Left to do:
+
+1. Live check: the shape of a provider error in worker output is unverified.
 
 Migrate a live team file whose lead names a model or effort:
 
