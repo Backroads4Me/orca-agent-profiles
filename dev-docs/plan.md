@@ -5,6 +5,19 @@ line of a slice when it passes. The previous plan, decision record and review
 notes are archived outside git in `local/archive/`, and the full pre-overhaul
 tree is the `pre-overhaul` tag.
 
+## Current checklist
+
+The owner's list for the current round. Each step lands on local main with its checks passing.
+
+- [x] 0) Plan update. The install live check is recorded as done under Handoff, the standing rule sits under Rules, and this checklist sits at the top of the page.
+- [ ] 1) Generic defaults. Bot picker starts empty. No lead name field. Team name starts empty. Every member's agent, model and effort start blank. Blank fields must still dispatch: leave them out of the launch so Orca uses its defaults (today blank agents can't dispatch, so this is the riskiest step), and add a test where a member with all three blank dispatches. Then grep shipped files for ted, rusty, orca-agent-profiles, dev-docs, plan.md, npm, flare, qwen and make them generic.
+- [ ] 2) Team loop skill. Make it fully generic, with no repo or plan path. Wherever it says "escalate", it means stop and ask the user, and never change a member's agent, model or effort. Install it into the chosen bot's own folder (~/.orca/bots/<slug>/skills/), not ~/.claude/skills or ~/.agents/skills, and remove the copy already in the owner's home folders. If Orca doesn't load skills from the bot folder, stop this step and note it under Needs you.
+- [ ] 3) Install = save. One Install button saves the team and installs. Replace the Preview wall of text with a short confirm: bot, member count, and files that will change, flagging SOUL.md if it will be overwritten. Installing twice must be safe.
+- [ ] 4) Errors. With no bot chosen, Install is disabled with a short hint, and nothing errors. Any error clears on Discard or on the next change.
+- [ ] 5) Buttons. One consistent website-like theme: primary filled with the accent color, secondary outlined, no all-black buttons.
+- [ ] 6) Routing log. Also read launch from result.worker.startOptions.launch, so it stops logging "unconfirmed".
+- [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live-check steps (fresh bot, new team, Install, one dispatch) under "Needs you".
+
 ## UI redesign checklist
 
 The owner's list for the panel redesign. `dev-docs/ui-redesign.md` holds each
@@ -52,10 +65,6 @@ open a team file and try:
   agent, model and effort, write its when, and save. A name the file holds that no member carries is
   offered ticked as "(no such member)", so it can be unticked. "Remove" takes one entry out, and the
   last one out takes the `fallbacks` key with it.
-- Dispatch: ask the lead to hand the Verifier a small read-only task, then run
-  `orca-ide orchestration worker-show --dispatch <id> --json` and compare `launch.effective` with the
-  profile. On 2026-12-11 a pi worker started with a profile's model and `xhigh` effort ran on both:
-  pi's session record switches from its own default to them before the first reply.
 
 ## Goal: the MVP
 
@@ -70,6 +79,7 @@ the CLI.
 
 ## Rules
 
+- The plugin is for ANY user. A user installs it, creates a bot, makes a team, presses Install, and it works. Nothing of Ted's (names, repo, paths, models, efforts) may appear in shipped defaults, samples, skills, the lead prompt or dist.
 - One slice at a time. Each slice touches one area, changes about 300 lines or
   fewer, and has one focused test file. Split a slice that does not fit.
 - Fix a finding only when it breaks the current slice's done check. Write
@@ -305,6 +315,9 @@ Completed after the MVP handoff:
    that leaves one blank, name those members, and write nothing. The rule does not reach a fallback,
    and a blank model stays a valid file.
 9. The Starter preset is removed: the Reference team is the plugin's only shipped preset.
+10. Install live check: passed on 2026-12-11. The owner's new bot dispatched the Verifier, and
+    `launch.effective` in `orca-ide orchestration worker-show --dispatch <id> --json` matched the
+    member's profile, so an installed bot runs the agent, model and effort its profile names.
 
 Left to do:
 
