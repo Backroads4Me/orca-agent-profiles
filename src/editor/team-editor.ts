@@ -22,6 +22,7 @@
 
 import type { OrcaFrameApi } from "orca/frame";
 import type { Lead, Member } from "../shared/schema.ts";
+import { BUTTON_STYLE_ATTRIBUTE, type ButtonStyle } from "../shared/button-theme.ts";
 import { badgeFor, type Badge, type MemberStatus, type TeamStatus } from "./team-status.ts";
 import { createTeamViewer, type TeamViewer } from "./team-viewer.ts";
 import { declaredText, LEAD_FIELDS, PROFILE_FIELDS, TEAM_FIELDS } from "./declared-fields.ts";
@@ -175,6 +176,9 @@ function leadCard(lead: Lead, badge: Badge | undefined): HTMLElement {
   return card;
 }
 
+/** A fold changes the page and writes nothing, so it is drawn as the theme's outlined press. */
+const FOLD_BUTTON_STYLE: ButtonStyle = "secondary";
+
 /**
  * Draw one member: its name, what the validator said about it, and what the file says about it.
  * The name is the label a person reads; nothing here is keyed on it, because two members can
@@ -197,6 +201,7 @@ function memberRow(
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "member-toggle";
+  toggle.setAttribute(BUTTON_STYLE_ATTRIBUTE, FOLD_BUTTON_STYLE);
   toggle.textContent = collapsed ? "Show" : "Hide";
   toggle.addEventListener("click", () => onToggle(member.name));
   const name = document.createElement("h2");

@@ -65,6 +65,7 @@ import {
   type SetMemberResult,
 } from "../shared/protocol.ts";
 import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, typedTeamFile, type PathRoots } from "../shared/paths.ts";
+import { SECONDARY_BUTTON } from "../shared/button-theme.ts";
 
 /**
  * The panel's own request helper, handed down so a failure is named by the request that failed.
@@ -348,7 +349,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
       />
       {pathLine === null ? null : <Text muted>{clip(pathLine)}</Text>}
       <Row gap="sm" align="center" wrap>
-        <Button variant="solid" disabled={!canPress} onPress={() => void pressCreate()}>
+        <Button {...SECONDARY_BUTTON} disabled={!canPress} onPress={() => void pressCreate()}>
           Create team
         </Button>
       </Row>

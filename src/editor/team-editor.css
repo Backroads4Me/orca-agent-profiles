@@ -172,16 +172,64 @@ body {
   color: var(--orca-foreground);
 }
 
-/* The only control the viewer has: a fold, which changes the page and nothing else. */
-.member-toggle {
-  padding: 1px 8px;
-  border: 1px solid var(--orca-border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--orca-muted-foreground);
+/* The two button styles the plugin draws. `src/shared/button-theme.ts` names them, and a button
+   carries one on its `data-button` attribute. A frame receives Orca's active theme as CSS custom
+   properties and a `light` or `dark` class on `<html>`, so every colour below is one of those
+   variables with a fallback for the case where a frame is drawn without it: the plugin never
+   picks a colour of its own, and a frame with a theme to read draws the same buttons the panel
+   does, in light and in dark. */
+[data-button] {
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  /* The theme's corner, at half its size: a card wears `.625rem` and a control of this height would
+     read as a pill. */
+  border-radius: calc(var(--orca-radius, 0.625rem) / 2);
   font: inherit;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
+
+/* The screen's one filled press: the theme's own primary paint, carrying the text colour that
+   theme pairs with it, which is what keeps the word on it readable in either theme. */
+[data-button="primary"] {
+  background: var(--orca-primary, #2f6feb);
+  border-color: var(--orca-primary, #2f6feb);
+  color: var(--orca-primary-foreground, #ffffff);
+}
+
+[data-button="primary"]:hover {
+  background: color-mix(in oklab, var(--orca-primary, #2f6feb) 88%, var(--orca-foreground, #ffffff));
+  border-color: color-mix(in oklab, var(--orca-primary, #2f6feb) 88%, var(--orca-foreground, #ffffff));
+}
+
+/* Every other press: a hairline border and no fill of its own, so it is plainly a button without
+   standing in front of the filled one. The fill it takes on hover is the theme's selected fill. */
+[data-button="secondary"] {
+  background: transparent;
+  border-color: var(--orca-border, #808080);
+  color: var(--orca-foreground);
+}
+
+[data-button="secondary"]:hover {
+  background: var(--orca-accent, #80808055);
+  color: var(--orca-accent-foreground, var(--orca-foreground));
+}
+
+/* A press that cannot be pressed says so instead of looking live: the fill and the word on it
+   pull back, the border and the shape stay, and the pointer stops offering it. */
+[data-button]:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Where the keyboard stands, marked with the theme's own focus ring rather than a browser default. */
+[data-button]:focus-visible {
+  outline: 2px solid var(--orca-ring, #2f6feb);
+  outline-offset: 1px;
+}
+
+/* The only control the viewer has is a fold, which changes the page and nothing else; it is drawn
+   by the `[data-button="secondary"]` rules above, and this class is only how the fold is named. */
 
 /* A badge says what one layer established about one slot, and the colour is that layer's: red for
    a value too malformed to use, amber for one a host turned down or nobody filled, grey for one

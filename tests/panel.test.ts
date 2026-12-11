@@ -49,9 +49,11 @@ import {
   AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import { validateTeam } from "../src/shared/schema.ts";
+import { buttonStyleOf, type ButtonStyle } from "../src/shared/button-theme.ts";
+import type { ButtonProps } from "orca";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam, validTeamText } from "./team-fixtures.ts";
-import { installConfirm, pressInstall } from "./panel-install.ts";
+import { installButton, installConfirm, pressInstall } from "./panel-install.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -1260,6 +1262,170 @@ test("the header holds the team's name, the one badge the check earned, and the 
       "Re-read the team file and re-check it",
       "the one re-read button says it does both, so nobody hunts for a second one",
     );
+  } finally {
+    await view.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The button theme. `src/shared/button-theme.ts` names the two styles every press carries, and
+// these are the claims that make the screen read as one website-like theme rather than a pile of
+// controls: no button is drawn outside the two styles, and the only filled one is the write the
+// screen is asking for. A button the host draws with its own default, or filled by accident, is
+// the all-black button this section exists to keep off the owner's screen.
+// ---------------------------------------------------------------------------
+
+/** The style a drawn press carries: the theme's two, or null when it carries neither. */
+function styleOf(button: TestElement): ButtonStyle | null {
+  return buttonStyleOf({
+    variant: button.props["variant"] as ButtonProps["variant"],
+    tone: button.props["tone"] as ButtonProps["tone"],
+  });
+}
+
+/** What a person reads on a press: its words, or the label an icon-only press carries. */
+function pressName(button: TestElement): string {
+  return button.text !== "" ? button.text : String(button.label ?? button.type);
+}
+
+/** Every press on the screen: the words of the `Button`s and the labels of the icon-only ones. */
+function drawnPresses(view: TestPanel): TestElement[] {
+  return [...view.findAll({ type: "Button" }), ...view.findAll({ type: "IconButton" })];
+}
+
+/** The presses on the screen that the theme fills, by name. */
+function filledPresses(view: TestPanel): string[] {
+  return drawnPresses(view).filter((button) => styleOf(button) === "primary").map(pressName);
+}
+
+test("every press the panel draws carries one of the two button styles", async () => {
+  const view = await openPanel(answers());
+  try {
+    const names: string[] = [];
+    for (const tab of TABS) {
+      assert.equal(await showTab(view, tab), true, `the ${tab} tab is reachable`);
+      for (const button of drawnPresses(view)) {
+        const name = pressName(button);
+        assert.notEqual(
+          styleOf(button),
+          null,
+          `${name}, drawn on the ${tab} tab, carries variant ${String(button.props["variant"] ?? "none")} and tone ${String(button.props["tone"] ?? "none")}, which is neither of the two styles the button theme names`,
+        );
+        if (!names.includes(name)) names.push(name);
+      }
+    }
+    // The sweep is only worth what it saw: a screen that drew nothing would carry no style at all.
+    for (const expected of ["Install to bot", "Discard changes", "Reload", "File & setup", "Open"]) {
+      assert.ok(names.includes(expected), `the sweep drew no ${expected} press on any tab, so it checked less than it claims; it drew ${names.join(", ")}`);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("one press holds the fill on every tab, and it is the write the panel offers", async () => {
+  const view = await openPanel(answers());
+  try {
+    for (const tab of TABS) {
+      assert.equal(await showTab(view, tab), true, `the ${tab} tab is reachable`);
+      assert.deepEqual(
+        filledPresses(view),
+        ["Install to bot"],
+        `the ${tab} tab fills exactly the panel's one write, so nothing competes with it; it filled ${filledPresses(view).join(", ") || "nothing"}`,
+      );
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the section that starts a team is outlined, whether the panel's write is filled or the empty state is", async () => {
+  // The section repeats what the empty state's press asks for, so it never takes the fill: the
+  // screen keeps one filled button whichever of its writes is the live one.
+  const open = await openPanel(answers());
+  try {
+    assert.equal(await showTab(open, "team"), true, "the Team tab is reachable");
+    const section = open.find({ type: "Collapsible", label: "New team" });
+    assert.ok(section !== null, "the Team tab draws the section that starts a team");
+    await open.toggle(section);
+    await open.settled();
+    const create = open.find({ type: "Button", text: "Create team" });
+    assert.ok(create !== null, "open, the section draws the press that creates a team");
+    assert.equal(styleOf(create), "secondary", "with the panel's own write filled above it, this press is outlined, so the screen still has one filled button");
+    assert.deepEqual(filledPresses(open), ["Install to bot"], "and the filled press is still the panel's write");
+  } finally {
+    await open.unmount();
+  }
+
+  const empty = await openPanel(noTeamFileAnswers());
+  try {
+    assert.equal(await showTab(empty, "team"), true, "the Team tab is reachable with no team file");
+    const section = empty.find({ type: "Collapsible", label: "New team" });
+    assert.ok(section !== null, "the Team tab draws the section that starts a team");
+    await empty.toggle(section);
+    await empty.settled();
+    const create = empty.find({ type: "Button", text: "Create team" });
+    assert.ok(create !== null, "open, the section draws the press that creates a team");
+    assert.equal(styleOf(create), "secondary", "the empty state's own press is the one that starts the team, so this one stays outlined beside it");
+    assert.deepEqual(
+      filledPresses(empty),
+      ["Create a team"],
+      `and the screen still fills exactly one press; it filled ${filledPresses(empty).join(", ") || "nothing"}`,
+    );
+  } finally {
+    await empty.unmount();
+  }
+});
+
+test("the empty screen's one press is the filled one, and Install waits outlined beside it", async () => {
+  const view = await openPanel(noTeamFileAnswers());
+  try {
+    assert.equal(await showTab(view, "file"), true, "File & setup is reachable with no team file");
+    const create = view.find({ type: "Button", text: "Create a team" });
+    assert.ok(create !== null, "the empty state draws the press that starts a team");
+    assert.equal(styleOf(create), "primary", "starting the first team is what this screen is for, so it carries the fill");
+    assert.deepEqual(
+      filledPresses(view),
+      ["Create a team"],
+      `and it is the only filled press on that screen; it filled ${filledPresses(view).join(", ") || "nothing"}`,
+    );
+    const install = view.find({ type: "Button", text: /^Install/ });
+    assert.ok(install !== null, "the header's Install press is drawn beside it");
+    assert.equal(styleOf(install), "secondary", "a press with no file to write stands outlined, so two black buttons never sit side by side");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the install confirm takes the fill, and Install steps back until it is answered", async () => {
+  const view = await openPanel(
+    answers({
+      // The press only stands ready over a document it could save, so this screen is handed one.
+      [TEAM_DOCUMENT_REQUEST]: {
+        state: "document",
+        path: CHECKED_TEAM,
+        text: validTeamText(),
+        hash: "a".repeat(64),
+      } satisfies TeamDocumentAnswer,
+      [BOT_INSTALL_REQUEST]: installConfirm({ bot: "lead-bot", listed: ownerBots(), memberCount: 2 }),
+    }),
+  );
+  try {
+    await view.press({ type: "Button", text: /^Install/ });
+    await view.settled();
+    const confirm = view.find({ type: "Button", text: "Confirm" });
+    assert.ok(confirm !== null, "pressing Install drew the confirm a person answers");
+    assert.deepEqual(
+      filledPresses(view),
+      ["Confirm"],
+      `while the confirm stands it is the next thing to do, so it holds the fill alone; it filled ${filledPresses(view).join(", ") || "nothing"}`,
+    );
+    const install = installButton(view);
+    assert.ok(install !== null, "the Install press stays on screen while its confirm is open");
+    assert.equal(styleOf(install), "secondary", "and it steps back to outlined, so the confirm is the one filled press of that card");
+    const cancel = view.find({ type: "Button", text: "Cancel" });
+    assert.ok(cancel !== null, "the confirm offers a way out that writes nothing");
+    assert.equal(styleOf(cancel), "secondary", "and the way out is outlined, so it cannot be mistaken for the press that writes");
   } finally {
     await view.unmount();
   }

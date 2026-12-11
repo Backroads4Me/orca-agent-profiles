@@ -105,6 +105,7 @@ import {
   type WorkerStatus,
 } from "../shared/protocol.ts";
 import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { PRIMARY_BUTTON, REMOVE_BUTTON, SECONDARY_BUTTON } from "../shared/button-theme.ts";
 
 import {
   appendFallback,
@@ -926,7 +927,7 @@ function headerCard(): OrcaNode {
             down with them. It has nothing to do, and is disabled, while the draft holds no change
             and no press is being complained about. */}
         <Button
-          variant="outline"
+          {...SECONDARY_BUTTON}
           icon="close"
           disabled={(changes.length === 0 && !pressErrorStands()) || read(busy) || saving}
           onPress={() => discardDraft()}
@@ -937,7 +938,7 @@ function headerCard(): OrcaNode {
             worker re-runs its check against the file, and the panel re-reads everything it draws.
             It carries its word as well as its icon, so it reads as a button at a glance. */}
         <Button
-          variant="outline"
+          {...SECONDARY_BUTTON}
           icon="refresh"
           tooltip="Re-read the team file and re-check it"
           disabled={read(busy)}
@@ -947,7 +948,7 @@ function headerCard(): OrcaNode {
         </Button>
         {/* The file switching lives in File & setup; this is the shortcut to it, which is what
             keeps "open another file" reachable from the top of the panel in every state. */}
-        <IconButton icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
+        <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
       </Row>
       {changes.length === 0 ? null : (
         <Stack gap="xs">
@@ -1263,7 +1264,7 @@ function teamFileCard(): OrcaNode {
               onSubmit={() => openTyped()}
             />
           </Box>
-          <Button icon="search" variant="outline" disabled={read(busy)} onPress={() => openTyped()}>
+          <Button {...SECONDARY_BUTTON} icon="search" disabled={read(busy)} onPress={() => openTyped()}>
             Open
           </Button>
         </Row>
@@ -1587,7 +1588,7 @@ function TeamFallbacks({ doc }: { doc: Record<string, unknown> }): OrcaNode {
       <Stack gap="sm">
         <Row gap="sm" align="center" wrap>
           <Heading level={3}>Team fallbacks</Heading>
-          <Button variant="outline" tone="accent" icon="add" disabled={read(busy)} onPress={() => addFallback()}>
+          <Button {...SECONDARY_BUTTON} icon="add" disabled={read(busy)} onPress={() => addFallback()}>
             Add fallback
           </Button>
         </Row>
@@ -1596,7 +1597,7 @@ function TeamFallbacks({ doc }: { doc: Record<string, unknown> }): OrcaNode {
           <Stack key={positionKey("team.fallback", index)} gap="sm">
             <Row gap="sm" align="center" wrap>
               <Text>{clip(entry.heading)}</Text>
-              <Button variant="ghost" tone="danger" icon="delete" disabled={read(busy)} onPress={() => removeFallback(index)}>
+              <Button {...REMOVE_BUTTON} icon="delete" disabled={read(busy)} onPress={() => removeFallback(index)}>
                 Remove
               </Button>
             </Row>
@@ -1651,12 +1652,11 @@ function MembersTab(): OrcaNode {
           disabled={read(busy) || entries.length === 0}
           onChange={(value) => pickMember(value)}
         />
-        <Button variant="outline" tone="accent" icon="add" disabled={read(busy)} onPress={() => addMember()}>
+        <Button {...SECONDARY_BUTTON} icon="add" disabled={read(busy)} onPress={() => addMember()}>
           Add member
         </Button>
         <Button
-          variant="ghost"
-          tone="danger"
+          {...REMOVE_BUTTON}
           icon="delete"
           disabled={read(busy) || entries.length <= 1}
           onPress={() => removeMember(at)}
@@ -2082,7 +2082,7 @@ function NoTeamFile(): OrcaNode {
     <EmptyState title="No team file" description={NO_TEAM_FILE_SENTENCE} icon="bot">
       {/* The one press this screen offers: it moves to the Team tab and opens the section that
           starts a team, which is where starting one now lives. */}
-      <Button variant="solid" tone="accent" icon="add" onPress={startNewTeam}>
+      <Button {...PRIMARY_BUTTON} icon="add" onPress={startNewTeam}>
         Create a team
       </Button>
     </EmptyState>
@@ -2177,6 +2177,22 @@ function confirmBotLine(bot: string, botName: string | undefined): OrcaNode {
 }
 
 /**
+ * Whether the header's Install press carries the fill.
+ *
+ * The panel draws one filled button at a time, and it is the write the person is being asked to
+ * make: the confirm's Confirm while the confirm stands, and the Install itself while the screen
+ * reads a team. On the screen that says there is no team file at all, the press that puts a first
+ * team down takes the fill instead, because there the header's press has no file to save and two
+ * filled buttons would otherwise sit side by side. Every other press is outlined, so it reads as a
+ * button without competing with the one: the section that starts a team repeats what the empty
+ * state's press asks for, and a repeated ask never takes the fill.
+ */
+function installHoldsTheFill(): boolean {
+  if (read(botInstall)?.state === "confirm") return false;
+  return read(detail)?.state !== "none";
+}
+
+/**
  * The one card that puts this team on the lead's bot.
  *
  * One button, one confirm, two presses. The press of Install asks the worker what would change and
@@ -2206,8 +2222,7 @@ function BotInstallCard(): OrcaNode {
             has no folder to write into, so it waits for the picker and says what it waits for. */}
         <Row gap="sm" align="center" wrap>
           <Button
-            variant="solid"
-            tone="accent"
+            {...(installHoldsTheFill() ? PRIMARY_BUTTON : SECONDARY_BUTTON)}
             disabled={waiting || confirming || !hasDocument || !chosen}
             onPress={() => void requestInstall()}
           >
@@ -2233,10 +2248,10 @@ function BotInstallCard(): OrcaNode {
                 does that its own file list would otherwise leave a person to discover. */}
             {answer.registerTool ? <Text muted>The profiles MCP tool will be registered on the bot.</Text> : null}
             <Row gap="sm" align="center" wrap>
-              <Button variant="solid" tone="accent" disabled={waiting} onPress={() => void confirmInstall()}>
+              <Button {...PRIMARY_BUTTON} disabled={waiting} onPress={() => void confirmInstall()}>
                 Confirm
               </Button>
-              <Button variant="outline" icon="close" disabled={waiting} onPress={() => set(botInstall, null)}>
+              <Button {...SECONDARY_BUTTON} icon="close" disabled={waiting} onPress={() => set(botInstall, null)}>
                 Cancel
               </Button>
             </Row>

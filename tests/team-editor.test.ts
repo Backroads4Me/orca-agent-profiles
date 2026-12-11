@@ -38,6 +38,7 @@ import {
 } from "../src/editor/team-editor.ts";
 import { FILE_SAYS_BLANK, LEAD_FIELDS, PROFILE_FIELDS, type FieldSpec } from "../src/editor/declared-fields.ts";
 import { badgeFor, teamStatus } from "../src/editor/team-status.ts";
+import { BUTTON_STYLE_ATTRIBUTE, FRAME_BUTTON_STYLES } from "../src/shared/button-theme.ts";
 import { createTeamViewer } from "../src/editor/team-viewer.ts";
 import { gateIssues, leadSchema, memberSchema, type HostFacts, type Member, type TeamFile } from "../src/shared/schema.ts";
 import { DISPATCH_SKILL_DEFAULT, MEMBER_ENABLED_DEFAULT, NOT_SAID, PROJECT_MODE_DEFAULT, SELECTION_DEFAULT } from "../src/shared/defaults.ts";
@@ -250,6 +251,67 @@ test("the viewer draws no box to type into", async () => {
     });
   } finally {
     editorHost.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The button theme. The frame draws its controls in the styles `src/shared/button-theme.ts`
+// names, the same two the panel's buttons carry, so the frame and the panel read as one theme in
+// either appearance. Two things are pinned here: every button the frame draws names a style the
+// theme knows, and the stylesheet paints that style out of Orca's theme variables rather than out
+// of a colour the plugin picked for itself.
+// ---------------------------------------------------------------------------
+
+/** One `var()` reading a theme variable, its fallback included, however the fallback nests. */
+const THEME_VARIABLE = /\bvar\(--orca-[a-z-]+(?:,[^()]*(?:\([^()]*\)[^()]*)*)?\)/g;
+
+test("every button the frame draws carries one of the two button styles", async () => {
+  const editorHost = mockEditorHost({ text: textOf(teamOf(["Engineer", "Reviewer"])) });
+  const stored = new Map<string, unknown>();
+  try {
+    await withDom(async (root) => {
+      const editor = startTeamViewer(editorFrame(editorHost, stored), { mount: root as never });
+      await editor.viewer.ready();
+      await settle();
+
+      const buttons = descendants(root).filter((node) => node.tag === "button");
+      assert.ok(buttons.length > 0, "the frame draws the folds its members are read through");
+      for (const button of buttons) {
+        const carried = button.getAttribute(BUTTON_STYLE_ATTRIBUTE);
+        assert.ok(
+          carried !== null && (FRAME_BUTTON_STYLES as readonly string[]).includes(carried),
+          `the button "${button.textContent}" carries ${BUTTON_STYLE_ATTRIBUTE}=${String(carried)}, which is neither of the two styles the theme paints`,
+        );
+      }
+      editor.dispose();
+    });
+  } finally {
+    editorHost.dispose();
+  }
+});
+
+test("the stylesheet paints both button styles, in every state a press is seen in", () => {
+  const css = readFileSync(join(repoRoot, EDITOR_STYLES), "utf8");
+  for (const style of FRAME_BUTTON_STYLES) {
+    assert.match(css, new RegExp(`\\[data-button="${style}"\\] *\\{`), `the stylesheet draws no \`${style}\` button, so a frame button naming that style would arrive unstyled`);
+    assert.match(css, new RegExp(`\\[data-button="${style}"\\]:hover *\\{`), `the \`${style}\` button has no hover, so a press would look dead under the pointer`);
+  }
+  assert.match(css, /\[data-button\]:disabled *\{/, "a press that cannot be pressed has its own look, so disabled still reads as disabled");
+  assert.match(css, /\[data-button\]:focus-visible *\{/, "and where the keyboard stands is marked");
+});
+
+test("the frame takes every button colour from Orca's theme variables", () => {
+  const css = readFileSync(join(repoRoot, EDITOR_STYLES), "utf8");
+  const rules = css.split("}").filter((rule) => rule.includes("[data-button"));
+  assert.ok(rules.length >= 6, `the button theme is drawn by ${String(rules.length)} rules, which is too few to cover the two styles and their states`);
+  for (const rule of rules) {
+    const selector = rule.slice(0, rule.indexOf("{")).trim();
+    // With each theme variable read down to its fallback gone, anything left that reads like a
+    // colour is one the plugin chose, and it would be the all-black button the theme refuses.
+    const stripped = rule.slice(rule.indexOf("{") + 1).replace(THEME_VARIABLE, "theme");
+    assert.doesNotMatch(stripped, /#[0-9a-fA-F]{3,8}\b/, `${selector}: a colour sits outside a theme variable's fallback`);
+    assert.doesNotMatch(stripped, /\b(?:rgb|hsl)a?\(/, `${selector}: a colour sits outside a theme variable's fallback`);
+    assert.doesNotMatch(stripped, /\b(?:black|white)\b/, `${selector}: a colour sits outside a theme variable's fallback`);
   }
 });
 
