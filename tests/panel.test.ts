@@ -174,6 +174,17 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
   return true;
 }
 
+/** The team's own name box. The Team tab draws two boxes labelled "Name" - the team's group above
+ *  the lead's - so the one the panel draws first is the team's own. */
+async function teamNameBox(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+  const boxes = view.findAll({ type: "Input", label: "Name" });
+  assert.equal(boxes.length, 2, `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`);
+  const box = boxes[0];
+  if (box === undefined) assert.fail("the Team tab draws the team's own Name box first");
+  return box;
+}
+
 /** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
 async function openFile(view: TestPanel, path: string): Promise<void> {
   assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
@@ -188,7 +199,9 @@ function drawn(view: TestPanel): string[] {
   const walk = (node: unknown): void => {
     if (typeof node === "string") strings.push(node);
     else if (Array.isArray(node)) node.forEach(walk);
-    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+    else if (node !== null && typeof node === "object") Object.entries(node).forEach(([name, value]) => {
+      if (name !== "key") walk(value);
+    });
   };
   walk(view.tree());
   return strings;
@@ -263,11 +276,11 @@ test("a change the worker refuses is named on the screen, and stays where it was
     }),
   );
   try {
-    await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
+    await view.type(await teamNameBox(view), "Delivery, renamed", { replace: true });
     await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
     assert.ok(drawn(view).includes("a plugin check writes no files"), "the refusal's own reason is what a person reads");
-    assert.equal(view.valueOf({ type: "Input", label: "Team name" }), "Delivery, renamed", "and the change stays where it was typed");
+    assert.equal(view.valueOf(await teamNameBox(view)), "Delivery, renamed", "and the change stays where it was typed");
     // A refusal is the worker answering, not the worker failing: it wears a callout of its
     // own, and the answered request is not also reported as the silence of no answer.
     const refusal = view.findAll({ type: "Callout" }).filter((element) => element.props["tone"] === "danger");
@@ -561,8 +574,7 @@ test("the path in the Team file box travels with every request the screen makes"
 
     // Save is the one write, and a write addressed to wherever the worker's own search
     // lands would edit a file this person is not looking at.
-    await showTab(view, "team");
-    await view.type({ type: "Input", label: "Team name" }, "Delivery, renamed", { replace: true });
+    await view.type(await teamNameBox(view), "Delivery, renamed", { replace: true });
     await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
     const save = lastAsked(SAVE_DOCUMENT_REQUEST);
@@ -735,20 +747,22 @@ test("the panel and the worker agree on one host, through the real handlers", as
       await view.settled();
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
       await showTab(view, "members");
+      // The roster lists the members the file holds, and the editor below it holds the one the list
+      // picked out - the first, until somebody presses a row. Its two switches are the file's own
+      // `enabled` and `writes`; the roster writes nothing, so this is the only place either exists.
+      assert.deepEqual(
+        view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+        ["Engineer", "Reviewer"],
+        "the roster lists the members the file holds, in the file's order",
+      );
       assert.deepEqual(
         view.findAll({ type: "Switch" }).map((element) => element.label),
-        // The roster's two switches, then the file's two switches per member in the
-        // file's order: the editor's `writes` and `enabled` for each of the two
-        // members the file holds, which is what the fields the panel now draws add.
-        // The file's own switches, in the file's order: the form's `writes` and `enabled` for
-        // each of the two members it holds. The roster offers none, which is the point: the
-        // roster writes nothing, so this is the only place an enabled switch exists.
-        ["Member 1 writes", "Member 1 enabled", "Member 2 writes", "Member 2 enabled"],
-        "the fields are the file's, not a fixture's",
+        ["Enabled", "Can write files"],
+        "the member on screen carries the file's two switches, and no other member carries any",
       );
       assert.deepEqual(view.refusals, [], "the panel asked only what a panel may ask");
 
-      await view.toggle({ type: "Switch", label: "Member 1 enabled" });
+      await view.toggle({ type: "Switch", label: "Enabled" });
       await view.press({ type: "Button", text: /^Save/ });
       await view.settled();
       assert.ok(

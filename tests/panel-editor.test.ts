@@ -110,37 +110,40 @@ const TEXT_LONG = fileText(TEAM_A, LEAD_A, [MEMBER_1, { ...MEMBER_2, instruction
 /** `TEXT_A` as it stands after someone else wrote the file. */
 const TEXT_REWRITTEN = fileText({ ...TEAM_A, name: "Delivery, rewritten" }, LEAD_A, [MEMBER_1, MEMBER_2]);
 
-/** What the panel reads out of a file: one entry per text field, and the label it is read under. */
-const TEXT_FIELDS: readonly (readonly [string, string])[] = [
-  ["Team name", TEAM_A.name],
-  ["Team description", TEAM_A.description],
-  ["Lead name", LEAD_A.name],
-  ["Lead bot", LEAD_A.bot],
-  ["Lead agent", LEAD_A.agent],
-  ["Lead model", LEAD_A.model],
-  ["Lead instructions", LEAD_A.instructions],
-  ["Member 1 name", MEMBER_1.name],
-  ["Member 1 when to use", MEMBER_1.whenToUse],
-  ["Member 1 not for", MEMBER_1.notFor],
-  ["Member 1 agent", MEMBER_1.agent],
-  ["Member 1 model", MEMBER_1.model],
-  ["Member 1 effort", MEMBER_1.effort],
-  ["Member 1 instructions", MEMBER_1.instructions],
-  ["Member 2 name", MEMBER_2.name],
-  ["Member 2 when to use", MEMBER_2.whenToUse],
-  ["Member 2 not for", MEMBER_2.notFor],
-  ["Member 2 agent", MEMBER_2.agent],
-  ["Member 2 model", MEMBER_2.model],
-  ["Member 2 effort", MEMBER_2.effort],
-  ["Member 2 instructions", MEMBER_2.instructions],
+/** What the panel reads out of a file: whose field, the short words on its control, and the value
+ *  the file holds in it. A control's label names the field alone - "Name", "When to use" - because
+ *  the heading over it says whose it is, so a field is named here by both, as it is on the screen. */
+const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: string])[] = [
+  ["team", "Name", TEAM_A.name],
+  ["team", "Description", TEAM_A.description],
+  ["lead", "Name", LEAD_A.name],
+  ["lead", "Bot", LEAD_A.bot],
+  ["lead", "Agent", LEAD_A.agent],
+  ["lead", "Model", LEAD_A.model],
+  ["lead", "Instructions", LEAD_A.instructions],
+  ["Verifier", "Name", MEMBER_1.name],
+  ["Verifier", "When to use", MEMBER_1.whenToUse],
+  ["Verifier", "Not for", MEMBER_1.notFor],
+  ["Verifier", "Agent", MEMBER_1.agent],
+  ["Verifier", "Model", MEMBER_1.model],
+  ["Verifier", "Effort", MEMBER_1.effort],
+  ["Verifier", "Instructions", MEMBER_1.instructions],
+  ["Builder", "Name", MEMBER_2.name],
+  ["Builder", "When to use", MEMBER_2.whenToUse],
+  ["Builder", "Not for", MEMBER_2.notFor],
+  ["Builder", "Agent", MEMBER_2.agent],
+  ["Builder", "Model", MEMBER_2.model],
+  ["Builder", "Effort", MEMBER_2.effort],
+  ["Builder", "Instructions", MEMBER_2.instructions],
 ];
 
-/** The two switches per member. Member 1's `enabled` is absent from the file, so it shows on. */
-const SWITCH_FIELDS: readonly (readonly [string, boolean])[] = [
-  ["Member 1 writes", false],
-  ["Member 1 enabled", true],
-  ["Member 2 writes", true],
-  ["Member 2 enabled", false],
+/** The two switches of a member. Verifier's `enabled` is absent from the file, so it shows on, and
+ *  Builder's is in the file as off. Both ride the row that carries the member's own name. */
+const SWITCH_FIELDS: readonly (readonly [owner: string, label: string, value: boolean])[] = [
+  ["Verifier", "Can write files", false],
+  ["Verifier", "Enabled", true],
+  ["Builder", "Can write files", true],
+  ["Builder", "Enabled", false],
 ];
 
 /** Keys the file carries that no field is offered for, each with the word its label would carry. */
@@ -259,17 +262,6 @@ async function refresh(view: TestPanel): Promise<void> {
 }
 
 
-/** Which of the three tabs draws a field: the members' fields live under Members, the box for
- *  the file under File & setup, and everything else under Team. A field outside the tabs - the
- *  section that starts a new team - belongs to none of them, and answering `null` leaves the
- *  screen where it is. */
-function tabFor(label: string): "team" | "members" | "file" | null {
-  if (label.startsWith("Member ")) return "members";
-  if (label === "Team file") return "file";
-  if (label.startsWith("Team name") || label.startsWith("Team description") || label.startsWith("Lead ")) return "team";
-  return null;
-}
-
 /** The three tabs, in the order the strip draws them. */
 const TABS = ["team", "members", "file"] as const;
 
@@ -284,40 +276,92 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
   return true;
 }
 
-/** The control a person reaches for, on the tab that draws it. */
-async function field(view: TestPanel, label: string): Promise<TestElement> {
-  const tab = tabFor(label);
-  if (tab !== null) await showTab(view, tab);
-  return controlFor(view, label);
-}
-
-/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
-async function openFile(view: TestPanel, path: string): Promise<void> {
-  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
-  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
-  await view.press({ type: "Button", text: "Open" });
-  await view.settled();
+/** The control carrying this label, whatever case the words are written on the screen in. A test
+ *  names a field the way it reads - "When to use" - and a test may write it in lower case; the words
+ *  are the claim, their capitalisation is not. */
+function controlOrNull(view: TestPanel, label: string): TestElement | null {
+  const wanted = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  return view.find({ label: wanted });
 }
 
 function controlFor(view: TestPanel, label: string): TestElement {
-  const found = view.find({ label });
+  const found = controlOrNull(view, label);
   if (found === null) {
     assert.fail(`the panel draws no control labelled "${label}"; the labels on screen are ${labelsOnScreen(view).join(", ")}`);
   }
   return found;
 }
 
-async function valueOf(view: TestPanel, label: string): Promise<unknown> {
-  return view.valueOf(await field(view, label));
+/**
+ * Pick a member out of the roster the way a person does: stand on the Members tab and press its row.
+ *
+ * The panel edits one member at a time, so a member's fields are on screen only after its row has
+ * been pressed, and the row is what a person uses to say which member they mean.
+ */
+async function chooseMember(view: TestPanel, name: string): Promise<void> {
+  assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
+  const rows = view.findAll({ type: "ListItem" });
+  const row = rows.find((item) => item.label?.startsWith(name) === true);
+  if (row === undefined) {
+    assert.fail(`the roster holds no row for "${name}"; its rows are ${rows.map((item) => String(item.label)).join(", ")}`);
+  }
+  await view.press(row);
+  await view.settled();
 }
 
+/**
+ * The control that edits one field, reached as a person reaches it.
+ *
+ * `owner` is whose field it is - "team", "lead", or one member's own name - and `label` is the short
+ * words on the control: "Name", "Bot", "When to use". The screen needs both, because a control's
+ * label names only the field and the heading over it says whose it is, and a test naming a field has
+ * to read the same two things. A member's fields are drawn for one member at a time, so naming a
+ * member presses its row in the roster first.
+ */
+async function field(view: TestPanel, owner: string, label: string): Promise<TestElement> {
+  if (owner === "team" || owner === "lead") {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    if (label.toLowerCase() !== "name") return controlFor(view, label);
+    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
+    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    const boxes = view.findAll({ type: "Input", label: "Name" });
+    assert.equal(
+      boxes.length,
+      2,
+      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+    );
+    return owner === "team" ? boxes[0]! : boxes[1]!;
+  }
+  await chooseMember(view, owner);
+  return controlFor(view, label);
+}
+
+/** What one control holds: the same reach, and then the value the screen shows. */
+async function valueOf(view: TestPanel, owner: string, label: string): Promise<unknown> {
+  return view.valueOf(await field(view, owner, label));
+}
+
+/** The box that aims the screen at a file, on the tab that draws it. */
+async function fileBox(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  return controlFor(view, "Team file");
+}
+
+/** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
+async function openFile(view: TestPanel, path: string): Promise<void> {
+  await view.type(await fileBox(view), path, { replace: true });
+  await view.press({ type: "Button", text: "Open" });
+  await view.settled();
+}
 /** Every string the panel drew, so a claim about the screen is a claim about the tree. */
 function drawn(view: TestPanel): string[] {
   const strings: string[] = [];
   const walk = (node: unknown): void => {
     if (typeof node === "string") strings.push(node);
     else if (Array.isArray(node)) node.forEach(walk);
-    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+    else if (node !== null && typeof node === "object") Object.entries(node).forEach(([name, value]) => {
+      if (name !== "key") walk(value);
+    });
   };
   walk(view.tree());
   return strings;
@@ -352,15 +396,15 @@ test("the document's text fills one control per editable field, under the label 
   const view = await openPanel(requests);
   try {
     assert.deepEqual(view.errors, [], "the panel drew the file without throwing");
-    for (const [label, value] of TEXT_FIELDS) {
-      assert.equal(await valueOf(view, label), value, `the field labelled "${label}" holds the file's own value`);
+    for (const [owner, label, value] of TEXT_FIELDS) {
+      assert.equal(await valueOf(view, owner, label), value, `the field labelled "${label}" holds the file's own value`);
     }
-    for (const [label, on] of SWITCH_FIELDS) {
-      assert.equal(await valueOf(view, label), on, `the switch labelled "${label}" is where the file has it`);
+    for (const [owner, label, on] of SWITCH_FIELDS) {
+      assert.equal(await valueOf(view, owner, label), on, `${owner}'s "${label}" switch is where the file has it`);
     }
-    // Members are numbered in the file's own order.
-    assert.equal(await valueOf(view, "Member 1 name"), "Verifier", "member 1 is the file's first member");
-    assert.equal(await valueOf(view, "Member 2 name"), "Builder", "member 2 is the file's second");
+    // The roster lists the members in the file's own order, and a member is named by its own name.
+    assert.equal(await valueOf(view, "Verifier", "Name"), "Verifier", "member 1 is the file's first member");
+    assert.equal(await valueOf(view, "Builder", "Name"), "Builder", "member 2 is the file's second");
   } finally {
     await view.unmount();
   }
@@ -370,10 +414,10 @@ test("an edit is still on screen after a refresh of the same bytes", async () =>
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
-    await view.type(await field(view, "Team name"), "Renamed by hand", { replace: true });
+    await view.type(await field(view, "team", "Name"), "Renamed by hand", { replace: true });
     await refresh(view);
-    assert.equal(await valueOf(view, "Team name"), "Renamed by hand", "the refresh returned the same hash, so the edit stays");
-    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_1.name, "and the fields nobody touched still hold the file");
+    assert.equal(await valueOf(view, "team", "Name"), "Renamed by hand", "the refresh returned the same hash, so the edit stays");
+    assert.equal(await valueOf(view, "Verifier", "Name"), MEMBER_1.name, "and the fields nobody touched still hold the file");
   } finally {
     await view.unmount();
   }
@@ -386,20 +430,20 @@ test("a refresh that answers another hash drops the edits, and says so", async (
   try {
     await refresh(view);
     const atRest = new Set(drawn(view));
-    await view.type(await field(view, "Lead instructions"), "Add a line about the release.", { replace: true });
+    await view.type(await field(view, "lead", "Instructions"), "Add a line about the release.", { replace: true });
     assert.equal(
-      await valueOf(view, "Lead instructions"),
+      await valueOf(view, "lead", "Instructions"),
       "Add a line about the release.",
       "the edit is on screen while the file stands where it was read",
     );
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
     await refresh(view);
     assert.equal(
-      await valueOf(view, "Team name"),
+      await valueOf(view, "team", "Name"),
       "Delivery, rewritten",
       "the screen follows the bytes that are there now, not the ones that were read",
     );
-    assert.equal(await valueOf(view, "Lead instructions"), LEAD_A.instructions, "the edit is gone with the hash it was read from");
+    assert.equal(await valueOf(view, "lead", "Instructions"), LEAD_A.instructions, "the edit is gone with the hash it was read from");
     assert.ok(
       editLinesSince(view, atRest).length > 0,
       `an edit that was dropped is said on the screen; the new lines were ${editLinesSince(view, atRest).join(" | ")}`,
@@ -415,11 +459,11 @@ test("opening another file drops the edits, and says so", async () => {
   try {
     await refresh(view);
     const atRest = new Set(drawn(view));
-    await view.type(await field(view, "Member 1 name"), "Renamed by hand", { replace: true });
+    await view.type(await field(view, "Verifier", "Name"), "Renamed by hand", { replace: true });
     await openFile(view, FILE_B);
     assert.ok(asked.includes(FILE_B), "the panel asked the worker for the file that is on screen now");
-    assert.equal(await valueOf(view, "Team name"), TEAM_B.name, "the second file's own team is what the fields hold");
-    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_1_B.name, "and the edited field holds the second file's first member");
+    assert.equal(await valueOf(view, "team", "Name"), TEAM_B.name, "the second file's own team is what the fields hold");
+    assert.equal(await valueOf(view, "Watcher", "Name"), MEMBER_1_B.name, "and the edited field holds the second file's first member");
     assert.ok(
       editLinesSince(view, atRest).length > 0,
       `an edit dropped by opening another file is said on the screen; the new lines were ${editLinesSince(view, atRest).join(" | ")}`,
@@ -434,7 +478,7 @@ test("a value past the limit is cut short, its control is disabled, and it never
   const { requests } = editorRequests(files);
   const view = await openPanel(requests);
   try {
-    const control = await field(view, "Member 2 instructions");
+    const control = await field(view, "Builder", "Instructions");
     assert.equal(control.disabled, true, "the control nobody may safely edit is not offered for editing");
     const shown = control.props["value"];
     assert.ok(
@@ -464,9 +508,9 @@ test("a value past the limit does not stop the panel drawing the file", async ()
   const view = await openPanel(requests);
   try {
     assert.deepEqual(view.errors, [], "one field too long to show is not a render that fails");
-    assert.equal(await valueOf(view, "Team name"), TEAM_A.name, "the team's own fields are drawn");
-    assert.equal(await valueOf(view, "Member 1 name"), MEMBER_1.name, "and so are the members around the long one");
-    assert.equal(await valueOf(view, "Member 2 name"), MEMBER_2.name, "including the member the long value belongs to");
+    assert.equal(await valueOf(view, "team", "Name"), TEAM_A.name, "the team's own fields are drawn");
+    assert.equal(await valueOf(view, "Verifier", "Name"), MEMBER_1.name, "and so are the members around the long one");
+    assert.equal(await valueOf(view, "Builder", "Name"), MEMBER_2.name, "including the member the long value belongs to");
   } finally {
     await view.unmount();
   }
@@ -477,8 +521,10 @@ test("when the worker cannot hand over the document, no control is drawn and its
   const view = await openPanel(requests);
   try {
     assert.deepEqual(view.errors, [], "a file the worker cannot hand over is answered, not crashed on");
-    for (const label of [...TEXT_FIELDS.map(([label]) => label), ...SWITCH_FIELDS.map(([label]) => label)]) {
-      assert.equal(view.find({ label }), null, `no control is labelled "${label}" when no document came`);
+    for (const [owner, label] of [...TEXT_FIELDS, ...SWITCH_FIELDS]) {
+      const tab = owner === "team" || owner === "lead" ? "team" : "members";
+      await showTab(view, tab);
+      assert.equal(controlOrNull(view, label), null, `no control is labelled "${label}" for ${owner} when no document came`);
     }
     assert.ok(
       drawn(view).some((text) => text.includes("the file could not be read")),
@@ -498,9 +544,9 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
   const view = await openPanel(requests);
   try {
     const stored = structuredClone(view.persisted);
-    await view.type(await field(view, "Lead instructions"), "Add a line about the release.", { replace: true });
-    await view.type(await field(view, "Member 2 effort"), "low", { replace: true });
-    await view.toggle(await field(view, "Member 1 writes"));
+    await view.type(await field(view, "lead", "Instructions"), "Add a line about the release.", { replace: true });
+    await view.type(await field(view, "Builder", "Effort"), "low", { replace: true });
+    await view.toggle(await field(view, "Verifier", "Can write files"));
     await view.settled();
     assert.deepEqual(saved, [], "neither typing nor a switch press asks the worker to write the file");
     assert.deepEqual(view.persisted, stored, "and nothing an edit touches is stored by the panel either");
@@ -517,7 +563,7 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
     const cards = view.findAll({ type: "Card" }).map((card) => card.label);
     assert.ok(cards.includes("Team file"), `the Team file card is still drawn beside the fields; the cards are ${cards.join(", ")}`);
     await showTab(view, "team");
-    assert.equal(await valueOf(view, "Lead instructions"), "Add a line about the release.", "and the edit survived the walk to the file and back");
+    assert.equal(await valueOf(view, "lead", "Instructions"), "Add a line about the release.", "and the edit survived the walk to the file and back");
   } finally {
     await view.unmount();
   }
@@ -555,8 +601,8 @@ async function closeAPanelWithOneEdit(files: Map<string, FileOnDisk>): Promise<v
   const typed = "Typed in the closed panel";
   const first = await openPanel(requests);
   try {
-    await first.type(controlFor(first, "Team name"), typed, { replace: true });
-    assert.equal(await valueOf(first, "Team name"), typed, "the edit is on screen while the panel that made it is open");
+    await first.type(await field(first, "team", "Name"), typed, { replace: true });
+    assert.equal(await valueOf(first, "team", "Name"), typed, "the edit is on screen while the panel that made it is open");
   } finally {
     await first.unmount();
   }
@@ -576,7 +622,7 @@ test("every control a person types into stops them at the length the panel can s
     }
     assert.ok(typed.length > 0, "the panel draws controls a person types into");
     const labels = typed.map((control) => String(control.props["label"]));
-    for (const [label] of TEXT_FIELDS) {
+    for (const [, label] of TEXT_FIELDS) {
       assert.ok(labels.includes(label), `the file's field "${label}" is drawn as a control that is typed into`);
     }
     assert.ok(labels.includes("Team file"), "the box that aims the screen at a file is typed into too");
@@ -603,7 +649,7 @@ test("a panel that opens after another closed holds no edits of its own", async 
   try {
     assert.deepEqual(overSameBytes.errors, [], "the reopened panel drew the file without throwing");
     assert.equal(
-      await valueOf(overSameBytes, "Team name"),
+      await valueOf(overSameBytes, "team", "Name"),
       TEAM_A.name,
       "the field shows the value the file carries, not what the closed panel was typing",
     );
@@ -624,7 +670,7 @@ test("a panel that opens after another closed holds no edits of its own", async 
   try {
     assert.deepEqual(overOtherBytes.errors, [], "the reopened panel drew the new bytes without throwing");
     assert.equal(
-      await valueOf(overOtherBytes, "Team name"),
+      await valueOf(overOtherBytes, "team", "Name"),
       "Delivery, rewritten",
       "the field shows the value the file carries now",
     );
@@ -646,6 +692,17 @@ const FILLED_IN: ReadonlySet<string> = new Set(["Input", "Switch", "Textarea"]);
  * its label, and the Save button by its own word. Order is the claim here, so this walks the
  * drawn tree itself rather than querying one control at a time.
  */
+/**
+ * Assert that the panel draws these controls, in this order, with nothing drawn between them. Order
+ * is the claim, so this walks the drawn tree itself rather than querying one control at a time; the
+ * other tabs' fields may sit before or after the run, since a person sees only the tab stood on.
+ */
+function drawnRun(view: TestPanel, expected: readonly string[]): void {
+  const marks = drawnOrder(view);
+  const at = marks.findIndex((_, index) => expected.every((mark, offset) => marks[index + offset] === mark));
+  assert.ok(at >= 0, `the panel draws ${expected.join(", ")} one after another; it drew ${marks.join(", ")}`);
+}
+
 function drawnOrder(view: TestPanel): string[] {
   const marks: string[] = [];
   const words = (node: TreeSnapshot | string): string =>
@@ -667,40 +724,55 @@ function drawnOrder(view: TestPanel): string[] {
   return marks;
 }
 
-test("Save heads the form, and one member's fields sit together under that member's name", async () => {
+test("the Team tab draws Save above the form and its two groups in the order the file is read", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
-    const marks = drawnOrder(view);
-    const at = (mark: string): number => {
-      const index = marks.indexOf(mark);
-      assert.ok(index >= 0, `the panel draws "${mark}"; it drew ${marks.join(", ")}`);
-      return index;
-    };
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    // The owner's live check could not find a way to save, so Save is the first thing the screen
+    // draws: nobody reaches it by scrolling past a form's worth of fields. The two groups then follow,
+    // each headed by whose fields the ones under it are, and each control named for what it holds.
+    drawnRun(view, [
+      "Save",
+      "heading:Team", "Name", "Description",
+      "heading:Lead", "Name", "Bot", "Agent", "Model", "Instructions",
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
 
-    // The owner's live check could not find a way to save, so Save is the first thing the card
-    // draws: nobody reaches it by scrolling past a roster's worth of fields.
-    assert.ok(
-      at("Save") < at("Team name"),
-      `Save is drawn before the form's first field; it drew ${marks.join(", ")}`,
-    );
+test("the Members tab lists the roster and edits one member, whose switches ride the row of its name", async () => {
+  const { requests } = editorRequests(filesAsMounted());
+  const view = await openPanel(requests);
+  try {
+    await chooseMember(view, "Builder");
+    // One member's editor, in the order a person reads one member: its own name, the two decisions
+    // taken beside that name, the one-line boxes it runs on, then the sentences written for it.
+    drawnRun(view, [
+      "heading:Builder",
+      "Enabled", "Can write files",
+      "Name", "Agent", "Model", "Effort",
+      "When to use", "Not for", "Instructions",
+    ]);
 
-    // Each member's own name heads that member's fields, and the fields run to the end of the
-    // member: the instructions box and both switches of member 1 fall before member 2 opens.
-    assert.ok(
-      at("heading:Verifier") < at("Member 1 name"),
-      "member 1's name heads member 1's fields",
+    // The list is how a member is picked, so both members are on screen as rows and only one of them
+    // as fields: the page is as long as one member whatever the team's size.
+    const rows = view.findAll({ type: "ListItem" });
+    assert.deepEqual(
+      rows.map((row) => String(row.label)),
+      ["Verifier", "Builder (off)"],
+      "the roster lists both members in the file's order and marks the one the file holds off",
     );
-    const nextMemberName = at("Member 2 name");
-    for (const mark of ["Member 1 instructions", "Member 1 writes", "Member 1 enabled"]) {
-      assert.ok(
-        at(mark) < nextMemberName,
-        `"${mark}" belongs to member 1 and comes before member 2's name; it drew ${marks.join(", ")}`,
-      );
-    }
-    assert.ok(
-      at("Member 1 enabled") < at("heading:Builder"),
-      "member 2's name opens member 2's block, after member 1's fields end",
+    assert.deepEqual(
+      rows.filter((row) => row.props["current"] === true).map((row) => String(row.label)),
+      ["Builder (off)"],
+      "the row a person pressed is the one the screen marks as the member it is editing",
+    );
+    assert.equal(
+      drawn(view).some((line) => line.includes(MEMBER_1.notFor)),
+      false,
+      "the member nobody pressed has no fields on the screen",
     );
   } finally {
     await view.unmount();
@@ -715,7 +787,7 @@ test("a panel that opens again reads the team file the last one opened", async (
   let kept: Record<string, unknown>;
   try {
     await openFile(first, FILE_B);
-    assert.equal(await valueOf(first, "Team name"), TEAM_B.name, "the opened file is the one on screen");
+    assert.equal(await valueOf(first, "team", "Name"), TEAM_B.name, "the opened file is the one on screen");
     kept = { ...first.persisted.plugin };
     assert.ok(
       Object.values(kept).includes(FILE_B),
@@ -730,11 +802,11 @@ test("a panel that opens again reads the team file the last one opened", async (
   try {
     assert.deepEqual(again.errors, [], "the reopened panel drew without throwing");
     assert.equal(
-      await valueOf(again, "Team name"),
+      await valueOf(again, "team", "Name"),
       TEAM_B.name,
       "the team on screen is the one the closed panel had open, not the one the search reaches",
     );
-    assert.equal(await valueOf(again, "Team file"), FILE_B, "the box shows the path that was remembered");
+    assert.equal(await again.valueOf(await fileBox(again)), FILE_B, "the box shows the path that was remembered");
 
     // Clearing the box and pressing Open is how a person gets the plugin's own search back,
     // and the remembered path goes with it.
@@ -751,7 +823,7 @@ test("a panel that opens again reads the team file the last one opened", async (
   const cleared = await openPanel(editorRequests(files).requests, { plugin: kept });
   try {
     assert.equal(
-      await valueOf(cleared, "Team name"),
+      await valueOf(cleared, "team", "Name"),
       TEAM_A.name,
       "a panel that opens after the path was forgotten asks the search again",
     );
@@ -769,12 +841,24 @@ test("a member added to the draft stays across a refresh of the same bytes and i
     const atRest = new Set(drawn(view));
     assert.equal(panel.addMember(), 2, "the new member comes after the file's two");
     await view.settled();
-    assert.equal(await valueOf(view, "Member 3 name"), "New member", "the member is drawn like any other");
+    await showTab(view, "members");
+    // The member a person just asked for is the one on screen, because it is the one with nothing
+    // filled in: its row is in the list and its fields are the editor's.
+    assert.deepEqual(
+      view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+      ["Verifier", "Builder (off)", "New member"],
+      "the roster lists the new member beside the file's two",
+    );
+    assert.equal(await valueOf(view, "New member", "Name"), "New member", "the new member is edited like any other");
     await refresh(view);
-    assert.equal(await valueOf(view, "Member 3 name"), "New member", "a refresh that answers the same hash keeps it");
+    assert.equal(await valueOf(view, "New member", "Name"), "New member", "a refresh that answers the same hash keeps it");
     files.set(FILE_A, { text: TEXT_REWRITTEN, hash: HASH_B });
     await refresh(view);
-    assert.equal(view.find({ label: "Member 3 name" }), null, "the other bytes have two members, and the added one is gone");
+    assert.deepEqual(
+      view.findAll({ type: "ListItem" }).map((row) => String(row.label)),
+      ["Verifier", "Builder (off)"],
+      "the other bytes have two members, and the added one is gone",
+    );
     assert.ok(editLinesSince(view, atRest).length > 0, "and the panel says a draft was dropped");
   } finally {
     await view.unmount();

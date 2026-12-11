@@ -227,17 +227,6 @@ async function openPanel(requests: MockRequests): Promise<TestPanel> {
   return view;
 }
 
-/** Which of the three tabs draws a field: the members' fields live under Members, the box for
- *  the file under File & setup, and everything else under Team. A field outside the tabs - the
- *  section that starts a new team - belongs to none of them, and answering `null` leaves the
- *  screen where it is. */
-function tabFor(label: string): "team" | "members" | "file" | null {
-  if (label.startsWith("Member ")) return "members";
-  if (label === "Team file") return "file";
-  if (label.startsWith("Team name") || label.startsWith("Team description") || label.startsWith("Lead ")) return "team";
-  return null;
-}
-
 /** The three tabs, in the order the strip draws them. */
 const TABS = ["team", "members", "file"] as const;
 
@@ -252,23 +241,69 @@ async function showTab(view: TestPanel, tab: "team" | "members" | "file"): Promi
   return true;
 }
 
-/** The control a person reaches for, on the tab that draws it. */
-async function field(view: TestPanel, label: string): Promise<TestElement> {
-  const tab = tabFor(label);
-  if (tab !== null) await showTab(view, tab);
+/**
+ * Pick a member out of the roster the way a person does: stand on the Members tab and press its row.
+ *
+ * The panel edits one member at a time, so a member's fields are on screen only after its row has
+ * been pressed, and the row is what a person uses to say which member they mean.
+ */
+async function chooseMember(view: TestPanel, name: string): Promise<void> {
+  assert.equal(await showTab(view, "members"), true, "a team's Members tab is reachable");
+  const rows = view.findAll({ type: "ListItem" });
+  const row = rows.find((item) => item.label?.startsWith(name) === true);
+  if (row === undefined) {
+    assert.fail(`the roster holds no row for "${name}"; its rows are ${rows.map((item) => String(item.label)).join(", ")}`);
+  }
+  await view.press(row);
+  await view.settled();
+}
+
+/**
+ * The control that edits one field, reached as a person reaches it.
+ *
+ * `owner` is whose field it is - "team", "lead", or one member's own name - and `label` is the short
+ * words on the control: "Name", "Bot", "When to use". The screen needs both, because a control's
+ * label names only the field and the heading over it says whose it is, and a test naming a field has
+ * to read the same two things. A member's fields are drawn for one member at a time, so naming a
+ * member presses its row in the roster first.
+ */
+async function field(view: TestPanel, owner: string, label: string): Promise<TestElement> {
+  if (owner === "team" || owner === "lead") {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    if (label.toLowerCase() !== "name") return controlFor(view, label);
+    // The Team tab draws both groups at once and each holds a box labelled "Name", the team's group
+    // above the lead's, so the order the panel draws them in is what says which of the two is meant.
+    const boxes = view.findAll({ type: "Input", label: "Name" });
+    assert.equal(
+      boxes.length,
+      2,
+      `the Team tab draws one Name box for each of its two groups; it drew ${String(boxes.length)}`,
+    );
+    return owner === "team" ? boxes[0]! : boxes[1]!;
+  }
+  await chooseMember(view, owner);
   return controlFor(view, label);
+}
+
+/** The box that aims the screen at a file, on the tab that draws it. */
+async function fileBox(view: TestPanel): Promise<TestElement> {
+  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
+  return controlFor(view, "Team file");
 }
 
 /** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
 async function openFile(view: TestPanel, path: string): Promise<void> {
-  assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");
-  await view.type({ type: "Input", label: "Team file" }, path, { replace: true });
+  await view.type(await fileBox(view), path, { replace: true });
   await view.press({ type: "Button", text: "Open" });
   await view.settled();
 }
 
+/** The control carrying this label, whatever case the words are written on the screen in. A test
+ *  names a field the way it reads - "When to use" - and may write it in lower case, because the
+ *  words are the claim and their capitalisation is not. */
 function controlFor(view: TestPanel, label: string): TestElement {
-  const found = view.find({ label });
+  const wanted = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  const found = view.find({ label: wanted });
   if (found === null) {
     assert.fail(`the panel draws no control labelled "${label}"; the controls are ${view.findAll({}).map((element) => element.label ?? element.type).join(", ")}`);
   }
@@ -281,7 +316,9 @@ function drawn(view: TestPanel): string[] {
   const walk = (node: unknown): void => {
     if (typeof node === "string") strings.push(node);
     else if (Array.isArray(node)) node.forEach(walk);
-    else if (node !== null && typeof node === "object") Object.values(node).forEach(walk);
+    else if (node !== null && typeof node === "object") Object.entries(node).forEach(([name, value]) => {
+      if (name !== "key") walk(value);
+    });
   };
   walk(view.tree());
   return strings;
@@ -343,7 +380,7 @@ test("an edit nobody saved leaves the command the file's, and a save hands over 
     assert.ok(atRest !== undefined, "the line is on the screen before anyone edits");
     assert.ok(atRest.includes(`--bot ${quoted(LEAD_BOT)}`), "and it names the bot the saved file holds");
 
-    await view.type(await field(view, "Lead bot"), "crew-two", { replace: true });
+    await view.type(await field(view, "lead", "Bot"), "crew-two", { replace: true });
     await view.press({ type: "Button", text: /^Save/ });
     await view.settled();
 
@@ -363,7 +400,7 @@ test("an edit that was never saved changes no part of the command", async () => 
   try {
     const before = addLine(view);
     assert.ok(before !== undefined, "the line is on the screen before anyone edits");
-    await view.type(await field(view, "Lead bot"), "crew-two", { replace: true });
+    await view.type(await field(view, "lead", "Bot"), "crew-two", { replace: true });
     await view.settled();
     assert.equal(saved.length, 0, "typing saves nothing, so the file the command describes is the file on disk");
     assert.equal(addLine(view), before, "and the line the owner would paste is the one that was there before the edit");
