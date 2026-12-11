@@ -22,7 +22,8 @@ otherwise the `orca-ide` executable. Never a bare `orca`: on Linux that is the s
 2. **Get.** Call `get_profile` for the one member you chose, by its exact name. It takes one name,
    so a call naming several comes back refused; reading every profile to compare them is the second
    thing this order exists to prevent. This is the first moment a launch field is in front of you.
-3. **Launch**, with what step 2 answered, and with nothing you added to it.
+3. **Launch**, with what step 2 answered and nothing you invented. The one value you may supply
+   yourself is the host's own default agent for a profile that names none, described below.
 
 Disabled members are not offered, so they do not appear in the list. A member that is not in the
 list is not available: say so rather than launching it anyway.
@@ -34,11 +35,16 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
   --spec "<instructions, then the task>" --worktree <path or new-top-level|new-child>
 ```
 
-- **The agent comes from the profile.** Pass the `agent` the profile carries. A profile with no
-  agent is a gap, not an invitation to pick one: say which member has no agent and ask the owner.
+- **The agent comes from the profile.** Pass the `agent` the profile carries. When the profile
+  names no agent, the member runs on Orca's own default: ask the host which agent it marks
+  default (`agent installed --json` lists the ids `--agent` takes and marks one default), and
+  pass that id. Read it fresh at dispatch time; never invent an id and never carry one over from
+  an earlier run. When the host marks no default, say which member has no agent and ask the owner.
 - **Model and effort come from the profile too.** Pass `--model` only when the profile has one and
   `--effort` only beside a model the profile has. A profile that names no model runs the agent's own
-  default, and that is the usual case: pass nothing rather than passing something you believe.
+  default, and that is the usual case: pass nothing rather than passing something you believe. An
+  `--effort` the profile carries without a model is left out too, because the worker command takes
+  an effort only beside a model.
 - **`instructions` ride at the top of the brief.** The worker command has no system-prompt flag, so
   the profile's `instructions` go first in `--spec`, above the task, and the task follows them.
 - **The worktree follows `writes`.** `writes: false` means the worker changes nothing, so it runs on

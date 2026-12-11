@@ -162,17 +162,19 @@ test("validate --json answers with one object an agent can filter", async () => 
   );
   each.tree.remove();
 });
-test("validate withholds the clean verdict from a team whose every agent is blank, and counts the ten", async () => {
+test("validate withholds the clean verdict from a team whose lead has no agent, and still counts the blank members", async () => {
   // The blind test's actual file: the shipped preset with every agent left blank, so its
   // lead and all nine members carry `agent: ""`. Nothing refuses it, so this is the case
-  // where the old answer was `is clean` with exit 0 on a team that dispatches nobody.
+  // where the old answer was `is clean` with exit 0. Blank members dispatch on the host's
+  // own defaults, so only the blank lead holds the verdict back.
   const each = harness({ team: `${JSON.stringify(createBlankAgentTeam(), null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
   assert.doesNotMatch(run.out, / is clean/, "validate must never call a dead team clean");
-  assert.match(run.out, /is not clean: the lead has no agent, and 9 of its 9 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
-  // Count parity: the ten blanks the report names are the ten blanks the file has.
-  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 10);
+  assert.match(run.out, /is not clean: the lead has no agent, so the lead can dispatch nothing from it/);
+  // Blank members are no longer gaps, so they raise no report line; the blank lead still
+  // earns its one, and the JSON count keeps telling a person how many slots the host fills.
+  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 1);
   const json = await each.run(["validate", "--file", each.target, "--json"]);
   const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
   assert.equal(answer.clean, false, "--json withholds the clean claim too");
@@ -192,23 +194,25 @@ test("validate treats a whitespace-only agent as no agent, the way the validator
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.doesNotMatch(run.out, / is clean/, "a lead whose agent is only spaces cannot start");
-  assert.match(run.out, /is not clean: the lead has no agent, and 8 of its 9 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  assert.match(run.out, /is not clean: the lead has no agent, so the lead can dispatch nothing from it/);
   each.tree.remove();
 });
 
 
-test("validate does not count an agent on a switched-off member as someone to dispatch", async () => {
-  // `enabled: false` hides a member from the lead, so the agent on a switched-off member buys
-  // the lead nobody and must not be what earns the word clean. Engineer stays switched on and
-  // blank, which is also what keeps the file's structure valid.
+test("a team whose members are all switched off has nobody to dispatch", async () => {
+  // `enabled: false` hides a member from the lead. With every member switched off the file
+  // holds nobody the lead could send, whatever settings those hidden members carry, and the
+  // structure rules refuse the file outright for having no enabled member to write with.
   const team = createBlankAgentTeam();
   team.lead.agent = "pi";
-  team.members[3]!.enabled = false;
+  for (const member of team.members) {
+    member.enabled = false;
+  }
   team.members[3]!.agent = "claude";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
-  assert.equal(run.code, EXIT_OK, run.err);
-  assert.match(run.out, /is not clean: 8 of its 8 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  assert.equal(run.code, EXIT_INVALID, "a file whose every member is hidden is refused, not called clean");
+  assert.match(run.out, /a team needs at least one enabled member with selection auto and writes: true/);
   assert.doesNotMatch(run.out, / is clean/);
   each.tree.remove();
 });
@@ -267,6 +271,12 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
     team.lead.agent = "pi";
     return team;
   };
+  const nobodyOn = () => {
+    const team = createBlankAgentTeam();
+    team.lead.agent = "pi";
+    for (const member of team.members) member.enabled = false;
+    return team;
+  };
   const duplicateName = () => {
     const team = createBlankAgentTeam();
     team.lead.agent = "pi";
@@ -281,7 +291,8 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
     expect: "not clean" | "not verified" | "refused";
   }[] = [
     { name: "every agent blank", team: allBlank, argv: [], expect: "not clean" },
-    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], expect: "not clean" },
+    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], expect: "not verified" },
+    { name: "no member switched on", team: nobodyOn, argv: [], expect: "refused" },
     { name: "configured, and no host left to ask", team: configured, argv: [], expect: "not verified" },
     { name: "a file the save gate refuses", team: duplicateName, argv: [], expect: "refused" },
   ];

@@ -317,6 +317,39 @@ test("the owner chooses the missing models and the same team then previews and i
   }
 });
 
+test("preview and install accept a member left wholly unchosen", async () => {
+  // A member with no agent, no model and no effort runs on the host's own defaults, so the
+  // pi model rule leaves it alone: it names no agent, and the rule reaches only members
+  // whose agent is pi. One member leaves the choice blank as `""`, the other holds the key
+  // beside a blank model and effort, which is every shape the file format allows.
+  const team = JSON.parse(validTeamText()) as TeamFile;
+  team.members.push({
+    name: "Drifter",
+    whenToUse: "Takes whichever task the roster has room for and reports what it touched.",
+    agent: "",
+    writes: true,
+  });
+  team.members.push({
+    name: "Quiet",
+    whenToUse: "Reads anything it is pointed at and answers with the sources it used.",
+    agent: "",
+    model: "",
+    effort: "",
+    writes: false,
+  });
+  const subject = await world({ team });
+  try {
+    const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+    assert.equal(preview.state, "preview", "the wholly unchosen members are not the pi rule's to refuse");
+    if (preview.state !== "preview") return;
+    const installed = await subject.ask({ action: "install", previewHash: preview.previewHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", "the blank members install with the team");
+    assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the installed file keeps the blanks it was saved with");
+  } finally {
+    subject.dispose();
+  }
+});
+
 test("install refuses a pi member whose model was taken away after the preview", async () => {
   const subject = await world({ team: piModelChosenTeam() });
   try {

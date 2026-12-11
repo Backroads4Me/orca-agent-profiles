@@ -105,7 +105,10 @@ test("the badge table's words belong to entries the rules can actually raise", (
   const cases: [BadgeSlot, BadgeLayer, TeamFile, HostFacts | undefined][] = [
     ["agent", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: 7 as unknown as string }] }, ANSWERING_HOST],
     ["agent", "host", teamOf(["Ghost"]), MISSING_AGENT_HOST],
-    ["agent", "incomplete", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: "  " }] }, ANSWERING_HOST],
+    // A member that also names a model: the wholly unchosen member runs on the host's own
+    // defaults and raises nothing, so the blank-with-a-choice-outstanding is the shape that
+    // earns the incomplete entry.
+    ["agent", "incomplete", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), agent: "  ", model: "gpt-test" }] }, ANSWERING_HOST],
     ["agent", "unverified", teamOf(["Engineer"]), undefined],
     ["whenToUse", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), whenToUse: "tbd" }] }, ANSWERING_HOST],
     ["model", "structure", { ...teamOf(["Engineer"]), members: [{ ...member("Engineer"), model: 7 as unknown as string }] }, ANSWERING_HOST],

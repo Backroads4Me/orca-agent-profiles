@@ -171,14 +171,16 @@ The last message is a report, not a pitch. It says:
 - **What the check answered and what it did not**: quote the verdict line `validate` printed.
   The command never asks the host, so a team with its agents chosen is answered `is not verified`:
   every rule about an installed agent or a listed model is left open, which is a fact about the
-  check rather than a pass or a failure. A team whose lead has no agent, or whose switched-on
-  members all have none, is answered `is not clean`, and the sentence counts them. Exit 0 by itself
-  means only that nothing refused the file, which is equally true of a team nobody can run.
+  check rather than a pass or a failure. A member whose agent, model and effort are all blank
+  dispatches on the host's own defaults, so its blanks hold nothing back. A team whose lead has
+  no agent, or that has no switched-on member at all, is answered `is not clean`, and the
+  sentence names which of the two it is. Exit 0 by itself means only that nothing refused the
+  file, which is equally true of a team nobody can run.
 - **What did not happen**: nothing was installed, no bot folder was touched, no worker was started.
   If you did not run a dispatch and did not see one come back, do not say a worker ran.
 
-A team with a blank lead, or with no switched-on member carrying an agent, is never reported as
-ready whatever its exit code. Say in one breath what it can do and what it cannot.
+A team with a blank lead, or with no member switched on, is never reported as ready whatever
+its exit code. Say in one breath what it can do and what it cannot.
 
 ## How the lead gets these settings
 

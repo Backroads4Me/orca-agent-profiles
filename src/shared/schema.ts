@@ -11,6 +11,8 @@
 // deliberately blank lead agent validate (D9). And a value the team itself leaves unchosen, an
 // empty `agent` above all, is `incomplete`: the destructive paths refuse it, Save never does,
 // and it never occupies `unverified`, which is for questions this machine could not answer.
+// A member slot that names no agent, no model and no effort is the exception: it runs on the
+// host's own defaults and is raised nowhere.
 //
 // The rules live in `structureRules`, a function over the value the caller passed in,
 // and are attached to the exported schema with `superRefine`. `validateTeam` parses
@@ -409,22 +411,22 @@ export function structureRules(input: unknown): StructureIssue[] {
 }
 
 /** One place on the team that carries an agent, a model and an effort for the host to check (amendment 4). */
-type HostSlot = { path: string; agent: unknown; model: unknown; effort: unknown; skip: boolean };
+type HostSlot = { path: string; kind: "lead" | "member" | "fallback"; agent: unknown; model: unknown; effort: unknown; skip: boolean };
 
 function hostSlots(team: TeamFile, options: ValidateOptions): HostSlot[] {
   const slots: HostSlot[] = [
     // The lead carries an agent only: Orca's bot settings choose its model and effort.
-    { path: "lead", agent: team.lead.agent, model: undefined, effort: undefined, skip: false },
+    { path: "lead", kind: "lead", agent: team.lead.agent, model: undefined, effort: undefined, skip: false },
   ];
   team.members.forEach((member, index) => {
     const skip = member.enabled === false && options.checkDisabledMembers !== true;
-    slots.push({ path: `members.${index}`, agent: member.agent, model: member.model, effort: member.effort, skip });
+    slots.push({ path: `members.${index}`, kind: "member", agent: member.agent, model: member.model, effort: member.effort, skip });
     if (member.fallback) {
-      slots.push({ path: `members.${index}.fallback`, agent: member.fallback.agent, model: member.fallback.model, effort: member.fallback.effort, skip });
+      slots.push({ path: `members.${index}.fallback`, kind: "fallback", agent: member.fallback.agent, model: member.fallback.model, effort: member.fallback.effort, skip });
     }
   });
   (team.fallbacks ?? []).forEach((entry, index) => {
-    slots.push({ path: `fallbacks.${index}`, agent: entry.agent, model: entry.model, effort: entry.effort, skip: false });
+    slots.push({ path: `fallbacks.${index}`, kind: "fallback", agent: entry.agent, model: entry.model, effort: entry.effort, skip: false });
   });
   return slots;
 }
@@ -448,10 +450,19 @@ function checkSlot(slot: HostSlot, host: HostFactsAnswer, issues: ValidationIssu
   // Every value is compared the way every other consumer compares it (amendment 75).
   const agent = slotValue("agent", slot.agent);
   if (agent === undefined) {
-    // An unset agent is the team's own text, not a question for this machine: it is refused
-    // by Install whether or not host facts exist, and by Save never. The model and
-    // effort of this slot get no entry of their own, so one unchosen agent is one line
-    // (amendments 5 and 55).
+    // A member the file leaves wholly unchosen - no agent, no model, no effort - runs on
+    // the host's own defaults, which is a choice the file makes rather than one it owes
+    // anybody: the lead passes the agent Orca marks default and leaves out `--model` and
+    // `--effort`. A slot that names a model or an effort without an agent is still an
+    // unchosen agent, and the lead and a fallback are refused by Install until one is
+    // chosen, whether or not host facts exist; Save refuses none of it. The model and
+    // effort of a refused slot get no entry of their own, so one unchosen agent is one
+    // line (amendments 5 and 55).
+    if (
+      slot.kind === "member"
+      && slotValue("model", slot.model) === undefined
+      && slotValue("effort", slot.effort) === undefined
+    ) return;
     issues.push({ path: `${slot.path}.agent`, message: NO_AGENT, layer: "incomplete" });
     return;
   }
@@ -571,7 +582,9 @@ export function validateTeam(team: unknown, host?: HostFactsAnswer, options: Val
  * (amendment 6, a deviation from brief 330). **Install** is the destructive
  * path and refuses every host issue, every unverified entry and every `incomplete` one -
  * an empty `agent` among them - as well (amendments 2, 5 and 55). An empty `agent` is
- * therefore not in `unverified`: it claims nothing about this machine.
+ * therefore not in `unverified`: it claims nothing about this machine. A member whose slot
+ * names no agent, no model and no effort is not `incomplete`: Orca's default agent runs it,
+ * and the agent's own model and effort go with it.
  * A surface never derives this from the arrays itself; it asks for its gate.
  */
 export function gateIssues(result: ValidationResult, gate: ValidationGate): ValidationIssue[] {

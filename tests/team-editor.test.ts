@@ -532,12 +532,21 @@ test("a slot nobody could check reads not checked here, never missing", async ()
 
 test("only a slot the file carries blank wears left blank, and no other answer borrows the word", () => {
   const empty = teamOf(["Engineer"]);
-  empty.members[0].agent = "";
+  empty.members[0] = { ...empty.members[0], agent: "", model: "gpt-test" };
   const status = teamStatus(empty, ANSWERING_HOST);
   assert.deepEqual(
     badgeFor("members.0", status.entries),
     { tone: "warning", label: "agent left blank" },
     "the file carries the key and leaves it blank: that is the one case the word belongs to",
+  );
+
+  const wholly = teamOf(["Engineer"]);
+  wholly.members[0] = { ...wholly.members[0], agent: "" };
+  const whollyStatus = teamStatus(wholly, ANSWERING_HOST);
+  assert.equal(
+    badgeFor("members.0", whollyStatus.entries),
+    undefined,
+    "a member with no agent, no model and no effort runs on the host's own defaults and wears nothing",
   );
 
   const notInstalled = teamStatus(teamOf(["Engineer"]), MISSING_AGENT_HOST);
@@ -561,7 +570,7 @@ test("only a slot the file carries blank wears left blank, and no other answer b
 
 test("a member's badge is its own, and the lead's is the lead's", () => {
   const team = teamOf(["Engineer", "Reviewer"]);
-  team.members[1].agent = "";
+  team.members[1] = { ...team.members[1], agent: "", model: "gpt-test" };
   const status = teamStatus(team, ANSWERING_HOST);
   assert.equal(badgeFor("members.0", status.entries), undefined, "the member with nothing to report wears nothing");
   assert.equal(badgeFor("members.1", status.entries)?.label, "agent left blank");
@@ -707,7 +716,7 @@ test("the reported card carries what the rules raised without refusing, and the 
       entries: 2,
       team: teamOf(["Engineer"], {
         lead: { name: "Lead", bot: "lead-bot", agent: "" },
-        members: [member("Engineer", { writes: true, agent: "" })],
+        members: [member("Engineer", { writes: true, agent: "", model: "gpt-test" })],
       }),
     },
   ]) {

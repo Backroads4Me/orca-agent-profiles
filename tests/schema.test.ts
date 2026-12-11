@@ -327,8 +327,9 @@ test("a team name with nothing to slug is refused at team.name (amendment 7)", (
 });
 
 test("an empty agent is structurally valid so the shipped preset can ship one (amendments 5 and 55)", () => {
-  // Engineer and Researcher carry models and an effort, so a missing agent that still
-  // reported them would show up here as three lines per member.
+  // Engineer and Researcher carry models and an effort, so their missing agent still names
+  // a choice somebody owes: one line each, at the agent. Architect names no agent, no model
+  // and no effort, so the host's defaults run that member and it reports nothing at all.
   const team = withMember(withMember(withMember(base(), 0, { ...architect(), agent: "" }), 1, { ...engineer(), agent: "" }), 2, {
     ...researcher(),
     agent: "",
@@ -340,8 +341,8 @@ test("an empty agent is structurally valid so the shipped preset can ship one (a
   assert.deepEqual(unverifiedPaths(result), [], "an unchosen agent is not a host question this machine failed to answer (amendment 55)");
   assert.deepEqual(
     result.issues.filter((issue) => issue.layer === "incomplete").map((issue) => issue.path),
-    ["lead.agent", "members.0.agent", "members.1.agent", "members.2.agent"],
-    "one entry per slot, at the slot's own agent path",
+    ["lead.agent", "members.1.agent", "members.2.agent"],
+    "one entry per refused slot, at the slot's own agent path; the wholly unchosen member reports nothing",
   );
   for (const issue of result.issues.filter((issue) => issue.layer === "incomplete")) {
     assert.doesNotMatch(issue.message, /host|installed|listed|could not check/i, `${issue.path}: the message must not claim a host check failed`);
@@ -534,7 +535,7 @@ test("a disabled member is exempt from the host layer unless the caller asks (br
   assertClean(validateTeam(team, host()), "a hidden member must not block an install");
   assert.equal(issueAt(validateTeam(team, host(), { checkDisabledMembers: true }), "members.0.agent").layer, "host");
 
-  const hidden = withMember(base(), 0, { ...architect(), agent: "", enabled: false });
+  const hidden = withMember(base(), 0, { ...architect(), agent: "", model: "local-model", enabled: false });
   // A hidden member with no agent reports nothing: the incomplete rule that would
   // fire for a visible one is skipped with it, so `issues` and `unverified` are
   // both empty and the install gate stands down. Asserting only `unverified` here

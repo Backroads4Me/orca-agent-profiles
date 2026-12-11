@@ -30,10 +30,12 @@
 // Exit codes: 0 nothing refused the file, 1 the file or the proposal fails the validator, 2 a
 // refusal (a missing target, an ambiguous one, a stale read, or a usage error).
 // Report lines go to stdout; the one-line reason for a refusal goes to stderr.
-// 0 is not a claim that the team can run. A team whose lead and members all have a blank `agent`
-// is well-formed and is refused by nothing, so it exits 0; the runnability verdict is the
-// sentence `validate` prints, and the field `dispatch.runnable` in its JSON, both of which say
-// the lead can dispatch nothing from such a file. A caller that needs "usable" reads those.
+// 0 is not a claim that the team can run. A well-formed file that nothing refuses exits 0
+// whether or not anyone can be dispatched from it; the runnability verdict is the sentence
+// `validate` prints, and the field `dispatch.runnable` in its JSON. A member whose agent,
+// model and effort are all blank dispatches on the host's own defaults, so its blanks hold
+// nothing back; a lead with no agent, and a team with no switched-on member, leave the lead
+// with nobody to send, and both hold the verdict back. A caller that needs "usable" reads those.
 //
 // Usage:
 //   team-cli validate [--file <path>] [--json]
@@ -814,16 +816,16 @@ function confirmWrite(deps: CliDeps, path: string): number {
 /**
  * Whether a lead could dispatch a single worker from this team, and what stops it.
  *
- * A profile runs only under a named agent, so a blank `agent` is a profile that exists on paper
- * and nowhere else. Structure cannot answer this: a file can satisfy every shape rule, be refused
- * by no gate, and still leave the lead with nobody to send. `reportParts` counts the unchosen
- * values; this says who they are, because the verdict of clean has to be withholdable on the fact
- * and the sentence that withholds it has to name a number rather than gesture.
+ * A member whose `agent`, `model` and `effort` are all blank dispatches on the host's own
+ * defaults, so its blanks are not a gap. Structure cannot answer this: a file can satisfy
+ * every shape rule, be refused by no gate, and still leave the lead with nobody to send.
+ * `reportParts` counts the unchosen values; this says who they are, because the verdict of
+ * clean has to be withholdable on the fact and the sentence that withholds it has to name a
+ * number rather than gesture.
  *
- * Two separate failures are kept apart: a lead with no agent cannot start, and a lead whose
- * switched-on members all lack an agent has nobody to start. A member with `enabled: false` is
- * not counted as available, and its blank agent is not counted as a gap either, since the lead
- * cannot reach it either way.
+ * Two separate failures are kept apart: a lead with no agent cannot start, and a lead with
+ * no switched-on member has nobody to start. A member with `enabled: false` is not counted
+ * as available, since the lead cannot reach it either way.
  */
 export type Dispatchability = {
   /** True when verified runnable, false when known blocked, and null while host checks are unverified. */
@@ -832,7 +834,8 @@ export type Dispatchability = {
   leadBlank: boolean;
   /** The members switched on: the pool the lead may choose from. */
   enabledMembers: number;
-  /** How many of that pool carry a blank `agent`. */
+  /** How many of that pool leave `agent` blank. Blank members dispatch on the host's own
+   *  defaults, so the count informs a person and blocks nothing. */
   enabledMembersBlank: number;
 };
 
@@ -841,7 +844,7 @@ export function dispatchability(team: TeamFile, validation: ValidationResult): D
   const enabled = team.members.filter((member) => member.enabled !== false);
   const leadBlank = slotValue("agent", team.lead.agent) === undefined;
   const enabledMembersBlank = enabled.filter((member) => slotValue("agent", member.agent) === undefined).length;
-  const configured = !leadBlank && enabled.length > 0 && enabledMembersBlank < enabled.length;
+  const configured = !leadBlank && enabled.length > 0;
   const blocked = gateIssues(validation, "save").length > 0 || validation.issues.some((issue) => issue.layer === "host");
   const runnable = !configured || blocked
     ? false
@@ -859,18 +862,14 @@ export function dispatchability(team: TeamFile, validation: ValidationResult): D
 /**
  * The sentence `validate` prints where a runnable team would have heard "is clean".
  *
- * It names the blanks and counts them, because the count is what tells a person whether they are
- * fixing one line or six, and it says in plain words that the lead can dispatch nothing, so the
- * absence of a failure is never read as permission to hand the file to a lead.
+ * It names what is missing in plain words, and it says in plain words that the lead can
+ * dispatch nothing, so the absence of a failure is never read as permission to hand the
+ * file to a lead.
  */
 export function unrunnableVerdict(answer: Dispatchability): string {
   const parts: string[] = [];
   if (answer.leadBlank) parts.push("the lead has no agent");
-  if (answer.enabledMembers === 0) {
-    parts.push("the team has no member switched on");
-  } else if (answer.enabledMembersBlank > 0) {
-    parts.push(`${answer.enabledMembersBlank} of its ${answer.enabledMembers} switched-on member(s) have no agent`);
-  }
+  if (answer.enabledMembers === 0) parts.push("the team has no member switched on");
   const what = parts.length === 0 ? "no profile is ready to run" : parts.join(", and ");
   return `is not clean: ${what}, so the lead can dispatch nothing from it`;
 }
