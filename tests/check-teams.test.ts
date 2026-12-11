@@ -1,6 +1,6 @@
 // The team-file checker behind `npm run teams`.
 //
-// It runs as the command runs it, so what CI sees is what is tested: the two presets, plus
+// It runs as the command runs it, so what CI sees is what is tested: the shipped preset, plus
 // whatever `*.team.json` sits in the folder it is pointed at. A structure issue is a
 // failure; a host rule it cannot answer is a report and not one, which is the only way
 // this check can pass on a machine that has nothing installed (amendment 2).
@@ -34,18 +34,15 @@ function lineFor(out: string, label: string): string {
   return line;
 }
 
-test("both presets pass with no host facts, and their blanks are reported as unchosen", () => {
+test("the shipped preset passes with no host facts, and its blanks are reported as unchosen", () => {
   const each = run(["--local", join(repoRoot, "no-such-folder")]);
   assert.equal(each.status, 0, `${each.out}\n${each.err}`);
-  assert.match(each.out, /starter-five \(Starter team\): structure clean/);
   assert.match(each.out, /reference-nine \(Reference team\): structure clean/);
   // A blank agent is the team's own text (amendment 55), so it is counted as unchosen and
   // never among the host rules; a named agent with no host facts is the other way round.
-  assert.match(lineFor(each.out, "starter-five"), /6 value\(s\) left unchosen/);
-  assert.match(lineFor(each.out, "starter-five"), /nothing unverified/);
   assert.match(lineFor(each.out, "reference-nine"), /10 host rule\(s\) unverified/);
   assert.match(lineFor(each.out, "reference-nine"), /1 value\(s\) left unchosen/);
-  assert.match(each.out, /teams: 2 team\(s\) structure-clean/);
+  assert.match(each.out, /teams: 1 team\(s\) structure-clean/);
   assert.ok(!each.out.includes("FAIL"), `nothing fails over a host it never asked about:\n${each.out}`);
 });
 
@@ -85,7 +82,7 @@ test("a broken file in the folder is reported at its dotted path and fails the r
     assert.match(each.out, /local\/bad\.team\.json: 1 structure issue/);
     assert.match(each.out, /members\.1\.whenToUse: whenToUse is the placeholder/);
     assert.match(each.out, /local\/good\.team\.json: structure clean/);
-    assert.match(each.out, /1 of 4 team\(s\) have structure issues/);
+    assert.match(each.out, /1 of 3 team\(s\) have structure issues/);
   } finally {
     tree.remove();
   }
@@ -106,7 +103,7 @@ test("a file that is not JSON fails the run instead of stopping the checker", ()
     const at = lines.findIndex((line) => line.includes("broken.team.json"));
     const under = lines[at + 1] ?? "";
     assert.ok(!under.startsWith("     "), `nothing is reported underneath it: ${under}`);
-    assert.match(each.out, /starter-five \(Starter team\): structure clean/, "the presets are still checked beside a broken local file");
+    assert.match(each.out, /reference-nine \(Reference team\): structure clean/, "the preset is still checked beside a broken local file");
   } finally {
     tree.remove();
   }
@@ -124,7 +121,7 @@ test("something that is not a readable file is not reported as a syntax error", 
     assert.match(each.out, /FAIL local\/directory\.team\.json: .*is listed but is not a readable file/);
     assert.match(each.out, /FAIL local\/dangling\.team\.json: .*is listed but is not a readable file/);
     assert.ok(!each.out.includes("not valid JSON"), `a folder and a dangling link are not syntax problems:\n${each.out}`);
-    assert.match(each.out, /starter-five \(Starter team\): structure clean/, "and the checker still reads the presets beside them");
+    assert.match(each.out, /reference-nine \(Reference team\): structure clean/, "and the checker still reads the preset beside them");
   } finally {
     tree.remove();
   }

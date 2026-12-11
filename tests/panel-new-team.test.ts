@@ -425,6 +425,35 @@ test("open, it offers a Preset picker filled from newTeamPreview, a New team fil
   }
 });
 
+test("one preset on offer still draws the picker, shows its preview, and lets the create press", async () => {
+  // The plugin ships a single preset, so every real create starts from a one-item offer:
+  // the picker must still draw it, carry its preview, and reach the worker with the press.
+  const oneOffered: PreviewAnswer = (input) => {
+    const presetId = typeof input?.presetId === "string" ? input.presetId.trim() : "";
+    return presetId === PRESET_A.id
+      ? { presets: [PRESET_A], team: previewDocument() }
+      : { presets: [PRESET_A] };
+  };
+  const { requests, previewed } = panelRequests({ preview: oneOffered });
+  const view = await openPanel(requests);
+  try {
+    await openNewTeam(view);
+    await until(() => presetOptions(view).length === 1, "the picker to hold the one preset the worker offered");
+    assert.deepEqual(
+      presetOptions(view).map((option) => [option.value, option.label]),
+      [[PRESET_A.id, PRESET_A.name]],
+      "the picker offers the one preset the worker listed, asked by id and read by name",
+    );
+    await choosePreset(view, previewed, PRESET_A.id);
+    const onScreen = drawn(view);
+    assert.ok(onScreen.includes(PREVIEW_TEAM), `the one preset's previewed team is on screen; the screen says ${onScreen.join(" | ")}`);
+    await typeNewPath(view);
+    assert.equal(createButton(view)?.disabled, false, "a one-item offer still reaches the state where both halves of an order let the button press");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("choosing a preset asks the worker for that preset and shows its team and member names", async () => {
   const { requests, previewed } = panelRequests();
   const view = await openPanel(requests);

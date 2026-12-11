@@ -288,9 +288,9 @@ Completed after the MVP handoff:
    registers the profiles MCP tool only after confirmation; it writes the lead's Role prompt to
    `SOUL.md` when instructions are present, installs the dispatch skill and team file, and leaves
    byte-identical files and an already registered tool alone. Keep the lead Agent field.
-4. Portable lead prompts: both bundled presets include generic lead instructions that use the
+4. Portable lead prompts: the bundled preset includes generic lead instructions that use the
    installed dispatch skill and bound team tool, without depending on other bot-local files. Fake
-   host tests verify both prompts reach `SOUL.md` through the confirmed three-file install.
+   host tests verify its lead prompt reaches `SOUL.md` through the confirmed three-file install.
 5. Lead bot by id: `lead.bot` holds the bot's Orca id as `orca-ide bot list` reports it, and
    install writes into the `bots/` folder whose `bot.json` carries that id.
 6. The lead's Bot field is a picker of the owner's Orca bots, asked through
@@ -299,11 +299,12 @@ Completed after the MVP handoff:
    file's box and says why, Reload re-reads the listing, and the install card names the bot.
 7. The team loop skill: `agent-profiles-team-loop` ships as the plugin's third skill and is installed
    wherever the dispatch skill is, the bot folder included under the same `dispatchSkill` flag, and
-   both presets' lead prompt now follows it for how work runs and the dispatch skill for choosing
+   the shipped preset's lead prompt now follows it for how work runs and the dispatch skill for choosing
    and launching a member.
 8. Install needs a model on every member whose agent is pi: preview and install both refuse a team
    that leaves one blank, name those members, and write nothing. The rule does not reach a fallback,
    and a blank model stays a valid file.
+9. The Starter preset is removed: the Reference team is the plugin's only shipped preset.
 
 Left to do:
 

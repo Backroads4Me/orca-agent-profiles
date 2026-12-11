@@ -46,7 +46,7 @@ const HEADERLESS_ENTRY: Record<string, unknown> = { id: "a", name: "A", team: {}
 export const ENTRY_ROWS: readonly EntryRow[] = [
   { label: "no entry at all", entry: undefined, says: /is missing, or is not an object/ },
   { label: "a null entry", entry: null, says: /is missing, or is not an object/ },
-  { label: "text where an entry belongs", entry: "starter-five", says: /is missing, or is not an object/ },
+  { label: "text where an entry belongs", entry: "reference-nine", says: /is missing, or is not an object/ },
   { label: "a number where an entry belongs", entry: 5, says: /is missing, or is not an object/ },
   { label: "a list where an entry belongs", entry: [presetEntry("nested")], says: /is missing, or is not an object/ },
   { label: "an entry with no id", entry: withoutField("one", "id"), says: /\.id is missing, not text, or blank/ },

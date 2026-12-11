@@ -45,10 +45,10 @@ const TEAM: TeamAnswer = {
   state: "team",
   path: AIMED,
   origin: "panel",
-  team: "Starter",
+  team: "Reference",
   description: "A first team.",
   lead: "Lead",
-  leadProfile: { name: "Lead", bot: "orca/starter", agent: "pi", dispatchSkill: true, projectMode: "pr-only" },
+  leadProfile: { name: "Lead", bot: "orca/reference", agent: "pi", dispatchSkill: true, projectMode: "pr-only" },
   members: [{ name: "Writer", enabled: true, selection: "auto", whenToUse: WHEN_TO_USE, notFor: "", writes: true }],
   issues: [],
 };

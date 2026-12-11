@@ -54,7 +54,7 @@ function idsOf(list: PresetListResult): string[] {
 test("the code provider lists the presets that ship, in the order they are offered", async () => {
   const list = await codePresetProvider().list();
   assert.deepEqual(list, { state: "ok", presets: [...PRESETS] }, "the list is the shipped presets, nothing added and nothing dropped");
-  assert.deepEqual(idsOf(list), ["starter-five", "reference-nine"], "the offer order is the one the panel reads");
+  assert.deepEqual(idsOf(list), ["reference-nine"], "the offer order is the one the panel reads");
 });
 
 test("the code provider answers a shipped id with that preset", async () => {
@@ -84,14 +84,14 @@ test("nothing answered is absent", () => {
 
 test("an answer that is not a preset document is malformed", () => {
   const cases: { label: string; answer: PresetAnswer }[] = [
-    { label: "text where a document was expected", answer: "starter teams go here" },
+    { label: "text where a document was expected", answer: "preset teams go here" },
     { label: "a list where an object was expected", answer: [entry("one")] },
     { label: "no presets field at all", answer: documentOf(undefined) },
-    { label: "presets that is not a list", answer: documentOf("starter-five") },
+    { label: "presets that is not a list", answer: documentOf("reference-nine") },
     { label: "no schemaVersion", answer: { presets: [entry("one")] } as PresetAnswer },
     { label: "a schemaVersion that is not a whole number", answer: documentOf([entry("one")], 1.5) },
     { label: "a schemaVersion that is text", answer: documentOf([entry("one")], "1") },
-    { label: "an entry that is not an object", answer: documentOf(["starter-five"]) },
+    { label: "an entry that is not an object", answer: documentOf(["reference-nine"]) },
     { label: "an entry with a blank id", answer: documentOf([entry("  ")]) },
     { label: "an entry with no name", answer: documentOf([{ ...entry("one"), name: undefined }]) },
     { label: "an entry whose team is not an object", answer: documentOf([{ ...entry("one"), team: "not a team" }]) },
@@ -199,11 +199,11 @@ test("listing a source that holds nothing refuses, in the words that say nothing
 });
 
 test("asking a source that holds nothing for one id says so, and names no preset it does not have", async () => {
-  const chosen = await selectPreset(documentProvider(documentOf([])), "starter-five");
+  const chosen = await selectPreset(documentProvider(documentOf([])), "reference-nine");
   assert.equal(chosen.ok, false, "a preset came out of a source that holds none");
   if (chosen.ok) return;
   assert.equal(chosen.state, "absent");
-  assert.match(chosen.refusal, /there is no preset "starter-five"/);
+  assert.match(chosen.refusal, /there is no preset "reference-nine"/);
   assert.match(chosen.refusal, /holds no presets/, `the empty source was described as something other than empty: ${chosen.refusal}`);
   assert.ok(!chosen.refusal.includes("the plugin ships "), `the refusal offered a ship list built from nothing: ${chosen.refusal}`);
 });
@@ -237,11 +237,11 @@ test("a consumer handed no provider refuses in the provider's own words instead 
   if (listed.ok) return;
   assert.equal(listed.state, "unreadable", "a source that was never handed over is one that could not be consulted");
   assert.equal(listed.refusal, presetRefusal({ state: "unreadable", reason: NO_PRESET_PROVIDER_REASON }), "the refusal is not the sentence that state earns");
-  for (const shipped of ["starter-five", "reference-nine"]) {
+  for (const shipped of ["reference-nine"]) {
     assert.ok(!listed.refusal.includes(shipped), `a run with no source fell back to the shipped preset ${shipped}`);
   }
 
-  const chosen = await selectPreset(nothing, "starter-five");
+  const chosen = await selectPreset(nothing, "reference-nine");
   assert.equal(chosen.ok, false, "a run with no source handed out a preset");
   if (chosen.ok) return;
   assert.equal(chosen.state, "unreadable");

@@ -5,7 +5,7 @@
 // which case the page prints that value; it carries nothing, in which case the page says
 // the file says it is blank; or it never mentions the key, in which case the page says the
 // file does not say. The last two are different facts and the page keeps them apart, the
-// same way `validateTeam` does: a starter ships `agent: ""` on purpose (amendment 5), and
+// same way `validateTeam` does: the shipped preset carries `agent: ""` on purpose (amendment 5), and
 // reporting that as a key nobody wrote would describe a file the person never wrote.
 //
 // A fourth rendering belongs to the schema and not to the file. Where a key is optional

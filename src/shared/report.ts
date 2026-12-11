@@ -46,7 +46,7 @@ export function reportLayers(answer: Pick<ValidationResult, "issues" | "unverifi
     structure: answer.issues.filter((issue) => issue.layer === "structure"),
     host: answer.issues.filter((issue) => issue.layer === "host"),
     // A value the team leaves unchosen is neither a structure failure nor a host failure: the
-    // starter teams ship blank agents on purpose (amendment 5), so it is reported and not failed.
+    // shipped preset leaves agents blank on purpose (amendment 5), so it is reported and not failed.
     unchosen: answer.issues.filter((issue) => issue.layer === "incomplete"),
     unverified: [...answer.unverified],
   };

@@ -34,19 +34,19 @@ import {
   type PresetProvider,
 } from "../src/shared/preset-provider.ts";
 import { checkAll } from "../tools/check-teams.ts";
-import { STARTER_TEAM, copyPreset } from "../src/shared/presets.ts";
+import { REFERENCE_TEAM, copyPreset } from "../src/shared/presets.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 import { ENTRY_ROWS } from "./preset-entry-table.ts";
 
 /** The ids the shipped code holds. A refusal may never name one the provider did not give. */
-const SHIPPED_IDS = ["starter-five", "reference-nine"];
+const SHIPPED_IDS = ["reference-nine"];
 
 /** A preset no shipped list carries, so anything printed from it came from the fake. */
 const FOREIGN_ID = "provider-fixture-team";
 
 function foreignPreset(): Preset {
-  const team = structuredClone(STARTER_TEAM.team);
+  const team = structuredClone(REFERENCE_TEAM.team);
   return { id: FOREIGN_ID, name: "Provider fixture", team: { ...team, team: { name: "Provider fixture" } } };
 }
 
@@ -328,7 +328,7 @@ test("the in-host consumer creates only from the preset its provider answered wi
   const created = await panelConsumer({ presets: fakeProvider({ get: () => ({ state: "ok", preset: foreignPreset() }) }), ...lines }).createFrom(FOREIGN_ID);
   assert.equal(created.ok, true, created.reason);
   assert.deepEqual(created.team?.preset, { id: FOREIGN_ID, name: "Provider fixture" }, "the team it built records another origin");
-  assert.equal(created.team?.members.length, STARTER_TEAM.team.members.length, "and is not the team it was handed");
+  assert.equal(created.team?.members.length, REFERENCE_TEAM.team.members.length, "and is not the team it was handed");
 
   for (const each of FAILURES) {
     const blank = panelLines();
@@ -366,7 +366,7 @@ test("the same factory still hands over the shipped source, and still honours on
   const defaulted = cliFromFactory({});
   const listed = await defaulted.run(["create", "--list"]);
   assert.equal(listed.code, EXIT_OK, listed.err);
-  assert.match(listed.out, /\bstarter-five\b/, "the factory no longer defaults to the shipped code");
+  assert.match(listed.out, /\breference-nine\b/, "the factory no longer defaults to the shipped code");
   defaulted.remove();
 
   const injected = cliFromFactory({ presets: fakeProvider({ list: () => ({ state: "ok", presets: [foreignPreset()] }) }) });

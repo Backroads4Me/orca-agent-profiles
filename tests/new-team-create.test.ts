@@ -127,7 +127,7 @@ function assertRefusedWithoutWriting(
 test("a create puts a copy of the preset at the path the request named", async () => {
   const tree = tempTree("agent-profiles-new-team-create-");
   try {
-    const preset = PRESETS[1]!;
+    const preset = PRESETS[0]!;
     const path = join(tree.dir, "review-crew.team.json");
     const input: CreateTeamInput = { presetId: preset.id, target: { path } };
     const { answer, posts } = await pressCreate(depsFor(tree, { writeFs: recordingWriteFs() }), input);

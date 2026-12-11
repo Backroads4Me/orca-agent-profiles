@@ -1,12 +1,12 @@
-// The two teams that ship with the plugin (brief 196-202, amendments 19 to 22).
+// The team that ships with the plugin (brief 159-168, amendment 19).
 //
 // Presets are code, not plugin storage (brief section 5): a shipped team is
-// reviewable and versioned with the plugin, and a test can hold it to both starters' member lists.
+// reviewable and versioned with the plugin, and a test can hold it to the member list it gives.
 //
 // Nothing here names a bot, a person, a machine or a model. Agent ids are the exception
 // the owner accepted (amendment 19): `pi`, `antigravity` and `claude` say which runtime a
 // member is meant for without naming a model, and models and efforts stay blank so the
-// owner chooses those for the host the starter is installed on. The guidance is written
+// owner chooses those for the host the preset is installed on. The guidance is written
 // about "the owner" and never about anyone by name; no text from any existing roles file
 // is copied, because those name the owner.
 
@@ -21,7 +21,7 @@ export type Preset = {
 
 /** The lead a shipped preset carries: a placeholder the owner replaces with their own bot. */
 function presetLead(): TeamFile["lead"] {
-  // A preset cannot name anyone's bot, and no starter chooses an agent for the lead's
+  // A preset cannot name anyone's bot, and the shipped preset names no agent for the lead's
   // runtime: brief 4 leaves the lead's model to Orca and the agent's own settings.
   return {
     name: "Lead",
@@ -57,61 +57,6 @@ const VERIFIER_INSTRUCTIONS =
 const REVIEWER_INSTRUCTIONS =
   "Reviews only the change it was given. Reports problems the described use will actually hit, and says what it re-ran rather than what it expects to pass.";
 
-/** Starter one: the five roles of brief 198-200, with every agent, model and effort blank. */
-export const STARTER_TEAM: Preset = {
-  id: "starter-five",
-  name: "Starter team",
-  team: {
-    schemaVersion: 1,
-    team: {
-      name: "Starter team",
-      description:
-        "A first team for a host this plugin has never seen. Every agent, model and effort is blank on purpose: choose an agent for each member before the lead can dispatch, and a model for each agent that lists one.",
-    },
-    lead: presetLead(),
-    members: [
-      {
-        name: "Architect",
-        whenToUse: ARCHITECT_WHEN,
-        notFor: "Writing the code, or reviewing a change its own author has just pushed.",
-        agent: "",
-        writes: false,
-      },
-      {
-        name: "Engineer",
-        whenToUse: ENGINEER_WHEN,
-        notFor: "Wide documentation research, or reviewing its own change.",
-        agent: "",
-        instructions: ENGINEER_INSTRUCTIONS,
-        writes: true,
-        folders: ["src/"],
-      },
-      {
-        name: "Verifier",
-        whenToUse: VERIFIER_WHEN,
-        notFor: "Writing fixes, or reading a diff line by line.",
-        agent: "",
-        instructions: VERIFIER_INSTRUCTIONS,
-        writes: false,
-      },
-      {
-        name: "Reviewer",
-        whenToUse: REVIEWER_WHEN,
-        notFor: "Implementing a fix, or reviewing work it wrote itself.",
-        agent: "",
-        instructions: REVIEWER_INSTRUCTIONS,
-        writes: false,
-      },
-      {
-        name: "Researcher",
-        whenToUse: RESEARCHER_WHEN,
-        notFor: "Choosing between two designs, or changing files.",
-        agent: "",
-        writes: false,
-      },
-    ],
-  },
-};
 
 const ANALYST_WHEN = "Token-heavy intake read in one pass: long logs, bulk records, and many documents at once.";
 const CONSULTANT_WHEN = "A second opinion on a high-stakes or tied decision, and on a dispute between two members.";
@@ -121,8 +66,8 @@ const NAMED_MEMBER_WHEN =
   "Launched only when the owner names it, with the owner's own words quoted in the brief. Never chosen by the lead.";
 
 /**
- * Starter two: the nine roles of brief 159-168 with their agent ids filled and their
- * models and efforts blank (amendment 19). Each member says in words what tier of model
+ * The team the plugin ships: the nine roles of brief 159-168 with their agent ids filled
+ * and their models and efforts blank (amendment 19). Each member says in words what tier of model
  * it is meant for, because a blank model would otherwise leave the intent unstated.
  */
 export const REFERENCE_TEAM: Preset = {
@@ -219,7 +164,7 @@ export const REFERENCE_TEAM: Preset = {
 };
 
 /** Every team that ships with the plugin, in the order the panel offers them. */
-export const PRESETS: readonly Preset[] = [STARTER_TEAM, REFERENCE_TEAM];
+export const PRESETS: readonly Preset[] = [REFERENCE_TEAM];
 
 /** The preset with this id, or `undefined`. */
 export function presetById(id: string): Preset | undefined {

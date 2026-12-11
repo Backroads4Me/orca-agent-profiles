@@ -1,12 +1,12 @@
-// The two teams that ship with the plugin, held to the member lists the specification
-// gives them, to what a published plugin may and may not say, and to the one behaviour a
+// The team that ships with the plugin, held to the member list the specification gives it,
+// to what a published plugin may and may not say, and to the one behaviour a
 // preset has beyond data: a copy records where it came from and is then on its own.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { gateIssues, validateTeam, type TeamFile } from "../src/shared/schema.ts";
-import { copyPreset, PRESETS, REFERENCE_TEAM, STARTER_TEAM, type Preset } from "../src/shared/presets.ts";
+import { copyPreset, PRESETS, REFERENCE_TEAM, type Preset } from "../src/shared/presets.ts";
 
 
 function names(team: TeamFile): string[] {
@@ -14,13 +14,10 @@ function names(team: TeamFile): string[] {
 }
 
 
-// ---------------------------------------------------------------- the two rosters
+// ---------------------------------------------------------------- the shipped roster
 
-test("the first starter has exactly the five roles of brief 198-200", () => {
-  assert.deepEqual(names(STARTER_TEAM.team), ["Architect", "Engineer", "Verifier", "Reviewer", "Researcher"]);
-});
 
-test("the second starter has exactly the nine roles of brief 159-168", () => {
+test("the shipped preset has exactly the nine roles of brief 159-168", () => {
   assert.deepEqual(names(REFERENCE_TEAM.team), [
     "Architect",
     "Engineer",
@@ -37,16 +34,8 @@ test("the second starter has exactly the nine roles of brief 159-168", () => {
 
 // ---------------------------------------------------------------- what is blank, and what is not
 
-test("the first starter leaves every agent, model and effort blank (brief 200)", () => {
-  for (const member of STARTER_TEAM.team.members) {
-    assert.equal(member.agent, "", `${member.name} ships no agent`);
-    assert.equal(member.model, undefined, `${member.name} ships no model`);
-    assert.equal(member.effort, undefined, `${member.name} ships no effort`);
-  }
-  assert.equal(STARTER_TEAM.team.lead.agent, "", "and the lead's agent is the owner's to choose");
-});
 
-test("the second starter fills agent ids and leaves models and efforts blank (amendment 19)", () => {
+test("the shipped preset fills agent ids and leaves models and efforts blank (amendment 19)", () => {
   const expected: Record<string, string> = {
     Architect: "pi",
     Engineer: "pi",
@@ -65,7 +54,7 @@ test("the second starter fills agent ids and leaves models and efforts blank (am
   }
 });
 
-test("only the writer and the named member of the second starter write, and one of them is the lead's default", () => {
+test("only the writer and the named member of the shipped preset write, and one of them is the lead's default", () => {
   const writers = REFERENCE_TEAM.team.members.filter((member) => member.writes).map((member) => member.name);
   assert.deepEqual(writers, ["Engineer", "Senior Dev", "Claude"]);
   const namedOnly = REFERENCE_TEAM.team.members.filter((member) => member.selection === "named-only").map((member) => member.name);
@@ -85,12 +74,12 @@ test("only the writer and the named member of the second starter write, and one 
  */
 const REPORTING_MEMBERS = ["Engineer", "Verifier", "Reviewer"] as const;
 
-/** The shipped instructions of one named member of one starter. */
+/** The shipped instructions of one named member of one preset. */
 function instructionsOf(preset: Preset, name: string): string | undefined {
   return preset.team.members.find((member) => member.name === name)?.instructions;
 }
 
-test("the Verifier, Reviewer and Engineer of both starters carry standing instructions", () => {
+test("the Verifier, Reviewer and Engineer of the shipped preset carry standing instructions", () => {
   for (const preset of PRESETS) {
     for (const name of REPORTING_MEMBERS) {
       const text = instructionsOf(preset, name);
@@ -110,9 +99,9 @@ test("the Verifier, Reviewer and Engineer of both starters carry standing instru
 });
 
 
-// ---------------------------------------------------------------- both validate
+// ---------------------------------------------------------------- structure-clean and blank-aware
 
-test("both starters are structure-clean with no host facts, and every blank agent is reported as unchosen", () => {
+test("the shipped preset is structure-clean with no host facts, and every blank agent is reported as unchosen", () => {
   for (const preset of PRESETS) {
     const result = validateTeam(preset.team);
     // Data-driven rather than assumed: the slots whose agent is blank are the ones that are
@@ -128,9 +117,9 @@ test("both starters are structure-clean with no host facts, and every blank agen
       ...preset.team.members.map((_member, index) => index).filter((index) => !blankAgent(preset.team.members[index]?.agent)).map((index) => `members.${index}.agent`),
       ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => !blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
     ];
-    // Amendment 6 in one line: a starter is meant to be opened and saved on a host where
-    // nothing is chosen yet.
-    assert.deepEqual(gateIssues(result, "save"), [], `${preset.id}: Save refuses a shipped starter by nothing`);
+    // Amendment 6 in one line: the shipped preset is meant to be opened and saved on a
+    // host where nothing is chosen yet.
+    assert.deepEqual(gateIssues(result, "save"), [], `${preset.id}: Save refuses the shipped preset by nothing`);
     assert.deepEqual(
       result.issues.filter((issue) => issue.layer === "structure").map((issue) => issue.path),
       [],
@@ -152,12 +141,11 @@ test("both starters are structure-clean with no host facts, and every blank agen
   }
 });
 
-test("filling the starter's blanks makes it installable against a host that answers", () => {
-  const team = structuredClone(STARTER_TEAM.team);
+test("filling the shipped preset's one blank makes it installable against a host that answers", () => {
+  const team = structuredClone(REFERENCE_TEAM.team);
   team.lead.agent = "pi";
-  for (const member of team.members) member.agent = "pi";
   const result = validateTeam(team, {
-    installedAgents: ["pi"],
+    installedAgents: ["pi", "antigravity", "claude"],
     modelListing: () => ({ state: "listed", models: [] }),
     effortsFor: () => "unknown",
   });
@@ -178,19 +166,19 @@ test("copying a preset records where the copy came from (brief 126-128)", () => 
 });
 
 test("changing a preset after a copy was taken leaves the copy alone", () => {
-  const copy = copyPreset(STARTER_TEAM);
+  const copy = copyPreset(REFERENCE_TEAM);
   const before = structuredClone(copy);
-  const original = STARTER_TEAM.team.members[1];
+  const original = REFERENCE_TEAM.team.members[1];
   try {
     original.whenToUse = "Changed long after anyone copied this team out of it.";
     original.name = "Renamed Later";
-    STARTER_TEAM.team.fallbacks = [{ for: ["Engineer"], agent: "pi", when: "Added long after the copy too." }];
+    REFERENCE_TEAM.team.fallbacks?.push({ for: ["Engineer"], agent: "pi", when: "Added long after the copy too." });
 
     assert.deepEqual(copy.members[1], before.members[1], "the copy keeps the guidance it was copied with");
-    assert.deepEqual(copy.fallbacks, undefined, "and never gains a fallback the preset grew later");
+    assert.deepEqual(copy.fallbacks, before.fallbacks, "and never gains a fallback the preset grew later");
   } finally {
     // The preset is shared with every other test in this file.
-    delete STARTER_TEAM.team.fallbacks;
+    REFERENCE_TEAM.team.fallbacks?.pop();
     original.whenToUse = before.members[1].whenToUse;
     original.name = before.members[1].name;
   }

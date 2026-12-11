@@ -7,8 +7,8 @@
 //
 // Validation reports three kinds of thing (amendment 1, amendment 55). Structure rules
 // always run. Host rules run only when host facts are injected; without them a check is
-// reported as unverified, never as a pass, which is what lets a starter team with
-// deliberately blank agents validate (D9). And a value the team itself leaves unchosen, an
+// reported as unverified, never as a pass, which is what lets the shipped preset with its
+// deliberately blank lead agent validate (D9). And a value the team itself leaves unchosen, an
 // empty `agent` above all, is `incomplete`: the destructive paths refuse it, Save never does,
 // and it never occupies `unverified`, which is for questions this machine could not answer.
 //
@@ -99,7 +99,7 @@ export const memberSchema = z
     name: requiredText("a member's name"),
     whenToUse: z.string(),
     notFor: z.string().optional(),
-    /** `""` is a valid value here: a shipped starter leaves the choice to the host (amendment 5). */
+    /** `""` is a valid value here: a team may leave the choice to the host (amendment 5). */
     agent: z.string(),
     model: z.string().optional(),
     effort: z.string().optional(),
@@ -123,7 +123,7 @@ export const leadSchema = z
   .object({
     name: requiredText("the lead's name"),
     bot: z.string().regex(LEAD_BOT_PATTERN, "must be the bot's Orca id as orca-ide bot list reports it: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters"),
-    /** `""` is valid for the same reason a member may carry it: a starter ships no agent. */
+    /** `""` is valid for the same reason a member may carry it: the shipped preset ships no lead agent. */
     agent: z.string(),
     instructions: z.string().optional(),
     /** Absent means `DISPATCH_SKILL_DEFAULT`, which a surface reads, never the read. */
@@ -529,8 +529,8 @@ function checkSlot(slot: HostSlot, host: HostFactsAnswer, issues: ValidationIssu
  *
  * `host` decides the second layer. With facts, a rule the host answers and the team
  * fails is an issue; a gather that failed, and a check no one supplied facts for, both
- * leave the rule `unverified` under their own reason. So a starter team with blank agents
- * comes back structure-clean, and a read-only consumer such
+ * leave the rule `unverified` under their own reason. So the shipped preset comes back
+ * structure-clean, blanks and named agents and all, and a read-only consumer such
  * as `tools/check-teams.ts` can report both halves without failing on either (amendment 2).
  */
 export function validateTeam(team: unknown, host?: HostFactsAnswer, options: ValidateOptions = {}): ValidationResult {

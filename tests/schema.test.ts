@@ -326,7 +326,7 @@ test("a team name with nothing to slug is refused at team.name (amendment 7)", (
   assert.match(issueAt(validateTeam(team, host()), "team.name").message, /file name/);
 });
 
-test("an empty agent is structurally valid so a starter can ship one (amendments 5 and 55)", () => {
+test("an empty agent is structurally valid so the shipped preset can ship one (amendments 5 and 55)", () => {
   // Engineer and Researcher carry models and an effort, so a missing agent that still
   // reported them would show up here as three lines per member.
   const team = withMember(withMember(withMember(base(), 0, { ...architect(), agent: "" }), 1, { ...engineer(), agent: "" }), 2, {

@@ -90,8 +90,8 @@ Then propose the whole team in one message: the lead, and each member with its `
 member it is distinct from and on what grounds. A proposal that arrives a member at a time is a run
 of guesses the person has to hold in their head; one proposal is one thing they can refuse.
 
-Start from a shipped starter rather than inventing roles: `create --list` names each one and what it
-is for, and a copy records the preset it came from, so a later change to the starter never reaches
+Start from the shipped preset rather than inventing roles: `create --list` names it and what it
+is for, and a copy records the preset it came from, so a later change to the preset never reaches
 back into the person's file.
 
 Three fields the proposal decides rather than leaves for later:
@@ -122,7 +122,7 @@ source for one.
   fact you can read off the job. Offer the one shortcut that keeps a first team down to a single
   question, which is the same agent for every slot still blank; it is still their answer, given once.
 - Leave `model` and `effort` alone, except where the install asks for one. A member with no model runs
-  its agent's own default, which is what both shipped starters do. The one gap an install refuses is a
+  its agent's own default, which is what the shipped preset does. The one gap an install refuses is a
   member whose agent is `pi` with no model: the plugin ships no model id for pi to fall back on, so ask
   the person which model that member runs and write down the one they name. Otherwise put a model in
   only when the person names one, and then only one that agent's own listing printed. `effort` travels
@@ -140,13 +140,13 @@ machine has installed.
 | Whether what you wrote can run | Nothing answers it. `validate` reports the file's own shape and leaves every host rule open, so you name the slots you could not fill and why. |
 
 Where a fact is not reachable, treat it as unanswerable and say so: a blank you named is a smaller
-failure than a value you guessed, and the plugin's own starters ship blank for exactly this reason.
+failure than a value you guessed, and the plugin's own preset ships blank for exactly this reason.
 
 ## Proposing a whole team, then writing it
 
 For a new team the person approves one proposal, not a run of commands:
 
-1. Write the proposal out as text before you run anything: the file it will create and the starter
+1. Write the proposal out as text before you run anything: the file it will create and the preset
    it comes from, then the lead, then one line per member with every field you mean to set and every
    slot you mean to leave blank with the reason. That text and the diff the command prints hold the
    same change; where they disagree, the diff is right.

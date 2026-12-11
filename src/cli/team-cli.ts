@@ -931,8 +931,8 @@ function runValidate(command: Extract<Command, { verb: "validate" }>, deps: CliD
   // The exit-code rule, as implemented here: `validate` exits 1 when something refuses the file
   // and 0 when nothing does. A team whose profiles have no agent is well-formed and unchosen, and
   // the save gate refuses unchosen values never (amendment 5), so it stays exit 0 with the
-  // non-clean verdict above, and `npm run teams` keeps passing on the shipped starter presets,
-  // which ship blank on purpose. Exit 0 therefore means "nothing refused this file" and never
+  // non-clean verdict above, and `npm run teams` keeps passing on the shipped preset,
+  // which ships blanks on purpose. Exit 0 therefore means "nothing refused this file" and never
   // "this team can run": the two are deliberately different answers, and the only claim of
   // runnability a caller may read is `is clean` or `dispatch.runnable`, both of which withhold
   // it. Nothing in the plugin treats this 0 as usable; the caller that reads 0 as a verdict is

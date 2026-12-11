@@ -852,10 +852,10 @@ test("get_profile's contract tells the lead to put the member's instructions abo
 test("a shipped preset's instructions reach a lead through get_profile and open the spec", async () => {
   const placement = instructionsPlacement(await getProfileContract());
   const task = "Fix the failing test the brief names.";
-  // One member from each starter, and different texts, so a regression in either preset
-  // or in either role's line is caught rather than averaged away.
+  // Two members of the shipped preset, and different texts, so a regression in either role's
+  // line is caught rather than averaged away.
   for (const { presetId, member } of [
-    { presetId: "starter-five", member: "Verifier" },
+    { presetId: "reference-nine", member: "Verifier" },
     { presetId: "reference-nine", member: "Reviewer" },
   ]) {
     const preset = presetById(presetId);

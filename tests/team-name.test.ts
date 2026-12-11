@@ -232,7 +232,7 @@ test("a create aimed at a path keeps the preset's own team name and derives no f
   const tree = tempTree("agent-profiles-team-name-");
   try {
     const preset = PRESETS[0]!;
-    const file = join(tree.dir, "starter-team.team.json");
+    const file = join(tree.dir, "reference-team.team.json");
     const writer = recordingWriteFs();
 
     const { answer } = await press<SetMemberResult>(depsFor(tree, { writeFs: writer }), CREATE_TEAM_REQUEST, {
@@ -246,7 +246,7 @@ test("a create aimed at a path keeps the preset's own team name and derives no f
     assert.equal(team["name"], copyPreset(preset).team.name, "the file holds the name the preset carries, not one drawn from the file's own name");
     assert.equal(pathOfResult(answer), file, "the answer carries the full path of the file the request named");
     assert.equal(existsSync(teamsDir(tree.dir)), false, "a create aimed at a path made no teams folder");
-    assert.deepEqual(teamFilesIn(tree), ["starter-team.team.json"], "the only team file in the tree is the one the request aimed at");
+    assert.deepEqual(teamFilesIn(tree), ["reference-team.team.json"], "the only team file in the tree is the one the request aimed at");
   } finally {
     tree.remove();
   }

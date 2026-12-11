@@ -123,7 +123,7 @@ const SCENARIOS: readonly ScenarioSpec[] = [
   },
   {
     name: "new team open",
-    comment: "The new-team box open over the file on screen, with the presets the worker has on offer.",
+    comment: "The new-team box open over the file on screen, with the preset the worker has on offer.",
     fixture: "team",
     section: "new-team",
   },

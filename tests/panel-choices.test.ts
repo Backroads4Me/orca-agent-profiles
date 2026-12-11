@@ -68,7 +68,7 @@ const VERIFIER = {
 };
 
 function fileText(members: readonly Record<string, unknown>[], lead: Record<string, unknown> = LEAD_A): string {
-  return `${JSON.stringify(validTeam({ preset: { id: "starter", name: "Starter" }, team: TEAM_A, lead, members }), null, 2)}\n`;
+  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Reference team" }, team: TEAM_A, lead, members }), null, 2)}\n`;
 }
 
 type Doc = {

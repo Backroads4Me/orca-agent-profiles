@@ -42,11 +42,14 @@ import { codePresetProvider } from "../src/shared/preset-provider.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 
-/** A writable copy of the team a first-time person actually creates: the shipped starter-five. */
-function createStarterTeam(): TeamFile {
-  const preset = presetById("starter-five");
-  assert.ok(preset !== undefined, "the plugin ships starter-five");
-  return copyPreset(preset);
+/** A writable copy of the shipped preset with every agent left blank, the way a first file looks. */
+function createBlankAgentTeam(): TeamFile {
+  const preset = presetById("reference-nine");
+  assert.ok(preset !== undefined, "the plugin ships reference-nine");
+  const team = copyPreset(preset);
+  team.lead.agent = "";
+  for (const member of team.members) member.agent = "";
+  return team;
 }
 
 
@@ -159,21 +162,21 @@ test("validate --json answers with one object an agent can filter", async () => 
   );
   each.tree.remove();
 });
-test("validate withholds the clean verdict from a team whose every agent is blank, and counts the six", async () => {
-  // The blind test's actual file: the shipped starter preset, whose lead and five members all
-  // ship with `agent: ""`. Nothing refuses it, so this is the case where the old answer was
-  // `is clean` with exit 0 on a team that dispatches nobody.
-  const each = harness({ team: `${JSON.stringify(createStarterTeam(), null, 2)}\n` });
+test("validate withholds the clean verdict from a team whose every agent is blank, and counts the ten", async () => {
+  // The blind test's actual file: the shipped preset with every agent left blank, so its
+  // lead and all nine members carry `agent: ""`. Nothing refuses it, so this is the case
+  // where the old answer was `is clean` with exit 0 on a team that dispatches nobody.
+  const each = harness({ team: `${JSON.stringify(createBlankAgentTeam(), null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
   assert.doesNotMatch(run.out, / is clean/, "validate must never call a dead team clean");
-  assert.match(run.out, /is not clean: the lead has no agent, and 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
-  // Count parity: the six blanks the report names are the six blanks the file has.
-  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 6);
+  assert.match(run.out, /is not clean: the lead has no agent, and 9 of its 9 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  // Count parity: the ten blanks the report names are the ten blanks the file has.
+  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 10);
   const json = await each.run(["validate", "--file", each.target, "--json"]);
   const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
   assert.equal(answer.clean, false, "--json withholds the clean claim too");
-  assert.equal(answer.dispatch.enabledMembersBlank, 5);
+  assert.equal(answer.dispatch.enabledMembersBlank, 9);
   each.tree.remove();
 });
 
@@ -182,14 +185,14 @@ test("validate treats a whitespace-only agent as no agent, the way the validator
   // agent" is the validator's: `slotValue`, which answers `undefined` for whitespace. A guard
   // that compared the raw string would call this team runnable and print `is clean` directly
   // above the report's own `! ... no agent is set` line for the same profile.
-  const team = createStarterTeam();
+  const team = createBlankAgentTeam();
   team.lead.agent = "   ";
   team.members[0]!.agent = " claude ";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.doesNotMatch(run.out, / is clean/, "a lead whose agent is only spaces cannot start");
-  assert.match(run.out, /is not clean: the lead has no agent, and 4 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  assert.match(run.out, /is not clean: the lead has no agent, and 8 of its 9 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
   each.tree.remove();
 });
 
@@ -198,14 +201,14 @@ test("validate does not count an agent on a switched-off member as someone to di
   // `enabled: false` hides a member from the lead, so the agent on a switched-off member buys
   // the lead nobody and must not be what earns the word clean. Engineer stays switched on and
   // blank, which is also what keeps the file's structure valid.
-  const team = createStarterTeam();
+  const team = createBlankAgentTeam();
   team.lead.agent = "pi";
   team.members[3]!.enabled = false;
   team.members[3]!.agent = "claude";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
-  assert.match(run.out, /is not clean: 4 of its 4 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  assert.match(run.out, /is not clean: 8 of its 8 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
   assert.doesNotMatch(run.out, / is clean/);
   each.tree.remove();
 });
@@ -252,20 +255,20 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
   // greener answer than the person standing at the screen. Both surfaces now render the one
   // verdict, and each readiness state is pinned on both at once: the team that can dispatch, the
   // teams that cannot, the teams whose host facts are missing, and the files something refused.
-  const allBlank = () => createStarterTeam();
+  const allBlank = () => createBlankAgentTeam();
   const configured = () => {
-    const team = createStarterTeam();
+    const team = createBlankAgentTeam();
     team.lead.agent = "pi";
     team.members[0]!.agent = "claude";
     return team;
   };
   const leadOnly = () => {
-    const team = createStarterTeam();
+    const team = createBlankAgentTeam();
     team.lead.agent = "pi";
     return team;
   };
   const duplicateName = () => {
-    const team = createStarterTeam();
+    const team = createBlankAgentTeam();
     team.lead.agent = "pi";
     team.members[0]!.agent = "pi";
     team.members[1]!.name = team.members[0]!.name;
@@ -441,14 +444,14 @@ test("summary counts each recorded agent and model and accepts repeated local mo
 test("create --preset writes a team that reads back valid and records where it came from", async () => {
   const each = harness();
   const into = join(each.tree.dir, "new/team.team.json");
-  const dry = await each.run(["create", "--preset", "starter-five", "--file", into]);
+  const dry = await each.run(["create", "--preset", "reference-nine", "--file", into]);
   assert.equal(dry.code, EXIT_OK, dry.err);
   assert.equal(each.fs.writes().filter((record) => record.path === into).length, 0, "a dry run creates nothing");
 
-  const wrote = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const wrote = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"]);
   assert.equal(wrote.code, EXIT_OK, wrote.err);
   const written = JSON.parse(each.bytes(into)) as { preset?: { id: string }; members: unknown[] };
-  assert.equal(written.preset?.id, "starter-five", "a preset team says so, the way the panel's import does");
+  assert.equal(written.preset?.id, "reference-nine", "a preset team says so, the way the panel's import does");
   assert.ok(Array.isArray(written.members) && written.members.length > 0);
   each.tree.remove();
 });
@@ -457,10 +460,10 @@ test("create names its source exactly once, and its target always", async () => 
   const each = harness();
   assert.equal((await each.run(["create", "--file", join(each.tree.dir, "x.team.json")])).code, EXIT_REFUSED);
   assert.equal(
-    (await each.run(["create", "--preset", "starter-five", "--from", each.target, "--file", join(each.tree.dir, "x.team.json")])).code,
+    (await each.run(["create", "--preset", "reference-nine", "--from", each.target, "--file", join(each.tree.dir, "x.team.json")])).code,
     EXIT_REFUSED,
   );
-  const unnamed = await each.run(["create", "--preset", "starter-five"]);
+  const unnamed = await each.run(["create", "--preset", "reference-nine"]);
   assert.equal(unnamed.code, EXIT_REFUSED);
   assert.match(unnamed.err, /create names its target with --file; nothing was written/);
   each.tree.remove();
@@ -551,7 +554,7 @@ test("create --list names the shipped presets without an error and writes nothin
 test("create never overwrites a file that is already there", async () => {
   const each = harness();
   const before = each.bytes();
-  const run = await each.run(["create", "--preset", "starter-five", "--file", each.target, "--yes"]);
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_REFUSED);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.equal(each.bytes(), before, "the existing team is untouched");
@@ -581,7 +584,7 @@ test("a create refuses a file that appeared after the command looked, and leaves
       return nodeWriteFs.exists(path);
     },
   };
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: raced });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: raced });
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.match(run.err, /already exists; create never overwrites/);
   assert.doesNotMatch(run.out, /created /, "a refused create does not report a file created");
@@ -592,7 +595,7 @@ test("a create refuses a file that appeared after the command looked, and leaves
 test("a created team file gets the mode an ordinary write gives it", async () => {
   const each = harness();
   const into = join(each.tree.dir, "mode/team.team.json");
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"]);
   assert.equal(run.code, EXIT_OK, run.err);
   // The exclusive create asks for 0o600 because it also serves temp files; a team file a
   // person shares through git is not one of those.
@@ -613,7 +616,7 @@ test("a create whose bytes landed and then failed says the bytes there are not t
   const into = join(each.tree.dir, "halfway/team.team.json");
   const writer = faultedCreateFs(into, { at: "write", keep: "partial", message: "No space left on device", code: "ENOSPC" });
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(
@@ -628,7 +631,7 @@ test("a create whose bytes landed and then failed says the bytes there are not t
   // What the command would have written, from the same command writing it successfully next
   // door: the leftover has to be the beginning of exactly that, and shorter than it.
   const whole = join(each.tree.dir, "whole/team.team.json");
-  const done = await each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"]);
+  const done = await each.run(["create", "--preset", "reference-nine", "--file", whole, "--yes"]);
   assert.equal(done.code, EXIT_OK, done.err);
   const left = statSync(into).size;
   assert.ok(left > 0 && left < statSync(whole).size, `the file on the disk is not the partial one the command described: ${String(left)} bytes`);
@@ -642,7 +645,7 @@ test("a create that landed every byte and then failed leaves the complete file a
   const into = join(each.tree.dir, "fsync/team.team.json");
   const writer = faultedCreateFs(into, { at: "write", keep: "all", message: "fsync failed", code: "EIO" });
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(
@@ -664,7 +667,7 @@ test("a create that could not set the mode says the file is there, the bytes are
   const into = join(each.tree.dir, "perm/team.team.json");
   const writer = faultedCreateFs(into, { at: "mode", message: "Operation not permitted", code: "EPERM" });
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.match(run.err, /holds exactly the bytes this command was going to write/, `the command did not say the team is on the disk: ${run.err}`);
@@ -698,7 +701,7 @@ test("a create sets the mode on the file it opened, not on whatever the name poi
     },
   };
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(statSync(victim).mode & 0o777, 0o600, `the command changed the mode of a file it did not make: ${(statSync(victim).mode & 0o777).toString(8)}`);
   assert.ok(lstatSync(into).isSymbolicLink(), "the name is not the link the rival put there, so this test is not measuring the swap");
@@ -729,7 +732,7 @@ test("a create that finds a directory in the path says it could not read the ent
     },
   });
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(lstatSync(into).isDirectory(), "the directory did not stay in the path, so this test is not measuring an unreadable entry");
@@ -755,7 +758,7 @@ test("a create that finds a dangling link in the path says it could not read the
     },
   });
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(lstatSync(into).isSymbolicLink(), "the link did not stay in the path, so this test is not measuring an unreadable entry");
@@ -777,7 +780,7 @@ test("every answer that leaves a file behind names the path, says what to do, an
   for (const each of cases) {
     const harnessFor = harness();
     const into = join(harnessFor.tree.dir, `${each.name}/team.team.json`);
-    const run = await harnessFor.run(["create", "--preset", "starter-five", "--file", into, "--yes"], {
+    const run = await harnessFor.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], {
       writeFs: faultedCreateFs(into, each.fault),
     });
     assert.equal(run.code, EXIT_REFUSED, `${each.name}: ${run.out}\n${run.err}`);
@@ -798,7 +801,7 @@ test("a create reads the file back and says it reads back with the bytes it was 
   const each = harness();
   const into = join(each.tree.dir, "readback/team.team.json");
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"]);
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"]);
 
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   assert.ok(
@@ -831,7 +834,7 @@ test("a create whose name is swapped between the write and the read says it did 
     },
   };
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`created ${into}, and it reads back`), `the command printed a plain success for a file it could not verify: ${run.out}`);
@@ -855,7 +858,7 @@ test("a create does not read a team file back through a link somebody else put i
   // call the create verified; the entry question, asked without following anything, is what stops
   // a file nobody made from being read as the team file.
   const whole = join(each.tree.dir, "whole/team.team.json");
-  assert.equal((await each.run(["create", "--preset", "starter-five", "--file", whole, "--yes"])).code, EXIT_OK);
+  assert.equal((await each.run(["create", "--preset", "reference-nine", "--file", whole, "--yes"])).code, EXIT_OK);
   const intended = readFileSync(whole, "utf8");
   writeFileSync(victim, intended, { mode: 0o600 });
   const real = recordingWriteFs();
@@ -870,7 +873,7 @@ test("a create does not read a team file back through a link somebody else put i
     },
   };
 
-  const run = await each.run(["create", "--preset", "starter-five", "--file", into, "--yes"], { writeFs: writer });
+  const run = await each.run(["create", "--preset", "reference-nine", "--file", into, "--yes"], { writeFs: writer });
 
   assert.equal(run.code, EXIT_REFUSED, `${run.out}\n${run.err}`);
   assert.ok(!run.out.includes(`created ${into}, and it reads back`), `a link was read as the created team file: ${run.out}`);

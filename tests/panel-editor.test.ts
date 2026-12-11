@@ -99,7 +99,7 @@ function fileText(
   team: Record<string, unknown>,
   lead: Record<string, unknown>,
   members: readonly Record<string, unknown>[],
-  preset: Record<string, unknown> = { id: "starter", name: "Starter" },
+  preset: Record<string, unknown> = { id: "reference-nine", name: "Reference team" },
 ): string {
   return `${JSON.stringify(validTeam({ preset, team, lead, members }), null, 2)}\n`;
 }

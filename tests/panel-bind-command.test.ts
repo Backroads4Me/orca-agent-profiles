@@ -110,7 +110,7 @@ const MEMBER_1 = {
 };
 
 function fileText(lead: Record<string, unknown> = LEAD_A): string {
-  return `${JSON.stringify(validTeam({ preset: { id: "starter", name: "Starter" }, team: TEAM_A, lead, members: [MEMBER_1] }), null, 2)}\n`;
+  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Reference team" }, team: TEAM_A, lead, members: [MEMBER_1] }), null, 2)}\n`;
 }
 
 const TEXT_A = fileText();

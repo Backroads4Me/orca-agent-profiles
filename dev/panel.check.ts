@@ -62,11 +62,6 @@ const SAVE_ABSENT: SetMemberResult = {
 const PREVIEW: NewTeamPreview = {
   "presets": [
     {
-      "id": "starter-five",
-      "name": "Starter team",
-      "description": "A first team for a host this plugin has never seen. Every agent, model and effort is blank on purpose: choose an agent for each member before the lead can dispatch, and a model for each agent that lists one.",
-    },
-    {
       "id": "reference-nine",
       "name": "Reference team",
       "description": "A nine-role team whose members name the runtime each one is meant for. Models and efforts are left blank for the owner to choose: a member whose agent is pi needs a model of its own before the team will install, and the panel's Members tab is where each one is chosen.",
@@ -636,7 +631,7 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
-  /** The new-team box open over the file on screen, with the presets the worker has on offer. */
+  /** The new-team box open over the file on screen, with the preset the worker has on offer. */
   "new team open": {
     requests: {
       "agent-profiles.status": STATUS_HEALTHY,

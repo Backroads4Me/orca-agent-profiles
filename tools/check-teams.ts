@@ -1,7 +1,6 @@
 // The team-file checker behind `npm run teams`.
 //
-// It validates the two presets that ship with the plugin, and every `*.team.json` in the
-// It validates the two presets that ship with the plugin, and every `*.team.json` in the
+// It validates the shipped preset, and every `*.team.json` in the
 // ignored `local/` folder when that folder exists, and reports each kind of report on its
 // own line: structure issues are failures, and host rules that could not be answered and
 // values the team leaves unchosen are reported and are not. A checker with no host facts

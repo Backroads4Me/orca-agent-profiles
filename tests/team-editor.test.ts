@@ -1891,7 +1891,7 @@ const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: r
  * The files under `src/shared/` that may hold one of the five values as text, each with the positions
  * it may sit in and the reason it is there. The line is not which directory a file sits in, it is what
  * the text is for: settling a value, or naming the vocabulary. `defaults.ts` is the home of the values;
- * `presets.ts` holds a value a starter team's author chose, which is a decision and not a default;
+ * `presets.ts` holds a value the shipped team's author chose, which is a decision and not a default;
  * `protocol.ts` names the vocabulary in the answer's type, which is erased at run time. The test
  * refuses a speller this list does not name, and refuses a listing whose file has stopped spelling, so
  * an exemption cannot be added without a reason and cannot outlive the one it was written for.
@@ -1905,7 +1905,7 @@ const SHARED_SPELLING_EXEMPTIONS: readonly {
   {
     file: "src/shared/presets.ts",
     positions: "any",
-    because: "a starter team's author chose it, so it is a value and not a default",
+    because: "the shipped team's author chose it, so it is a value and not a default",
   },
 ];
 
