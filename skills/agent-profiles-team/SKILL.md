@@ -28,8 +28,8 @@ Every run reports which file it chose and why. Nothing is written unless the com
 
    `validate` prints one line per finding: `field.path: message` for something wrong,
    `! field.path: message` for a value that is still blank, `? field.path: message` for a rule
-   the machine could not answer. Add `--host` to check the agents and models against what is
-   installed here; without it, those rules stay unverified and are never a failure.
+   the machine was never asked about. The command asks no host question, so those rules stay
+   open and are never a failure.
    `--json` prints the same report as one object when you need to filter it.
 
 2. **Change** what was asked, with the matching verb. Every change verb works the same way: it
@@ -44,7 +44,7 @@ Every run reports which file it chose and why. Nothing is written unless the com
      --agent <agent id> --model <model id> --yes
    ```
 
-5. **Repeat**: run `validate` again. It exits 0 when the file is clean. A file you leave failing
+5. **Repeat**: run `validate` again. It exits 0 when nothing refused the file. A file you leave failing
    the save gate is a file the plugin will refuse to dispatch from.
 
 ## The verbs
@@ -52,7 +52,7 @@ Every run reports which file it chose and why. Nothing is written unless the com
 | Want | Command |
 | --- | --- |
 | See the file as the validator read it | `show --file <path>` (`--json` for the parsed team) |
-| Check it | `validate --file <path>` (`--host`, `--json`) |
+| Check it | `validate --file <path>` (`--json`) |
 | Start from a shipped preset | `create --preset <preset id> --file <path> [--yes]` |
 | Copy a team that already exists | `create --from <source path> --file <path> [--team-name <name>] [--yes]` |
 | Add a member | `member add <member name> --agent <agent id> --whenToUse "<text>" --writes true [fields] [--yes]` |
@@ -114,9 +114,9 @@ source for one.
   the person to run their Orca command that lists installed agents and to paste what it printed, or
   leave the slot blank and say it is blank.
 - Never copy an id out of an example, a document, or a team file from another machine. A plausible
-  id that is not installed here is worse than a blank: `validate --file <path> --host` will say the
-  agent is not installed on this host, and the person has been handed a team that cannot run. A
-  blank is a gap you named; an invented id is a failure waiting for a host check.
+  id that is not installed here is worse than a blank: the lead cannot start that member, and the
+  person has been handed a team that cannot run. A blank is a gap you named; an invented id is a
+  failure nobody sees until a dispatch comes back with nothing done.
 - When more than one installed agent fits a slot, list the candidates and let the person choose. Do
   not pick for them, not even the obvious one: which runtime they run on is their decision, not a
   fact you can read off the job. Offer the one shortcut that keeps a first team down to a single
@@ -127,17 +127,17 @@ source for one.
 
 ## What the host can answer
 
-Host facts come from the team command, not from your memory of somebody's machine.
+The team command reads no host facts of its own, so nothing it prints can tell you what this
+machine has installed.
 
-| You need | The capability that answers it | If it is not there |
-| --- | --- | --- |
-| Which agents are installed here | `agents`, which reports the same reading `validate --host` rules use | Leave every agent slot blank, say the host list was unavailable, and ask the person to name what is installed |
-| Which models one agent offers | `models --agent <id>`, for an agent that lists models at all | Set no model: the member runs the agent's default |
-| Whether what you wrote can run | `validate --file <path> --host` | Nothing here is optional: run it. Without it no runnability claim exists |
+| You need | Where it comes from |
+| --- | --- |
+| Which agents are installed here | The person's own Orca command that lists installed agents; in this repository that is `sh dev/orca-cli.sh agent installed --json`. Ask them to run it and paste what printed. |
+| Which models one agent offers | That agent's own listing, through the same Orca command. No verb of the team command lists models. |
+| Whether what you wrote can run | Nothing answers it. `validate` reports the file's own shape and leaves every host rule open, so you name the slots you could not fill and why. |
 
-Each of those reads facts and writes nothing. Where a verb is not in `help` yet, treat the fact it
-would have answered as unanswerable and say so: a blank you named is a smaller failure than a value
-you guessed, and the plugin's own starters ship blank for exactly this reason.
+Where a fact is not reachable, treat it as unanswerable and say so: a blank you named is a smaller
+failure than a value you guessed, and the plugin's own starters ship blank for exactly this reason.
 
 ## Proposing a whole team, then writing it
 
@@ -156,7 +156,7 @@ For a new team the person approves one proposal, not a run of commands:
 3. Wait for their yes to that proposal. `--yes` is their answer and belongs only on the commands you
    have just shown them. If anything in the proposal moves after they said yes, show what moved and
    ask again.
-4. Apply it, then run `validate --file <path> --host` once and read back the verdict it gives you.
+4. Apply it, then run `validate --file <path>` once and read back the verdict it gives you.
 
 ## Reporting what actually happened
 
@@ -166,11 +166,11 @@ The last message is a report, not a pitch. It says:
   member's agent or the fact that it is blank, which members are switched on, who may write and in
   which folders, and which members are `named-only`.
 - **What the check answered and what it did not**: quote the verdict line `validate` printed.
-  `is clean` is the only wording that says a lead can dispatch from this file, and the command
-  withholds it from a team whose lead has no agent or whose switched-on members all have none. Exit
-  0 by itself means only that nothing refused the file, which is equally true of a team nobody can
-  run. A `?` line is a host rule this machine could not answer, and the sentence about it is
-  `is not verified`, not a pass.
+  The command never asks the host, so a team with its agents chosen is answered `is not verified`:
+  every rule about an installed agent or a listed model is left open, which is a fact about the
+  check rather than a pass or a failure. A team whose lead has no agent, or whose switched-on
+  members all have none, is answered `is not clean`, and the sentence counts them. Exit 0 by itself
+  means only that nothing refused the file, which is equally true of a team nobody can run.
 - **What did not happen**: nothing was installed, no bot folder was touched, no worker was started.
   If you did not run a dispatch and did not see one come back, do not say a worker ran.
 
@@ -212,7 +212,6 @@ do next:
 | `holds more than one team file ... nothing was guessed` | Ask which file was meant, then pass it with `--file`. Never pick one yourself. |
 | `is not valid JSON` | Report the file and the reason. Do not repair JSON by hand. |
 | `is not readable as a team` | The file is JSON but not a team. Report it; do not guess at fields. |
-| `matches <class>; rewrite the field and run again` | Something that reads like a home folder, a bot folder, a host name, a user name or a secret is in a field. Ask the person to reword it. |
 | `no member is named <name>; the team holds: ...` | Read the names it lists and ask which one was meant. |
 | `<name> is held by <n> members ... Name the member with --index` | Read the indexes it lists and ask which one was meant. |
 | `changed since it was read` | Something else saved the file while you were working. Run again against the current file; do not force it. |

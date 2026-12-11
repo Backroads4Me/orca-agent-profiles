@@ -822,6 +822,7 @@ test("the viewer draws the lead, then one row per member with the slots it choos
         Bot: "lead-bot",
         Agent: "pi",
         "Model (intended)": NOT_SAID,
+        Effort: NOT_SAID,
         Instructions: NOT_SAID,
         "Dispatch skill": `enabled (the default: ${NOT_SAID})`,
         "Project mode": `pr-only (the default: ${NOT_SAID})`,

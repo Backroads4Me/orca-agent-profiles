@@ -59,17 +59,17 @@ function depsFor(tree: TempTree, env: Record<string, string>, writeFs: Recording
  */
 function openWorker(tree: TempTree, options: { env?: Record<string, string> } = {}): {
   fs: RecordingWriteFs;
-  ask<Answer>(name: string, input?: unknown): Answer;
+  ask<Answer>(name: string, input?: unknown): Promise<Answer>;
 } {
   const fs = recordingWriteFs();
   const orca = mockOrca();
   activateWorker(orca.api, depsFor(tree, options.env ?? { ORCA_PLUGIN_CHECK: "1", HOME: tree.dir }, fs));
   return {
     fs,
-    ask<Answer>(name: string, input?: unknown): Answer {
+    async ask<Answer>(name: string, input?: unknown): Promise<Answer> {
       const handler = orca.requests.get(name);
       if (handler === undefined) throw new Error(`the worker registered no handler for ${name}`);
-      return handler(input) as Answer;
+      return (await handler(input)) as Answer;
     },
   };
 }
@@ -99,32 +99,37 @@ function oddTeamText(): string {
   return `\n${JSON.stringify(reordered, null, "\t")}   `;
 }
 
+/** One turn of the event loop: long enough for the activation's install to reach the writer. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 /** What an unavailable answer owes the person, and the reading the other request gives. */
-function assertUnavailable(
-  ask: <Answer>(name: string, input?: unknown) => Answer,
+async function assertUnavailable(
+  ask: <Answer>(name: string, input?: unknown) => Promise<Answer>,
   input: unknown,
   teamState: TeamAnswer["state"],
-): void {
-  const answer = ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, input);
+): Promise<void> {
+  const answer = await ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, input);
   assert.equal(answer.state, "unavailable", `a file that is not a document is refused (${JSON.stringify(answer)})`);
   if (answer.state !== "unavailable") return;
   assert.ok(answer.reason.trim() !== "", "and the refusal says why in a sentence of its own");
   assert.equal(answer.team.state, teamState, "the team answer is the state the file is in");
   assert.deepEqual(
     answer.team,
-    ask<TeamAnswer>(TEAM_STATUS_REQUEST, input),
+    await ask<TeamAnswer>(TEAM_STATUS_REQUEST, input),
     "carried with the reading the status request gives for the same input",
   );
 }
 
-test("a team file the search finds comes back as its own text, path and hash", () => {
+test("a team file the search finds comes back as its own text, path and hash", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     const text = validTeamText();
     const path = tree.write("bound.team.json", text);
     const worker = openWorker(tree);
 
-    assert.deepEqual(worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined), {
+    assert.deepEqual(await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined), {
       state: "document",
       path,
       text,
@@ -135,14 +140,14 @@ test("a team file the search finds comes back as its own text, path and hash", (
   }
 });
 
-test("a file with formatting and a key order of its own comes back byte for byte", () => {
+test("a file with formatting and a key order of its own comes back byte for byte", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     const text = oddTeamText();
     const path = tree.write("odd.team.json", text);
     const worker = openWorker(tree);
 
-    const answer = worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
+    const answer = await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
     assert.equal(answer.state, "document", `the file parses as a team (${JSON.stringify(answer)})`);
     if (answer.state !== "document") return;
     assert.equal(answer.text, text, "the answer is the file, not the team the plugin read out of it");
@@ -158,31 +163,31 @@ test("a file with formatting and a key order of its own comes back byte for byte
   }
 });
 
-test("a file that is not there is refused, aimed or searched for", () => {
+test("a file that is not there is refused, aimed or searched for", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     const worker = openWorker(tree);
     const aimed = join(tree.dir, "absent.team.json");
-    assertUnavailable(worker.ask, { target: { path: aimed } }, "unreadable");
-    assertUnavailable(worker.ask, undefined, "none");
+    await assertUnavailable(worker.ask, { target: { path: aimed } }, "unreadable");
+    await assertUnavailable(worker.ask, undefined, "none");
   } finally {
     tree.remove();
   }
 });
 
-test("a file that is not JSON is refused as the invalid file it is", () => {
+test("a file that is not JSON is refused as the invalid file it is", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     const path = tree.write("words.team.json", "team = { name: 'Test team' }\n");
     const worker = openWorker(tree);
 
-    assertUnavailable(worker.ask, { target: { path } }, "invalid");
+    await assertUnavailable(worker.ask, { target: { path } }, "invalid");
   } finally {
     tree.remove();
   }
 });
 
-test("a file the shape rules refuse is refused as the file it is, not as missing", () => {
+test("a file the shape rules refuse is refused as the file it is, not as missing", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     // Valid JSON, a real team, and one key the shape does not know, which is what takes the
@@ -193,24 +198,24 @@ test("a file the shape rules refuse is refused as the file it is, not as missing
     );
     const worker = openWorker(tree);
 
-    assertUnavailable(worker.ask, { target: { path } }, "refused");
+    await assertUnavailable(worker.ask, { target: { path } }, "refused");
   } finally {
     tree.remove();
   }
 });
 
-test("a named target answers for the file it names, not for the one the search would reach", () => {
+test("a named target answers for the file it names, not for the one the search would reach", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     const bound = tree.write("bound.team.json", validTeamText({ team: { name: "Search team" } }));
     const named = tree.write(join("elsewhere", "chosen.team.json"), validTeamText({ team: { name: "Named team" } }));
     const worker = openWorker(tree);
 
-    const unaided = worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
+    const unaided = await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
     assert.equal(unaided.state, "document", `the search finds the file at or above the directory (${JSON.stringify(unaided)})`);
     assert.equal(unaided.state === "document" ? unaided.path : undefined, bound);
 
-    const aimed = worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, { target: { path: named } });
+    const aimed = await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, { target: { path: named } });
     assert.equal(aimed.state, "document", `the named file is a document of its own (${JSON.stringify(aimed)})`);
     if (aimed.state !== "document") return;
     assert.equal(aimed.path, named, "answered at the path the request named");
@@ -222,7 +227,7 @@ test("a named target answers for the file it names, not for the one the search w
   }
 });
 
-test("the request reads only, under each check variable and without one", () => {
+test("the request reads only, under each check variable and without one", async () => {
   for (const name of CHECK_ENVIRONMENTS) {
     const tree = tempTree("agent-profiles-document-");
     try {
@@ -230,7 +235,7 @@ test("the request reads only, under each check variable and without one", () => 
       tree.write("bound.team.json", text);
       const worker = openWorker(tree, { env: { [name]: "1", HOME: tree.dir } });
 
-      const answer = worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
+      const answer = await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
       assert.equal(answer.state, "document", `${name}: a check still gets its file (${JSON.stringify(answer)})`);
       assert.deepEqual(worker.fs.records, [], `${name}: not one call that could change anything was made`);
     } finally {
@@ -243,12 +248,14 @@ test("the request reads only, under each check variable and without one", () => 
     const text = validTeamText();
     tree.write("bound.team.json", text);
     // The guard off, so "wrote nothing" is a measurement: the activation installs its copy and
-    // the request is the only thing left in the window the test compares.
+    // the request is the only thing left in the window the test compares. The install runs in
+    // the activation's own passes, so the measurement waits for it to settle first.
     const worker = openWorker(tree, { env: { HOME: tree.dir } });
+    await settle();
 
     const before = worker.fs.records.length;
     assert.ok(before > 0, "the run itself did write, so the empty window below means something");
-    const answer = worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
+    const answer = await worker.ask<TeamDocumentAnswer>(TEAM_DOCUMENT_REQUEST, undefined);
     assert.equal(answer.state, "document", JSON.stringify(answer));
     assert.deepEqual(worker.fs.records.slice(before), [], "answering the request asked the writer for nothing");
   } finally {
@@ -256,7 +263,7 @@ test("the request reads only, under each check variable and without one", () => 
   }
 });
 
-test("a team file whose bytes are not valid UTF-8 is refused, not handed out with repaired text", () => {
+test("a team file whose bytes are not valid UTF-8 is refused, not handed out with repaired text", async () => {
   const tree = tempTree("agent-profiles-document-");
   try {
     // One byte inside a member's instructions becomes 0xff, which begins no UTF-8
@@ -269,7 +276,7 @@ test("a team file whose bytes are not valid UTF-8 is refused, not handed out wit
     const path = tree.write("broken.team.json", bytes);
     const worker = openWorker(tree);
 
-    assertUnavailable(worker.ask, { target: { path } }, "team");
+    await assertUnavailable(worker.ask, { target: { path } }, "team");
     assert.deepEqual(worker.fs.records, [], "the refusal asked the writer for nothing at all");
     assert.deepEqual([...worker.fs.read(path)!], [...bytes], "and the file still holds the bytes it arrived with");
   } finally {

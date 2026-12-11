@@ -129,6 +129,9 @@ export const leadSchema = z
     defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
     /** Always shown as intended rather than confirmed: no supported source reports a bot chat's model. */
     model: z.string().optional(),
+    /** How hard the lead runs: on `model` when the file names one, else on the model the lead
+     *  bot runs on, which Orca sets. */
+    effort: z.string().optional(),
     icon: z.string().optional(),
     color: z.string().optional(),
     // A lead is never chosen by itself, so it has no `whenToUse` (brief 39-40). The key is
@@ -310,6 +313,8 @@ export function structureRules(input: unknown): StructureIssue[] {
 
   const lead = isRecord(input.lead) ? input.lead : undefined;
   const leadName = nameKey(lead?.name);
+  // A lead's effort needs no model beside it: the lead runs as a bot whose model Orca sets, so
+  // an effort alone grades whatever model that bot runs on.
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();

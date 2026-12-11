@@ -2,8 +2,8 @@
 //
 // Every case drives `main` the way `tools/check-teams.ts` is driven, with the outside world
 // injected: a temp tree for the files, a recording writer for the bytes, a fake identity for
-// the scrubber, and a diff runner that answers without git. Nothing here reaches a home
-// directory, a bot folder or the Orca install.
+// injected: a temp tree for the files, a recording writer for the bytes, and a diff runner that
+// answers without git. Nothing here reaches a home
 //
 // The cases are organised by what could go wrong rather than by verb order, because the point of
 // the CLI is not the verbs, it is that an owner's team file survives every one of them.
@@ -11,7 +11,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { hostname, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -19,10 +18,8 @@ import { test } from "node:test";
 import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import { faultedCreateFs } from "./team-fixtures.ts";
 import { GUARDED_WRITE_APIS, nodeWriteFs, type WriteFs } from "../src/worker/fs-writer.ts";
-import { identityHostFacts } from "../src/shared/host-facts.ts";
-import { gateIssues, validateTeam, type HostFacts } from "../src/shared/schema.ts";
+import { gateIssues, validateTeam } from "../src/shared/schema.ts";
 import { reportEntries, reportLayers } from "../src/shared/report.ts";
-import { readHostFacts } from "../src/worker/main.ts";
 import { resolveTeamSource } from "../src/mcp-server/server.ts";
 import {
   EXIT_INVALID,
@@ -50,15 +47,6 @@ function createStarterTeam(): TeamFile {
   return copyPreset(preset);
 }
 
-/** A host with every agent any fixture or preset names, so only the blanks are left to find. */
-const allAgentsInstalled: HostFacts = {
-  installedAgents: ["pi", "claude", "antigravity", "codex"],
-  modelListing: () => ({ state: "unlistable" }),
-  effortsFor: () => "unknown",
-};
-
-/** The identity the scrubber's definite rules are built from, distinct from anything a fixture says. */
-const HOST = { home: "/host/home", hostName: "sandbox-host", userName: "tester-one" };
 
 const CLOCK = new Date("2026-12-07T05:00:00.000Z");
 
@@ -95,8 +83,6 @@ function harness(options: { team?: string; env?: Record<string, string | undefin
     writeFs: fs,
     out: (line) => void out.push(line),
     err: (line) => void err.push(line),
-    identity: () => ({ ...HOST, unavailable: [] }),
-    hostFacts: () => ({ reason: "this test asked no host" }),
     diff: () => ({ kind: "unavailable", reason: "this test supplies no git" }),
     now: () => CLOCK,
     presets: codePresetProvider(),
@@ -176,18 +162,16 @@ test("validate withholds the clean verdict from a team whose every agent is blan
   // ship with `agent: ""`. Nothing refuses it, so this is the case where the old answer was
   // `is clean` with exit 0 on a team that dispatches nobody.
   const each = harness({ team: `${JSON.stringify(createStarterTeam(), null, 2)}\n` });
-  for (const flag of [[], ["--host"]] as const) {
-    const run = await each.run(["validate", "--file", each.target, ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
-    assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
-    assert.doesNotMatch(run.out, / is clean/, `validate ${flag.join(" ")} must never call a dead team clean`);
-    assert.match(run.out, /is not clean: the lead has no agent, and 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
-    // Count parity: the six blanks the report names are the six blanks the file has.
-    assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 6);
-    const json = await each.run(["validate", "--file", each.target, "--json", ...flag], { hostFacts: () => ({ host: allAgentsInstalled }) });
-    const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
-    assert.equal(answer.clean, false, `--json withholds the clean claim too (--host: ${flag.length > 0})`);
-    assert.equal(answer.dispatch.enabledMembersBlank, 5);
-  }
+  const run = await each.run(["validate", "--file", each.target]);
+  assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
+  assert.doesNotMatch(run.out, / is clean/, "validate must never call a dead team clean");
+  assert.match(run.out, /is not clean: the lead has no agent, and 5 of its 5 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
+  // Count parity: the six blanks the report names are the six blanks the file has.
+  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 6);
+  const json = await each.run(["validate", "--file", each.target, "--json"]);
+  const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
+  assert.equal(answer.clean, false, "--json withholds the clean claim too");
+  assert.equal(answer.dispatch.enabledMembersBlank, 5);
   each.tree.remove();
 });
 
@@ -221,29 +205,6 @@ test("validate does not count an agent on a switched-off member as someone to di
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /is not clean: 4 of its 4 switched-on member\(s\) have no agent, so the lead can dispatch nothing from it/);
   assert.doesNotMatch(run.out, / is clean/);
-  each.tree.remove();
-});
-
-
-test("validate --host fails over an agent the host does not have, and passes over one it does", async () => {
-  const absent: HostFacts = {
-    installedAgents: [],
-    modelListing: () => ({ state: "unlistable" }),
-    effortsFor: () => "unknown",
-  };
-  const present: HostFacts = {
-    // The fixture's Engineer names a fallback agent too, so a host that satisfies the team has
-    // to have that one installed as well.
-    installedAgents: ["pi", "antigravity", "claude"],
-    modelListing: () => ({ state: "listed", models: ["local-model", "hosted-model"] }),
-    effortsFor: () => ["low", "medium", "high"],
-  };
-  const each = harness();
-  const refused = await each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: absent }) });
-  assert.equal(refused.code, EXIT_INVALID, "a host-layer failure fails a run that asked the host");
-  assert.match(refused.out, /agent: /, "the finding names the field");
-  const accepted = await each.run(["validate", "--host", "--file", each.target], { hostFacts: () => ({ host: present }) });
-  assert.equal(accepted.code, EXIT_OK, accepted.out);
   each.tree.remove();
 });
 
@@ -283,69 +244,6 @@ async function readiness(
   return { text, answer: JSON.parse(machine.out) as ReadinessAnswer, verdict: verdictOf(text, each.target) };
 }
 
-test("validate --host withholds every runnability claim when the host itself cannot answer", async () => {
-  // The host was asked and nothing came back. That is neither a pass nor a refusal: the save gate
-  // still refuses nothing, so the file keeps exit 0, and the six host rules those chosen agents
-  // raise stay questions. Only `--host` takes this branch, so it is the only run that can show a
-  // host asked and failed to answer, which is the case a clean verdict must never rest on.
-  const team = createStarterTeam();
-  team.lead.agent = "pi";
-  for (const member of team.members) member.agent = "pi";
-  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const unreadable = { hostFacts: () => ({ reason: "the host command exited 1" }) };
-  const run = await each.run(["validate", "--file", each.target, "--host"], unreadable);
-  assert.equal(run.code, EXIT_OK, `a host that cannot answer refuses nothing: ${run.err}`);
-  assert.doesNotMatch(run.out, / is clean/, "an answer the host never gave is not a pass");
-  assert.match(
-    run.out,
-    /is not verified: 6 host checks could not be completed; no runnability claim is available/,
-    "the verdict says the host was asked and could not answer, and withholds the claim",
-  );
-  assert.match(
-    run.err,
-    /host facts could not be read \(the host command exited 1\); every host rule is unverified/,
-    "the reason the host could not answer is said once, on stderr",
-  );
-  const machine = await each.run(["validate", "--file", each.target, "--json", "--host"], unreadable);
-  const answer = JSON.parse(machine.out) as ReadinessAnswer;
-  assert.equal(answer.clean, false, "--json withholds the clean claim too");
-  assert.equal(answer.dispatch.runnable, null, "an unreadable host leaves runnability unknown, never refused");
-  assert.equal(answer.unverified.length, 6, "the count the verdict speaks is the count the list holds");
-  each.tree.remove();
-});
-
-test("validate --host withholds clean when the host answers every agent but cannot list one model", async () => {
-  // The sharpest case in this area: the host was reached, every agent it was asked about is
-  // installed, and no rule it answered failed. One question still went unanswered, so the team is
-  // configured, refused by nothing, and still not clean. A guard that reads "asked the host" as
-  // "the host agreed" calls this file clean and hands the lead a member that may not exist.
-  const team = validTeam();
-  team["lead"] = { ...(team["lead"] as Record<string, unknown>), agent: "pi" };
-  const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
-  const partialHost = {
-    hostFacts: () => ({
-      host: {
-        installedAgents: ["pi", "claude", "antigravity"],
-        modelListing: (agent: string) =>
-          agent === "pi"
-            ? { state: "failed", reason: "the model list command failed" }
-            : { state: "listed", models: ["local-model", "hosted-model"] },
-        effortsFor: () => ["low", "medium", "high"],
-      } satisfies HostFacts,
-    }),
-  };
-  const { text, answer, verdict } = await readiness(each, ["--host"], partialHost);
-  assert.equal(text.code, EXIT_OK, `nothing failed a rule the host answered: ${text.out}`);
-  assert.equal(verdict, "is not verified: 1 host check could not be completed; no runnability claim is available");
-  assert.equal(answer.clean, false, "--json withholds the clean claim the screen withholds");
-  assert.equal(answer.dispatch.runnable, null, "one unanswered question leaves runnability unknown");
-  assert.deepEqual(
-    answer.unverified.map((entry) => entry.rule),
-    ["model"],
-    "the unanswered question is the model list, and it is the only one",
-  );
-  each.tree.remove();
-});
 
 test("the JSON verdict is the screen's verdict in every readiness state", async () => {
   // `--json` once answered `clean` from the save gate alone, so an agent reading the object got a
@@ -371,46 +269,22 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
     team.members[1]!.name = team.members[0]!.name;
     return team;
   };
-  const installedHost = (): HostFacts => ({
-    installedAgents: ["pi", "claude", "antigravity", "codex"],
-    modelListing: () => ({ state: "unlistable" }),
-    effortsFor: () => "unknown",
-  });
-  const emptyHost = (): HostFacts => ({
-    installedAgents: [],
-    modelListing: () => ({ state: "unlistable" }),
-    effortsFor: () => "unknown",
-  });
-  const noHost = () => ({ reason: "this test asked no host" });
-  const askedHost = (): { host?: HostFacts; reason?: string } => ({ host: installedHost() });
-  const failedHost = (): { host?: HostFacts; reason?: string } => ({ reason: "the host command exited 1" });
-  const refusedHost = (): { host?: HostFacts; reason?: string } => ({ host: emptyHost() });
   const scenarios: readonly {
     name: string;
     team: () => TeamFile;
     argv: readonly string[];
-    hostFacts: () => { host?: HostFacts; reason?: string };
-    expect: "clean" | "not clean" | "not verified" | "refused";
+    expect: "not clean" | "not verified" | "refused";
   }[] = [
-    { name: "every agent blank, no host asked", team: allBlank, argv: [], hostFacts: noHost, expect: "not clean" },
-    { name: "every agent blank, host asked", team: allBlank, argv: ["--host"], hostFacts: askedHost, expect: "not clean" },
-    { name: "lead and one member set, host asked", team: configured, argv: ["--host"], hostFacts: askedHost, expect: "clean" },
-    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], hostFacts: noHost, expect: "not clean" },
-    { name: "configured, host never asked", team: configured, argv: [], hostFacts: noHost, expect: "not verified" },
-    { name: "configured, host could not answer", team: configured, argv: ["--host"], hostFacts: failedHost, expect: "not verified" },
-    { name: "an agent the host does not have", team: configured, argv: ["--host"], hostFacts: refusedHost, expect: "refused" },
-    { name: "a file the save gate refuses", team: duplicateName, argv: [], hostFacts: noHost, expect: "refused" },
+    { name: "every agent blank", team: allBlank, argv: [], expect: "not clean" },
+    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], expect: "not clean" },
+    { name: "configured, and no host left to ask", team: configured, argv: [], expect: "not verified" },
+    { name: "a file the save gate refuses", team: duplicateName, argv: [], expect: "refused" },
   ];
   for (const scenario of scenarios) {
     const each = harness({ team: `${JSON.stringify(scenario.team(), null, 2)}\n` });
-    const { text, answer, verdict } = await readiness(each, scenario.argv, { hostFacts: scenario.hostFacts });
+    const { text, answer, verdict } = await readiness(each, scenario.argv);
     const said = (claim: string): string => `${scenario.name}: ${claim}\n${text.out}`;
-    if (scenario.expect === "clean") {
-      assert.equal(text.code, EXIT_OK, said("a dispatchable team refuses nothing"));
-      assert.equal(verdict, "is clean", said("the screen's verdict"));
-      assert.equal(answer.clean, true, said("--json claims clean where the screen does"));
-      assert.equal(answer.dispatch.runnable, true, said("--json holds the same runnability claim"));
-    } else if (scenario.expect === "not clean") {
+    if (scenario.expect === "not clean") {
       assert.equal(text.code, EXIT_OK, said("a dead team is well-formed and refuses nothing"));
       assert.ok(verdict?.startsWith("is not clean: "), said(`the screen withholds clean, got ${String(verdict)}`));
       assert.equal(answer.clean, false, said("--json withholds the clean claim"));
@@ -506,7 +380,7 @@ test("the usage text names every verb and every flag the parser actually accepts
     const body = [...folded].map((ch) => `${ch}-*`).join("");
     return new RegExp(`--${body}\\b`, "i");
   };
-  for (const flag of ["file", "yes", "json", "host", "index", "preset", "from", "teamName", "list"]) {
+  for (const flag of ["file", "yes", "json", "index", "preset", "from", "teamName", "list"]) {
     assert.match(run.out, mentions(flag), `the parser takes --${flag} and the usage text does not mention it`);
   }
   for (const field of ["agent", "model", "effort", "whenToUse", "notFor", "instructions", "writes", "folders", "selection", "enabled"]) {
@@ -1148,22 +1022,6 @@ test("a proposal that fails the save gate is refused with or without --yes", asy
   }
 });
 
-test("a definite private locator in a field refuses the write", async () => {
-  const each = harness();
-  const run = await each.run(["member", "set", "Reviewer", "--instructions", `read ${HOST.home}/notes first`, "--file", each.target, "--yes"]);
-  assert.equal(run.code, EXIT_REFUSED);
-  assert.match(run.err, /refusing to write .*: members\.1\.instructions matches home directory; rewrite the field and run again\./);
-  assert.equal(each.fs.writes().length, 0);
-  each.tree.remove();
-});
-
-test("a possible match warns and lets the owner decide", async () => {
-  const each = harness();
-  const run = await each.run(["member", "set", "Reviewer", "--instructions", "ask for the api_key: alpha-9 value", "--file", each.target, "--yes"]);
-  assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
-  assert.match(run.err, /warning: members\.1\.instructions may match/);
-  each.tree.remove();
-});
 
 test("an unknown verb, flag or value is a usage refusal", async () => {
   const each = harness();
@@ -1366,7 +1224,6 @@ test("a target that vanishes before the preview prints the proposal whole and wr
   assert.throws(() => readFileSync(each.target, "utf8"), "the refused run made no file at the target out of the proposal");
   each.tree.remove();
 });
-
 
 
 test("the git runner asks for a no-index diff of the file against the proposal on standard input", async () => {
@@ -1628,18 +1485,6 @@ test("the CLI and the team checker report the same layers of the same file", asy
   each.tree.remove();
 });
 
-test("the shared identity gatherer and the worker's reader answer the same facts", async () => {
-  const system = { hostname: () => hostname(), userName: () => userInfo().username };
-  const envs: Record<string, string | undefined>[] = [
-    { HOME: "/host/home", HOSTNAME: "sandbox-host", USER: "tester-one" },
-    { HOME: "", HOSTNAME: "", USER: "" },
-    { HOME: "/host/home", COMPUTERNAME: "other-box", USERNAME: "other-one" },
-    {},
-  ];
-  for (const env of envs) {
-    assert.deepEqual(identityHostFacts(env, system), readHostFacts(env), `the two readers disagree over ${JSON.stringify(env)}`);
-  }
-});
 
 test("the CLI writes only through the one writer", async () => {
   const source = readFileSync(fileURLToPath(new URL("../src/cli/team-cli.ts", import.meta.url)), "utf8");
