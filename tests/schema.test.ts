@@ -222,6 +222,27 @@ test("an effort without a model is refused in a member fallback and in a team fa
   assert.match(issueAt(result, "fallbacks.0.effort").message, /together with a model/);
 });
 
+test("an effort without a model is refused at lead.effort, the rule a member's effort follows", () => {
+  const team = base();
+  rawLead(team)["effort"] = "high";
+  assert.match(issueAt(validateTeam(team, host()), "lead.effort").message, /together with a model/);
+});
+
+test("a lead effort beside its model is clean, and no host rule is asked of it", () => {
+  // The lead's run is what the owner intends for the bot rather than something this machine can
+  // read back, so the pair is judged by the structure rules alone (brief 4).
+  const team = base();
+  team.lead.model = "local-model";
+  team.lead.effort = "high";
+  const result = validateTeam(team, host());
+  assertClean(result, "an effort naming how hard the lead's model runs is a value the rules accept");
+  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and the intended run is never left as a question this host could answer");
+});
+
+test("a lead effort is the lead's own key, so a file that leaves it out stays clean", () => {
+  assertClean(validateTeam(base(), host()), "a lead with no effort says the agent decides how hard it runs");
+});
+
 test("an unknown schemaVersion above this build reports that a newer plugin wrote the file", () => {
   const team = { ...base(), schemaVersion: CURRENT_SCHEMA_VERSION + 1 };
   assert.match(issueAt(validateTeam(team, host()), "schemaVersion").message, /written by a newer plugin/);

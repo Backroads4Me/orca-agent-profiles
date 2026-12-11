@@ -129,6 +129,9 @@ export const leadSchema = z
     defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
     /** Always shown as intended rather than confirmed: no supported source reports a bot chat's model. */
     model: z.string().optional(),
+    /** Names how hard `model` runs, so it needs one: `structureRules` refuses an effort above a
+     *  silent model the same way it refuses a member's. */
+    effort: z.string().optional(),
     icon: z.string().optional(),
     color: z.string().optional(),
     // A lead is never chosen by itself, so it has no `whenToUse` (brief 39-40). The key is
@@ -310,6 +313,15 @@ export function structureRules(input: unknown): StructureIssue[] {
 
   const lead = isRecord(input.lead) ? input.lead : undefined;
   const leadName = nameKey(lead?.name);
+  // An effort grades how hard a model runs, so above a model the file never names it grades
+  // nothing. This is the member's rule, said for the lead now that the lead carries one.
+  if (
+    lead !== undefined &&
+    slotValue("effort", lead.effort) !== undefined &&
+    slotValue("model", lead.model) === undefined
+  ) {
+    issues.push({ path: "lead.effort", message: "an effort is only meaningful together with a model" });
+  }
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();
