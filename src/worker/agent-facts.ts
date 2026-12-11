@@ -25,6 +25,8 @@
 // `claude`, and the resolved Orca CLI - and the runner is injectable, so tests run
 // the fakes in `dev/fake-cli.ts` and nothing reaches this machine's agents.
 
+import { delimiter } from "node:path";
+
 import {
   noExitText,
   readEnvelope,
@@ -34,6 +36,7 @@ import {
   type CliResult,
   type Env,
 } from "../shared/cli.ts";
+import { isTestMode } from "../shared/paths-node.ts";
 import { slotValue } from "../shared/slots.ts";
 import type { HostFacts, HostFactsAnswer, ModelListing } from "../shared/schema.ts";
 import type { AgentChoice, AgentChoices } from "../shared/protocol.ts";
@@ -52,7 +55,50 @@ export type AgentFactsSource = {
   run?: AsyncCommandRunner;
   /** The per-command timeout of the default runner; `HOST_COMMAND_TIMEOUT_MS` when absent. */
   timeoutMs?: number;
+  /** The `PATH` the owner's interactive shell sets, or undefined when it cannot be read;
+   *  `readShellPath` when absent. */
+  shellPath?: (env: Env) => Promise<string | undefined>;
 };
+
+/** How long the owner's shell may take to print its `PATH`. */
+export const SHELL_PATH_TIMEOUT_MS = 5_000;
+
+/** The marker that sets the shell's `PATH` apart from whatever its startup files print. */
+const SHELL_PATH_MARKER = "__AGENT_PROFILES_PATH__=";
+
+/**
+ * The `PATH` an interactive login shell of the owner's `$SHELL` sets, or undefined when
+ * it cannot be read. Agents install into directories that shell startup files put on
+ * `PATH` (pi's installer adds `~/.pi/agent/bin` from `.bashrc`, behind the interactive
+ * guard), and a worker started by a service manager inherits none of them. Orca builds
+ * the `PATH` of its own agent sessions the same way, so this finds what Orca launches.
+ * Under `APS_TESTING` nothing is asked: a test names its stand-ins on the env's `PATH`.
+ */
+export async function readShellPath(env: Env): Promise<string | undefined> {
+  if (isTestMode()) return undefined;
+  const shell = env["SHELL"];
+  if (shell === undefined || !shell.startsWith("/")) return undefined;
+  const result = await runCliAsync(shell, ["-ilc", `printf '\\n${SHELL_PATH_MARKER}%s\\n' "$PATH"`], {
+    env,
+    timeoutMs: SHELL_PATH_TIMEOUT_MS,
+  });
+  if (result.exit !== 0) return undefined;
+  const line = result.stdout.split(/\r?\n/).find((each) => each.startsWith(SHELL_PATH_MARKER));
+  const path = line?.slice(SHELL_PATH_MARKER.length).trim();
+  return path === undefined || path === "" ? undefined : path;
+}
+
+/** `first`, then every entry of `second` that `first` lacks, in order and without repeats. */
+export function mergePath(first: string | undefined, second: string | undefined): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const entry of [...(first ?? "").split(delimiter), ...(second ?? "").split(delimiter)]) {
+    if (entry === "" || seen.has(entry)) continue;
+    seen.add(entry);
+    merged.push(entry);
+  }
+  return merged.join(delimiter);
+}
 
 /** The executable an agent id answers to. The id itself, except for `antigravity`. */
 export function agentCommand(agent: string): string {
@@ -319,7 +365,9 @@ async function readAgent(run: AsyncCommandRunner, agent: string): Promise<AgentR
  * the gather.
  */
 export async function gatherAgentFacts(source: AgentFactsSource = {}): Promise<AgentFactsSnapshot | GatherFailure> {
-  const env = source.env ?? process.env;
+  const given = source.env ?? process.env;
+  // The worker's own `PATH` comes first; the shell's adds the directories agents install into.
+  const env: Env = { ...given, PATH: mergePath(given["PATH"], await (source.shellPath ?? readShellPath)(given)) };
   const run: AsyncCommandRunner =
     source.run ?? ((command, args) => runCliAsync(command, args, { env, timeoutMs: source.timeoutMs ?? HOST_COMMAND_TIMEOUT_MS }));
 

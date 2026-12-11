@@ -18,7 +18,7 @@
 
 import assert from "node:assert/strict";
 import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
 import { fakeCli, type FakeAnswer, type FakeAnswers, type FakeCli, type FakeCommand } from "../dev/fake-cli.ts";
@@ -26,6 +26,7 @@ import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import {
   gatherAgentFacts,
   hostFactsFrom,
+  mergePath,
   parseAgyModels,
   parseEffortNames,
   parseInstalledAgents,
@@ -204,6 +205,39 @@ test("an installed agent with no model source is unlistable, never failed", asyn
   } finally {
     cli.dispose();
   }
+});
+
+test("an agent only the owner's shell PATH reaches is still asked, after the worker's own PATH", async () => {
+  const cli = fakeCli(hostAnswers(["pi", "codex"]));
+  const shellDir = tempTree();
+  try {
+    // `codex` sits in a directory the worker's PATH lacks, as an agent installed from a
+    // shell startup file does when a service manager started Orca.
+    installStandIn({ ...cli, dir: shellDir.dir }, "codex", {
+      [JSON.stringify(["--help"])]: { stdout: "Usage: codex\n  --effort  Reasoning (light|deep)\n" },
+    });
+    const unreached = hostFactsFrom(snapshotOrThrow(await gatherFrom(cli)));
+    assert.equal(unreached.effortsFor("codex", "gpt-any"), "unknown", "without the shell's PATH the agent is not found");
+    const asked: string[] = [];
+    const outcome = await gatherAgentFacts({
+      env: cli.env,
+      shellPath: async (env) => {
+        asked.push(env["PATH"] ?? "");
+        return `${shellDir.dir}${delimiter}${cli.dir}`;
+      },
+    });
+    assert.deepEqual(hostFactsFrom(snapshotOrThrow(outcome)).effortsFor("codex", "gpt-any"), ["light", "deep"]);
+    assert.deepEqual(asked, [cli.env["PATH"] ?? ""], "the shell is asked once, with the worker's own env");
+  } finally {
+    cli.dispose();
+    shellDir.remove();
+  }
+});
+
+test("mergePath keeps the first PATH's order and adds only what it lacks", () => {
+  assert.equal(mergePath(["/a", "/b"].join(delimiter), ["/b", "/c", "", "/a", "/d"].join(delimiter)), ["/a", "/b", "/c", "/d"].join(delimiter));
+  assert.equal(mergePath(undefined, "/x"), "/x");
+  assert.equal(mergePath("/x", undefined), "/x");
 });
 
 test("a listing that could not be asked is failed, and failed is never unlistable", async () => {
