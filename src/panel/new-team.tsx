@@ -232,7 +232,6 @@ export function NewTeamSection(props: NewTeamSectionProps): OrcaNode {
   return (
     <Collapsible
       title="New team"
-      description={clipProp("start from a preset the worker hands over; no file is written until Create team is pressed")}
       open={open}
       onChange={onToggle}
     >

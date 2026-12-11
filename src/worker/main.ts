@@ -1452,7 +1452,6 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
   registerRequest(BIND_COMMAND_REQUEST, async (input: TargetedRequest | undefined) =>
     bindCommand(deps, await teamAnswerForRequest(input, await agentFacts.facts())),
   );
-  registerRequest(RECHECK_REQUEST, (input: TargetedRequest | undefined) => handle.refresh(requestedTarget(deps, input)));
   // Check again is the owner's act of re-asking the host: the snapshot is gathered
   // afresh before the status is rebuilt, so the answer carries what the binaries say now.
   registerRequest(RECHECK_REQUEST, async (input: TargetedRequest | undefined) => {
