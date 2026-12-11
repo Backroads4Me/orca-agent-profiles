@@ -37,9 +37,10 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const FILE_B = "/project/work/nightly.team.json";
@@ -232,6 +233,7 @@ function editorRequests(
       return { status: "refused", reason: "this step saves nothing", team: teamAnswerFor(docAt(pathOf(input)), pathOf(input)) };
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusFor(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
   };
   return { requests, saved, asked };
 }
@@ -559,7 +561,7 @@ test("an edit is kept on the screen alone: nothing is saved, and the cards the p
   try {
     const stored = structuredClone(view.persisted);
     await view.type(await field(view, "lead", "Role prompt"), "Add a line about the release.", { replace: true });
-    await view.type(await field(view, "Builder", "Effort"), "low", { replace: true });
+    await view.select(await field(view, "Builder", "Effort"), "low");
     await view.toggle(await field(view, "Verifier", "Can write files"));
     await view.settled();
     assert.deepEqual(saved, [], "neither typing nor a switch press asks the worker to write the file");
@@ -630,13 +632,24 @@ test("every control a person types into stops them at the length the panel can s
     // types past it is left holding an edit the screen cannot show them whole. The control has to
     // stop the typing at the length the panel stops the display at, not one character later.
     const typed: TestElement[] = [];
+    const pickedLabels = new Set<string>();
     for (const tab of TABS) {
       assert.equal(await showTab(view, tab), true, `the ${tab} tab is drawn in this state`);
       typed.push(...view.findAll({ type: "Input" }), ...view.findAll({ type: "Textarea" }));
+      for (const element of view.findAll({ type: "Select" })) {
+        if (typeof element.props["label"] === "string") pickedLabels.add(element.props["label"]);
+      }
     }
     assert.ok(typed.length > 0, "the panel draws controls a person types into");
     const labels = typed.map((control) => String(control.props["label"]));
+    // The three fields the host answers for are pickers in this scenario, not boxes, and the
+    // picker's own contract is proven in `tests/panel-choices.test.ts`.
+    const picked = new Set(["Agent", "Model", "Effort"]);
     for (const [, label] of TEXT_FIELDS) {
+      if (picked.has(label)) {
+        assert.ok(pickedLabels.has(label), `the file's field "${label}" is drawn as a picker, not a box`);
+        continue;
+      }
       assert.ok(labels.includes(label), `the file's field "${label}" is drawn as a control that is typed into`);
     }
     assert.ok(labels.includes("Team file"), "the box that aims the screen at a file is typed into too");
@@ -699,7 +712,7 @@ test("a panel that opens after another closed holds no edits of its own", async 
 });
 
 /** The controls a person fills in, as opposed to the buttons and headings that arrange them. */
-const FILLED_IN: ReadonlySet<string> = new Set(["Input", "Switch", "Textarea"]);
+const FILLED_IN: ReadonlySet<string> = new Set(["Input", "Switch", "Textarea", "Select"]);
 
 /**
  * The form read in the order the panel draws it: each section by its heading, each control by

@@ -34,12 +34,21 @@ import { setField } from "../shared/proposal.ts";
 /** What a control is: a one-line box, a multi-line box, or a switch. */
 export type FieldKind = "text" | "multiline" | "switch";
 
+/**
+ * What a field is chosen from when it is not typed. `agent` answers to the agents this
+ * computer has installed; `model` answers to the models the chosen agent offers; `effort`
+ * answers to the effort levels it takes. A field with no kind is typed into a box.
+ */
+export type ChoiceKind = "agent" | "model" | "effort";
+
 export type TeamField = {
   /** The field's path in the document. */
   path: string;
   /** The label on the control: the field's own name, with nothing saying whose field it is. */
   label: string;
   kind: FieldKind;
+  /** Set when the field is chosen from a list the host answered rather than typed. */
+  choice?: ChoiceKind;
   /** Whether the schema lets this key be absent, which is what decides what an empty
    * value means: an optional field cleared loses its key, as `setField` rules. */
   optional: boolean;
@@ -71,7 +80,16 @@ function memberList(document: Record<string, unknown>): readonly Record<string, 
 
 /** One row of a field table: the key inside its holder, the label, the control, whether the schema
  * lets the key be absent, the lines a multi-line box shows, and the sentence under the control. */
-type Entry = readonly [key: string, label: string, kind: FieldKind, optional: boolean, rows?: number, description?: string];
+type Entry = readonly [
+  key: string,
+  label: string,
+  kind: FieldKind,
+  optional: boolean,
+  rows?: number,
+  description?: string,
+  /** Set when the control is the host-list picker for this key rather than a typed box. */
+  choice?: ChoiceKind,
+];
 
 /**
  * One block of the form: what stands over it, and the controls under it, sorted into the three
@@ -105,8 +123,8 @@ const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multil
  * `effort` yet - because both say how the lead runs and neither of them is long. */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
   [["name", "Name", "text", false], ["bot", "Bot", "text", false]],
-  [["agent", "Agent", "text", false]],
-  [["model", "Model", "text", true]],
+  [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
+  [["model", "Model", "text", true, undefined, undefined, "model"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own
  * reader and the command line both use; these are the words a person at this panel reads. */
@@ -127,8 +145,8 @@ const MEMBER_SWITCHES: readonly Entry[] = [
  * does - a model id is the longest value on this screen. */
 const MEMBER_ROWS: readonly (readonly Entry[])[] = [
   [["name", "Name", "text", false]],
-  [["agent", "Agent", "text", false], ["effort", "Effort", "text", true]],
-  [["model", "Model", "text", true]],
+  [["agent", "Agent", "text", false, undefined, undefined, "agent"], ["effort", "Effort", "text", true, undefined, undefined, "effort"]],
+  [["model", "Model", "text", true, undefined, undefined, "model"]],
 ];
 /** The sentences of one member. The `instructions` box is that member's role prompt - the words put
  * at the top of every task the lead hands it - while the key in the file stays `instructions`. */
@@ -145,10 +163,11 @@ function fieldsOf(
   prefix: readonly string[],
   entries: readonly Entry[],
 ): TeamField[] {
-  return entries.map(([key, label, kind, optional, rows, description]) => ({
+  return entries.map(([key, label, kind, optional, rows, description, choice]) => ({
     path: [...prefix, key].join("."),
     label,
     kind,
+    ...(choice === undefined ? {} : { choice }),
     optional,
     ...(rows === undefined ? {} : { rows }),
     ...(description === undefined ? {} : { description }),
@@ -245,7 +264,7 @@ export function fieldsFor(document: Record<string, unknown>): readonly TeamField
  * invented container would be a key nobody declared, and the shape rules would refuse
  * the file for it.
  */
-function holderFor(document: Record<string, unknown>, path: string): Record<string, unknown> | null {
+export function holderFor(document: Record<string, unknown>, path: string): Record<string, unknown> | null {
   const parts = path.split(".");
   const [root, middle] = parts;
   if (root === "members") {

@@ -45,9 +45,10 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
 /** The request the panel asks for the bind command, and the tool it registers. */
 const BIND_COMMAND_REQUEST = "agent-profiles.bindCommand";
@@ -204,6 +205,7 @@ function panelRequests(
       return { status: "saved", team: teamAnswerFor(input.doc, path) };
     },
     [RECHECK_REQUEST]: (input: TargetedRequest | undefined) => statusOf(teamAnswerFor(docAt(pathOf(input)), pathOf(input))),
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [BIND_COMMAND_REQUEST]: (input: TargetedRequest | undefined): BindCommandAnswer => {
       bindInputs.push(structuredClone(input));
       const path = pathOf(input);

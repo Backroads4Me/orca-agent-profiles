@@ -40,9 +40,10 @@ import {
   type TeamDocumentAnswer,
   type TeamList,
   type WorkerStatus,
+  AGENT_CHOICES_REQUEST,
 } from "../src/shared/protocol.ts";
 import * as worker from "../src/worker/main.ts";
-import { validTeam } from "./team-fixtures.ts";
+import { installedAgentChoices, validTeam } from "./team-fixtures.ts";
 
 const FILE_A = "/project/work/delivery.team.json";
 const HASH_A = "a".repeat(64);
@@ -183,6 +184,7 @@ function panelRequests(
       if (file === undefined) return { state: "unavailable", reason: `nothing is filed at ${path}`, team: teamAnswerFor({}, path) };
       return { state: "document", path, text: file.text, hash: file.hash };
     },
+    [AGENT_CHOICES_REQUEST]: installedAgentChoices(),
     [SAVE_DOCUMENT_REQUEST]: (input: SaveDocumentInput): SetMemberResult | Promise<SetMemberResult> => {
       saved.push(structuredClone(input));
       const answer: SaveAnswer =
@@ -304,6 +306,18 @@ async function valueOf(view: TestPanel, owner: string, label: string): Promise<u
   return view.valueOf(await field(view, owner, label));
 }
 
+/** Stand the picker for one field on the option whose label is `option`, as a person does. */
+async function choose(view: TestPanel, owner: string, label: string, option: string): Promise<void> {
+  const control = await field(view, owner, label);
+  const options = (control.props["options"] ?? []) as { value: string; label: string }[];
+  const at = options.find((each) => each.label === option);
+  if (at === undefined) {
+    assert.fail(`the ${label} picker holds no "${option}"; it offers ${options.map((each) => each.label).join(", ")}`);
+  }
+  await view.select(control, at.value);
+  await view.settled();
+}
+
 /** Every string the panel drew, so a claim about the screen is a claim about the tree. */
 function drawn(view: TestPanel): string[] {
   const strings: string[] = [];
@@ -400,7 +414,13 @@ test("an edit is listed by label with the value it holds, and only an edit makes
     }
     const resting = saveButton(view);
     assert.ok(resting === null || resting.disabled === true, "with no edits held there is no Save that can be pressed");
-    for (const [, owner, label, value] of edits) await view.type(await field(view, owner, label), value, { replace: true });
+    for (const [, owner, label, value] of edits) {
+      const control = await field(view, owner, label);
+      // A picker is set by choosing its option; a box, by typing. The table says which field,
+      // not which control, because the screen has already decided that.
+      if (control.type === "Select") await view.select(control, value);
+      else await view.type(control, value, { replace: true });
+    }
     const listed = lines(view);
     for (const [label, , , value] of edits) {
       assert.ok(listed.some((line) => line.includes(label)), `the change to "${label}" is listed under its label; the screen says ${listed.join(" | ")}`);
@@ -476,9 +496,9 @@ test("clearing an optional field takes the key out, and one the file never had i
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Description"), "", { replace: true });
-    await view.type(await field(view, "Verifier", "Effort"), "", { replace: true });
-    await view.type(await field(view, "Runner", "Model"), "local-model-two", { replace: true });
-    await view.type(await field(view, "Runner", "Model"), "", { replace: true });
+    await choose(view, "Verifier", "Effort", "Agent default");
+    await choose(view, "Runner", "Model", "local-model-two");
+    await choose(view, "Runner", "Model", "Agent default");
     await pressSave(view);
     const doc = saved[0]?.doc;
     assert.ok(doc !== undefined, "the save carries a document");
@@ -705,7 +725,7 @@ test("a member added, edited and removed is saved without moving any other membe
     assert.equal(await valueOf(view, "New member", "Can write files"), false, "and can not write");
     await view.type(await field(view, "New member", "Name"), "Reviewer", { replace: true });
     await view.type(await field(view, "Reviewer", "When to use"), "Reads the diff and reports what it finds.", { replace: true });
-    await view.type(await field(view, "Reviewer", "Agent"), "pi", { replace: true });
+    await choose(view, "Reviewer", "Agent", "pi");
     assert.ok(lines(view).some((line) => line.includes("Reviewer: added")), "the new member is listed as added");
     await pressSave(view);
     assert.equal(saved.length, 1, "one save went out");
