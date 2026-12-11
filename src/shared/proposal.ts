@@ -54,7 +54,6 @@ export const LEAD_FIELDS = [
   "name",
   "bot",
   "agent",
-  "model",
   "instructions",
   "dispatchSkill",
   "icon",

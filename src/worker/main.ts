@@ -769,7 +769,6 @@ function teamAnswerOf(loaded: ReadableTeamFile, origin: TeamTargetOrigin): TeamA
       name: team.lead.name,
       bot: team.lead.bot,
       agent: team.lead.agent,
-      ...(team.lead.model === undefined ? {} : { model: team.lead.model }),
       // The file's silence travels as silence. Its default belongs to the schema and the surface
       // that reads it; rewriting it here would put a fact about the owner's machine in the
       // worker's mouth, which is how a field nobody installs came to be drawn as "not installed".

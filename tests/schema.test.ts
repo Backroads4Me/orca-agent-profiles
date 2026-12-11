@@ -222,31 +222,20 @@ test("an effort without a model is refused in a member fallback and in a team fa
   assert.match(issueAt(result, "fallbacks.0.effort").message, /together with a model/);
 });
 
-test("a lead effort without a model is clean: it grades the model the lead bot runs on", () => {
-  const team = base();
-  rawLead(team)["effort"] = "high";
-  const result = validateTeam(team, host());
-  assertClean(result, "the lead's model is the bot's, which Orca sets, so the file need not name one");
-  assert.ok(!unverifiedPaths(result).includes("lead.effort"), "and no host rule is asked of it");
+test("a lead model or effort is refused, because Orca's bot settings choose both", () => {
+  for (const key of ["model", "effort"] as const) {
+    const team = base();
+    rawLead(team)[key] = "anything";
+    const result = validateTeam(team, host());
+    const issue = issueAt(result, `lead.${key}`);
+    assert.equal(issue.layer, "structure");
+    assert.match(issue.message, new RegExp(`the lead bot's ${key} is set in Orca's bot settings`));
+    assert.ok(gateIssues(result, "save").length > 0, `Save refuses a lead ${key}`);
+  }
 });
 
-test("a lead effort beside its model is checked against the efforts that model accepts", () => {
-  const team = base();
-  team.lead.model = "local-model";
-  team.lead.effort = "high";
-  assertClean(validateTeam(team, host()), "an effort the model accepts is clean");
-
-  team.lead.effort = "maximal";
-  const wrong = issueAt(validateTeam(team, host()), "lead.effort");
-  assert.equal(wrong.layer, "host");
-  assert.match(wrong.message, /effort "maximal" is not one agent "pi" accepts with model "local-model" \(it accepts low, high\)/);
-
-  const unanswered = validateTeam(team);
-  assert.ok(unverifiedPaths(unanswered).includes("lead.effort"), "with no host facts the pair stays a question");
-});
-
-test("a lead effort is the lead's own key, so a file that leaves it out stays clean", () => {
-  assertClean(validateTeam(base(), host()), "a lead with no effort says the agent decides how hard it runs");
+test("a lead with neither a model nor an effort is clean", () => {
+  assertClean(validateTeam(base(), host()), "the lead's model and effort live in Orca");
 });
 
 test("an unknown schemaVersion above this build reports that a newer plugin wrote the file", () => {
@@ -520,15 +509,6 @@ test("an agent the host does not have is refused once, and its model and effort 
     ["members.1.agent"],
     "one entry per slot, so the panel shows one line for one bad agent",
   );
-});
-
-test("the lead's model is host-checked like a member's", () => {
-  const team = base();
-  team.lead.model = "a-model-nobody-lists";
-  const result = validateTeam(team, host());
-  assert.equal(issueAt(result, "lead.model").layer, "host");
-  assert.match(issueAt(result, "lead.model").message, /model "a-model-nobody-lists" is not listed for agent "pi"/);
-  assert.deepEqual(gateIssues(result, "save"), [], "Save still takes it, as it takes a member's unlisted model");
 });
 
 test("a disabled member is exempt from the host layer unless the caller asks (brief 150-151)", () => {

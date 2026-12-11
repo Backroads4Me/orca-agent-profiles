@@ -59,7 +59,7 @@ Every run reports which file it chose and why. Nothing is written unless the com
 | Change a member | `member set <member name> [fields] [--yes]` |
 | Remove a member | `member remove <member name> [--index <n>] [--yes]` |
 | Hide or show a member | `member disable <member name> [--yes]` / `member enable <member name> [--yes]` |
-| Change the lead | `lead set [--name <name>] [--bot <bot name>] [--agent <agent id>] [--model <model id>] [--instructions "<text>"] [--yes]` |
+| Change the lead | `lead set [--name <name>] [--bot <bot name>] [--agent <agent id>] [--instructions "<text>"] [--yes]` |
 
 Fields a member verb accepts: `--whenToUse`, `--notFor`, `--agent`, `--model`, `--effort`,
 `--instructions`, `--writes`, `--folders`, `--selection`, `--enabled`, `--icon`, `--color`.

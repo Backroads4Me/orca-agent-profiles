@@ -56,7 +56,6 @@ const LEAD_A = {
   name: "Coordinator",
   bot: "orca/team-delivery",
   agent: "pi",
-  model: "local-model",
   instructions: "Dispatch one member at a time and wait for it.",
 };
 /** No `enabled` key: the file is silent about it and the switch shows it on. */
@@ -403,7 +402,7 @@ test("an edit is listed by label with the value it holds, and only an edit makes
   const view = await openPanel(requests);
   const edits: readonly (readonly [listedAs: string, owner: string, label: string, value: string])[] = [
     ["Team name", "team", "Name", "Delivery, renamed"],
-    ["Lead model", "lead", "Model", "local-model-two"],
+    ["Lead bot", "lead", "Bot", "team-delivery-two"],
   ];
   try {
     assert.deepEqual(view.errors, [], "the panel drew the file without throwing");
@@ -809,9 +808,10 @@ test("a team fallback is added, given its members, run and when, and saved; one 
     assert.equal(agents.length, 2, "the lead's Agent picker and the fallback's");
     await view.select(agents[1]!, "antigravity");
     const models = view.findAll({ type: "Select", label: "Model" });
-    const hosted = ((models[1]?.props["options"] ?? []) as { value: string; label: string }[]).find((each) => each.label === "hosted-model");
+    assert.equal(models.length, 1, "the fallback's Model picker is the only one on the Team tab");
+    const hosted = ((models[0]?.props["options"] ?? []) as { value: string; label: string }[]).find((each) => each.label === "hosted-model");
     assert.ok(hosted, "the fallback's Model picker follows its own agent");
-    await view.select(models[1]!, hosted.value);
+    await view.select(models[0]!, hosted.value);
     const whens = view.findAll({ type: "Textarea", label: "When" });
     await view.type(whens[whens.length - 1]!, "when the local model is down", { replace: true });
     await pressSave(view);

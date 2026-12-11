@@ -50,7 +50,6 @@ const LEAD_A = {
   name: "Coordinator",
   bot: "orca/team-delivery",
   agent: "pi",
-  model: "local-model",
   instructions: "Dispatch one member at a time and wait for it.",
 };
 const VERIFIER = {
@@ -207,7 +206,7 @@ test("the lead's agent picker offers the installed agents, and choosing one writ
     await pressSave(view);
     assert.equal(saved.length, 1, "one save went out");
     assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["agent"], "antigravity", "the save carries the chosen agent");
-    assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["model"], "local-model", "and every key the picker did not touch");
+    assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["name"], "Coordinator", "and every key the picker did not touch");
   } finally {
     await view.unmount();
   }
@@ -216,7 +215,7 @@ test("the lead's agent picker offers the installed agents, and choosing one writ
 test("the model picker lists the agent's models beside Agent default and Other…, and each writes its meaning", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER]));
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Verifier");
     assert.deepEqual(
       optionsOf(view, "Model").map((option) => option.label),
       ["local-model", "local-model-two", "Agent default", "Other…"],
@@ -224,7 +223,7 @@ test("the model picker lists the agent's models beside Agent default and Other�
     );
     await choose(view, "Model", "local-model-two");
     await pressSave(view);
-    assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["model"], "local-model-two", "a chosen model is the saved value");
+    assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model-two", "a chosen model is the saved value");
   } finally {
     await view.unmount();
   }
@@ -233,12 +232,12 @@ test("the model picker lists the agent's models beside Agent default and Other�
 test("Agent default takes an optional key out, and an unset agent stays the empty string it must be", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER]));
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Verifier");
     await choose(view, "Model", "Agent default");
     await pressSave(view);
-    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
-    assert.equal("model" in lead, false, "the file no longer carries a model the agent decides for itself");
-    assert.equal(typeof lead["agent"], "string", "and agent is still the required string the schema needs");
+    const member = memberAt(saved[0]?.doc, 0);
+    assert.equal("model" in member, false, "the file no longer carries a model the agent decides for itself");
+    assert.equal(typeof member["agent"], "string", "and agent is still the required string the schema needs");
   } finally {
     await view.unmount();
   }
@@ -247,12 +246,12 @@ test("Agent default takes an optional key out, and an unset agent stays the empt
 test("Other… reveals a box, and the typed value is what gets saved", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER]));
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Verifier");
     await choose(view, "Model", "Other…");
     await view.type({ type: "Input", label: "Model (typed)" }, "a-model-nobody-listed", { replace: true });
     await pressSave(view);
     assert.equal(
-      (saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["model"],
+      memberAt(saved[0]?.doc, 0)["model"],
       "a-model-nobody-listed",
       "the box under the picker is how a free-form model reaches the file",
     );
@@ -264,55 +263,13 @@ test("Other… reveals a box, and the typed value is what gets saved", async () 
 test("claude offers its three model names plus Other…, because it lists nothing itself", async () => {
   const { view } = await openPanel(fileText([VERIFIER]));
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Verifier");
     await choose(view, "Agent", "claude");
     assert.deepEqual(
       optionsOf(view, "Model").map((option) => option.label),
       ["opus", "sonnet", "haiku", "local-model", "Agent default", "Other…"],
       "the claude picker offers the three names and the free-form box, not a silence",
     );
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("the lead's effort picker offers its agent's levels, and the chosen level reaches a file that validates", async () => {
-  // A slug, because `leadSchema` confines the bot to one, and a member that writes, because the
-  // rules need one the lead can send work to: this test reads the bytes a save would write
-  // through the save gate, which refuses a file neither of those two things holds.
-  const { view, saved } = await openPanel(fileText([{ ...VERIFIER, writes: true }], { ...LEAD_A, bot: "team-delivery" }));
-  try {
-    await showTab(view, "team");
-    assert.deepEqual(
-      optionsOf(view, "Effort").map((option) => option.label),
-      ["low", "medium", "high", "xhigh", "max", "Agent default"],
-      "the lead's effort picker offers the levels its agent takes, then the choice that removes the key",
-    );
-    await choose(view, "Effort", "high");
-    await pressSave(view);
-    assert.equal(saved.length, 1, "one save went out");
-    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
-    assert.equal(lead["effort"], "high", "the save carries the level that was chosen");
-    assert.deepEqual(
-      gateIssues(validateTeam(saved[0]?.doc), "save"),
-      [],
-      "and the bytes it would write pass the same rules the worker's save gate judges them by",
-    );
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("the lead's effort picker stands on the file's own level, and Agent default takes the key out", async () => {
-  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LEAD_A, effort: "high" }));
-  try {
-    await showTab(view, "team");
-    assert.equal(picker(view, "Effort").props["value"], "high", "the picker starts on the level the file holds, not on a default");
-    await choose(view, "Effort", "Agent default");
-    await pressSave(view);
-    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
-    assert.equal("effort" in lead, false, "and the save writes a lead with no effort key at all");
-    assert.equal(lead["model"], "local-model", "while the model the effort was grading stays where the file put it");
   } finally {
     await view.unmount();
   }
@@ -404,9 +361,9 @@ test("a long model list and a value too long for a control both leave the panel 
   const longModel = `m${"x".repeat(2_000)}`;
   const many = Array.from({ length: 200 }, (_nothing, index) => `model-${String(index)}`);
   const choices: AgentChoices = { state: "ready", agents: [{ agent: "pi", models: [...many, longModel], efforts: null }] };
-  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LEAD_A, model: longModel }), choices);
+  const { view, saved } = await openPanel(fileText([VERIFIER, { ...VERIFIER, name: "Long", model: longModel }]), choices);
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Long");
     const box = view.find({ type: "Input", label: "Model" });
     assert.ok(box !== null && box.disabled === true, "the oversized value is drawn by the disabled box, never as a half the save could write");
     await chooseMember(view, "Verifier");
@@ -421,9 +378,9 @@ test("a long model list and a value too long for a control both leave the panel 
     assert.equal((saved[0]?.doc as { team: { name: string } })["team"]["name"], "Delivery, renamed", "the edit that was made is saved");
     assert.equal(memberAt(saved[0]?.doc, 0)["model"], "local-model", "one member's model went back whole");
     assert.equal(
-      (saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["model"],
+      memberAt(saved[0]?.doc, 1)["model"],
       longModel,
-      "and the lead's oversized one, past the picker and past the limit, went back whole too",
+      "and the other member's oversized one, past the picker and past the limit, went back whole too",
     );
   } finally {
     await view.unmount();
@@ -433,7 +390,7 @@ test("a long model list and a value too long for a control both leave the panel 
 test("when the host was never asked, the three fields stay boxes and the worker's reason is said", async () => {
   const { view } = await openPanel(fileText([VERIFIER]), { state: "failed", reason: "the gather timed out" });
   try {
-    await showTab(view, "team");
+    await chooseMember(view, "Verifier");
     assert.ok(view.find({ type: "Input", label: "Agent" }) !== null, "the agent field is the box it was before the host could answer");
     assert.ok(view.find({ type: "Input", label: "Model" }) !== null, "and so is the model's");
     assert.ok(

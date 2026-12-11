@@ -31,11 +31,10 @@ The panel's live check, now that U4b has drawn it. Orca needs no restart: the pl
 plugin from this folder and reloads its worker after `npm run build`. Close and reopen the panel,
 open a team file and try:
 
-- The Team tab: choose an Effort beside the lead's Agent and save. A lead's effort saves without a
-  model. With a model beside it, the effort is checked against what that model accepts, and the
-  model against what the agent lists, as a member's are (Ted approved this on 2026-12-11). The
-  level is recorded in the file and applied to nothing: Orca starts the lead as a bot, and
-  `orca-ide bot` takes no model or effort, so no command this plugin could hand over carries one.
+- The Team tab: the lead offers Name, Bot, Agent and Role prompt, and no Model or Effort. Orca's
+  own bot settings choose the lead bot's model and effort, so a team file that names
+  `lead.model` or `lead.effort` is refused with a line saying so (Ted decided this on
+  2026-12-11). A file that still holds either key opens only after both are deleted from it.
 - The header: edit a field and press "Discard changes", which puts every field back to the file.
   "Reload" is a worded button beside Save that re-reads the file and checks it again.
 - The Model pickers list pi's models. Agent commands are looked up on the worker's PATH and then on

@@ -157,8 +157,6 @@ export const PROFILE_FIELDS: readonly FieldSpec[] = [
 export const LEAD_FIELDS: readonly FieldSpec[] = [
   { key: "bot", label: "Bot", kind: "text" },
   { key: "agent", label: "Agent", kind: "text" },
-  { key: "model", label: "Model (intended)", kind: "text" },
-  { key: "effort", label: "Effort", kind: "text" },
   { key: "instructions", label: "Instructions", kind: "text" },
   { key: "dispatchSkill", label: "Dispatch skill", kind: "boolean", words: { on: "enabled", off: "disabled" }, defaultText: defaulted(DISPATCH_SKILL_DEFAULT) },
   { key: "projectMode", label: "Project mode", kind: "text", parent: "defaults", defaultText: defaulted(PROJECT_MODE_DEFAULT) },

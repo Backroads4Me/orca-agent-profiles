@@ -1403,8 +1403,7 @@ function chosenMember(count: number): number {
 }
 
 /** The tab that reads the team: the section that starts one at the top, then the team's own two
- *  groups - its name and description, then the bot, agent and model the lead runs as and its role
- *  prompt.
+ *  groups - its name and description, then the bot and agent the lead runs as and its role prompt.
  *
  *  Each group is a bordered box under a heading of its own, and the heading is what says whose fields
  *  the ones below it are: "Name" under "Lead" is the lead's name. The team's description is read and

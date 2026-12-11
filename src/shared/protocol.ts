@@ -277,7 +277,6 @@ export type TeamStatusLead = {
   name: string;
   bot: string;
   agent: string;
-  model?: string;
   /**
    * What the file says about the lead's dispatch skill, carried as the file said it. Absent is
    * its own fact and a surface renders it as absent, taking the default from `DISPATCH_SKILL_DEFAULT`

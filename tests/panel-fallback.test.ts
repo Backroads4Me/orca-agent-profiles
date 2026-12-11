@@ -52,7 +52,6 @@ const LEAD_A = {
   name: "Coordinator",
   bot: "team-delivery",
   agent: "pi",
-  model: "local-model",
   instructions: "Dispatch one member at a time and wait for it.",
 };
 /** Carries a fallback, so the section has something to stand on. */

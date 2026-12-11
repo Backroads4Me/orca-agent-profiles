@@ -821,8 +821,6 @@ test("the viewer draws the lead, then one row per member with the slots it choos
       assert.deepEqual(fieldsOf(lead as FakeElement), {
         Bot: "lead-bot",
         Agent: "pi",
-        "Model (intended)": NOT_SAID,
-        Effort: NOT_SAID,
         Instructions: NOT_SAID,
         "Dispatch skill": `enabled (the default: ${NOT_SAID})`,
         "Project mode": `pr-only (the default: ${NOT_SAID})`,
@@ -1031,8 +1029,8 @@ test("the frame prints every field the schemas declare, and no field they do not
   );
   assert.deepEqual(
     ["name", ...drawn(LEAD_FIELDS)].sort(),
-    declared(leadShape, ["whenToUse"]).sort(),
-    "every lead field the schema declares is drawn; the never-field `whenToUse` is held by its own test",
+    declared(leadShape, ["whenToUse", "model", "effort"]).sort(),
+    "every lead field the schema declares is drawn; the never-fields `whenToUse`, `model` and `effort` are held by their own tests",
   );
 });
 

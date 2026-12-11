@@ -54,7 +54,6 @@ const LEAD_A = {
   name: "Coordinator",
   bot: "orca/team-delivery",
   agent: "pi",
-  model: "local-model",
   instructions: "Dispatch one member at a time and wait for it.",
 };
 /** No `enabled` key: the file is silent about it, and the schema decides it is on. */
@@ -121,7 +120,6 @@ const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: stri
   ["lead", "Name", LEAD_A.name],
   ["lead", "Bot", LEAD_A.bot],
   ["lead", "Agent", LEAD_A.agent],
-  ["lead", "Model", LEAD_A.model],
   ["lead", "Role prompt", LEAD_A.instructions],
   ["Verifier", "Name", MEMBER_1.name],
   ["Verifier", "When to use", MEMBER_1.whenToUse],
@@ -818,7 +816,7 @@ test("the Team tab draws Save above the form and its two groups in the order the
     drawnRun(view, [
       "Save",
       "heading:Team", "Name", "Description",
-      "heading:Lead", "Name", "Bot", "Agent", "Effort", "Model", "Role prompt",
+      "heading:Lead", "Name", "Bot", "Agent", "Role prompt",
     ]);
   } finally {
     await view.unmount();
@@ -886,17 +884,16 @@ test("a member's model holds a row of its own and its agent shares one with its 
     await view.unmount();
   }
 });
-test("the lead's model holds a row of its own and its agent's row is where an effort joins it", async () => {
+test("the lead's name shares a row with its bot, and its agent holds a row alone", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     const laid = boxRows(view).map((row) => row.labels.join(", "));
     assert.ok(laid.includes("Name, Bot"), `the lead's name and its bot share a row; the rows are ${laid.join(" | ")}`);
-    // The effort says how hard the agent runs this lead, so it rides the agent's row exactly as a
-    // member's does; the model keeps the width to itself, for the same reason a member's does.
-    assert.ok(laid.includes("Agent, Effort"), `the agent and the effort share a row; the rows are ${laid.join(" | ")}`);
-    assert.ok(laid.includes("Model"), `and the model holds a row to itself, for the same reason a member's does; the rows are ${laid.join(" | ")}`);
+    // Orca's bot settings choose the lead's model and effort, so the agent has no field beside it.
+    assert.ok(laid.includes("Agent"), `the agent holds a row alone; the rows are ${laid.join(" | ")}`);
+    assert.ok(!laid.some((row) => row.includes("Effort") && row.includes("Bot")), "and no lead row offers an effort");
   } finally {
     await view.unmount();
   }

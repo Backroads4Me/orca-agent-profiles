@@ -143,15 +143,12 @@ export type FieldSection = {
 const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", false]]];
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
-/** The lead's fields. Its `model`, `effort` and `instructions` are the ones the schema leaves out
- * when the file has nothing to say about them. The model holds a row to itself: a model id is the
- * longest value on this screen, and a narrow column cut a real one off where it could not be read.
- * The effort rides the agent's row, as a member's does: both say how the host runs this profile and
- * neither of them is long. */
+/** The lead's fields. The lead runs as an Orca bot, and Orca's own bot settings choose its model
+ * and effort, so the form offers neither. `instructions` is the one the schema leaves out when the
+ * file has nothing to say about it. */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
   [["name", "Name", "text", false], ["bot", "Bot", "text", false]],
-  [["agent", "Agent", "text", false, undefined, undefined, "agent"], ["effort", "Effort", "text", true, undefined, undefined, "effort"]],
-  [["model", "Model", "text", true, undefined, undefined, "model"]],
+  [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own
  * reader and the command line both use; these are the words a person at this panel reads. */
@@ -168,8 +165,8 @@ const MEMBER_SWITCHES: readonly Entry[] = [
   ["writes", "Can write files", "switch", false],
 ];
 /** The one-line boxes, a row at a time. The agent and the effort share a row: both say how the host
- * runs this member and neither is long. The model holds a row alone, for the same reason the lead's
- * does - a model id is the longest value on this screen. */
+ * runs this member and neither is long. The model holds a row alone: a model id is the longest value
+ * on this screen. */
 const MEMBER_ROWS: readonly (readonly Entry[])[] = [
   [["name", "Name", "text", false]],
   [["agent", "Agent", "text", false, undefined, undefined, "agent"], ["effort", "Effort", "text", true, undefined, undefined, "effort"]],
@@ -295,8 +292,7 @@ export function teamBlock(document: Record<string, unknown>): FieldBlock {
   return blockOf("Team", team, ["team"], [], TEAM_ROWS, TEAM_SENTENCES);
 }
 
-/** The lead's block: the bot the lead runs as, the agent and model it runs on, and the role prompt
- * the lead bot reads. */
+/** The lead's block: the bot the lead runs as, the agent it runs on, and its role prompt. */
 export function leadBlock(document: Record<string, unknown>): FieldBlock {
   const lead = isRecord(document["lead"]) ? document["lead"] : {};
   return blockOf("Lead", lead, ["lead"], [], LEAD_ROWS, LEAD_SENTENCES);

@@ -284,7 +284,6 @@ export function viewerFixture(rendering: ViewerRendering): Record<string, unknow
     name: "Lead",
     bot: "lead-bot",
     agent: "pi",
-    model: "provider/model",
     instructions: "Plans the work, chooses the members and reports to the owner.",
     dispatchSkill: true,
     defaults: { projectMode: "local-merge" },

@@ -127,11 +127,10 @@ export const leadSchema = z
     dispatchSkill: z.boolean().optional(),
     /** Absent means `PROJECT_MODE_DEFAULT`, which a surface reads, never the read. */
     defaults: z.object({ projectMode: z.enum(PROJECT_MODES) }).strict().optional(),
-    /** Always shown as intended rather than confirmed: no supported source reports a bot chat's model. */
-    model: z.string().optional(),
-    /** How hard the lead runs: on `model` when the file names one, else on the model the lead
-     *  bot runs on, which Orca sets. */
-    effort: z.string().optional(),
+    // The lead runs as an Orca bot, and Orca's own bot settings choose its model and effort. The
+    // keys are named so that a file carrying either one is told where the setting lives.
+    model: z.never({ error: "the lead bot's model is set in Orca's bot settings, not in the team file" }).optional(),
+    effort: z.never({ error: "the lead bot's effort is set in Orca's bot settings, not in the team file" }).optional(),
     icon: z.string().optional(),
     color: z.string().optional(),
     // A lead is never chosen by itself, so it has no `whenToUse` (brief 39-40). The key is
@@ -313,8 +312,6 @@ export function structureRules(input: unknown): StructureIssue[] {
 
   const lead = isRecord(input.lead) ? input.lead : undefined;
   const leadName = nameKey(lead?.name);
-  // A lead's effort needs no model beside it: the lead runs as a bot whose model Orca sets, so
-  // an effort alone grades whatever model that bot runs on.
 
   const members = Array.isArray(input.members) ? input.members : [];
   const memberKeys = new Set<string>();
@@ -406,9 +403,8 @@ type HostSlot = { path: string; agent: unknown; model: unknown; effort: unknown;
 
 function hostSlots(team: TeamFile, options: ValidateOptions): HostSlot[] {
   const slots: HostSlot[] = [
-    // The lead's model and effort are checked like a member's. An effort with no model is
-    // left unchecked, because it grades whatever model Orca runs the lead bot on.
-    { path: "lead", agent: team.lead.agent, model: team.lead.model, effort: team.lead.effort, skip: false },
+    // The lead carries an agent only: Orca's bot settings choose its model and effort.
+    { path: "lead", agent: team.lead.agent, model: undefined, effort: undefined, skip: false },
   ];
   team.members.forEach((member, index) => {
     const skip = member.enabled === false && options.checkDisabledMembers !== true;
