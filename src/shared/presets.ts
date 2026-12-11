@@ -23,7 +23,13 @@ export type Preset = {
 function presetLead(): TeamFile["lead"] {
   // A preset cannot name anyone's bot, and no starter chooses an agent for the lead's
   // runtime: brief 4 leaves the lead's model to Orca and the agent's own settings.
-  return { name: "Lead", bot: "lead", agent: "" };
+  return {
+    name: "Lead",
+    bot: "lead",
+    agent: "",
+    instructions:
+      "You coordinate this team for the owner; do not do the project's implementation work yourself. For each dispatch, follow the installed agent-profiles-dispatch skill: list enabled profiles first, choose by their guidance, then get settings only for the chosen member and launch it with the host's orchestration command. The profiles tool returns guidance and settings; it does not start workers. Report only launches and results you observe. Use this team and the installed skill as your team guidance; do not assume any other bot-local policy files are installed.",
+  };
 }
 
 const ARCHITECT_WHEN =

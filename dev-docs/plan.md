@@ -288,6 +288,9 @@ Completed after the MVP handoff:
    registers the profiles MCP tool only after confirmation; it writes the lead's Role prompt to
    `SOUL.md` when instructions are present, installs the dispatch skill and team file, and leaves
    byte-identical files and an already registered tool alone. Keep the lead Agent field.
+4. Portable lead prompts: both bundled presets include generic lead instructions that use the
+   installed dispatch skill and bound team tool, without depending on other bot-local files. Fake
+   host tests verify both prompts reach `SOUL.md` through the confirmed three-file install.
 
 Left to do:
 

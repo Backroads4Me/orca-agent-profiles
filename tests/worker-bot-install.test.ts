@@ -7,6 +7,8 @@ import { fakeCli } from "../dev/fake-cli.ts";
 import { tempTree } from "../dev/fixtures.ts";
 import { teamFileName, stableServerPath, type PathRoots } from "../src/shared/paths.ts";
 import { BOT_INSTALL_REQUEST, type BotInstallAnswer, type BotInstallInput } from "../src/shared/protocol.ts";
+import { PRESETS } from "../src/shared/presets.ts";
+import type { TeamFile } from "../src/shared/schema.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 import { botToolCommand } from "../src/worker/mcp-copy.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
@@ -27,21 +29,27 @@ type World = {
   dispose(): void;
 };
 
-async function world(options: { botExists?: boolean; toolExists?: boolean; pluginCheck?: boolean; instructions?: boolean } = {}): Promise<World> {
+async function world(options: {
+  botExists?: boolean;
+  toolExists?: boolean;
+  pluginCheck?: boolean;
+  instructions?: boolean;
+  team?: TeamFile;
+} = {}): Promise<World> {
   const tree = tempTree("agent-profiles-bot-install-");
   const cli = fakeCli();
   const roots: PathRoots = { home: cli.home, orcaRoot: join(cli.home, ".orca") };
   const botDir = join(roots.orcaRoot, "bots", BOT);
   if (options.botExists !== false) mkdirSync(botDir, { recursive: true });
 
-  const parsed = JSON.parse(validTeamText()) as { lead: Record<string, unknown> };
-  parsed.lead["bot"] = BOT;
-  if (options.instructions === false) delete parsed.lead["instructions"];
-  else parsed.lead["instructions"] = "Choose the right member and explain the handoff.";
-  parsed.lead["dispatchSkill"] = true;
+  const parsed = options.team === undefined ? JSON.parse(validTeamText()) as TeamFile : structuredClone(options.team);
+  parsed.lead.bot = BOT;
+  if (options.instructions === false) delete parsed.lead.instructions;
+  else if (options.team === undefined) parsed.lead.instructions = "Choose the right member and explain the handoff.";
+  parsed.lead.dispatchSkill = true;
   const teamText = `${JSON.stringify(parsed, null, 2)}\n`;
   const teamPath = tree.write("team.team.json", teamText);
-  const teamCopyPath = join(botDir, "teams", `${teamFileName("Test team")}`);
+  const teamCopyPath = join(botDir, "teams", `${teamFileName(parsed.team.name)}`);
   const stablePath = stableServerPath(roots);
   const toolAnswers = options.toolExists
     ? [{ stdout: `${"agent-profiles"}\n` }, { stdout: `${"agent-profiles"}\n` }, { stdout: `${"agent-profiles"}\n` }]
@@ -129,6 +137,36 @@ test("the owner previews bot files before SOUL, skill, team and tool installatio
     assert.ok(subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"));
   } finally {
     subject.dispose();
+  }
+});
+
+test("both bundled presets install their lead instructions into a blank bot", async () => {
+  for (const preset of PRESETS) {
+    const instructions = preset.team.lead.instructions;
+    assert.ok(instructions, `${preset.id} gives the lead instructions`);
+    const subject = await world({ team: preset.team });
+    try {
+      const preview = await subject.ask({ action: "preview", target: { path: subject.teamPath } });
+      assert.equal(preview.state, "preview", `${preset.id} can be previewed`);
+      if (preview.state !== "preview") continue;
+      assert.deepEqual(
+        preview.files.map((file) => file.path),
+        [subject.soulPath, subject.skillPath, subject.teamCopyPath],
+        `${preset.id} stays within the three-file install contract`,
+      );
+      assert.equal(preview.files[0]?.after, instructions, `${preset.id} previews the preset lead prompt as SOUL.md`);
+
+      const installed = await subject.ask({
+        action: "install",
+        previewHash: preview.previewHash,
+        target: { path: subject.teamPath },
+      });
+      assert.equal(installed.state, "installed", `${preset.id} installs`);
+      assert.equal(readFileSync(subject.soulPath, "utf8"), instructions, `${preset.id} writes its lead prompt`);
+      assert.ok(subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"));
+    } finally {
+      subject.dispose();
+    }
   }
 });
 
