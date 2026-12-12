@@ -368,11 +368,7 @@ test("Remove takes the picked member out with its own values and leaves the othe
       "and one member is picked out, as the editor needs one",
     );
 
-    const listed = view.findAll({ type: "Text" }).map((element) => String(element.text ?? ""));
-    assert.ok(
-      listed.some((line) => line.includes("Verifier: removed")),
-      `the removal is listed as the change it is; the screen says ${listed.join(" | ")}`,
-    );
+    assert.equal(view.find({ type: "Button", text: "Discard changes" })?.disabled, false, "the removal can be discarded");
     assert.deepEqual(saved, [], "and a removal is held on the screen until Save is pressed");
   } finally {
     await view.unmount();

@@ -245,30 +245,6 @@ async function typeFallback(view: TestPanel, label: string, value: string): Prom
 }
 
 
-/** Every word the panel drew outside a control, which is where a change is listed for a person. */
-function lines(view: TestPanel): string[] {
-  const strings: string[] = [];
-  const walk = (node: unknown): void => {
-    if (typeof node === "string") {
-      strings.push(node);
-      return;
-    }
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
-    if (node !== null && typeof node === "object") {
-      const record = node as Record<string, unknown>;
-      if (typeof record["type"] === "string" && ["Button", "Input", "Select", "Switch", "Textarea"].includes(record["type"])) return;
-      Object.entries(record).forEach(([name, value]) => {
-        if (name !== "key") walk(value);
-      });
-    }
-  };
-  walk(view.tree());
-  return strings;
-}
-
 test("the fallback section is closed at first, so only the member's own answers are on the screen", async () => {
   const { view } = await openPanel(fileText([VERIFIER, BUILDER]));
   try {
@@ -286,7 +262,6 @@ test("the fallback section is closed at first, so only the member's own answers 
     await view.unmount();
   }
 });
-
 test("opened, the section holds the file's own fallback, and its pickers follow its own agent", async () => {
   const { view } = await openPanel(fileText([VERIFIER, BUILDER]));
   try {
@@ -393,10 +368,7 @@ test("an edit put into the section and taken out again leaves the member holding
     await typeFallback(view, "When", "when the hosted runtime is unreachable");
     assert.equal(controlsNamed(view, "When").length, 1, "the typed sentence is held by the one box the section draws");
     await typeFallback(view, "When", "");
-    assert.ok(
-      !lines(view).some((line) => line.includes("What Install would write:")),
-      "an edit put in and taken back out is no change, so the header lists nothing for Install to write",
-    );
+    assert.equal(view.find({ type: "Button", text: "Discard changes" })?.disabled, true, "the reverted edit leaves nothing to discard");
     assert.equal(saved.length, 0, "and the draft that went back to the file's bytes wrote nothing");
   } finally {
     await view.unmount();
@@ -418,22 +390,6 @@ test("a fallback nobody opened goes back as the file holds it, beside an edit ma
     );
     assert.equal(memberAt(saved[0]?.doc, 0)["name"], "Diff Verifier", "which is the edit that was actually made");
     assert.deepEqual(refused(saved[0]?.doc), [], "and the file the save wrote validates");
-  } finally {
-    await view.unmount();
-  }
-});
-
-test("the list of changes names such a field by its object, where the screen has nothing above it", async () => {
-  const { view } = await openPanel(fileText([VERIFIER, BUILDER]));
-  try {
-    await chooseMember(view, "Verifier");
-    await openFallbackSection(view);
-    await chooseFallback(view, "Agent", "claude");
-    const listed = lines(view);
-    assert.ok(
-      listed.some((line) => line.includes("Verifier fallback agent")),
-      `the change says whose fallback agent it is; the screen says ${listed.join(" | ")}`,
-    );
   } finally {
     await view.unmount();
   }

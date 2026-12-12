@@ -395,8 +395,7 @@ const CONTROLS = new Set(["Button", "Checkbox", "Input", "NumberInput", "Select"
 
 /**
  * The words the panel draws beside the controls, not the ones a control carries as its own value.
- * A change is listed for a person to read, so it has to be here; a field holding what was typed is
- * not a list of changes.
+ * A field holding what was typed is not a line beside the controls.
  */
 function lines(view: TestPanel): string[] {
   const strings: string[] = [];
@@ -429,9 +428,9 @@ function editLinesSince(view: TestPanel, atRest: ReadonlySet<string>): string[] 
 
 
 
-/** The heading the header puts over the changes it is holding: the panel's own claim about the draft. */
-function holdsChanges(view: TestPanel): boolean {
-  return drawn(view).some((line) => line.includes("What Install would write:"));
+/** Whether the header offers to discard the current edits or press error. */
+function canDiscard(view: TestPanel): boolean {
+  return view.find({ type: "Button", text: "Discard changes" })?.disabled === false;
 }
 
 /** The picker's choices, in the order the file holds the roster, each named by the member it stands for. */
@@ -450,39 +449,21 @@ async function until(ready: () => boolean, what: string): Promise<void> {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-test("an edit is listed by label with the value it holds, and Install stands ready whatever the draft holds", async () => {
+test("choosing a bot shows no raw bot id or install preview, and Install stays ready", async () => {
   const { requests } = panelRequests(filesAsMounted());
   const view = await openPanel(requests);
-  const edits: readonly (readonly [listedAs: string, owner: string, label: string, value: string])[] = [
-    ["Team name", "team", "Name", "Delivery, renamed"],
-    ["Lead bot", "lead", "Bot", "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13"],
-  ];
+  const botId = "9f2c4d81-7ab6-4c03-9d15-2e6b0a4f7c13";
   try {
     assert.deepEqual(view.errors, [], "the panel drew the file without throwing");
-    for (const [label, , , value] of edits) {
-      const listed = lines(view);
-      assert.ok(!listed.some((line) => line.includes(label)), `nothing names "${label}" as a change before anyone edits it`);
-      assert.ok(!listed.some((line) => line.includes(value)), `and nothing shows "${value}" outside its own control`);
-    }
-    assert.equal(holdsChanges(view), false, "with nothing held, the header lists no change");
     const resting = installButton(view);
     assert.ok(resting !== null && resting.disabled !== true, "and Install can still be pressed: a file as it stands is installable");
-    for (const [, owner, label, value] of edits) {
-      const control = await field(view, owner, label);
-      // A picker is set by choosing its option; a box, by typing. The table says which field,
-      // not which control, because the screen has already decided that.
-      if (control.type === "Select") await view.select(control, value);
-      else await view.type(control, value, { replace: true });
-    }
+    await view.select(await field(view, "lead", "Bot"), botId);
     const listed = lines(view);
-    for (const [label, , , value] of edits) {
-      assert.ok(listed.some((line) => line.includes(label)), `the change to "${label}" is listed under its label; the screen says ${listed.join(" | ")}`);
-      assert.ok(listed.some((line) => line.includes(value)), `and it is listed with the new value "${value}"`);
-    }
-    assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the field itself holds what was typed");
-    assert.equal(holdsChanges(view), true, "with edits held, the header lists them as what Install would write");
+    assert.ok(!listed.some((line) => line.includes(botId)), "no line exposes the chosen bot's id");
+    assert.ok(!listed.some((line) => line.startsWith("What Install would write")), "no install preview is drawn");
+    assert.equal(await valueOf(view, "lead", "Bot"), botId, "the bot picker holds the chosen id");
     const pressed = installButton(view);
-    assert.ok(pressed !== null && pressed.disabled === false, "and Install can be pressed to take them");
+    assert.ok(pressed !== null && pressed.disabled === false, "and Install can be pressed for the chosen bot");
   } finally {
     await view.unmount();
   }
@@ -581,7 +562,7 @@ test("a save the worker refuses installs nothing and says why the press stopped"
 test("Cancel on the confirm sends no save and no install, and the edits stay on the screen", async () => {
   // The confirm is a question, and Cancel is the answer that asks for nothing: no save leaves
   // for the worker, no install is asked for, the team file keeps the bytes the draft was read
-  // from, and the edits the person made stay put, listed in the header and held in their field.
+  // from, and the edits the person made stay put in their field.
   const files = filesAsMounted();
   const { requests, saved, installs } = panelRequests(files, {
     save: (input) => {
@@ -605,7 +586,7 @@ test("Cancel on the confirm sends no save and no install, and the edits stay on 
     assert.deepEqual(installs.slice(pressed).map((input) => input.action), ["confirm"], "the screen asked its one confirm and never asked for an install");
     assert.equal(saved.length, 0, "and it sent no save on the way out");
     assert.deepEqual(files.get(FILE_A), { text: TEXT_A, hash: HASH_A }, "the team file still holds the bytes the draft was made from");
-    assert.equal(holdsChanges(view), true, "the header still lists what Install would write");
+    assert.equal(canDiscard(view), true, "the edit can still be discarded");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "and the Name box still holds what was typed");
   } finally {
     await view.unmount();
@@ -784,10 +765,6 @@ for (const status of ["saved", "unchanged"] as const) {
       await until(() => documentReads.length > readsBefore, "the panel to read the file back after the answer");
       await view.settled();
       assert.equal(await valueOf(view, "team", "Name"), status === "saved" ? typed : TEAM_A.name, "the field holds the value the file carries now");
-      assert.ok(
-        !lines(view).some((line) => line.includes("Team name")),
-        `the saved change is no longer listed; the screen says ${lines(view).join(" | ")}`,
-      );
       assert.deepEqual(editLinesSince(view, atRest), [], "and nothing is said about edits nobody holds any more");
       assert.equal(panel.lastSave(), status, "the panel keeps the answer for the callout that reports the write");
       await view.type(await field(view, "team", "Name"), "Typed after the save", { replace: true });
@@ -812,9 +789,6 @@ test("a refusal keeps every edit and says the worker's own reason", async () => 
     assert.ok(drawn(view).includes(reason), `the worker's reason is what a person reads; the screen says ${drawn(view).join(" | ")}`);
     assert.equal(await valueOf(view, "lead", "Role prompt"), "Add a line about the release.", "the typed edit stays where it was typed");
     assert.equal(await valueOf(view, "Builder", "Enabled"), true, "and the flipped switch stays flipped");
-    const listed = lines(view);
-    assert.ok(listed.some((line) => line.includes("Lead role prompt")), "both are still listed as changes; the screen says " + listed.join(" | "));
-    assert.ok(listed.some((line) => line.includes("Builder enabled")), "including the switch");
   } finally {
     await view.unmount();
   }
@@ -837,7 +811,7 @@ test("Discard changes puts every field back to the file and writes nothing, even
     await view.press({ type: "Button", text: "Discard changes" });
     assert.equal(await valueOf(view, "lead", "Role prompt"), LEAD_A.instructions, "the typed box holds the file's text again");
     assert.equal(await valueOf(view, "Builder", "Enabled"), false, "and the switch is back where the file has it");
-    assert.equal(holdsChanges(view), false, "nothing is left for the press to save");
+    assert.equal(canDiscard(view), false, "nothing is left to discard");
     assert.ok(!drawn(view).includes(reason), "the refusal of the discarded change goes with it");
     assert.equal(saved.length, 1, "the discard itself sent nothing");
   } finally {
@@ -890,9 +864,8 @@ test("a save refused as stale keeps the draft and writes nothing", async () => {
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(files.get(FILE_A)?.text, TEXT_REWRITTEN, "the other writer's bytes stand");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
-    assert.ok(lines(view).some((line) => line.includes("Team name")), "and still listed as a change");
     assert.equal(panel.lastSave(), null, "a refused save leaves no saved answer");
-    assert.equal(holdsChanges(view), true, "Save can be pressed again");
+    assert.equal(canDiscard(view), true, "the draft can still be discarded");
   } finally {
     await view.unmount();
   }
@@ -911,7 +884,7 @@ test("a save nobody answers keeps the draft", async () => {
     assert.equal(saved.length, 1, "the press reached the worker");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, renamed", "the draft is still on screen");
     assert.equal(panel.lastSave(), null, "and nothing was saved");
-    assert.equal(holdsChanges(view), true, "Save can be pressed again");
+    assert.equal(canDiscard(view), true, "the draft can still be discarded");
   } finally {
     await view.unmount();
   }
@@ -922,9 +895,9 @@ test("a value typed and then put back is no change", async () => {
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
-    assert.equal(holdsChanges(view), true, "a typed value is a change");
+    assert.equal(canDiscard(view), true, "a typed value can be discarded");
     await view.type(await field(view, "team", "Name"), TEAM_A.name, { replace: true });
-    assert.equal(holdsChanges(view), false, "the same value put back is none");
+    assert.equal(canDiscard(view), false, "the same value put back leaves nothing to discard");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
     await view.unmount();
@@ -941,7 +914,7 @@ test("opening another file takes the draft with it, and Save has nothing to send
     await openFile(view, "/project/work/other.team.json");
     assert.equal(await valueOf(view, "team", "Name"), "Delivery, rewritten by hand", "the other file's own text fills the fields");
     assert.equal(await valueOf(view, "Verifier", "Name"), MEMBER_1.name, "and none of the draft is in them");
-    assert.equal(holdsChanges(view), false, "so Save has no change to send");
+    assert.equal(canDiscard(view), false, "so nothing remains to discard");
     assert.deepEqual(saved, [], "and nothing was sent");
   } finally {
     await view.unmount();
@@ -965,11 +938,6 @@ test("a member added, edited and removed is saved without moving any other membe
     assert.equal(await valueOf(view, "Builder", "Name"), MEMBER_2.name, "the member that moved up kept its own name");
     assert.equal(await valueOf(view, "Builder", "Agent"), MEMBER_2.agent, "and brought its own agent");
     assert.equal(await valueOf(view, "Runner", "Name"), MEMBER_3.name, "and the member behind it kept its own");
-    assert.deepEqual(
-      lines(view).filter((line) => /removed|added|Member \d/.test(line)),
-      ["Verifier: removed"],
-      "the only change is the member that left; no field of another member is listed",
-    );
     const added = panel.addMember();
     await view.settled();
     assert.equal(added, 2, "the new member comes last");
@@ -979,7 +947,6 @@ test("a member added, edited and removed is saved without moving any other membe
     await view.type(await field(view, "New member", "Name"), "Reviewer", { replace: true });
     await view.type(await field(view, "Reviewer", "When to use"), "Reads the diff and reports what it finds.", { replace: true });
     await choose(view, "Reviewer", "Agent", "pi");
-    assert.ok(lines(view).some((line) => line.includes("Reviewer: added")), "the new member is listed as added");
     await pressInstall(view);
     assert.equal(saved.length, 1, "one save went out");
     const doc = saved[0]?.doc;
@@ -1000,11 +967,11 @@ test("the last member cannot be removed, and a member that is not there is not r
     assert.equal(panel.removeMember(-1), false, "and neither does one before it");
     await view.settled();
     assert.equal(await valueOf(view, "Runner", "Name"), MEMBER_3.name, "the member is still drawn");
-    assert.equal(holdsChanges(view), false, "and nothing changed");
+    assert.equal(canDiscard(view), false, "and nothing changed");
     assert.equal(panel.addMember(), 1, "one more can be added");
     assert.equal(panel.removeMember(1), true, "and then removed again");
     await view.settled();
-    assert.equal(holdsChanges(view), false, "a member added and removed again leaves no change");
+    assert.equal(canDiscard(view), false, "a member added and removed again leaves no change");
     assert.deepEqual(saved, [], "nothing was sent");
   } finally {
     await view.unmount();
@@ -1025,7 +992,6 @@ test("a team fallback is added, given its members, run and when, and saved; one 
       [["Verifier", false], ["Builder", false], ["Runner", false]],
       "the new fallback offers every member, none ticked",
     );
-    assert.ok(lines(view).includes("Fallback 1: added"), "the new fallback is listed as a change");
     await view.press({ type: "Button", text: "Add fallback" });
     assert.equal(view.findAll({ type: "Checkbox" }).length, 6, "a second fallback offers the members again");
     await view.press(view.findAll({ type: "Button", text: "Remove" })[1]!);
@@ -1054,7 +1020,7 @@ test("a team fallback is added, given its members, run and when, and saved; one 
   }
 });
 
-test("a team fallback naming no member offers that name ticked, and unticking it is listed as a change", async () => {
+test("a team fallback naming no member offers that name ticked and removes it when unticked", async () => {
   const doc = JSON.parse(TEXT_A) as Doc;
   doc["fallbacks"] = [{ for: ["verifier", "Ghost"], agent: "antigravity", when: "when the local model is down" }];
   const { requests } = panelRequests(filesAsMounted(`${JSON.stringify(doc, null, 2)}\n`));
@@ -1067,7 +1033,7 @@ test("a team fallback naming no member offers that name ticked, and unticking it
       "a name is matched to its member ignoring case, and a name no member carries stays offered",
     );
     await view.toggle({ type: "Checkbox", label: "Ghost (no such member)" });
-    assert.ok(lines(view).includes("Fallback 1 for: verifier"), "the list of changes names what the fallback now covers");
+    assert.equal(canDiscard(view), true, "the unticked name changes the draft");
     assert.equal(view.findAll({ type: "Checkbox" }).length, 3, "the unticked name is gone, because no member carries it");
   } finally {
     await view.unmount();
@@ -1193,7 +1159,7 @@ test("Discard changes clears the save the worker refused along with the edits", 
     await view.press({ type: "Button", text: "Discard changes" });
     await view.settled();
     assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the refusal down with the edits");
-    assert.equal(holdsChanges(view), false, "and the fields are back to what the file says");
+    assert.equal(canDiscard(view), false, "and the fields are back to what the file says");
     assert.deepEqual(installs.slice(pressed).map((input) => (input as { action?: string }).action), ["confirm"], "and nothing was installed after the refusal");
   } finally {
     await view.unmount();
@@ -1236,7 +1202,7 @@ test("Discard changes clears an install that did not happen, with nothing held t
     await view.press({ type: "Button", text: "Discard changes" });
     await view.settled();
     assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the failed install down");
-    assert.equal(holdsChanges(view), false, "and the fields still say what the file says");
+    assert.equal(canDiscard(view), false, "and the fields still say what the file says");
   } finally {
     await view.unmount();
   }

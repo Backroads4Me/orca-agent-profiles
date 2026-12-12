@@ -976,14 +976,6 @@ function headerCard(): OrcaNode {
         <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" disabled={read(busy)} onPress={() => set(tab, TAB_FILE)} />
       </Row>
       {read(reloadMessage) === "" ? null : <Text muted>{read(reloadMessage)}</Text>}
-      {changes.length === 0 ? null : (
-        <Stack gap="xs">
-          <Text muted>What Install would write:</Text>
-          {changes.map((each, index) => (
-            <Text key={positionKey("header.change", index)}>{clip(`${each.label}: ${each.value}`)}</Text>
-          ))}
-        </Stack>
-      )}
       {/* The one press that writes, drawn with the header so it stands above the form on every tab:
           finding the way to save the team was the complaint this button answers, and a person who
           edits a member on the Members tab must not have to hunt for the press that keeps the edit. */}

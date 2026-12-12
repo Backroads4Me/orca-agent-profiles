@@ -41,10 +41,11 @@ with every check passing and its own commit. Nothing is pushed.
   (its id may stay), and update tests and README text that name it. Test: choosing the preset draws
   no member name.
   Landed: the picker hides preset team details and the shipped preset is Dev Team. Suite: 878 tests.
-- [ ] 3) No "What Install would write" block. Remove it from the header in `src/panel/panel.tsx`
+- [x] 3) No "What Install would write" block. Remove it from the header in `src/panel/panel.tsx`
   (it lists the draft's changes as raw values, so picking a bot drew "Lead bot: <id>"). Delete the
   code only it uses and its tests. Test: picking a bot draws no line holding its id, and no line
   starting "What Install would write".
+  Landed: the header no longer renders the draft change list or raw bot IDs. Suite: 877 tests.
 - [ ] 4) An installed team says so and gets out of the way. Reopening the panel worked as round 3
   built it: the worker's read-only confirm answered, the button was disabled, and "new-bot-2 has
   this team." sat under it. But the whole "Install to bot" card stayed up with its dimmed filled
