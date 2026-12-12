@@ -106,7 +106,7 @@ import {
   type TeamDocumentAnswer,
   type WorkerStatus,
 } from "../shared/protocol.ts";
-import { TEAM_FILE_SUFFIX } from "../shared/paths.ts";
+import { TEAM_FILE_SUFFIX, teamFileName } from "../shared/paths.ts";
 import { PRIMARY_BUTTON, REMOVE_BUTTON, SECONDARY_BUTTON } from "../shared/button-theme.ts";
 
 import {
@@ -130,12 +130,6 @@ import {
 } from "./team-form.ts";
 
 import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
-import {
-  CHECK_MEMBERS_MEMBER,
-  CHECK_MEMBERS_SCREEN,
-  CHECK_NEW_TEAM_SCREEN,
-  CHECK_SCREEN_KEY,
-} from "./check-screen.ts";
 // ---------------------------------------------------------------------------
 // State. The screen is rebuilt from the worker's answers, and the one value here that outlives
 // the panel is the path of the last Open.
@@ -281,52 +275,15 @@ const member = atom(0);
 // after the draft would answer a question half-typed, and a person editing the box would watch
 // the roster change under their cursor with no way to tell which file the lines described.
 //
-// The path the last Open settled on is kept, so leaving the plugin screen and coming back finds
-// the same team rather than an empty panel. `openedTeamFile` is the one value in this panel that
-// outlives it, and a panel that opens reads the path back into the box and asks about that file.
-// Only a press of Open is a choice of a file, so half-typed text is never kept. What the
-// remembered file turns out to hold is said exactly as for a path typed now: the worker's answer
-// names a file that has moved or gone, and an empty key leaves the plugin's own search in force,
-// which is what an Open with an empty box restores.
 const targetDraft = atom("");
 const target = atom<TeamRequestTarget | undefined>(undefined);
 const startingTeam = atom(true);
-let restoringTeam = false;
-/** The key the path of the last Open is kept under. The next panel of this plugin opens on it. */
+let startListingVersion = 0;
+/** Legacy storage keys are cleared when the panel opens. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
 const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
-/**
- * The files opened most recently, newest first, in the plugin's own storage beside the last Open's
- * path. The Team file card's picker offers these with the team files the worker listed, so a file
- * reached from an earlier panel is still chosen after the search has moved on. Only a file the
- * worker handed over is written here: a path `Open` refused never joins it.
- */
 export const RECENT_TEAM_FILES_KEY = "recentTeamFiles";
-
-/** How many of the files opened most recently the picker keeps offering. */
-const RECENT_TEAM_FILES = 5;
-
 const recentTeamFiles = atom<string[]>(RECENT_TEAM_FILES_KEY, [], { persist: "plugin" });
-/**
- * The screen a check fixture asks to be drawn. `orca plugin check` mounts the panel and reads what
- * it draws without pressing anything, and the new-team box is a press, so the fixture names the
- * screen here and `setup` opens it. Nothing in Orca writes the key, and a mount that reads it
- * clears it: an ordinary panel, and every mount after the seeded one, starts with the box closed
- * and nothing asked.
- */
-const checkScreen = atom<string>(CHECK_SCREEN_KEY, "", { persist: "storage" });
-
-/**
- * The screen this mount was seeded with, and nothing for the next one. The clear is what keeps the
- * seam to the one mount that asked: the panel that follows a seeded one reads an empty key, so its
- * box is closed and nothing has been asked of the worker.
- */
-function takeCheckScreen(): string {
-  const screen = read(checkScreen);
-  if (screen !== "") set(checkScreen, "");
-  return screen;
-}
-
 /** Aborts the panel's outstanding requests when Orca closes it. */
 let signal: AbortSignal | undefined;
 
@@ -425,32 +382,6 @@ function freshDraft(next: TeamDocumentAnswer & { state: "document" }, aim: TeamR
 }
 
 /**
- * Record a file the person opened, newest first, for the picker on the Team file card. The worker
- * handing its bytes over is what makes a file an opened one, so the answer that carries no bytes -
- * a path `Open` refused - never puts a path here.
- */
-function rememberRecentTeamFile(path: string): void {
-  update(recentTeamFiles, (held) => [path, ...held.filter((each) => each !== path)].slice(0, RECENT_TEAM_FILES));
-}
-
-/** Forget only recent paths the worker confirms are absent. */
-async function pruneMissingRecentFiles(known: TeamList | null): Promise<void> {
-  const paths = read(recentTeamFiles);
-  const missing = await Promise.all(paths.map(async (path): Promise<string | null> => {
-    try {
-      const answer = known?.aimed?.path === path
-        ? known
-        : await plugin.request(TEAM_LIST_REQUEST, { target: { path } }, options());
-      return answer.aimed?.path === path && answer.aimed.reason === "no file at this path" ? path : null;
-    } catch {
-      return null;
-    }
-  }));
-  const absent = new Set(missing.filter((path): path is string => path !== null));
-  if (absent.size > 0) update(recentTeamFiles, (held) => held.filter((path) => !absent.has(path)));
-}
-
-/**
  * The document answer the panel keeps, and the one place a draft is replaced.
  *
  * A draft belongs to the bytes it was made from. Another file, or the same file as it now
@@ -462,9 +393,6 @@ async function pruneMissingRecentFiles(known: TeamList | null): Promise<void> {
 function keepDocument(next: TeamDocumentAnswer, aim: TeamRequestTarget | undefined): void {
   const held = read(draft);
   set(document, next);
-  // Bytes the worker handed over are an opened file. A refusal answers for the path it was asked
-  // about and carries none, so a path `Open` refused never joins the files opened most recently.
-  if (next.state === "document") rememberRecentTeamFile(next.path);
   const against = next.state === "document" ? `${next.path}|${next.hash}` : null;
   if (held !== null && held.against === against) {
     // The same bytes, asked for again: the draft stays, and a save follows the latest aim that reached them.
@@ -603,8 +531,6 @@ export function coverFallback(index: number, name: string, covered: boolean): bo
 }
 
 async function load(): Promise<void> {
-  const restoring = restoringTeam;
-  restoringTeam = false;
   // The one target every request on this screen is made against, read once. Read per request
   // and the header, the listing and the fields would answer for whatever the box happened
   // to hold as each of them happened to fire. Wrapped once here,
@@ -633,13 +559,6 @@ async function load(): Promise<void> {
       // reaches through no door but this one, so a Reload re-reads the listing with the file.
       ask(BOT_CHOICES_REQUEST, () => plugin.request(BOT_CHOICES_REQUEST, undefined, options()), (next) => set(botChoices, next)),
     ]);
-    const known = read(listing);
-    if (restoring && known?.aimed?.reason === "no file at this path") {
-      set(startingTeam, true);
-      openNewTeamSection(ask, options);
-      await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next));
-    }
-    await pruneMissingRecentFiles(known);
     // With the file in hand, the panel asks its own read-only question about it. It waits for the
     // answers above because the bytes the document hands over are the bytes the question is about.
     await askBotHoldsTeam();
@@ -668,16 +587,13 @@ async function load(): Promise<void> {
 
 /**
  * Aim the screen at a file it has just learned about, exactly as a press of Open aims it at a path a
- * person typed: the box shows that path, the requests carry it, and the next panel of this plugin
- * opens on it. The create that answers `saved` hands back the file it put down, so the fields, the
- * the header, the listing and the remembered file all move to the new team at once, and nobody has to type the
- * path they just named into a second box.
+ * person typed: the box shows that path and the requests carry it. A create that answers `saved`
+ * hands back the file it put down, so the screen opens the new team without another typed path.
  */
 function openTeamFile(path: string): void {
   set(startingTeam, false);
   set(targetDraft, path);
   set(target, { path });
-  set(openedTeamFile, path);
   // Choosing a file is choosing a team to read, so the screen lands on the team it just opened
   // rather than leaving the person on the tab they pressed from.
   set(tab, TAB_TEAM);
@@ -899,32 +815,25 @@ export function setup(ctx: PanelContext): () => void {
   set(openSections, []);
   // A new run starts with no preset or half-finished order.
   resetNewTeam();
-  // One screen is a press rather than a reading, and `orca plugin check` sends no gestures: a
-  // fixture that named it in the plugin's storage is mounted with the new-team box open, asked
-  // for its listing exactly as the press asks. Nothing in Orca writes that key, and the read
-  // clears it, so no ordinary panel and no later mount arrives this way.
-  const seeded = takeCheckScreen();
-  if (seeded === CHECK_NEW_TEAM_SCREEN) {
-    openNewTeamSection(ask, options);
-  } else if (seeded === CHECK_MEMBERS_SCREEN) {
-    // The same for the two gestures that pick a member out of the roster: the tab, then the picker.
-    // The member named here is the one the printed screen is meant to be editing, and `chosenMember`
-    // keeps it inside whatever list the worker's answer turns out to hold.
-    set(tab, TAB_MEMBERS);
-    set(member, CHECK_MEMBERS_MEMBER);
-  }
-  // The file the last Open settled on is the file this panel reads, so coming back to the plugin
-  // screen shows that team again. An empty key or a missing remembered file opens the start screen.
-  const remembered = read(openedTeamFile).trim();
-  restoringTeam = remembered !== "";
-  set(startingTeam, remembered === "" || seeded === CHECK_NEW_TEAM_SCREEN);
-  set(targetDraft, remembered);
-  set(target, remembered === "" ? undefined : { path: remembered });
-  if (read(startingTeam)) openNewTeamSection(ask, options);
-  // The worker writes a team file and posts this; the panel re-reads rather than keeping the
-  // answer it already had, so two panels and the MCP server all see one file.
-  ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => void load()));
-  void load();
+  set(openedTeamFile, "");
+  set(recentTeamFiles, []);
+  set(startingTeam, true);
+  set(targetDraft, "");
+  set(target, undefined);
+  set(listing, null);
+  set(document, null);
+  set(detail, null);
+  set(status, null);
+  set(bind, null);
+  set(asked, false);
+  set(busy, false);
+  set(notice, []);
+  openNewTeamSection(ask, options);
+  ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => {
+    if (read(startingTeam)) void refreshStartFiles();
+    else void load();
+  }));
+  void refreshStartFiles();
   return () => set(draft, null);
 }
 
@@ -934,6 +843,21 @@ export default function Panel(): OrcaNode {
     return (
       <Stack gap="md">
         <NewTeamSection ask={ask} options={options} openFile={openTeamFile} hideTeam />
+        {notices()}
+        <Row gap="sm" align="end" wrap>
+          <Box grow>
+            <Input
+              label="Team file"
+              placeholder="a team name, or an absolute path to a .team.json file"
+              value={read(targetDraft)}
+              maxLength={MAX_PROP}
+              onChange={(value) => set(targetDraft, value)}
+              onSubmit={() => openTyped()}
+            />
+          </Box>
+          <Button {...SECONDARY_BUTTON} icon="search" onPress={() => openTyped()}>Open</Button>
+        </Row>
+        {known?.unreadableDir === undefined ? null : <Text muted>{clip(`The worker could not read ${known.unreadableDir}.`)}</Text>}
         {known === null ? null : filePicker(known)}
       </Stack>
     );
@@ -1413,34 +1337,22 @@ function teamFileCard(): OrcaNode {
   );
 }
 
-/**
- * What the picker holds: the team files the worker listed, then the files opened most recently that
- * the listing does not already hold. A path the worker refused to list is in neither, because the
- * worker said it is not a team file it can open.
- */
-function openFileChoices(known: TeamList): { found: string[]; opened: string[] } {
+/** The files the worker listed, excluding a path it refused. */
+function openFileChoices(known: TeamList): string[] {
   const aimed = known.aimed;
   const refusedPath = aimed !== undefined && !aimed.listed ? aimed.path : null;
-  const found = known.files.filter((file) => file !== refusedPath);
-  const listed = new Set(found);
-  return {
-    found,
-    opened: read(recentTeamFiles).filter((file) => !listed.has(file) && file !== refusedPath),
-  };
+  return known.files.filter((file) => file !== refusedPath);
 }
 
 /**
  * The one line saying where the picker's choices came from. "The plugin's own resolution" is true of
  * a search and false of a path a person typed, and using it for the second case would dress their
- * own file in the plugin's authority. The files opened most recently are the panel's own record, so
- * they are said as the panel's own, and only when they add a choice the listing does not hold.
+ * own file in the plugin's authority.
  */
 function choicesLine(known: TeamList): string {
   const fromListing =
     known.origin === "panel" ? "the path you typed in the Team file box" : (known.dir ?? "the plugin's own resolution");
-  const { opened } = openFileChoices(known);
-  if (opened.length === 0) return fromListing;
-  return `${fromListing}, and the ${String(opened.length)} team ${opened.length === 1 ? "file" : "files"} opened most recently`;
+  return fromListing;
 }
 
 /**
@@ -1458,18 +1370,18 @@ function fileLabel(path: string, all: readonly string[]): string {
  * last thing pressed, so what the picker says matches the fields above it.
  */
 function filePicker(known: TeamList): OrcaNode {
-  const { found, opened } = openFileChoices(known);
+  const found = openFileChoices(known);
   // A picker's whole list of choices travels to the host as one prop, and the host drops any prop
   // over 1,024 characters - taking every other choice down with it. A path too long to be carried
   // is therefore left out of the picker rather than offered, and said of, so a listing that holds
   // one does not lose the files a person can still choose.
-  const paths = [...found, ...opened].filter((path) => path.length <= MAX_PROP);
+  const paths = found.filter((path) => path.length <= MAX_PROP);
   if (paths.length === 0) {
-    return found.length + opened.length === 0 ? null : (
+    return found.length === 0 ? null : (
       <Text muted>{clip("A team file here has a path too long for this screen to offer; type its path into the Team file box and press Open.")}</Text>
     );
   }
-  const open = openPath();
+  const open = read(startingTeam) ? null : openPath();
   return (
     <Select
       label="Open a team file"
@@ -1502,8 +1414,6 @@ function teamFiles(known: TeamList | null): OrcaNode {
     return (
       <Stack gap="xs">
         <Text muted>{clip(aimedSentence(aimed))}</Text>
-        {/* The listing is withheld, and the files this panel opened before are its own record, not a
-            claim about this directory, so the picker stays open to them. */}
         {filePicker(known)}
       </Stack>
     );
@@ -1535,16 +1445,21 @@ function teamFiles(known: TeamList | null): OrcaNode {
 
 /**
  * Aim the screen at the text the box holds, exactly as a press of Open does: typed text becomes
- * the aim, and clearing the box and pressing is how a person gets the plugin's own search back.
- * The path a press settles on is the one the next panel opens on, and an empty box is what forgets
- * it. Enter in the box is the same press, so a person who has typed a path need never find the
- * button beside it.
+ * the aim. An empty box does nothing, and Enter is the same press as the button.
  */
 function openTyped(): void {
   const typed = read(targetDraft).trim();
-  set(target, typed === "" ? undefined : { path: typed });
-  set(openedTeamFile, typed);
-  void load();
+  if (typed === "") return;
+  if (!typed.includes("/") && !typed.endsWith(TEAM_FILE_SUFFIX) && teamFileName(typed) === "") {
+    set(notice, [{ kind: "refused", line: "Enter a team name or an absolute path to a team file." }]);
+    return;
+  }
+  if (read(startingTeam)) {
+    openTeamFile(typed);
+  } else {
+    set(target, { path: typed });
+    void load();
+  }
 }
 
 /**
@@ -2267,16 +2182,17 @@ function NoTeamFile(): OrcaNode {
 function startNewTeam(): void {
   set(startingTeam, true);
   set(tab, TAB_TEAM);
+  set(targetDraft, "");
+  set(listing, null);
   openNewTeamSection(ask, options);
   void refreshStartFiles();
 }
 
 async function refreshStartFiles(): Promise<void> {
-  const known = await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, requested(), options()), (next) => set(listing, next));
-  if (known?.aimed?.reason === "no file at this path") {
-    await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next));
-  }
-  await pruneMissingRecentFiles(known ?? null);
+  const version = ++startListingVersion;
+  await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, { scope: "default-teams" }, options()), (next) => {
+    if (version === startListingVersion && read(startingTeam)) set(listing, next);
+  });
 }
 
 /**

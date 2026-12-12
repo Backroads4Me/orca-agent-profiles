@@ -12,6 +12,7 @@
 // at the border rather than drawn.
 
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestPanel } from "orca/testing";
 import * as panel from "../src/panel/panel.tsx";
@@ -66,7 +67,7 @@ async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<Mo
     ...overrides,
   };
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: initialPath } } });
-  await view.settled();
+  await chooseInitialTeam(view, initialPath);
   return view;
 }
 

@@ -20,6 +20,7 @@
 // `mount` runs the real panel runtime, so a control the panel does not draw is missing here the
 // way it would be missing in the sidebar, and no test runs `orca-ide`, `pi`, `agy` or `claude`.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 
@@ -165,7 +166,7 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
 async function openPanel(text: string): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
   const { requests, saved } = panelRequests(text);
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
-  await view.settled();
+  await chooseInitialTeam(view, FILE_A);
   return { view, saved };
 }
 

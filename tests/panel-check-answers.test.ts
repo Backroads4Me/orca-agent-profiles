@@ -15,21 +15,19 @@
 //   - Each screen holds the quantities its name claims: two members on the roster, two problems on
 //     the file the rules refused, and on the save screen the edit its own press made, read out of
 //     the bytes the worker wrote rather than out of what was handed to it.
-//   - The one screen a press normally opens is opened the way a press opens it. The mount the
-//     fixture seeds is compared with a mount a person opened, drawn tree against drawn tree, so
-//     the check cannot print a new-team box the panel itself would not draw - and the seed is
-//     spent on that one mount, so the panel after it starts closed.
+//   - The start screen matches the screen a New team press leaves, and the fixture's member editor
+//     is reachable by choosing its team and member.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests } from "orca/testing";
+import { chooseInitialTeam } from "./panel-start.ts";
 
 // The harness arms test mode, which this file needs because it loads the worker for its answers.
 import { panelCheckScreens } from "../dev/panel-answers.ts";
 import { PANEL_CHECK_SAVE_EDIT } from "../dev/fixtures.ts";
 import { panelCheckScenarios } from "../dev/panel.check.ts";
 import * as panel from "../src/panel/panel.tsx";
-import { CHECK_MEMBERS_SCREEN, CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
 import {
   SAVE_DOCUMENT_REQUEST,
   STATUS_REQUEST,
@@ -53,7 +51,7 @@ test("every answer the check prints is an answer the worker gives today", async 
 });
 
 test("the roster the check prints is the roster the fixture file carries", () => {
-  const team = panelCheckScenarios["plain team"]?.requests?.[TEAM_STATUS_REQUEST];
+  const team = panelCheckScenarios["start with a team fixture"]?.requests?.[TEAM_STATUS_REQUEST];
   if (team?.state !== "team") throw new Error(`the plain team screen reads ${String(team?.state)}, not a team`);
   assert.deepEqual(
     team.members.map((member) => member.name),
@@ -63,12 +61,12 @@ test("the roster the check prints is the roster the fixture file carries", () =>
 });
 
 test("the refused file carries the two problems its screen is named for", () => {
-  const status = panelCheckScenarios["two problems"]?.requests?.[STATUS_REQUEST];
+  const status = panelCheckScenarios["start with a two-problem fixture"]?.requests?.[STATUS_REQUEST];
   assert.equal(status?.problems.length, 2, 'the screen named "two problems" is not drawn from two problems the worker counted');
 });
 
 test("the save screen holds the edit its own press made", () => {
-  const given = panelCheckScenarios["after a save"]?.requests;
+  const given = panelCheckScenarios["start with a saved fixture"]?.requests;
   if (given === undefined) throw new Error("the check prints no screen drawn after a save");
 
   const saved = given[SAVE_DOCUMENT_REQUEST];
@@ -83,7 +81,7 @@ test("the save screen holds the edit its own press made", () => {
   );
 
   const reRead = given[TEAM_DOCUMENT_REQUEST];
-  const before = panelCheckScenarios["plain team"]?.requests?.[TEAM_DOCUMENT_REQUEST];
+  const before = panelCheckScenarios["start with a team fixture"]?.requests?.[TEAM_DOCUMENT_REQUEST];
   if (reRead?.state !== "document" || before?.state !== "document") {
     throw new Error("the save screen and the screen before it must both hold a document to compare");
   }
@@ -91,48 +89,40 @@ test("the save screen holds the edit its own press made", () => {
   assert.ok(reRead.text.includes(PANEL_CHECK_SAVE_EDIT.value), "the file the save screen re-reads does not hold the line the press typed");
 });
 
-test("the screen the check seeds is the screen a press leaves", async () => {
+test("the start screen is the screen a New team press leaves", async () => {
   const screens = await panelCheckScreens();
-  const requests = screens["new team open"]?.requests as MockRequests | undefined;
+  const requests = screens["start with preset choices"]?.requests as MockRequests | undefined;
   if (requests === undefined) throw new Error("the worker answers no new-team screen");
 
   const pressed = await mount(panel, {
     host: mockHost({ requests }),
     persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
   });
-  await pressed.settled();
+  await chooseInitialTeam(pressed, "/project/work/team.team.json");
   await pressed.press({ type: "Button", text: "New team" });
   await pressed.settled();
   const opened = pressed.tree();
   await pressed.unmount();
 
-  const seeded = await mount(panel, {
-    host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN } }),
+  const started = await mount(panel, {
+    host: mockHost({ requests }),
     persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
   });
-  await seeded.settled();
-  assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen a press of that section leaves");
-  assert.notEqual(
-    seeded.persisted.storage[CHECK_SCREEN_KEY],
-    CHECK_NEW_TEAM_SCREEN,
-    "the mount that read the seed left it in place, so the next panel would open on the same screen",
-  );
-  await seeded.unmount();
+  await started.settled();
+  assert.deepEqual(started.tree(), opened, "startup and New team draw the same screen");
+  await started.unmount();
 });
 
-test("the screen the check seeds for a member is the screen the two gestures leave", async () => {
-  // The check's Members screen stands on the tab and picks the second member out of the roster,
-  // because `orca plugin check` sends no gestures. Seeding it is only honest if the screen it draws
-  // is the one a person arrives at by pressing the tab and then choosing that member in the picker.
+test("the fixture's second member opens after explicit selection", async () => {
   const screens = await panelCheckScreens();
-  const requests = screens["members tab, second member"]?.requests as MockRequests | undefined;
+  const requests = screens["start with a two-member fixture"]?.requests as MockRequests | undefined;
   if (requests === undefined) throw new Error("the worker answers no Members screen");
 
   const pressed = await mount(panel, {
     host: mockHost({ requests }),
     persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
   });
-  await pressed.settled();
+  await chooseInitialTeam(pressed, "/project/work/team.team.json");
   await pressed.select({ type: "Tabs" }, "members");
   await pressed.settled();
   const choices = (pressed.find({ type: "Select", label: "Member" })?.props["options"] ?? []) as { value: string; label: string }[];
@@ -142,21 +132,10 @@ test("the screen the check seeds for a member is the screen the two gestures lea
   }
   await pressed.select({ type: "Select", label: "Member" }, choice.value);
   await pressed.settled();
-  const opened = pressed.tree();
-  await pressed.unmount();
-
-  const seeded = await mount(panel, {
-    host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }),
-    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
-  });
-  await seeded.settled();
-  assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two gestures leave");
-  // The member's own name is no longer drawn as a heading over its block, so the box that edits
-  // that name is what says the editor - and not merely the roster - is on the printed screen.
   assert.equal(
-    seeded.find({ type: "Input", label: "Name" })?.props["value"],
+    pressed.find({ type: "Input", label: "Name" })?.props["value"],
     "Reviewer",
-    "and the screen the check prints holds the member's own editor, not just the list",
+    "the selected member's editor is shown",
   );
-  await seeded.unmount();
+  await pressed.unmount();
 });

@@ -22,6 +22,7 @@
 // refuses to act on a disabled control, so whether Create team may be pressed is read off the
 // element's own props.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
@@ -302,6 +303,10 @@ async function fileBox(view: TestPanel): Promise<TestElement> {
 
 /** Name a file the way a person does: open File & setup, type the path into the box, press Open. */
 async function openFile(view: TestPanel, path: string): Promise<void> {
+  if (view.find({ type: "Tabs" }) === null) {
+    await chooseInitialTeam(view, path);
+    return;
+  }
   await view.type(await fileBox(view), path, { replace: true });
   await view.press({ type: "Button", text: "Open" });
   await view.settled();
@@ -433,36 +438,50 @@ test("the start screen hides team fields until a team is opened", async () => {
   }
 });
 
-test("deleted recent team files disappear on reopen and when starting a new team", async () => {
-  const { requests, files } = panelRequests();
-  const deleted = "/project/work/deleted.team.json";
+test("startup ignores saved paths and opens a team only when chosen", async () => {
+  const { requests, files, documentReads } = panelRequests();
+  const remembered = "/project/elsewhere/remembered.team.json";
+  const recent = "/project/elsewhere/recent.team.json";
   files.set(NEW_PATH, { text: NEW_TEXT, hash: NEW_HASH });
+  const listed: unknown[] = [];
+  const originalList = requests[TEAM_LIST_REQUEST];
   requests[TEAM_LIST_REQUEST] = (input: TargetedRequest | undefined): TeamList => {
-    const path = input?.target?.path;
-    if (path === undefined) return { files: [...files.keys()], searchedFrom: SEARCHED_FROM };
-    return {
-      files: files.has(path) ? [...files.keys()] : [],
-      current: path,
-      aimed: files.has(path)
-        ? { path, listed: true }
-        : { path, listed: false, reason: "no file at this path" },
-    };
+    listed.push(input);
+    return typeof originalList === "function" ? originalList(input) as TeamList : originalList as TeamList;
+  };
+  let statuses = 0;
+  const originalStatus = requests[STATUS_REQUEST];
+  if (originalStatus === undefined) throw new Error("the fixture answers status");
+  requests[STATUS_REQUEST] = (input: TargetedRequest | undefined) => {
+    statuses += 1;
+    return typeof originalStatus === "function" ? originalStatus(input) : originalStatus;
   };
   const view = await mount(panel, {
     host: mockHost({ requests }),
-    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH, [panel.RECENT_TEAM_FILES_KEY]: [deleted, NEW_PATH] } },
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: remembered, [panel.RECENT_TEAM_FILES_KEY]: [recent] } },
   });
   try {
     await view.settled();
-    assert.deepEqual(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY], [NEW_PATH]);
-    await showTab(view, "file");
+    assert.deepEqual(listed, [{ scope: "default-teams" }]);
+    assert.deepEqual(documentReads, []);
+    assert.equal(statuses, 0);
+    assert.equal(view.find({ type: "Input", label: "Name" }), null);
+    await view.type({ type: "Input", label: "Team file" }, "!!!", { replace: true });
+    await view.press({ type: "Button", text: "Open" });
+    await view.settled();
+    assert.equal(statuses, 0, "an unusable name cannot trigger the worker's unaimed search");
+    assert.deepEqual(documentReads, []);
     const choices = view.find({ type: "Select", label: "Open a team file" })?.props["options"] as { value: string }[];
     assert.deepEqual(choices.map((choice) => choice.value), [NEW_PATH]);
+    assert.equal(view.persisted.plugin[panel.OPENED_TEAM_FILE_KEY], "");
+    assert.deepEqual(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY], []);
+    await view.select({ type: "Select", label: "Open a team file" }, NEW_PATH);
+    await view.settled();
+    assert.deepEqual(documentReads, [NEW_PATH]);
+    assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM);
     files.delete(NEW_PATH);
     await view.press({ type: "Button", text: "New team" });
     await view.settled();
-    await until(() => Array.isArray(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY]) &&
-      (view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY] as string[]).length === 0, "the deleted file to leave recent files");
     assert.equal(view.find({ type: "Select", label: "Open a team file" }), null);
     assert.equal(view.find({ type: "Input", label: "Name" }), null);
   } finally {
@@ -659,7 +678,7 @@ test("a second press while a create is out sends nothing more", async () => {
   }
 });
 
-test("a create the worker answers saved opens the new file as an Open would, and remembers it", async () => {
+test("a create the worker answers saved opens the new file as an Open would", async () => {
   const { requests, files, created, previewed, documentReads } = panelRequests({
     // The worker put these bytes at that name and read the file back from disk, so the answer is
     // what the file holds now, and the file stands there for the panel to ask about.
@@ -679,11 +698,7 @@ test("a create the worker answers saved opens the new file as an Open would, and
     assert.equal(created.length, 1, "one create went out");
     assert.equal(await view.valueOf(await fileBox(view)), NEW_PATH, "the Team file box shows the new file, as though it had been typed there");
     assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM, "and the fields show the file the worker read back");
-    assert.deepEqual(
-      view.persisted.plugin,
-      { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH, [panel.RECENT_TEAM_FILES_KEY]: [NEW_PATH] },
-      "the next panel of this plugin opens on the file this one created, which is also among the files opened most recently",
-    );
+    assert.ok(!Object.values(view.persisted.plugin).includes(NEW_PATH), "the new file is not saved as a startup target");
   } finally {
     await view.unmount();
   }

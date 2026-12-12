@@ -29,11 +29,6 @@ import type {
   WorkerStatus,
 } from "../src/shared/protocol.ts";
 
-/** The key a check fixture names a press-only screen under, and the screens it names. */
-const CHECK_SCREEN_KEY = "checkScreen";
-const CHECK_NEW_TEAM_SCREEN = "new-team";
-const CHECK_MEMBERS_SCREEN = "members";
-
 // The answers, each held once under the file it was read from. Two screens drawn from one file
 // hold one answer, and writing it out twice leaves two bytes that could stop agreeing.
 const STATUS_ABSENT: WorkerStatus = {
@@ -47,7 +42,7 @@ const STATUS_ABSENT: WorkerStatus = {
     "tooltip": "Agent Profiles: the check ran, the search listed every directory it could, and it found no team file. Team file: no team file was found",
   },
 };
-const LISTING_ABSENT: TeamList = {"files":[],"searchedFrom":"/project/work"};
+const LISTING: TeamList = {"dir":"/project/work/.agents/teams","files":[]};
 const TEAM_ANSWER_ABSENT: TeamAnswer = {"state":"none","searchedFrom":"/project/work"};
 const DOCUMENT_ABSENT: TeamDocumentAnswer = {
   "state": "unavailable",
@@ -135,13 +130,6 @@ const STATUS_HEALTHY: WorkerStatus = {
     "tone": "success",
     "tooltip": "Agent Profiles: no problems. Team file: /project/work/team.team.json",
   },
-};
-const LISTING: TeamList = {
-  "current": "/project/work/team.team.json",
-  "dir": "/project/work",
-  "files": ["/project/work/team.team.json"],
-  "origin": "working directory",
-  "aimed": {"path":"/project/work/team.team.json","listed":true},
 };
 const TEAM_ANSWER_HEALTHY: TeamAnswer = {
   "state": "team",
@@ -545,11 +533,11 @@ type Screen = CheckScenario & { requests: Answers };
 
 const SCENARIOS: Record<string, Screen> = {
 
-  /** The walk found nothing: the empty state, and no claim of a team anywhere on the screen. */
-  "no team file": {
+  /** The start screen with no team file in the fixture. */
+  "start with no team file": {
     requests: {
       "agent-profiles.status": STATUS_ABSENT,
-      "agent-profiles.teamList": LISTING_ABSENT,
+      "agent-profiles.teamList": LISTING,
       "agent-profiles.teamStatus": TEAM_ANSWER_ABSENT,
       "agent-profiles.teamDocument": DOCUMENT_ABSENT,
       "agent-profiles.saveDocument": SAVE_ABSENT,
@@ -562,8 +550,8 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
-  /** A file that reads, with two members: the fields, the roster of two, and the two lines that bind the lead. */
-  "plain team": {
+  /** The start screen before the fixture team is chosen. */
+  "start with a team fixture": {
     requests: {
       "agent-profiles.status": STATUS_HEALTHY,
       "agent-profiles.teamList": LISTING,
@@ -579,8 +567,8 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
-  /** The roster with the second member picked out of it: the list, and that one member's editor below it. */
-  "members tab, second member": {
+  /** The start screen before the two-member fixture is chosen. */
+  "start with a two-member fixture": {
     requests: {
       "agent-profiles.status": STATUS_HEALTHY,
       "agent-profiles.teamList": LISTING,
@@ -595,10 +583,9 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.agentChoices": CHOICES,
       "agent-profiles.botChoices": BOT_CHOICES,
     },
-    storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN },
   },
-  /** The same team in bytes no text editor can hold: no field is drawn, and the worker's reason is. */
-  "team without a document": {
+  /** The start screen before the non-text fixture is chosen. */
+  "start with a non-text fixture": {
     requests: {
       "agent-profiles.status": STATUS_NO_TEXT,
       "agent-profiles.teamList": LISTING,
@@ -614,8 +601,8 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
-  /** A file the shape rules refused, with the two entries they raised listed on it. */
-  "two problems": {
+  /** The start screen before the refused fixture is chosen. */
+  "start with a two-problem fixture": {
     requests: {
       "agent-profiles.status": STATUS_REFUSED,
       "agent-profiles.teamList": LISTING,
@@ -631,8 +618,8 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.botChoices": BOT_CHOICES,
     },
   },
-  /** The new-team box open over the file on screen, with the preset the worker has on offer. */
-  "new team open": {
+  /** The start screen offers the worker's preset choices. */
+  "start with preset choices": {
     requests: {
       "agent-profiles.status": STATUS_HEALTHY,
       "agent-profiles.teamList": LISTING,
@@ -647,10 +634,9 @@ const SCENARIOS: Record<string, Screen> = {
       "agent-profiles.agentChoices": CHOICES,
       "agent-profiles.botChoices": BOT_CHOICES,
     },
-    storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN },
   },
-  /** The screen a press of Save leaves: the file holds the edit, and the fields and the bind line were read back from it. */
-  "after a save": {
+  /** The start screen before the saved fixture is chosen. */
+  "start with a saved fixture": {
     requests: {
       "agent-profiles.status": STATUS_HEALTHY,
       "agent-profiles.teamList": LISTING,

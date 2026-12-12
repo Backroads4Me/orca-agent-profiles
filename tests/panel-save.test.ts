@@ -25,6 +25,7 @@
 // it would be missing in the sidebar, and a thrown render lands in `view.errors`. The kit refuses
 // to act on a disabled control, so whether a press may be made is read off the element's own props.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 // The harness arms test mode, which this file needs because it loads the worker for its status.
@@ -264,8 +265,7 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
  */
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
-  await view.settled();
-  await openFile(view, FILE_A);
+  await chooseInitialTeam(view, FILE_A);
   return view;
 }
 

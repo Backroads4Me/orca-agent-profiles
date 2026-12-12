@@ -11,6 +11,7 @@
 // `mount` runs the real panel runtime, so a control the panel does not draw is missing here the
 // way it would be missing in the sidebar, and a thrown render lands in `view.errors`.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import {
   mockHost,
@@ -253,7 +254,7 @@ async function openPanel(
     host: mockHost({ requests }),
     persisted: persisted ?? { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
   });
-  await view.settled();
+  await chooseInitialTeam(view, FILE_A);
   return view;
 }
 
@@ -958,7 +959,7 @@ test("a member's block carries no heading, and its switches open it on one row",
   }
 });
 
-test("a panel that opens again reads the team file the last one opened", async () => {
+test("a panel that opens again waits for a new file choice", async () => {
   const files = filesAsMounted();
 
   // A person aims the panel at a file, then leaves the plugin screen.
@@ -968,43 +969,23 @@ test("a panel that opens again reads the team file the last one opened", async (
     await openFile(first, FILE_B);
     assert.equal(await valueOf(first, "team", "Name"), TEAM_B.name, "the opened file is the one on screen");
     kept = { ...first.persisted.plugin };
-    assert.ok(
-      Object.values(kept).includes(FILE_B),
-      `opening a file keeps its path for the next panel; the panel kept ${JSON.stringify(kept)}`,
-    );
+    assert.ok(!Object.values(kept).includes(FILE_B), "opening a file does not keep its path");
   } finally {
     await first.unmount();
   }
 
-  // The same storage and a new panel: coming back to the plugin screen finds the team again.
-  const again = await openPanel(editorRequests(files).requests, { plugin: kept });
+  const again = await mount(panel, {
+    host: mockHost({ requests: editorRequests(files).requests }),
+    persisted: { plugin: kept },
+  });
   try {
+    await again.settled();
     assert.deepEqual(again.errors, [], "the reopened panel drew without throwing");
-    assert.equal(
-      await valueOf(again, "team", "Name"),
-      TEAM_B.name,
-      "the team on screen is the one the closed panel had open, not the one the search reaches",
-    );
-    assert.equal(await again.valueOf(await fileBox(again)), FILE_B, "the box shows the path that was remembered");
-
-    // Clearing the box and pressing Open is how a person gets the plugin's own search back,
-    // and the remembered path goes with it.
-    await openFile(again, "");
-    kept = { ...again.persisted.plugin };
-    assert.ok(
-      !Object.values(kept).includes(FILE_B),
-      `an Open with an empty box forgets the path; the panel kept ${JSON.stringify(kept)}`,
-    );
+    assert.equal(again.find({ type: "Tabs" }), null);
+    await chooseInitialTeam(again, FILE_B);
+    assert.equal(await valueOf(again, "team", "Name"), TEAM_B.name);
   } finally {
     await again.unmount();
-  }
-
-  const cleared = await openPanel(editorRequests(files).requests, { plugin: kept });
-  try {
-    assert.equal(cleared.find({ type: "Tabs" }), null);
-    assert.ok(cleared.find({ type: "Select", label: "Preset" }));
-  } finally {
-    await cleared.unmount();
   }
 });
 

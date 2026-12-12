@@ -17,6 +17,7 @@
 //
 // The worker answers through `mockHost`; no test here runs `orca-ide`, `pi`, `agy` or `claude`.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 import "../dev/fixtures.ts";
@@ -157,7 +158,7 @@ async function openPanel(
 ): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
   const { requests, saved } = panelRequests(text, choices, bots);
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
-  await view.settled();
+  await chooseInitialTeam(view, FILE_A);
   return { view, saved };
 }
 
@@ -586,7 +587,7 @@ test("Reload asks Orca for its bots again, the way it asks for the other lists",
     }),
   });
   try {
-    await view.settled();
+    await chooseInitialTeam(view, FILE_A);
     assert.equal(asked, 1, "opening the panel asks the worker for the bot list");
     await view.press({ type: "Button", text: "Reload" });
     await view.settled();
@@ -619,6 +620,7 @@ test("the install confirm names the bot it would write, by the name Orca gives i
     }),
   });
   try {
+    await chooseInitialTeam(view, FILE_A);
     await showTab(view, "team");
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
@@ -661,6 +663,7 @@ test("the missing-bot callout says the bot is one Orca does not list, and never 
     }),
   });
   try {
+    await chooseInitialTeam(view, FILE_A);
     await showTab(view, "team");
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();

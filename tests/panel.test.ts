@@ -16,6 +16,7 @@
 // `mount` runs the real panel runtime and Orca's own checks, so a dropped prop, a refused host
 // call or a thrown render fails here the way it would fail in the sidebar.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -178,7 +179,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
 
 async function openPanel(requests: MockRequests, panelOptions: Parameters<typeof mount>[1] = {}): Promise<TestPanel> {
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: CHECKED_TEAM } }, ...panelOptions });
-  await view.settled();
+  await chooseInitialTeam(view, CHECKED_TEAM);
   return view;
 }
 
@@ -1168,7 +1169,7 @@ test("the path in the Team file box travels with every request the screen makes"
     // Before the press nothing was aimed. A request that always carried the field would make
     // every question an aimed one, and the search the worker runs unaided would never happen.
     const first = (seen.get(TEAM_STATUS_REQUEST) ?? [])[0] as { target?: unknown } | undefined;
-    assert.deepEqual(first?.target, { path: CHECKED_TEAM }, "the remembered file is the initial aim");
+    assert.deepEqual(first?.target, { path: CHECKED_TEAM }, "the explicitly opened file is the initial aim");
 
     // The one thing a panel keeps for the next one is the path of the last Open, and it is kept
     // in the plugin's own persisted state. Plugin storage is where no team fact goes at all, and
@@ -1178,15 +1179,15 @@ test("the path in the Team file box travels with every request the screen makes"
     assert.deepEqual(Object.keys(view.persisted.storage), [], "and nothing about the aim reaches the plugin's storage");
     assert.deepEqual(
       view.persisted.plugin,
-      { [panel.OPENED_TEAM_FILE_KEY]: path, [panel.RECENT_TEAM_FILES_KEY]: [CHECKED_TEAM] },
-      "the last Open is kept for the next panel, by path alone, with the file it opened among the recent ones",
+      { [panel.OPENED_TEAM_FILE_KEY]: "", [panel.RECENT_TEAM_FILES_KEY]: [] },
+      "opening a file does not save it for the next panel",
     );
   } finally {
     await view.unmount();
   }
 });
 
-test("clearing the Team file box and pressing Open asks the plugin's own search again", async () => {
+test("clearing the Team file box does not trigger an implicit search", async () => {
   const base: Record<string, unknown> = { ...answers() };
   const asked: unknown[] = [];
   const recording: Record<string, unknown> = {
@@ -1206,9 +1207,10 @@ test("clearing the Team file box and pressing Open asks the plugin's own search 
     // without closing the sidebar.
     await showTab(view, "file");
     await view.type({ type: "Input", label: "Team file" }, "   ", { replace: true });
+    const beforeBlank = asked.length;
     await view.press({ type: "Button", text: "Open" });
     await view.settled();
-    assert.equal((asked.at(-1) as { target?: unknown })?.target, undefined, "blank text is no aim, and the next request is the unaided search");
+    assert.equal(asked.length, beforeBlank, "blank text does not request an unaided search");
 
     // Typing without pressing changes only the box. The screen answers the last press, so a
     // half-typed path cannot retarget the roster under somebody's cursor.
@@ -1331,7 +1333,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
     const mounted = await mountWorker(worker, { host });
     const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
-      await view.settled();
+      await chooseInitialTeam(view, file);
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
       await showTab(view, "members");
       // The picker offers the members the file holds, and the editor below it holds the one the
@@ -1387,7 +1389,7 @@ test("a panel that stayed open across a save shows the file as it is now", async
     const mounted = await mountWorker(worker, { host });
     const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
-      await view.settled();
+      await chooseInitialTeam(view, file);
       assert.ok(
         drawn(view).some((text) => text.includes("Writes the change, runs the tests and pushes the branch.")),
         "the panel first draws what the file said when it opened",
@@ -1446,7 +1448,7 @@ test("a file the shape rules refused is shown as refused, and nothing on it says
     const mounted = await mountWorker(worker, { host });
     const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
-      await view.settled();
+      await chooseInitialTeam(view, file);
       const onScreen = drawn(view);
 
       // The refusal in the worker's own words, naming the key. This is the assertion that dies
@@ -1977,7 +1979,7 @@ test("opening a file from the listing carries no half-typed text with it", async
   }
 });
 
-test("the picker offers the files the worker listed beside the files opened most recently, and choosing one opens it", async () => {
+test("the picker offers only the files the worker listed, and choosing one opens it", async () => {
   const dir = "/project/work";
   const listed = `${dir}/listed.team.json`;
   const remembered = `${dir}/remembered.team.json`;
@@ -1997,19 +1999,19 @@ test("the picker offers the files the worker listed beside the files opened most
     const choices = fileChoices(view);
     assert.deepEqual(
       choices.map((option) => option.value),
-      [listed, remembered],
-      "the worker's own listing comes first, and a file already listed is not offered twice",
+      [listed],
+      "old saved paths do not join the worker's listing",
     );
     assert.deepEqual(
       choices.map((option) => option.label),
-      ["listed.team.json", "remembered.team.json"],
+      ["listed.team.json"],
       "each file is named by its own name, which is what a person scans a picker by",
     );
-    await chooseFile(view, remembered);
+    await chooseFile(view, listed);
     assert.equal(
       (asked.at(-1) as { target?: { path: string } })?.target?.path,
-      remembered,
-      "choosing a file the listing does not hold opens it all the same",
+      listed,
+      "choosing the listed file opens it",
     );
   } finally {
     await view.unmount();
@@ -2029,8 +2031,8 @@ test("a path the worker refused to open does not join the files opened most rece
     await openFile(view, refused);
     assert.deepEqual(
       view.persisted.plugin,
-      { [panel.OPENED_TEAM_FILE_KEY]: refused },
-      "the last Open is remembered by path, and the path the worker refused never joins the files opened most recently",
+      { [panel.OPENED_TEAM_FILE_KEY]: "", [panel.RECENT_TEAM_FILES_KEY]: [] },
+      "the refused path is not saved",
     );
     assert.ok(
       drawn(view).some((text) => text.includes(refused)),
@@ -2041,7 +2043,7 @@ test("a path the worker refused to open does not join the files opened most rece
   }
 });
 
-test("the files opened most recently are kept newest first, five at most", async () => {
+test("opening files does not save their paths or add them to the listing", async () => {
   const dir = "/project/work";
   const six = ["one", "two", "three", "four", "five", "six"].map((name) => `${dir}/${name}.team.json`);
   const view = await openPanel(
@@ -2057,17 +2059,16 @@ test("the files opened most recently are kept newest first, five at most", async
   );
   try {
     for (const path of six) await openFile(view, path);
-    const kept = [...six].reverse().slice(0, 5);
     assert.deepEqual(
       view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY],
-      kept,
-      "the five files opened most recently are kept, the newest first, and the one opened before them is gone",
+      [],
+      "opened paths are not saved",
     );
     await showTab(view, "file");
     assert.deepEqual(
       fileChoices(view).map((option) => option.value),
-      kept,
-      "and those are the files the picker goes on offering, though the worker's listing holds none",
+      [],
+      "an empty worker listing does not offer previous paths",
     );
   } finally {
     await view.unmount();

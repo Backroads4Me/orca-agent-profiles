@@ -10,7 +10,7 @@ tree is the `pre-overhaul` tag.
 Round 4, from the owner's live check of 2026-12-12. One step at a time; each lands on local main
 with every check passing and its own commit. Nothing is pushed.
 
-- [ ] 1) A start screen. The panel opens the last team file it had open, which it keeps in the
+- [x] 1) A start screen. The panel opens the last team file it had open, which it keeps in the
   plugin's storage (`openedTeamFile` in `src/panel/panel.tsx`), so a person who comes to start a
   team sees an old one (the owner saw `test-team`) on the Team and Members tabs, and the New team
   section starts closed (`sectionOpen` starts `false` in `src/panel/new-team.tsx`). Give the panel
@@ -29,6 +29,11 @@ with every check passing and its own commit. Nothing is pushed.
   its tests reviewable.
   - [x] Worker activation does not search for a team; the status says not checked. Suite: 876 tests.
   - [x] The worker can list only the default teams folder, without resolving a team. Suite: 877 tests.
+  - [x] Panel startup and its check fixtures use explicit file selection. This part exceeds 300
+    changed lines because existing panel tests open their fixtures explicitly. Suite: 877 tests.
+  Landed: New team starts without restoring or probing saved paths; people choose a default-folder
+  file or enter a path. Suite: 877 tests.
+- [ ] Reload visibly reports its progress and result without claiming success after a failure.
 - [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
   member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
   lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
@@ -207,9 +212,9 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Worker activation no longer searches for a team, and a scoped default-folder listing is available.
-The panel still restores and checks saved paths; that correction and Reload feedback remain in
-progress. All five checks pass, including 877 tests. Steps 1 and 4 remain unchecked.
+Startup no longer searches, restores or probes saved team paths. All five checks pass, including
+877 tests; Reload feedback and the remaining round are unfinished. One test run logged concurrent
+fake CLI calls interleaved; the retry passed. The owner still needs the live check after the round.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the

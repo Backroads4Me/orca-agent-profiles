@@ -24,6 +24,7 @@
 // it would be missing from the sidebar, and a thrown render lands in `view.errors`.
 
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
 
@@ -249,8 +250,7 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
 /** The panel with the file open, which is how a person aims it: type the path, press Open. */
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
-  await view.settled();
-  await openFile(view, FILE_A);
+  await chooseInitialTeam(view, FILE_A);
   return view;
 }
 
@@ -559,8 +559,7 @@ test("the panel never runs the command it shows", async () => {
   const { requests } = panelRequests(filesAsMounted());
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   try {
-    await view.settled();
-    await openFile(view, FILE_A);
+    await chooseInitialTeam(view, FILE_A);
     await view.press({ type: "Button", text: "Reload" });
     await view.settled();
 

@@ -1,10 +1,9 @@
-// The answers behind every screen `orca plugin check` prints.
+// The worker answers used by the start-screen scenarios `orca plugin check` prints.
 //
 // `dev/panel.check.ts` is this file's output. Run `node dev/panel-answers.ts` to read the fixture
 // and `node dev/panel-answers.ts --write` to rewrite it, then `npm run build` so `dist/` carries
 // the copy `plugin check` loads. `tests/panel-check-answers.test.ts` holds the file on disk to
-// what the worker answers now, so a screen cannot quietly keep showing a field, a problem, or a
-// status line the plugin stopped producing.
+// what the worker answers now. Other screens are exercised by explicit gestures in panel tests.
 //
 // Each scenario is one worker, one fixture tree, and the requests in the order the panel's own
 // load sends them - the read of the file, then the writes a press can send, then what the screen
@@ -32,7 +31,6 @@ import {
 } from "./fixtures.ts";
 import { mockOrca, type MockOrca } from "./worker-host.ts";
 import { fakeCli, type FakeCli } from "./fake-cli.ts";
-import { CHECK_MEMBERS_SCREEN, CHECK_NEW_TEAM_SCREEN, CHECK_SCREEN_KEY } from "../src/panel/check-screen.ts";
 import { applyEdit, fieldsFor } from "../src/panel/team-form.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
@@ -64,13 +62,13 @@ import {
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
 
-/** The file a screen is drawn from. */
+/** The file behind a scenario's worker answers. */
 type Fixture = "no-file" | "team" | "two-problems" | "not-text";
 
 /** One screen: every answer to every request the panel makes. */
 export type PanelCheckScreen = {
   requests: Record<PanelRequestName, unknown>;
-  /** Set when the screen is one a press normally reaches: what the mount's storage holds first. */
+  /** Storage supplied to the mock host, if any. */
   storage?: Record<string, unknown>;
 };
 
@@ -84,52 +82,43 @@ type ScenarioSpec = {
   fixture: Fixture;
   /** The press the screen is drawn after, when it is drawn after one. */
   pressed?: "save";
-  /** The screen a press normally opens, which the mount is told to open instead. */
-  section?: "new-team" | "members";
 };
 
-/**
- * The screens the check prints. Three of them are the ones the redesign is built around - a roster
- * of two, the new-team box open, and the screen a save leaves behind - beside the file with two
- * problems and the three states the panel has always been drawn in: no file at all, a file the
- * rules refused, and a file whose bytes are no text.
- */
+/** The check renders the start screen against each set of worker answers. */
 const SCENARIOS: readonly ScenarioSpec[] = [
   {
-    name: "no team file",
-    comment: "The walk found nothing: the empty state, and no claim of a team anywhere on the screen.",
+    name: "start with no team file",
+    comment: "The start screen with no team file in the fixture.",
     fixture: "no-file",
   },
   {
-    name: "plain team",
-    comment: "A file that reads, with two members: the fields, the roster of two, and the two lines that bind the lead.",
+    name: "start with a team fixture",
+    comment: "The start screen before the fixture team is chosen.",
     fixture: "team",
   },
   {
-    name: "members tab, second member",
-    comment: "The roster with the second member picked out of it: the list, and that one member's editor below it.",
+    name: "start with a two-member fixture",
+    comment: "The start screen before the two-member fixture is chosen.",
     fixture: "team",
-    section: "members",
   },
   {
-    name: "team without a document",
-    comment: "The same team in bytes no text editor can hold: no field is drawn, and the worker's reason is.",
+    name: "start with a non-text fixture",
+    comment: "The start screen before the non-text fixture is chosen.",
     fixture: "not-text",
   },
   {
-    name: "two problems",
-    comment: "A file the shape rules refused, with the two entries they raised listed on it.",
+    name: "start with a two-problem fixture",
+    comment: "The start screen before the refused fixture is chosen.",
     fixture: "two-problems",
   },
   {
-    name: "new team open",
-    comment: "The new-team box open over the file on screen, with the preset the worker has on offer.",
+    name: "start with preset choices",
+    comment: "The start screen offers the worker's preset choices.",
     fixture: "team",
-    section: "new-team",
   },
   {
-    name: "after a save",
-    comment: "The screen a press of Save leaves: the file holds the edit, and the fields and the bind line were read back from it.",
+    name: "start with a saved fixture",
+    comment: "The start screen before the saved fixture is chosen.",
     fixture: "team",
     pressed: "save",
   },
@@ -273,7 +262,7 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
     await handle.refresh();
 
     const status = await ask<WorkerStatus>(orca, STATUS_REQUEST, undefined);
-    const listing = await ask<TeamList>(orca, TEAM_LIST_REQUEST, undefined);
+    const listing = await ask<TeamList>(orca, TEAM_LIST_REQUEST, { scope: "default-teams" });
     const team = await ask<TeamAnswer>(orca, TEAM_STATUS_REQUEST, undefined);
     const document = await ask<TeamDocumentAnswer>(orca, TEAM_DOCUMENT_REQUEST, undefined);
     const bind = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);
@@ -327,20 +316,14 @@ async function screenFor(spec: ScenarioSpec): Promise<PanelCheckScreen> {
       requests[BIND_COMMAND_REQUEST] = await ask<BindCommandAnswer>(orca, BIND_COMMAND_REQUEST, undefined);
     }
 
-    const screen: PanelCheckScreen = { requests: printedFrom(requests, tree.dir) };
-    if (spec.section === "new-team") {
-      screen.storage = { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN };
-    } else if (spec.section === "members") {
-      screen.storage = { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN };
-    }
-    return screen;
+    return { requests: printedFrom(requests, tree.dir) };
   } finally {
     cli.dispose();
     tree.remove();
   }
 }
 
-/** The count the `two problems` screen's name claims: what the worker counted against that file. */
+/** What the worker counted against a named fixture. */
 export async function panelCheckProblemCount(name: string): Promise<number> {
   const spec = SCENARIOS.find((each) => each.name === name);
   if (spec === undefined) throw new Error(`no check scenario is named ${name}`);
@@ -456,16 +439,7 @@ function renderScenario(spec: ScenarioSpec, screen: PanelCheckScreen, uses: Map<
     const identifier = uses.get(JSON.stringify(screen.requests[name])) as string;
     return `      ${JSON.stringify(name)}: ${identifier},`;
   }).join("\n");
-  // The seed is written with the two names the panel reads, so a fixture that drifted from the
-  // panel's own key stops compiling rather than drawing the closed screen forever.
-  const asked = screen.storage?.[CHECK_SCREEN_KEY];
-  const seedName =
-    asked === undefined ? "" : asked === CHECK_NEW_TEAM_SCREEN ? "CHECK_NEW_TEAM_SCREEN" : asked === CHECK_MEMBERS_SCREEN ? "CHECK_MEMBERS_SCREEN" : "";
-  if (asked !== undefined && seedName === "") {
-    throw new Error(`the ${spec.name} screen seeds a value the panel never opens: ${String(asked)}`);
-  }
-  const seed = asked === undefined ? "" : `    storage: { [CHECK_SCREEN_KEY]: ${seedName} },\n`;
-  return `  /** ${spec.comment} */\n  ${JSON.stringify(spec.name)}: {\n    requests: {\n${answers}\n    },\n${seed}  },`;
+  return `  /** ${spec.comment} */\n  ${JSON.stringify(spec.name)}: {\n    requests: {\n${answers}\n    },\n  },`;
 }
 
 /** The header the generated fixture carries: what the file is, and how its answers came to be. */
@@ -506,11 +480,6 @@ import type {
   TeamList,
   WorkerStatus,
 } from "../src/shared/protocol.ts";
-
-/** The key a check fixture names a press-only screen under, and the screens it names. */
-const CHECK_SCREEN_KEY = ${JSON.stringify(CHECK_SCREEN_KEY)};
-const CHECK_NEW_TEAM_SCREEN = ${JSON.stringify(CHECK_NEW_TEAM_SCREEN)};
-const CHECK_MEMBERS_SCREEN = ${JSON.stringify(CHECK_MEMBERS_SCREEN)};
 
 // The answers, each held once under the file it was read from. Two screens drawn from one file
 // hold one answer, and writing it out twice leaves two bytes that could stop agreeing.

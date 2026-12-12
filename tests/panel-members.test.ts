@@ -13,6 +13,7 @@
 // it would be missing in the sidebar, and nothing is written by any of this: the worker's save is
 // answered with a refusal, so a press that reached it would show up as a request made.
 import assert from "node:assert/strict";
+import { chooseInitialTeam } from "./panel-start.ts";
 import { test } from "node:test";
 
 import { mockHost, mount, type MockRequests, type TestElement, type TestPanel } from "orca/testing";
@@ -140,7 +141,7 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
 async function openPanel(text: string): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
   const { requests, saved } = panelRequests(text);
   const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
-  await view.settled();
+  await chooseInitialTeam(view, FILE_A);
   return { view, saved };
 }
 
