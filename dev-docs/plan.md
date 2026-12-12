@@ -309,6 +309,17 @@ the CLI.
   agent" can fail because `dev/fake-cli.ts` appends every call to one shared log, so calls made
   concurrently read each other's lines.
 
+- Ideas from company-hq (`plugins/company-hq` in JealousGx/orca-plugins, MIT). A
+  read-only clone sits at `/home/ted/src/reference/orca-plugins`, outside this
+  repository; never vendor it, and any code copied from it keeps its MIT
+  copyright notice.
+  - Fill real model ids from Orca's own catalog, as its `discover` does, rather
+    than from typed text.
+  - Check quota or headroom before routing a task to a member.
+  - Give escalations a target: a decisions inbox the owner reads.
+  - Say "why this model" in the routing log, as its `routing show` does, and
+    check that the model that launched matches the one requested.
+
 ## Handoff (2026-12-11)
 
 Done on local main, not pushed:
