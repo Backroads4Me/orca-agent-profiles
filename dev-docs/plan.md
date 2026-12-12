@@ -39,7 +39,7 @@ with every check passing and its own commit. Nothing is pushed.
   file and the request. The picker still offers only what `orca-ide bot list` answers, and
   `findBotFolder` opens a folder by the live bot's id alone, so a leftover folder is neither
   offered nor written. Suite: 871 tests, all passing.
-- [ ] 3) A short confirm and a short result. The confirm reads "Install this team on <bot>?",
+- [x] 3) A short confirm and a short result. The confirm reads "Install this team on <bot>?",
   then, only where they apply, "This replaces <bot>'s SOUL.md (who the bot is and how it works)
   with the team's lead prompt." and "This adds the profiles tool to <bot>.", then Confirm and
   Cancel. No paths, no member count, no bot line. When nothing would change: "<bot> already has
@@ -48,6 +48,13 @@ with every check passing and its own commit. Nothing is pushed.
   Remove the "Nothing is written until you press Install to bot and confirm." line above the tabs,
   and shorten the card description to "Save the team and install it on the lead bot." Test: the
   confirm and result for a fake install draw exactly these lines.
+  Landed: the confirm asks "Install this team on <bot>?" and draws, beside it, only the lines this
+  press would make true, each naming the bot and carrying no path; a bot that holds every byte is
+  told it already has this team instead of being asked; "Bot configured" says one line, to start a
+  new chat; an incomplete install keeps its reason with no file list; the line above the tabs is
+  gone, and the card says "Save the team and install it on the lead bot." One test compares every
+  line the card and the callout draw against the lines this step names. Suite: 871 tests, all
+  passing.
 - [ ] 4) Install's button tells the truth. After "Bot configured" the button is disabled until the
   next edit. On opening a team, on Reload and after an install, the panel asks the worker's
   read-only `confirm` once; when it says nothing would change, the card says "<bot> has this team"
@@ -281,6 +288,10 @@ the CLI.
   function; the CLI command itself refuses a dangling link before it saves. The command's own
   fault is a link to a readable file, where `WriteModeUnknown` is thrown and nothing catches it,
   so the command dies by stack trace instead of answering.
+
+- The install confirm still carries `memberCount` and the installed answer still carries
+  `registeredTool`, though no line is drawn from either since the confirm became one question. The
+  worker answers both, so a screen that wanted them back would need nothing new from it.
 
 - A team of about 100 members makes the panel refuse to draw.
 - The form offers no control for a member's `selection`, the lead's `projectMode` or

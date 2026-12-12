@@ -256,6 +256,61 @@ function drawn(view: TestPanel): string[] {
   return strings;
 }
 
+/**
+ * The node of this component type whose `title` prop reads `title`, or nothing when the drawn tree
+ * holds none. A Card's and a Callout's title is a prop, so a container's own heading is never one
+ * of the lines a claim is made about below.
+ */
+function nodeTitled(node: unknown, kind: string, title: string): unknown {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = nodeTitled(child, kind, title);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (node === null || typeof node !== "object") return undefined;
+  const record = node as Record<string, unknown>;
+  const props = record["props"];
+  if (record["type"] === kind && props !== null && typeof props === "object" && (props as Record<string, unknown>)["title"] === title) {
+    return record;
+  }
+  for (const value of Object.values(record)) {
+    const found = nodeTitled(value, kind, title);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** Every `Text` drawn under a node, in the order it is drawn, each as the one line a person reads. */
+function textsUnder(node: unknown, lines: string[]): void {
+  if (Array.isArray(node)) {
+    node.forEach((child) => textsUnder(child, lines));
+    return;
+  }
+  if (node === null || typeof node !== "object") return;
+  const record = node as Record<string, unknown>;
+  if (record["type"] === "Text") {
+    const words = wordsOf(record["children"]);
+    if (words.trim() !== "") lines.push(words);
+    return;
+  }
+  Object.values(record).forEach((value) => textsUnder(value, lines));
+}
+
+/**
+ * The whole of what one card or callout says, line by line: every `Text` it draws, nothing else it
+ * draws, and nothing the rest of the screen draws. Saying these are the lines is the claim that none
+ * is missing and none has been added beside them.
+ */
+function linesOf(view: TestPanel, kind: "Card" | "Callout", title: string): string[] {
+  const container = nodeTitled(view.tree(), kind, title);
+  assert.ok(container !== undefined, `the panel draws the ${kind.toLowerCase()} titled "${title}"`);
+  const lines: string[] = [];
+  textsUnder(container, lines);
+  return lines;
+}
+
 /** The words a drawn node carries, its descendants' included. */
 function wordsOf(node: unknown): string {
   if (typeof node === "string") return node;
@@ -575,16 +630,23 @@ test("the check fixture answers the names the worker registers", () => {
   }
 });
 
-test("one press of Install draws the short confirm, and Confirm asks for the install", async () => {
+test("the confirm and the result of an install draw exactly the lines the plan calls for", async () => {
+  // The confirm is one question about the bot and, only where they apply, the two things an install
+  // does to that bot which its owner cannot see for themselves: the prompt it replaces and the tool
+  // it adds. The result is the one line saying where the person goes next. Paths, a member count and
+  // the bot's id belong to the request and the team file, so none of them reaches the screen, and a
+  // bot that holds every byte already is told so rather than asked a question with a known answer.
   const opened: TeamDocumentAnswer = {
     state: "document",
     path: CHECKED_TEAM,
     text: validTeamText(),
     hash: "a".repeat(64),
   };
+  const coordinator: BotChoices = { state: "ready", bots: [{ id: "lead-bot", name: "Coordinator" }] };
   const inputs: unknown[] = [];
   const view = await openPanel(answers({
     [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_CHOICES_REQUEST]: coordinator,
     [BOT_INSTALL_REQUEST]: (input) => {
       inputs.push(structuredClone(input));
       const request = input as { action?: string };
@@ -610,23 +672,20 @@ test("one press of Install draws the short confirm, and Confirm asks for the ins
     },
   }));
   try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
-    const card = drawn(view);
-    assert.ok(card.some((line) => line.includes("Lead bot: Coordinator")), "the confirm names the bot as its owner named it");
-    assert.ok(card.some((line) => line.includes("2 members")), "and says how many members ride along");
-    assert.ok(
-      card.some((line) => line.includes("SOUL.md - will be overwritten")),
-      `a bot file with other bytes standing where it would land is marked as overwritten; the card says ${card.join(" | ")}`,
+    assert.deepEqual(
+      linesOf(view, "Card", "Install to bot"),
+      [
+        "Install this team on Coordinator?",
+        "This replaces Coordinator's SOUL.md (who the bot is and how it works) with the team's lead prompt.",
+        "This adds the profiles tool to Coordinator.",
+      ],
+      "the confirm asks one question about the bot and says only what this press would do to it",
     );
-    assert.ok(
-      card.some((line) => line.includes("SKILL.md") && !line.includes("will be overwritten")),
-      "a file that is only new is listed without that warning",
-    );
-    assert.ok(
-      card.some((line) => line.includes("The profiles MCP tool will be registered on the bot.")),
-      "the tool the press registers is named apart from the files, because it is not one",
-    );
+    assert.ok(view.find({ type: "Button", text: "Confirm" }) !== null, "Confirm stands under the question");
+    assert.ok(view.find({ type: "Button", text: "Cancel" }) !== null, "and Cancel closes it without a request of any kind");
     assert.equal(inputs.length, 1, "the first press asked one confirm, and it wrote nothing");
     assert.deepEqual(
       inputs[0],
@@ -638,9 +697,40 @@ test("one press of Install draws the short confirm, and Confirm asks for the ins
     await view.settled();
     assert.equal(inputs.length, 2, "the owner confirms with a separate press");
     assert.deepEqual(inputs[1], { action: "install", confirmHash: "confirm-token", target: { path: CHECKED_TEAM } });
-    assert.ok(drawn(view).includes("The profiles MCP tool was registered."), "the panel shows the worker's install result");
+    assert.deepEqual(
+      linesOf(view, "Callout", "Bot configured"),
+      ["Start a new chat with Coordinator so it picks up the team."],
+      "the success callout says only where the person goes next",
+    );
   } finally {
     await view.unmount();
+  }
+  // A press with nothing to write is the one confirm that is no question at all: the bot holds these
+  // bytes already, so the card says that and offers nothing to change.
+  const resting = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_CHOICES_REQUEST]: coordinator,
+    [BOT_INSTALL_REQUEST]: {
+      state: "confirm",
+      bot: "lead-bot",
+      botName: "Coordinator",
+      memberCount: 2,
+      confirmHash: "confirm-token",
+      files: [],
+      registerTool: false,
+    } satisfies BotInstallAnswer,
+  }));
+  try {
+    assert.equal(await showTab(resting, "team"), true, "a team's Team tab is reachable");
+    await resting.press({ type: "Button", text: "Install to bot" });
+    await resting.settled();
+    assert.deepEqual(
+      linesOf(resting, "Card", "Install to bot"),
+      ["Coordinator already has this team."],
+      "nothing would change, so the card says the bot has this team and asks nothing",
+    );
+  } finally {
+    await resting.unmount();
   }
 });
 
@@ -712,12 +802,12 @@ test("no line of the install card says a bot id: the confirm, the result and eve
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
     const confirm = cardWords(view);
-    assert.ok(confirm.includes(`Lead bot: ${BOT_NAME}`), `the confirm names the bot as its owner named it: ${confirm}`);
+    assert.ok(confirm.includes(`Install this team on ${BOT_NAME}?`), `the confirm names the bot as its owner named it: ${confirm}`);
     assert.ok(!confirm.includes(BOT_ID), `the confirm draws no bot id: ${confirm}`);
     await view.press({ type: "Button", text: "Confirm" });
     await view.settled();
     const result = cardWords(view);
-    assert.ok(result.includes(`Lead bot: ${BOT_NAME}`), `the result names the bot as its owner named it: ${result}`);
+    assert.ok(result.includes(`Start a new chat with ${BOT_NAME} so it picks up the team.`), `the result names the bot as its owner named it: ${result}`);
     assert.ok(!result.includes(BOT_ID), `the result draws no bot id: ${result}`);
   } finally {
     await view.unmount();
@@ -744,6 +834,11 @@ test("no line of the install card says a bot id: the confirm, the result and eve
       // speak of the bot are held to the name.
       if (refusal.state === "refused" || refusal.state === "partial") {
         assert.ok(words.includes(BOT_NAME), `a ${refusal.state} names the bot as its owner named it: ${words}`);
+      }
+      // Half a press is told by its reason alone. The files the worker had already written are the
+      // plan's own business, so an incomplete install draws no path beside what went wrong.
+      if (refusal.state === "partial") {
+        assert.ok(!words.includes("/fake/.orca/bots"), `a ${refusal.state} keeps its reason and lists no paths: ${words}`);
       }
     } finally {
       await asked.unmount();

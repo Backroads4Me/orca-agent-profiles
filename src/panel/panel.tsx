@@ -99,6 +99,7 @@ import {
   type BotChoice,
   type BotChoices,
   type BotInstallAnswer,
+  type BotInstallFile,
   type BotInstallInput,
   type SetMemberResult,
   type TeamDocumentAnswer,
@@ -1442,7 +1443,6 @@ function bodySlot(): OrcaNode {
   return (
     <Stack gap="md">
       {team === null ? stateMessage(answer) : missingDocument()}
-      {team === null ? null : <Text muted>Nothing is written until you press Install to bot and confirm.</Text>}
       <Tabs label="Team" value={read(tab)} onChange={(next) => set(tab, next)}>
         <Tab value={TAB_TEAM} label="Team">
           <TeamTab />
@@ -2172,20 +2172,40 @@ function botWords(id: string): string {
   return known === undefined ? NO_SUCH_BOT : botNameWords(known.name);
 }
 
-/** The line naming the bot an install answer is about, drawn inside that answer. */
+/** The line naming the bot the missing-bot callout is about, drawn under that callout's reason. */
 function botLine(id: string): OrcaNode {
   return <Text muted>{clip(`Lead bot: ${botWords(id)}`)}</Text>;
 }
 
 /**
- * The confirm's line for the bot it would write: the name the worker read off Orca's listing. An
- * answer with no name to give falls back to what this screen can read of the same listing, so no
- * confirm, result or refusal of an install can put a bot id in front of a person.
+ * The words one confirm uses for the bot it would write: the name the worker read off Orca's
+ * listing. An answer with no name to give falls back to what this screen can read of the same
+ * listing, so no confirm, result or refusal of an install can put a bot id in front of a person.
  */
-function confirmBotLine(bot: string, botName: string | undefined): OrcaNode {
-  const named = botName?.trim() ?? "";
-  const words = named === "" || named === bot ? botWords(bot) : named;
-  return <Text muted>{clip(`Lead bot: ${words}`)}</Text>;
+function confirmBotWords(answer: { bot: string; botName: string }): string {
+  const named = answer.botName.trim();
+  return named === "" || named === answer.bot ? botWords(answer.bot) : named;
+}
+
+/** The one bot file that holds the lead prompt, by the name it carries inside the bot's folder. */
+const LEAD_PROMPT_FILE = /(^|[/\\])SOUL\.md$/;
+
+/**
+ * Whether this confirm would put new bytes on the lead prompt. The worker's list holds only the
+ * files whose bytes would change, so the prompt's standing in that list is the whole of the claim:
+ * a bot that already holds these bytes is not told it is about to lose them.
+ */
+function wouldReplaceLeadPrompt(answer: { files: readonly BotInstallFile[] }): boolean {
+  return answer.files.some((file) => LEAD_PROMPT_FILE.test(file.path));
+}
+
+/**
+ * Whether an Install press would leave the bot exactly as it stands: no file's bytes would change,
+ * and no tool waits to be registered. The screen says this in one line rather than asking about a
+ * write that has nothing in it.
+ */
+function nothingWouldChange(answer: { files: readonly BotInstallFile[]; registerTool: boolean }): boolean {
+  return answer.files.length === 0 && !answer.registerTool;
 }
 
 /**
@@ -2208,11 +2228,17 @@ function installHoldsTheFill(): boolean {
  * The one card that puts this team on the lead's bot.
  *
  * One button, one confirm, two presses. The press of Install asks the worker what would change and
- * draws the answer as a list a person can read in one look: which bot, how many members, and which
- * files. The press of Confirm saves the team file and then writes those files; Cancel closes the
- * list without a request of any kind, so a screen that was only looked at has written nothing. The
- * files that already hold these bytes are not listed, which is what makes an install of a team the
- * bot already holds say so in one line rather than as a wall of text.
+ * draws the answer as the one question a person can answer: which bot, and the two things an
+ * install does to it that they cannot see for themselves. Each of those two lines stands only where
+ * this press would do the thing it says. The press of Confirm saves the team file and then writes
+ * those bytes; Cancel closes the question without a request of any kind, so a screen that was only
+ * looked at has written nothing. Where nothing would change, the card says the bot already has this
+ * team rather than asking the question again.
+ *
+ * No path and no member count is drawn. What the press writes is the plan the worker made, and the
+ * person chooses that plan by pressing Confirm, not by reading a list of files back to it. The bot
+ * is named as its owner named it, because Orca refuses a second bot with a name already in use, so
+ * the name alone says which bot is meant while the id stays in the file and the request.
  *
  * The press waits for a bot. While the draft names none there is no folder to write into, so the
  * button is disabled and the line beside it says "Choose a bot to install"; a choice made in the
@@ -2227,9 +2253,9 @@ function BotInstallCard(): OrcaNode {
   const hasDocument = opened !== null && opened.state === "document";
   const chosen = chosenBot() !== "";
   return (
-    <Card title="Install to bot" description={clipProp("Save the team file and install it for the lead bot. Nothing is written until you confirm.")}>
+    <Card title="Install to bot" description={clipProp("Save the team and install it on the lead bot.")}>
       <Stack gap="sm">
-        {/* While a confirm stands this press is disabled: the list on screen is the one the person
+        {/* While a confirm stands this press is disabled: the question on screen is the one the person
             was asked about, and answering it is the next thing to do. With no bot chosen the press
             has no folder to write into, so it waits for the picker and says what it waits for. */}
         <Row gap="sm" align="center" wrap>
@@ -2244,21 +2270,25 @@ function BotInstallCard(): OrcaNode {
         </Row>
         {answer === null ? null : answer.state === "confirm" ? (
           <Stack gap="xs">
-            {confirmBotLine(answer.bot, answer.botName)}
-            <Text muted>{clip(`${String(answer.memberCount)} ${answer.memberCount === 1 ? "member" : "members"}`)}</Text>
-            {answer.files.length === 0 && !answer.registerTool ? (
-              <Text muted>Nothing will change: the bot already holds this team.</Text>
+            {/* The question this press asks, in the words a person answers it with. A bot that
+                already holds every byte is told so instead of being asked the question again. */}
+            {nothingWouldChange(answer) ? (
+              <Text muted>{clip(`${confirmBotWords(answer)} already has this team.`)}</Text>
             ) : (
-              answer.files.map((file, index) => (
-                <Text key={positionKey("bot-install-confirm", index)}>
-                  {clip(file.overwrite ? `${file.path} - will be overwritten` : file.path)}
-                </Text>
-              ))
+              <Text>{clip(`Install this team on ${confirmBotWords(answer)}?`)}</Text>
             )}
-            {/* Registering the tool is not a file, so no list above can name it. It is said here,
-                and only while it still has to happen, because it is the one thing a plain install
-                does that its own file list would otherwise leave a person to discover. */}
-            {answer.registerTool ? <Text muted>The profiles MCP tool will be registered on the bot.</Text> : null}
+            {/* Each line below stands only where this press would do the thing it says. The lead
+                prompt is replaced only when new bytes would land on the file that holds it, and
+                the tool is added only while the bot has no such tool registered, which is also the
+                one case where an empty file list still means a press that changes something. */}
+            {wouldReplaceLeadPrompt(answer) ? (
+              <Text muted>
+                {clip(`This replaces ${confirmBotWords(answer)}'s SOUL.md (who the bot is and how it works) with the team's lead prompt.`)}
+              </Text>
+            ) : null}
+            {answer.registerTool ? (
+              <Text muted>{clip(`This adds the profiles tool to ${confirmBotWords(answer)}.`)}</Text>
+            ) : null}
             <Row gap="sm" align="center" wrap>
               <Button {...PRIMARY_BUTTON} disabled={waiting} onPress={() => void confirmInstall()}>
                 Confirm
@@ -2283,18 +2313,11 @@ function BotInstallCard(): OrcaNode {
           </Callout>
         ) : answer.state === "partial" ? (
           <Callout tone="warning" title="Install incomplete" icon="warning">
-            <Stack gap="xs">
-              <Text muted>{clip(answer.reason)}</Text>
-              {answer.files.map((file, index) => <Text key={positionKey("bot-install-partial", index)}>{`${file.wrote ? "Written" : "Unchanged"}: ${clip(file.path)}`}</Text>)}
-            </Stack>
+            <Text muted>{clip(answer.reason)}</Text>
           </Callout>
         ) : answer.state === "installed" ? (
           <Callout tone="success" title="Bot configured" icon="check">
-            <Stack gap="xs">
-              {answer.files.map((file, index) => <Text key={positionKey("bot-install-result", index)}>{`${file.wrote ? "Written" : "Already matched"}: ${clip(file.path)}`}</Text>)}
-              <Text muted>{answer.registeredTool ? "The profiles MCP tool was registered." : "The profiles MCP tool was already registered."}</Text>
-              {botLine(answer.bot)}
-            </Stack>
+            <Text muted>{clip(`Start a new chat with ${botWords(answer.bot)} so it picks up the team.`)}</Text>
           </Callout>
         ) : null}
       </Stack>

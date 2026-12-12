@@ -553,7 +553,7 @@ test("Reload asks Orca for its bots again, the way it asks for the other lists",
   }
 });
 
-test("the install confirm names the bot its files are for, by the name Orca gives it", async () => {
+test("the install confirm names the bot it would write, by the name Orca gives it", async () => {
   const { requests } = panelRequests(fileText([VERIFIER], LISTED_LEAD), undefined, {
     state: "ready",
     bots: [{ id: "lead-bot", name: "Delivery lead" }],
@@ -580,11 +580,17 @@ test("the install confirm names the bot its files are for, by the name Orca give
     await view.settled();
     const card = JSON.stringify(view.tree());
     assert.ok(
-      card.includes("Lead bot: Delivery lead"),
+      card.includes("Install this team on Delivery lead?"),
       `the confirm says which bot it writes, in the words the owner gave that bot; the card says ${card}`,
     );
-    assert.ok(card.includes("1 member"), "and how many members the team carries");
-    assert.ok(card.includes("SOUL.md - will be overwritten"), "and which bot file it would replace");
+    assert.ok(
+      card.includes("This replaces Delivery lead's SOUL.md (who the bot is and how it works) with the team's lead prompt."),
+      "and what it replaces there, named by the file rather than by the path it sits at",
+    );
+    assert.ok(
+      card.includes("This adds the profiles tool to Delivery lead."),
+      "and the tool this press registers, said beside the bot rather than as a command",
+    );
     assert.ok(
       !card.includes("Delivery lead (lead-bot)") && !card.includes("Lead bot: lead-bot"),
       "and the confirm never says the bot's id where its name belongs",
