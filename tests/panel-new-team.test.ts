@@ -406,6 +406,9 @@ test("the start screen hides team fields until a team is opened", async () => {
     assert.equal(view.find({ type: "Input", label: "Name" }), null);
     await view.select({ type: "Select", label: "Open a team file" }, NEW_PATH);
     await view.settled();
+    assert.equal(view.find({ type: "Tabs" }), null, "selecting alone does not open a team");
+    await view.press({ type: "Button", text: "Open" });
+    await view.settled();
     assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM);
     await view.press({ type: "Button", text: "New team" });
     await view.settled();
@@ -477,6 +480,10 @@ test("startup ignores saved paths and opens a team only when chosen", async () =
     assert.deepEqual(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY], []);
     await view.select({ type: "Select", label: "Open a team file" }, NEW_PATH);
     await view.settled();
+    assert.deepEqual(documentReads, [], "selecting does not read the file before Open");
+    assert.equal(view.valueOf({ type: "Input", label: "Team file" }), "", "the choice clears a previously typed path");
+    await view.press({ type: "Button", text: "Open" });
+    await view.settled();
     assert.deepEqual(documentReads, [NEW_PATH]);
     assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM);
     files.delete(NEW_PATH);
@@ -484,6 +491,12 @@ test("startup ignores saved paths and opens a team only when chosen", async () =
     await view.settled();
     assert.equal(view.find({ type: "Select", label: "Open a team file" }), null);
     assert.equal(view.find({ type: "Input", label: "Name" }), null);
+    files.set(NEW_PATH, { text: NEW_TEXT, hash: NEW_HASH });
+    await view.type({ type: "Input", label: "Team file" }, NEW_PATH, { replace: true });
+    assert.equal(documentReads.length, 1, "typing does not read the file before Open");
+    await view.press({ type: "Button", text: "Open" });
+    await view.settled();
+    assert.deepEqual(documentReads, [NEW_PATH, NEW_PATH], "Open also opens an explicitly typed path");
   } finally {
     await view.unmount();
   }
@@ -588,6 +601,7 @@ test("the New team name box starts empty, and a chosen preset writes nothing int
     await openNewTeam(view);
     await until(() => presetOptions(view).length === OFFERED.length, "the picker to hold the presets the worker offered");
     assert.equal(await view.valueOf({ type: "Input", label: "New team name" }), "", "the box a person names their team in starts empty");
+    assert.ok(!view.find({ type: "Input", label: "New team name" })?.props["placeholder"], "the empty name box has no placeholder");
     assert.equal(createButton(view)?.disabled, true, "and with nothing typed there is nothing to create");
     await choosePreset(view, previewed, PRESET_A.id);
     assert.equal(

@@ -278,6 +278,7 @@ const member = atom(0);
 const targetDraft = atom("");
 const target = atom<TeamRequestTarget | undefined>(undefined);
 const startingTeam = atom(true);
+const startChoice = atom("");
 let startListingVersion = 0;
 /** Legacy storage keys are cleared when the panel opens. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
@@ -818,6 +819,7 @@ export function setup(ctx: PanelContext): () => void {
   set(openedTeamFile, "");
   set(recentTeamFiles, []);
   set(startingTeam, true);
+  set(startChoice, "");
   set(targetDraft, "");
   set(target, undefined);
   set(listing, null);
@@ -845,21 +847,22 @@ export default function Panel(): OrcaNode {
       <Stack gap="md">
         <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
         {notices()}
-        <Row gap="sm" align="end" wrap>
-          <Box grow>
-            <Input
-              label="Team file"
-              placeholder="a team name, or an absolute path to a .team.json file"
-              value={read(targetDraft)}
-              maxLength={MAX_PROP}
-              onChange={(value) => set(targetDraft, value)}
-              onSubmit={() => openTyped()}
-            />
-          </Box>
-          <Button {...SECONDARY_BUTTON} icon="search" onPress={() => openTyped()}>Open</Button>
-        </Row>
         {known?.unreadableDir === undefined ? null : <Text muted>{clip(`The worker could not read ${known.unreadableDir}.`)}</Text>}
-        {known === null ? null : filePicker(known)}
+        <Row gap="sm" align="end" wrap>
+          <Box grow>{known === null ? null : filePicker(known)}</Box>
+          <Button {...SECONDARY_BUTTON} icon="search" onPress={() => openStartChoice()}>Open</Button>
+        </Row>
+        <Input
+          label="Team file"
+          placeholder="a team name, or an absolute path to a .team.json file"
+          value={read(targetDraft)}
+          maxLength={MAX_PROP}
+          onChange={(value) => {
+            set(startChoice, "");
+            set(targetDraft, value);
+          }}
+          onSubmit={() => openTyped()}
+        />
       </Stack>
     );
   }
@@ -1380,8 +1383,7 @@ function fileLabel(path: string, all: readonly string[]): string {
 }
 
 /**
- * The one control that chooses a file to read. It shows the file the screen holds rather than the
- * last thing pressed, so what the picker says matches the fields above it.
+ * The start picker waits for Open; the file setup picker opens its choice immediately.
  */
 function filePicker(known: TeamList): OrcaNode {
   const found = openFileChoices(known);
@@ -1395,7 +1397,8 @@ function filePicker(known: TeamList): OrcaNode {
       <Text muted>{clip("A team file here has a path too long for this screen to offer; type its path into the Team file box and press Open.")}</Text>
     );
   }
-  const open = read(startingTeam) ? null : openPath();
+  const starting = read(startingTeam);
+  const open = starting ? read(startChoice) : openPath();
   return (
     <Select
       label="Open a team file"
@@ -1403,7 +1406,14 @@ function filePicker(known: TeamList): OrcaNode {
       value={open !== null && paths.includes(open) ? open : undefined}
       options={paths.map((path) => ({ value: path, label: clipProp(fileLabel(path, paths)) }))}
       disabled={read(busy)}
-      onChange={(value) => openTeamFile(value)}
+      onChange={(value) => {
+        if (starting) {
+          set(targetDraft, "");
+          set(startChoice, value);
+        } else {
+          openTeamFile(value);
+        }
+      }}
     />
   );
 }
@@ -1475,6 +1485,12 @@ function openTyped(): void {
     set(target, { path: typed });
     void load();
   }
+}
+
+function openStartChoice(): void {
+  const choice = read(startChoice);
+  if (choice === "") openTyped();
+  else openTeamFile(choice);
 }
 
 /**
@@ -2197,6 +2213,7 @@ function NoTeamFile(): OrcaNode {
 function startNewTeam(): void {
   set(reloadMessage, "");
   set(startingTeam, true);
+  set(startChoice, "");
   set(tab, TAB_TEAM);
   set(targetDraft, "");
   set(listing, null);

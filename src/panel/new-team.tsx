@@ -54,7 +54,7 @@ import {
   type NewTeamPreview,
   type SetMemberResult,
 } from "../shared/protocol.ts";
-import { ORCA_ROOT_DIR_NAME, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, typedTeamFile, type PathRoots } from "../shared/paths.ts";
+import { ORCA_ROOT_DIR_NAME, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, typedTeamFile, type PathRoots } from "../shared/paths.ts";
 import { SECONDARY_BUTTON } from "../shared/button-theme.ts";
 
 /**
@@ -301,7 +301,6 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
       {presetSaid(chosenId, answer)}
       <Input
         label="New team name"
-        placeholder={`a team name, or an absolute path for a new ${TEAM_FILE_SUFFIX} file`}
         value={typed}
         maxLength={MAX_PROP}
         onChange={(value) => set(pathDraft, value)}
