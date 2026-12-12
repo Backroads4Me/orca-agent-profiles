@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
@@ -56,6 +56,7 @@ type World = {
   soulPath: string;
   skillPath: string;
   loopSkillPath: string;
+  editSkillPath: string;
   teamCopyPath: string;
   stablePath: string;
   /** The fake home the worker installs into: `<home>/.agents/skills` and `<home>/.claude/skills` sit under it. */
@@ -208,6 +209,7 @@ async function world(options: {
     soulPath: join(botDir, "SOUL.md"),
     skillPath: join(botDir, "skills", "dispatch", "SKILL.md"),
     loopSkillPath: join(botDir, "skills", "agent-profiles-team-loop", "SKILL.md"),
+    editSkillPath: join(botDir, "skills", "agent-profiles-team", "SKILL.md"),
     teamCopyPath,
     stablePath,
     home: cli.home,
@@ -239,7 +241,7 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
     assert.equal(confirmed.registerTool, true);
     assert.equal(confirmed.botName, BOT_NAME, "the confirm names the bot the way its owner named it");
     assert.equal(confirmed.memberCount, 2, "and says how many members the team carries");
-    // The list is the whole of what the press would do: the four files it writes, each marked by
+    // The list is the whole of what the press would do: the five files it writes, each marked by
     // whether other bytes already stand where they would land. SOUL.md does, so it is the one file
     // the owner is warned about; the rest are new.
     assert.deepEqual(
@@ -248,6 +250,7 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
         { path: subject.soulPath, overwrite: true },
         { path: subject.skillPath, overwrite: false },
         { path: subject.loopSkillPath, overwrite: false },
+        { path: subject.editSkillPath, overwrite: false },
         { path: subject.teamCopyPath, overwrite: false },
       ],
       "the confirm lists every file and marks only the one it replaces",
@@ -262,6 +265,7 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
         { path: subject.soulPath, wrote: true },
         { path: subject.skillPath, wrote: true },
         { path: subject.loopSkillPath, wrote: true },
+        { path: subject.editSkillPath, wrote: true },
         { path: subject.teamCopyPath, wrote: true },
       ],
       registeredTool: true,
@@ -269,6 +273,7 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
     assert.ok(readFileSync(subject.skillPath, "utf8").includes("Dispatch guidance."));
     assert.ok(readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"), "the bot folder gains the team loop skill beside the dispatch skill");
+    assert.ok(readFileSync(subject.editSkillPath, "utf8").includes("name: agent-profiles-team"));
     assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"));
     assert.ok(
       subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add"),
@@ -397,8 +402,8 @@ test("both bundled presets install their lead instructions into a blank bot", as
       if (confirmed.state !== "confirm") continue;
       assert.deepEqual(
         confirmed.files.map((file) => file.path),
-        [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
-        `${preset.id} stays within the four-file install contract`,
+        [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.editSkillPath, subject.teamCopyPath],
+        `${preset.id} stays within the five-file install contract`,
       );
 
       const installed = await subject.ask({
@@ -654,7 +659,7 @@ test("install refuses a pi member whose model was taken away after the confirm",
   }
 });
 
-test("a lead whose dispatch skill is off is handed neither of the two skills a lead reads", async () => {
+test("the dispatch switch leaves only the editing skill installed", async () => {
   const subject = await world({ dispatchSkill: false });
   try {
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
@@ -662,13 +667,30 @@ test("a lead whose dispatch skill is off is handed neither of the two skills a l
     if (confirmed.state !== "confirm") return;
     assert.deepEqual(
       confirmed.files.map((file) => file.path),
-      [subject.soulPath, subject.teamCopyPath],
-      "the one flag covers both skills a lead reads, so the confirm lists neither",
+      [subject.soulPath, subject.editSkillPath, subject.teamCopyPath],
+      "the dispatch flag leaves the independent editing skill enabled",
     );
     const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed");
     assert.equal(existsSync(subject.skillPath), false, "the dispatch skill was not written");
     assert.equal(existsSync(subject.loopSkillPath), false, "and neither was the team loop skill beside it");
+    assert.ok(readFileSync(subject.editSkillPath, "utf8").includes("name: agent-profiles-team"));
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("the editing skill cannot be installed through a linked bot skill folder", async () => {
+  const subject = await world();
+  try {
+    const skills = join(subject.botDir, "skills");
+    const outside = join(subject.home, "outside");
+    mkdirSync(skills, { recursive: true });
+    mkdirSync(outside);
+    symlinkSync(outside, join(skills, "agent-profiles-team"));
+    const answer = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(answer.state, "refused");
+    assert.equal(existsSync(join(outside, "SKILL.md")), false);
   } finally {
     subject.dispose();
   }
@@ -700,6 +722,7 @@ test("byte-identical bot files and an existing tool are left alone", async () =>
       [subject.soulPath, "Choose the right member and explain the handoff."],
       [subject.skillPath, skillText("agent-profiles-dispatch")],
       [subject.loopSkillPath, skillText("agent-profiles-team-loop")],
+      [subject.editSkillPath, skillText("agent-profiles-team")],
       [subject.teamCopyPath, teamText],
     ] as const) {
       mkdirSync(dirname(path), { recursive: true });
@@ -720,6 +743,7 @@ test("byte-identical bot files and an existing tool are left alone", async () =>
         { path: subject.soulPath, wrote: false },
         { path: subject.skillPath, wrote: false },
         { path: subject.loopSkillPath, wrote: false },
+        { path: subject.editSkillPath, wrote: false },
         { path: subject.teamCopyPath, wrote: false },
       ],
       registeredTool: false,
@@ -875,7 +899,7 @@ test("an unchosen folder left by a deleted bot is not read or written", async ()
     if (confirmed.state !== "confirm") return;
     assert.deepEqual(
       confirmed.files.map((file) => file.path),
-      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
+      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.editSkillPath, subject.teamCopyPath],
       "every planned path is inside the live bot's own folder",
     );
     const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
@@ -943,7 +967,7 @@ test("a team file that leaves lead.dispatchSkill out still installs the team loo
     if (confirmed.state !== "confirm") return;
     assert.deepEqual(
       confirmed.files.map((entry) => entry.path),
-      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
+      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.editSkillPath, subject.teamCopyPath],
       "an absent flag plans the same files as the flag being on",
     );
     const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
@@ -985,6 +1009,7 @@ test("installing the same team twice writes no bytes the second time", async () 
         { path: subject.soulPath, wrote: false },
         { path: subject.skillPath, wrote: false },
         { path: subject.loopSkillPath, wrote: false },
+        { path: subject.editSkillPath, wrote: false },
         { path: subject.teamCopyPath, wrote: false },
       ],
       registeredTool: false,
@@ -997,7 +1022,7 @@ test("installing the same team twice writes no bytes the second time", async () 
 
 test("a tool registration the host refused answers partial, and the next install completes it", async () => {
   // The tool is the one step that runs after every byte is on disk, so its failure has to say
-  // both halves truly: the four files landed, the registration did not. The install answers
+  // both halves truly: the five files landed, the registration did not. The install answers
   // `partial` with the host's own words, and a second press reads the disk afresh, finds
   // nothing left to write and the tool still missing, and registers it.
   const subject = await world({ toolsAddFails: true });
@@ -1021,11 +1046,12 @@ test("a tool registration the host refused answers partial, and the next install
         { path: subject.soulPath, wrote: true },
         { path: subject.skillPath, wrote: true },
         { path: subject.loopSkillPath, wrote: true },
+        { path: subject.editSkillPath, wrote: true },
         { path: subject.teamCopyPath, wrote: true },
       ],
       "every file that landed is listed as written",
     );
-    for (const path of [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath]) {
+    for (const path of [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.editSkillPath, subject.teamCopyPath]) {
       assert.ok(existsSync(path), `${path} stands on disk beside the failed registration`);
     }
 
@@ -1045,6 +1071,7 @@ test("a tool registration the host refused answers partial, and the next install
         { path: subject.soulPath, wrote: false },
         { path: subject.skillPath, wrote: false },
         { path: subject.loopSkillPath, wrote: false },
+        { path: subject.editSkillPath, wrote: false },
         { path: subject.teamCopyPath, wrote: false },
       ],
       "and rewrites no byte that already stands",
@@ -1078,6 +1105,7 @@ test("an install of edits promises the team file and the prompt those edits hold
         { path: subject.soulPath, overwrite: true },
         { path: subject.skillPath, overwrite: false },
         { path: subject.loopSkillPath, overwrite: false },
+        { path: subject.editSkillPath, overwrite: false },
         { path: subject.teamCopyPath, overwrite: false },
       ],
       "the edits put the team file on the list, and only a file with other bytes standing there is called an overwrite",

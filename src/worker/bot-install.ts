@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
-import { DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
+import { DISPATCH_SKILL_NAME, SKILL_NAME, TEAM_LOOP_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
 import { assertTestSafePath } from "../shared/paths-node.ts";
 import {
   noExitText,
@@ -162,7 +162,13 @@ function requireDirectory(path: string, fs: WriteFs): void {
 }
 
 function checkWritableParents(botDir: string, fs: WriteFs): void {
-  for (const path of [join(botDir, "skills"), join(botDir, "skills", "dispatch"), join(botDir, "teams")]) {
+  for (const path of [
+    join(botDir, "skills"),
+    join(botDir, "skills", "dispatch"),
+    join(botDir, "skills", TEAM_LOOP_SKILL_NAME),
+    join(botDir, "skills", SKILL_NAME),
+    join(botDir, "teams"),
+  ]) {
     assertTestSafePath(path);
     const kind = fs.entry(path).kind;
     if (kind !== "absent" && kind !== "directory") throw new Error(`${path} is ${kind}, not a directory`);
@@ -368,6 +374,10 @@ async function makePlan(
       bytes: deps.skillBytes(TEAM_LOOP_SKILL_NAME),
     });
   }
+  filesToWrite.push({
+    path: join(botDir, "skills", SKILL_NAME, "SKILL.md"),
+    bytes: deps.skillBytes(SKILL_NAME),
+  });
   filesToWrite.push({ path: teamCopy, bytes: new TextEncoder().encode(team.text) });
 
   const files: Plan["files"] = [];
