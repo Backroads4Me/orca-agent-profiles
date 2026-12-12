@@ -760,6 +760,62 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   }
 });
 
+test("the selected bot folder is validated, remembered, and used on reopen", async () => {
+  const opened: TeamDocumentAnswer = { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) };
+  const requestsSeen: Array<{ action?: string; botFolder?: string }> = [];
+  let installed = false;
+  const requests = answers({
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_CHOICES_REQUEST]: { state: "ready", bots: [{ id: "lead-bot", name: "Coordinator" }] } satisfies BotChoices,
+    [BOT_INSTALL_REQUEST]: (input) => {
+      const request = input as { action?: string; botFolder?: string };
+      requestsSeen.push(structuredClone(request));
+      if (request.botFolder !== "chosen") {
+        return { state: "chooseFolder", bot: "lead-bot", botName: "Coordinator", folders: ["chosen", "wrong"], reason: "Choose the bot folder." } satisfies BotInstallAnswer;
+      }
+      if (request.action === "install") {
+        installed = true;
+        return { state: "installed", bot: "lead-bot", files: [], registeredTool: true } satisfies BotInstallAnswer;
+      }
+      return {
+        state: "confirm", bot: "lead-bot", botName: "Coordinator", memberCount: 2,
+        confirmHash: "token", files: installed ? [] : [{ path: "/fake/team.team.json", overwrite: false }],
+        registerTool: !installed,
+      } satisfies BotInstallAnswer;
+    },
+  });
+  const host = mockHost({ requests });
+  const view = await openPanel(requests, { host });
+  try {
+    await view.press({ type: "Button", text: "Install to bot" });
+    await view.settled();
+    await view.select({ type: "Select", label: "Bot folder" }, "wrong");
+    await view.settled();
+    assert.equal(view.find({ type: "Select", label: "Bot folder" }) !== null, true);
+    assert.deepEqual(view.persisted.storage["selectedBotFolders"] ?? {}, {});
+    await view.select({ type: "Select", label: "Bot folder" }, "chosen");
+    await view.settled();
+    assert.ok(view.find({ type: "Button", text: "Confirm" }));
+    assert.deepEqual(view.persisted.storage["selectedBotFolders"], { "lead-bot": "chosen" });
+    await view.press({ type: "Button", text: "Confirm" });
+    await view.settled();
+    assert.ok(requestsSeen.some((request) => request.action === "install" && request.botFolder === "chosen"));
+    assert.ok(drawn(view).includes("Installed on Coordinator."));
+    assert.deepEqual(view.errors, []);
+  } finally {
+    await view.unmount();
+  }
+  const reopened = await openPanel(requests, { host });
+  try {
+    assert.ok(drawn(reopened).includes("Installed on Coordinator."));
+    assert.equal(reopened.find({ type: "Select", label: "Bot folder" }), null);
+    assert.equal(requestsSeen.at(-1)?.botFolder, "chosen");
+    assert.deepEqual(reopened.errors, []);
+  } finally {
+    await reopened.unmount();
+  }
+});
+
 test("an installed team replaces the install card until an edit, including after reopening", async () => {
   // The panel hides the card after install and restores it on edit. It does not keep score of a
   // press it liked - the panel

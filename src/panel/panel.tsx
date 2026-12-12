@@ -152,6 +152,7 @@ const detail = atom<TeamAnswer | null>(null);
  */
 const bind = atom<BindCommandAnswer | null>(null);
 const botInstall = atom<BotInstallAnswer | null>(null);
+const botFolders = atom<Record<string, string>>("selectedBotFolders", {}, { persist: "storage" });
 /**
  * The bot that already holds the team the screen is reading, and the bytes that answer was given
  * about. The panel asks this of the worker itself - once each time it comes to hold a file, on
@@ -706,9 +707,10 @@ async function askBotHoldsTeam(): Promise<void> {
   if (held.against !== against || changesFor(held.file, held.doc, held.origin).length > 0) return;
   if (chosenBot() === "") return;
   const target = held.aim === undefined ? { path: opened.path } : held.aim;
+  const botFolder = selectedBotFolder(chosenBot());
   let answer: BotInstallAnswer | undefined;
   try {
-    answer = await plugin.request(BOT_INSTALL_REQUEST, { action: "confirm", target }, options());
+    answer = await plugin.request(BOT_INSTALL_REQUEST, { action: "confirm", target, ...(botFolder === undefined ? {} : { botFolder }) }, options());
   } catch {
     return;
   }
@@ -726,20 +728,32 @@ async function askBotHoldsTeam(): Promise<void> {
  * person typed rather than of the file an earlier save left behind. With nothing held, nothing
  * travels beside the file's own name, and the confirm then reads exactly what the install reads.
  */
-async function requestInstall(): Promise<void> {
+function selectedBotFolder(bot: string): string | undefined {
+  const folders = read(botFolders);
+  if (typeof folders !== "object" || folders === null || Array.isArray(folders) || !Object.hasOwn(folders, bot)) return undefined;
+  return typeof folders[bot] === "string" ? folders[bot] : undefined;
+}
+
+async function requestInstall(choice?: string): Promise<void> {
   const opened = read(document);
   const held = read(draft);
   if (opened === null || opened.state !== "document" || held === null) return;
   // With no bot chosen there is no folder to ask the worker about, so the press sends no request;
   // the button stands disabled for the same reason, and a hint beside it says what is missing.
-  if (chosenBot() === "") return;
+  const bot = chosenBot();
+  if (bot === "") return;
   if (held.against !== `${opened.path}|${opened.hash}`) return;
   const target = held.aim === undefined ? { path: opened.path } : held.aim;
-  await askBotInstall(
+  const botFolder = choice ?? selectedBotFolder(bot);
+  const folder = botFolder === undefined ? {} : { botFolder };
+  const answer = await askBotInstall(
     changesFor(held.file, held.doc, held.origin).length > 0
-      ? { action: "confirm", doc: held.doc, baseHash: opened.hash, target }
-      : { action: "confirm", target },
+      ? { action: "confirm", doc: held.doc, baseHash: opened.hash, target, ...folder }
+      : { action: "confirm", target, ...folder },
   );
+  if (choice !== undefined && answer?.state === "confirm" && answer.bot === bot && chosenBot() === bot) {
+    update(botFolders, (folders) => ({ ...folders, [bot]: choice }));
+  }
 }
 
 /**
@@ -777,7 +791,8 @@ async function confirmInstall(): Promise<void> {
       ? "The team file was saved; the install failed: "
       : "The team file already held these bytes; the install failed: ";
   }
-  const answer = await askBotInstall({ action: "install", confirmHash: asked.confirmHash, target });
+  const botFolder = selectedBotFolder(asked.bot);
+  const answer = await askBotInstall({ action: "install", confirmHash: asked.confirmHash, target, ...(botFolder === undefined ? {} : { botFolder }) });
   // Half an act is the one thing this screen may not leave implied: the worker answered the save,
   // so its own words say which half landed before the install stopped.
   if (said !== undefined && (answer?.state === "partial" || answer?.state === "refused")) {
@@ -2462,6 +2477,19 @@ function BotInstallCard(): OrcaNode {
                 Cancel
               </Button>
             </Row>
+          </Stack>
+        ) : answer.state === "chooseFolder" ? (
+          <Stack gap="xs">
+            <Text muted>{clip(answer.reason)}</Text>
+            {answer.folders.length === 0 ? <Text muted>No bot folders are available.</Text> : (
+              <Select
+                label="Bot folder"
+                placeholder="choose the bot's folder"
+                options={answer.folders.filter((folder) => folder.length <= MAX_PROP).map((folder) => ({ value: folder, label: clipProp(folder) }))}
+                disabled={waiting}
+                onChange={(folder) => void requestInstall(folder)}
+              />
+            )}
           </Stack>
         ) : answer.state === "missingBot" ? (
           <Callout tone="warning" title="Create the lead bot first" icon="warning">
