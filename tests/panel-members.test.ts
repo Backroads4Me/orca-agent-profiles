@@ -75,7 +75,7 @@ const BUILDER = {
 
 /** The file's own bytes: what the worker hands over, and what a save would have to match. */
 function fileText(members: readonly Record<string, unknown>[]): string {
-  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Reference team" }, team: TEAM_A, lead: LEAD_A, members }), null, 2)}\n`;
+  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Dev Team" }, team: TEAM_A, lead: LEAD_A, members }), null, 2)}\n`;
 }
 
 type Doc = {

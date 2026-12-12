@@ -35,11 +35,12 @@ with every check passing and its own commit. Nothing is pushed.
   file or enter a path. Suite: 877 tests.
 - [x] Reload visibly reports its progress and result without claiming success after a failure.
   Landed: Reload shows progress, success or issues and preserves check failures. Suite: 878 tests.
-- [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
+- [x] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
   member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
   lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
   (its id may stay), and update tests and README text that name it. Test: choosing the preset draws
   no member name.
+  Landed: the picker hides preset team details and the shipped preset is Dev Team. Suite: 878 tests.
 - [ ] 3) No "What Install would write" block. Remove it from the header in `src/panel/panel.tsx`
   (it lists the draft's changes as raw values, so picking a bot drew "Lead bot: <id>"). Delete the
   code only it uses and its tests. Test: picking a bot draws no line holding its id, and no line

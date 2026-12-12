@@ -131,8 +131,7 @@ import {
 
 import { openNewTeamSection, NewTeamSection, resetNewTeam } from "./new-team.tsx";
 // ---------------------------------------------------------------------------
-// State. The screen is rebuilt from the worker's answers, and the one value here that outlives
-// the panel is the path of the last Open.
+// State. The screen is rebuilt from the worker's answers after a person chooses a team.
 // ---------------------------------------------------------------------------
 /**
  * A line the panel has to say about a request, and which of the two things happened. A worker
@@ -845,7 +844,7 @@ export default function Panel(): OrcaNode {
     const known = read(listing);
     return (
       <Stack gap="md">
-        <NewTeamSection ask={ask} options={options} openFile={openTeamFile} hideTeam />
+        <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
         {notices()}
         <Row gap="sm" align="end" wrap>
           <Box grow>

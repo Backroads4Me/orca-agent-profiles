@@ -366,7 +366,7 @@ function noTeamFileAnswers(): MockRequests {
   return answers({
     [TEAM_STATUS_REQUEST]: { state: "none", searchedFrom: "/project/work" } satisfies TeamAnswer,
     [TEAM_LIST_REQUEST]: { files: [], searchedFrom: "/project/work" } satisfies TeamList,
-    [NEW_TEAM_PREVIEW_REQUEST]: { presets: [{ id: "reference-nine", name: "Reference team", description: "A crew that ships one repository." }] } satisfies NewTeamPreview,
+    [NEW_TEAM_PREVIEW_REQUEST]: { presets: [{ id: "reference-nine", name: "Dev Team", description: "A crew that ships one repository." }] } satisfies NewTeamPreview,
   });
 }
 

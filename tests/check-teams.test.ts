@@ -37,7 +37,7 @@ function lineFor(out: string, label: string): string {
 test("the shipped preset passes with no host facts, and its blanks are reported as unchosen", () => {
   const each = run(["--local", join(repoRoot, "no-such-folder")]);
   assert.equal(each.status, 0, `${each.out}\n${each.err}`);
-  assert.match(each.out, /reference-nine \(Reference team\): structure clean/);
+  assert.match(each.out, /reference-nine \(Dev Team\): structure clean/);
   // A blank agent is the team's own text (amendment 55), so it is counted as unchosen and
   // never among the host rules; a named agent with no host facts is the other way round. The
   // preset names exactly one agent, its team-level fallback's, and a member left wholly
@@ -106,7 +106,7 @@ test("a file that is not JSON fails the run instead of stopping the checker", ()
     const at = lines.findIndex((line) => line.includes("broken.team.json"));
     const under = lines[at + 1] ?? "";
     assert.ok(!under.startsWith("     "), `nothing is reported underneath it: ${under}`);
-    assert.match(each.out, /reference-nine \(Reference team\): structure clean/, "the preset is still checked beside a broken local file");
+    assert.match(each.out, /reference-nine \(Dev Team\): structure clean/, "the preset is still checked beside a broken local file");
   } finally {
     tree.remove();
   }
@@ -124,7 +124,7 @@ test("something that is not a readable file is not reported as a syntax error", 
     assert.match(each.out, /FAIL local\/directory\.team\.json: .*is listed but is not a readable file/);
     assert.match(each.out, /FAIL local\/dangling\.team\.json: .*is listed but is not a readable file/);
     assert.ok(!each.out.includes("not valid JSON"), `a folder and a dangling link are not syntax problems:\n${each.out}`);
-    assert.match(each.out, /reference-nine \(Reference team\): structure clean/, "and the checker still reads the preset beside them");
+    assert.match(each.out, /reference-nine \(Dev Team\): structure clean/, "and the checker still reads the preset beside them");
   } finally {
     tree.remove();
   }

@@ -509,9 +509,9 @@ test("open, it offers a Preset picker filled from newTeamPreview, a New team fil
   }
 });
 
-test("one preset on offer still draws the picker, shows its preview, and lets the create press", async () => {
+test("one preset on offer still draws the picker and lets the create press", async () => {
   // The plugin ships a single preset, so every real create starts from a one-item offer:
-  // the picker must still draw it, carry its preview, and reach the worker with the press.
+  // the picker must still draw it and reach the worker with the press.
   const oneOffered: PreviewAnswer = (input) => {
     const presetId = typeof input?.presetId === "string" ? input.presetId.trim() : "";
     return presetId === PRESET_A.id
@@ -549,6 +549,7 @@ test("choosing a preset asks the worker for that preset without showing its team
     const choice = previewed.filter((input) => input?.presetId === PRESET_A.id).at(-1);
     assert.deepEqual(choice, { presetId: PRESET_A.id }, "the choice is a request for that one preset and for nothing else");
     const onScreen = drawn(view);
+    assert.equal(view.find({ type: "List", label: "Members" }), null);
     for (const name of [PREVIEW_TEAM, ...PREVIEW_MEMBERS]) {
       assert.ok(!onScreen.includes(name));
     }
@@ -578,7 +579,7 @@ test("a preset the worker has no copy for shows the worker's reason and previews
 });
 
 // A person starting a team names it themselves. The box arrives empty, and choosing a preset
-// previews that preset's team without writing any of its names into the box, so the file the
+// asks for that preset without writing any of its names into the box, so the file the
 // create puts down is named by the person and not by the plugin.
 test("the New team name box starts empty, and a chosen preset writes nothing into it", async () => {
   const { requests, previewed } = panelRequests();
@@ -592,7 +593,7 @@ test("the New team name box starts empty, and a chosen preset writes nothing int
     assert.equal(
       await view.valueOf({ type: "Input", label: "New team name" }),
       "",
-      `a chosen preset previews its team without writing that team's name into the box`,
+      `a chosen preset does not write its team's name into the box`,
     );
     assert.ok(
       presetOptions(view).some((option) => option.label === PRESET_A.name),

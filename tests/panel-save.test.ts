@@ -106,7 +106,7 @@ function fileText(
   lead: Record<string, unknown>,
   members: readonly Record<string, unknown>[],
 ): string {
-  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Reference team" }, team, lead, members }), null, 2)}\n`;
+  return `${JSON.stringify(validTeam({ preset: { id: "reference-nine", name: "Dev Team" }, team, lead, members }), null, 2)}\n`;
 }
 
 const TEXT_A = fileText(TEAM_A, LEAD_A, [MEMBER_1, MEMBER_2, MEMBER_3]);

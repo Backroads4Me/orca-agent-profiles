@@ -84,11 +84,11 @@ const NAMED_MEMBER_WHEN =
  */
 export const REFERENCE_TEAM: Preset = {
   id: "reference-nine",
-  name: "Reference team",
+  name: "Dev Team",
   team: {
     schemaVersion: 1,
     team: {
-      name: "Reference team",
+      name: "Dev Team",
       description:
         "A nine-role team that starts with nothing chosen: every member has no agent, no model and no effort until the owner chooses them, and a member whose agent is pi needs a model of its own before the team will install. The panel's Members tab is where each one is chosen.",
     },

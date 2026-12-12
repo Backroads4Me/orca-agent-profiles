@@ -52,7 +52,7 @@ test("a team a new user makes from the shipped preset names no bot and no lead n
   assert.equal("agent" in copy.lead, false, "and it holds no agent for the lead: Orca runs the bot on the agent in its own bot.json");
   // The offer in the picker is still named, because the label belongs to the preset and not to
   // the team the preset hands over.
-  assert.equal(copy.preset?.name, "Reference team", "the preset keeps its own label in the picker");
+  assert.equal(copy.preset?.name, "Dev Team", "the preset keeps its own label in the picker");
   assert.equal(copy.team.name, REFERENCE_TEAM.team.team.name, "and the copy keeps the team name the preset carries");
 });
 

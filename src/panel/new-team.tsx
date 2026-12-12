@@ -17,9 +17,9 @@
 // A press that finds one already out with the worker sends nothing: putting the same bytes down
 // twice is one act done twice, with two answers to show for it. `saved` means the worker wrote the
 // copy at the file it settled on and read it back, so the panel opens that file by the path the
-// answer carries, exactly as a press of Open opens any other, and the next panel of this plugin
-// opens on it. `refused` is the worker answering and declining, which is an answer and
-// not a breakdown: the chosen preset and the typed text stay where they are, and the worker's own
+// answer carries, exactly as a press of Open opens any other. `refused` is the worker answering and
+// declining, which is an answer and not a breakdown: the chosen preset and the typed text stay where
+// they are, and the worker's own
 // reason is what a person reads.
 //
 // The line under the box names the file `Create team` puts down, and it is asked of `typedTeamFile`
@@ -37,10 +37,7 @@ import {
   atom,
   Button,
   Collapsible,
-  Heading,
   Input,
-  List,
-  ListItem,
   Row,
   Select,
   Stack,
@@ -71,10 +68,8 @@ export type NewTeamSectionProps = {
   ask: AskRequest;
   /** The panel's abort signal, so a request still out when Orca closes the panel is dropped. */
   options: () => { signal?: AbortSignal } | undefined;
-  /** Aim the panel at this file the way a press of Open does: the box, the requests, the memory. */
+  /** Aim the panel at this file the way a press of Open does. */
   openFile: (path: string) => void;
-  /** Hide the preset's team while starting a new file. */
-  hideTeam?: boolean;
 };
 
 // The two host limits, the same ones `src/panel/panel.tsx` holds for the rest of the screen: a text
@@ -90,26 +85,8 @@ const clip = (text: string): string => cut(text, MAX_TEXT);
 /** A prop the host validates: labels, options, titles, descriptions. */
 const clipProp = (text: string): string => cut(text, MAX_PROP);
 
-/** Keys for the rows this section draws: positional, as every other list on this screen is. */
-const rowKey = (prefix: string, index: number): string => `${prefix}.${String(index)}`;
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
-const textAt = (holder: Record<string, unknown>, key: string): string => {
-  const value = holder[key];
-  return typeof value === "string" ? value : "";
-};
-
-/** The team name the handed-over copy carries, read from the document rather than validated. */
-const teamNameOf = (document: Record<string, unknown>): string => textAt(asRecord(document["team"]), "name");
-
-/** The member names the handed-over copy carries, in the copy's own order, with the nameless left out. */
-const memberNamesOf = (document: Record<string, unknown>): string[] => {
-  const members = document["members"];
-  if (!Array.isArray(members)) return [];
-  return members.map((entry) => textAt(asRecord(entry), "name")).filter((name) => name !== "");
-};
 
 /** One preset on offer: the id a create is asked with, the name the picker shows, its one description. */
 type OfferedPreset = NewTeamPreview["presets"][number];
@@ -153,7 +130,7 @@ export function resetNewTeam(): void {
   creating = false;
 }
 
-/** Whether the worker handed over a copy of the chosen preset, which is all this screen may preview. */
+/** Whether the worker handed over a copy of the chosen preset. */
 function shownPreview(answer: NewTeamPreview | null): answer is NewTeamPreview & { team: Record<string, unknown> } {
   return answer !== null && answer.refusal === undefined && isRecord(answer.team);
 }
@@ -161,7 +138,7 @@ function shownPreview(answer: NewTeamPreview | null): answer is NewTeamPreview &
 /**
  * What the preset line of the screen says, which is never more than what the worker answered: the
  * listing's own reason, the wait for one preset's answer, the worker's reason that preset has no
- * copy, or the copy's own name and roster. With no copy and no reason the line says the answer
+ * copy. With no copy and no reason the line says the answer
  * carried neither, because a cause chosen here would be a fact nobody established.
  */
 function presetSaid(chosenId: string, answer: NewTeamPreview | null): OrcaNode {
@@ -175,16 +152,7 @@ function presetSaid(chosenId: string, answer: NewTeamPreview | null): OrcaNode {
   if (answer === null) return line("Asking the worker for that preset.");
   if (answer.refusal !== undefined) return line(answer.refusal);
   if (!shownPreview(answer)) return line("The worker answered with no team to preview for that preset.");
-  return (
-    <Stack gap="xs">
-      <Heading level={3}>{clip(teamNameOf(answer.team))}</Heading>
-      <List label="Members">
-        {memberNamesOf(answer.team).map((name, index) => (
-          <ListItem key={rowKey("new-team-member", index)} title={clipProp(name)} />
-        ))}
-      </List>
-    </Stack>
-  );
+  return null;
 }
 
 /** The host options every request the section sends carries: the panel's abort signal. */
@@ -202,10 +170,7 @@ function askForListing(ask: AskRequest, options: AskOptions): void {
 }
 
 /**
- * Open the box the way its title does, and ask for the listing as a press does, so the screen that
- * opens is the one a press leaves rather than a box over an empty picker. `orca plugin check`
- * renders the panel without a gesture, and the fixture that names this screen is mounted open
- * through here; a person's press goes through `onToggle` below.
+ * Open the box and ask for the listing on startup or when New team is pressed.
  */
 export function openNewTeamSection(ask: AskRequest, options: AskOptions): void {
   set(sectionOpen, true);
@@ -270,7 +235,7 @@ function savePathLine(typed: string): string | null {
   return refusal !== undefined ? refusal : `A full path is used as it stands: ${aim.path}.`;
 }
 
-/** The picker, the preview, the new file's box, and the one press that asks for the create. */
+/** The picker, the new file's box, and the one press that asks for the create. */
 function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
   const choosePreset = (presetId: string): void => {
     set(chosen, presetId);
@@ -319,8 +284,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
   const chosenId = read(chosen);
   const typed = read(pathDraft);
   const lastCreate = read(createAnswer);
-  // Whether the worker handed over a copy of the chosen preset, which is all this screen may preview
-  // and the only fact that lets `Create team` be pressed.
+  // Only a copy the worker handed over lets `Create team` be pressed.
   const previewed = shownPreview(answer);
   const declined = lastCreate !== null && lastCreate.status === "refused" ? lastCreate.reason ?? "the worker refused the create" : null;
   const canPress = previewed && typed.trim() !== "" && !read(pending) && !creating;
@@ -334,7 +298,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
         options={offered.map((preset) => ({ value: preset.id, label: clipProp(preset.name) }))}
         onChange={choosePreset}
       />
-      {props.hideTeam && shownPreview(answer) ? null : presetSaid(chosenId, answer)}
+      {presetSaid(chosenId, answer)}
       <Input
         label="New team name"
         placeholder={`a team name, or an absolute path for a new ${TEAM_FILE_SUFFIX} file`}
