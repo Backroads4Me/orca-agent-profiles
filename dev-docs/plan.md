@@ -176,7 +176,6 @@ Round 3 is on local main (commits fd39482 to a2f564e, 877 tests passing, nothing
 **Decisions**
 - Still open from round 2: the preset's "Claude" member; moving the dispatch and team-editing skills
   out of the home skill folders into the bot's folder; untracking `dev-docs/` before publishing.
-- The panel check fixture `dev/panel.check.ts` holds a literal U+FFFD in place of the leading T in 'The team the panel check prints.' (lines 256, 290, 319, 349, 379), copied into `dist/panel.check.ts`. It predates round 3 (commit 9edf8de), the suite does not catch it, and a one-line fix is waiting for your word.
 
 **Choices made for you**
 - The lead's Agent field is removed (round 3 step 1). Orca's own bot settings choose the lead's
