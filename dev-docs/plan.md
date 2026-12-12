@@ -7,8 +7,48 @@ tree is the `pre-overhaul` tag.
 
 ## Current checklist
 
-Round 3, from the owner's live check of 2026-12-11. One step at a time; each lands on local main
+Round 4, from the owner's live check of 2026-12-12. One step at a time; each lands on local main
 with every check passing and its own commit. Nothing is pushed.
+
+- [ ] 1) A start screen. The panel opens the last team file it had open, which it keeps in the
+  plugin's storage (`openedTeamFile` in `src/panel/panel.tsx`), so a person who comes to start a
+  team sees an old one (the owner saw `test-team`) on the Team and Members tabs, and the New team
+  section starts closed (`sectionOpen` starts `false` in `src/panel/new-team.tsx`). Give the panel
+  two screens. With no team open (no remembered file, or the remembered file is gone), the panel
+  shows only the New team section, open, with a short "Open a team" list of the team files found
+  under it: no header card, no tabs, no Members tab. With a team open, the panel is as it is now,
+  and the header gets a "New team" press that goes to the start screen. While the start screen is
+  up, nothing of the previously open team is drawn, and choosing a preset draws nothing of any
+  team until Create. Test: a fresh panel with no remembered file draws the New team section open
+  and no team field; pressing New team from an open team hides every field of that team.
+- [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
+  member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
+  lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
+  (its id may stay), and update tests and README text that name it. Test: choosing the preset draws
+  no member name.
+- [ ] 3) No "What Install would write" block. Remove it from the header in `src/panel/panel.tsx`
+  (it lists the draft's changes as raw values, so picking a bot drew "Lead bot: <id>"). Delete the
+  code only it uses and its tests. Test: picking a bot draws no line holding its id, and no line
+  starting "What Install would write".
+- [ ] 4) An installed team says so and gets out of the way. Reopening the panel worked as round 3
+  built it: the worker's read-only confirm answered, the button was disabled, and "new-bot-2 has
+  this team." sat under it. But the whole "Install to bot" card stayed up with its dimmed filled
+  button, so it still read as a job to do. When the bot holds these bytes and the screen holds no
+  edit, and after "Bot configured", draw one success line in the header instead of the card:
+  "Installed on <bot>." The card comes back on the first edit or when another bot is chosen. Test:
+  after an install, and after a reopen whose confirm says nothing would change, no Install button
+  is drawn and the line is; an edit brings the button back enabled.
+- [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live check
+  under "Needs you".
+
+Round 3 (the lead has no agent, bot names only, short confirm and result, a truthful Install
+button, "Orca default" for blank agents, Install refuses profiles that cannot launch, the lead
+prompt in Orca's SOUL.md shape, and skill rules for task titles and read-only work) landed on local
+main on 2026-12-12 at 877 tests. The owner's live check that night passed install, dispatch and
+SOUL.md: the worker's title began "Verifier:", nothing was installed or built, and SOUL.md kept its
+shape after the first reply. The UI notes from that check are this round.
+
+<details><summary>Round 3 checklist</summary>
 
 - [x] 1) The lead has no agent of its own. Orca runs a bot on the agent in its own `bot.json`, and
   Install never reads `lead.agent`, yet `checkSlot` in `src/shared/schema.ts` exempts only a blank
@@ -135,6 +175,8 @@ routing log) landed on local main on 2026-12-11 with 868 tests passing, and the 
 the same evening installed a fresh bot from the Reference team and dispatched the Verifier on
 Orca's default agent. That check found the problems this round fixes.
 
+</details>
+
 ## UI redesign checklist
 
 The owner's list for the panel redesign. `dev-docs/ui-redesign.md` holds each
@@ -157,35 +199,32 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Round 3 is on local main (commits fd39482 to a2f564e, 877 tests passing, nothing pushed). A Verifier pass over all eight steps found no gaps in the steps. Run this live check.
+Round 4 has not started. Hand Rusty the round's prompt; when it reports, run this live check.
 
 **Live check**
-1. Create a new bot in Orca.
-2. Close and reopen the panel. Under New team, choose the Reference team, type a name and create it.
-3. Pick the new bot in the lead's Bot list. The lead shows no Agent field, and every member's Agent
-   reads "Orca default". No warning shows under the card.
-4. Press Install. The confirm names the bot by name only and says SOUL.md will be replaced and the
-   profiles tool added. Confirm. The card says "Bot configured" and to start a new chat, and the
-   button is disabled.
-5. Close and reopen the panel: the card says the bot has this team.
-6. Start a new chat with the bot and ask it to give the Verifier a small read-only task in a repo
-   you name. The worker's title starts with "Verifier:", the lead names the checkout it ran on,
-   nothing gets installed or built, and SOUL.md is unchanged afterwards.
-7. In the bot's chat, check SOUL.md is still the installed purpose sentence plus '## How I work' after the first reply (step 7 of round 3 is the likely fix; the live check confirms it).
+1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the
+   New team section shows, open, with the team files you can open below it. The tabs are gone.
+2. Choose "Dev Team". No member list appears. Type a name and create it. The new team opens.
+3. Pick a bot. No "What Install would write" line appears.
+4. Press Install, then Confirm. The card is replaced by "Installed on <bot>."
+5. Close and reopen the panel. The header says "Installed on <bot>." and there is no Install button.
+   Change any field: the Install button comes back.
 
 **Decisions**
+- When the panel is reopened, should it go back to the last team you had open (round 4 does this,
+  so step 5 above works), or always start at New team?
+- Pushing: local main is 38 commits ahead of `origin/main`, and the repository is public. Build, type
+  check and 877 tests pass on main. `dev-docs/` is tracked and already on the public remote, so a
+  push publishes these notes too. Push now, or untrack `dev-docs/` first?
 - Still open from round 2: the preset's "Claude" member; moving the dispatch and team-editing skills
-  out of the home skill folders into the bot's folder; untracking `dev-docs/` before publishing.
+  out of the home skill folders into the bot's folder.
 
 **Choices made for you**
-- The lead's Agent field is removed (round 3 step 1). Orca's own bot settings choose the lead's
-  agent, as they already choose its model and effort, and the install never used the field. This
-  is what you asked for on 2026-12-11. A file that still names one opens and saves unchanged.
-- The button colour question is closed: the filled button follows the theme's primary colour,
-  which is blue in your theme. Nobody has seen Orca's stock light theme live.
-- "Start a new chat" is said after every install, because a chat that is already open keeps the
-  prompt, skills and tools it started with. Assumed from how agents load these; step 6 of the live
-  check confirms it.
+- The lead's Agent field is removed. Orca's own bot settings choose the lead's agent, model and
+  effort. A file that still names one opens and saves unchanged.
+- The filled button follows the theme's primary colour, which is blue in your theme.
+- "Start a new chat" is said after every install, because an open chat keeps the prompt, skills and
+  tools it started with.
 - Install replaced the separate Save button. With no bot chosen, edits cannot be saved until one is.
 - The package name `orca-agent-profiles` is unchanged.
 
@@ -440,8 +479,7 @@ the CLI.
   it; nothing checks it.
 
 - Ideas from company-hq (`plugins/company-hq` in JealousGx/orca-plugins, MIT). A
-  read-only clone sits at `/home/ted/src/reference/orca-plugins`, outside this
-  repository; never vendor it, and any code copied from it keeps its MIT
+  read-only clone sits outside this repository; never vendor it, and any code copied from it keeps its MIT
   copyright notice.
   - Fill real model ids from Orca's own catalog, as its `discover` does, rather
     than from typed text.
