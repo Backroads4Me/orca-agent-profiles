@@ -52,7 +52,7 @@ import {
   type TeamList,
   type WorkerStatus,
 } from "../src/shared/protocol.ts";
-import { CONFIRM_HASH, confirmButton, installButton, installConfirm, pressInstall } from "./panel-install.ts";
+import { CONFIRM_HASH, confirmButton, installButton, installConfirm, pressInstall, pressMark } from "./panel-install.ts";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam } from "./team-fixtures.ts";
 
@@ -520,14 +520,15 @@ test("the Install press asks about the edits on screen, and Confirm saves those 
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    const pressed = pressMark(installs);
     await view.press({ type: "Button", text: /^Install/ });
     await view.settled();
     assert.deepEqual(
-      installs.map((input) => (input as { action?: string }).action),
+      installs.slice(pressed).map((input) => (input as { action?: string }).action),
       ["confirm"],
       "the press asked one confirm, and nothing else",
     );
-    const asked = installs[0] as { action?: string; doc?: Record<string, unknown>; baseHash?: string; target?: { path?: string } };
+    const asked = installs[pressed] as { action?: string; doc?: Record<string, unknown>; baseHash?: string; target?: { path?: string } };
     assert.equal((asked.doc?.["team"] as Record<string, unknown>)?.["name"], "Delivery, renamed", "the confirm speaks for the edit on screen, not for the file as it stands");
     assert.equal(asked.baseHash, HASH_A, "it says which bytes the draft was read from");
     assert.deepEqual(asked.target, { path: FILE_A }, "and it speaks for the file on screen");
@@ -538,12 +539,12 @@ test("the Install press asks about the edits on screen, and Confirm saves those 
     assert.equal(saved.length, 1, "Confirm saved the draft");
     assert.deepEqual(saved[0]?.doc, asked.doc, "the very document the confirm was built from");
     assert.deepEqual(
-      installs.map((input) => (input as { action?: string }).action),
+      installs.slice(pressed).map((input) => (input as { action?: string }).action),
       ["confirm", "install"],
       "and the install was asked after the save, never before it",
     );
     assert.deepEqual(
-      installs[1],
+      installs[pressed + 1],
       { action: "install", confirmHash: CONFIRM_HASH, target: { path: FILE_A } },
       "the install carries the digest that confirm handed back",
     );
@@ -563,10 +564,11 @@ test("a save the worker refuses installs nothing and says why the press stopped"
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    const pressed = pressMark(installs);
     await pressInstall(view);
     assert.equal(saved.length, 1, "the Confirm press sent the save");
     assert.deepEqual(
-      installs.map((input) => (input as { action?: string }).action),
+      installs.slice(pressed).map((input) => (input as { action?: string }).action),
       ["confirm"],
       "the refusal stopped the flow: the install was never asked for",
     );
@@ -592,6 +594,7 @@ test("Cancel on the confirm sends no save and no install, and the edits stay on 
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    const pressed = pressMark(installs);
     await view.press({ type: "Button", text: /^Install/ });
     await view.settled();
     assert.ok(confirmButton(view) !== null, "pressing Install drew the confirm a person answers");
@@ -599,7 +602,7 @@ test("Cancel on the confirm sends no save and no install, and the edits stay on 
     await view.press({ type: "Button", text: "Cancel" });
     await view.settled();
     assert.equal(confirmButton(view), null, "Cancel takes the confirm down");
-    assert.deepEqual(installs.map((input) => input.action), ["confirm"], "the screen asked its one confirm and never asked for an install");
+    assert.deepEqual(installs.slice(pressed).map((input) => input.action), ["confirm"], "the screen asked its one confirm and never asked for an install");
     assert.equal(saved.length, 0, "and it sent no save on the way out");
     assert.deepEqual(files.get(FILE_A), { text: TEXT_A, hash: HASH_A }, "the team file still holds the bytes the draft was made from");
     assert.equal(holdsChanges(view), true, "the header still lists what Install would write");
@@ -625,9 +628,10 @@ test("a save that lands before an install the host left incomplete says the file
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    const pressed = pressMark(installs);
     await pressInstall(view);
     assert.deepEqual(
-      installs.map((input) => input.action),
+      installs.slice(pressed).map((input) => input.action),
       ["confirm", "install"],
       "the save landed, so the install was asked for",
     );
@@ -661,9 +665,10 @@ test("a save that lands before a failed install says which half of the press hap
     const view = await openPanel(requests);
     try {
       await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+      const pressed = pressMark(installs);
       await pressInstall(view);
       assert.deepEqual(
-        installs.map((input) => (input as { action?: string }).action),
+        installs.slice(pressed).map((input) => (input as { action?: string }).action),
         ["confirm", "install"],
         `a ${status} save is an answer that worked, so the install was asked for`,
       );
@@ -1182,13 +1187,14 @@ test("Discard changes clears the save the worker refused along with the edits", 
   const view = await openPanel(requests);
   try {
     await view.type(await field(view, "team", "Name"), "Delivery, renamed", { replace: true });
+    const pressed = pressMark(installs);
     await pressInstall(view);
     assert.ok(pressErrorLines(view, reason).length > 0, "the refusal of the save stands on the screen");
     await view.press({ type: "Button", text: "Discard changes" });
     await view.settled();
     assert.deepEqual(pressErrorLines(view, reason), [], "Discard takes the refusal down with the edits");
     assert.equal(holdsChanges(view), false, "and the fields are back to what the file says");
-    assert.deepEqual(installs.map((input) => (input as { action?: string }).action), ["confirm"], "and nothing was installed after the refusal");
+    assert.deepEqual(installs.slice(pressed).map((input) => (input as { action?: string }).action), ["confirm"], "and nothing was installed after the refusal");
   } finally {
     await view.unmount();
   }

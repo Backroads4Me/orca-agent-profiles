@@ -55,11 +55,19 @@ with every check passing and its own commit. Nothing is pushed.
   gone, and the card says "Save the team and install it on the lead bot." One test compares every
   line the card and the callout draw against the lines this step names. Suite: 871 tests, all
   passing.
-- [ ] 4) Install's button tells the truth. After "Bot configured" the button is disabled until the
+- [x] 4) Install's button tells the truth. After "Bot configured" the button is disabled until the
   next edit. On opening a team, on Reload and after an install, the panel asks the worker's
   read-only `confirm` once; when it says nothing would change, the card says "<bot> has this team"
   and the button stays disabled until an edit. Test: install, then the button is disabled; edit a
   field, then it is enabled.
+  Landed: the panel asks the worker's read-only `confirm` itself when it comes to hold a file, on
+  Reload and after an install, and while that answer says these bytes change nothing the card says
+  "<bot> has this team" and the button is disabled; the press whose answer is "Bot configured" is
+  disabled the same way, and either stands down until the next edit, which is the screen holding
+  bytes the worker was never shown. The ask travels the same confirm path a press does and carries
+  no document, so it speaks for the bytes on disk. One test installs, reads the disabled button,
+  Reloads to show the claim outlives the result line, and edits a field to bring the press back.
+  Suite: 872 tests, all passing.
 - [ ] 5) Blank agent pickers say what blank means. A member's Agent picker offers "Orca default"
   (value: blank) and shows it when the file names no agent, instead of the "choose an agent"
   placeholder in `choiceControl`. A fallback's Agent picker keeps "None", because a fallback needs

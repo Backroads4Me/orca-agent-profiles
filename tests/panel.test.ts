@@ -54,7 +54,7 @@ import { buttonStyleOf, type ButtonStyle } from "../src/shared/button-theme.ts";
 import type { ButtonProps } from "orca";
 import * as worker from "../src/worker/main.ts";
 import { installedAgentChoices, ownerBots, validTeam, validTeamText } from "./team-fixtures.ts";
-import { installButton, installConfirm, pressInstall } from "./panel-install.ts";
+import { confirmButton, installButton, installConfirm, pressInstall, pressMark } from "./panel-install.ts";
 
 const CHECKED_TEAM = "/project/work/team.team.json";
 
@@ -673,6 +673,7 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   }));
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    const pressed = pressMark(inputs);
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
     assert.deepEqual(
@@ -686,17 +687,25 @@ test("the confirm and the result of an install draw exactly the lines the plan c
     );
     assert.ok(view.find({ type: "Button", text: "Confirm" }) !== null, "Confirm stands under the question");
     assert.ok(view.find({ type: "Button", text: "Cancel" }) !== null, "and Cancel closes it without a request of any kind");
-    assert.equal(inputs.length, 1, "the first press asked one confirm, and it wrote nothing");
     assert.deepEqual(
-      inputs[0],
+      inputs.slice(pressed).map((input) => (input as { action?: string }).action),
+      ["confirm"],
+      "the first press asked one confirm, and it wrote nothing",
+    );
+    assert.deepEqual(
+      inputs[pressed],
       { action: "confirm", target: { path: CHECKED_TEAM } },
       "a screen holding no edit has no document to carry, so the file on disk is what it speaks for",
     );
 
     await view.press({ type: "Button", text: "Confirm" });
     await view.settled();
-    assert.equal(inputs.length, 2, "the owner confirms with a separate press");
-    assert.deepEqual(inputs[1], { action: "install", confirmHash: "confirm-token", target: { path: CHECKED_TEAM } });
+    assert.deepEqual(
+      inputs.slice(pressed).map((input) => (input as { action?: string }).action),
+      ["confirm", "install", "confirm"],
+      "the owner confirms with a separate press, and the screen then asks the worker its own read-only confirm to learn that the press is spent",
+    );
+    assert.deepEqual(inputs[pressed + 1], { action: "install", confirmHash: "confirm-token", target: { path: CHECKED_TEAM } });
     assert.deepEqual(
       linesOf(view, "Callout", "Bot configured"),
       ["Start a new chat with Coordinator so it picks up the team."],
@@ -705,8 +714,9 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   } finally {
     await view.unmount();
   }
-  // A press with nothing to write is the one confirm that is no question at all: the bot holds these
-  // bytes already, so the card says that and offers nothing to change.
+  // Nothing to write is a fact the panel can have before anyone presses: it asked the worker's
+  // read-only confirm when it came to hold the file, so the card says the bot holds these bytes,
+  // asks no question, and offers the press that would have found the fact out disabled.
   const resting = await openPanel(answers({
     [TEAM_DOCUMENT_REQUEST]: opened,
     [BOT_CHOICES_REQUEST]: coordinator,
@@ -722,15 +732,91 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   }));
   try {
     assert.equal(await showTab(resting, "team"), true, "a team's Team tab is reachable");
-    await resting.press({ type: "Button", text: "Install to bot" });
-    await resting.settled();
     assert.deepEqual(
       linesOf(resting, "Card", "Install to bot"),
-      ["Coordinator already has this team."],
+      ["Coordinator has this team."],
       "nothing would change, so the card says the bot has this team and asks nothing",
     );
+    assert.equal(installButton(resting)?.disabled, true, "and the press that would change nothing is disabled, not offered");
   } finally {
     await resting.unmount();
+  }
+});
+
+test("Install's button tells the truth: it is disabled once the bot has the team, and an edit brings it back", async () => {
+  // The one check this step is judged by: install, then the button is disabled; edit a field, then
+  // it is enabled. The disable is not this screen keeping score of a press it liked - the panel
+  // asks the worker's read-only `confirm` for itself once on opening a team, once on Reload and
+  // once after an install, and the press stands down while the worker says these bytes change
+  // nothing. A second Reload is what proves the claim outlives the result line that came from the
+  // press, because Reload takes that line down and the panel asks again.
+  const opened: TeamDocumentAnswer = {
+    state: "document",
+    path: CHECKED_TEAM,
+    text: validTeamText(),
+    hash: "a".repeat(64),
+  };
+  const coordinator: BotChoices = { state: "ready", bots: [{ id: "lead-bot", name: "Coordinator" }] };
+  // The fact under test is whether the bot holds this team, so the fake answers from it and from
+  // nothing else: while the bot does not have the team a confirm names the file it would write,
+  // and once the install has landed it names no file and asks for no tool, which is exactly what
+  // the panel is told to read as "this press would change nothing".
+  let botHoldsThisTeam = false;
+  const view = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_CHOICES_REQUEST]: coordinator,
+    [BOT_INSTALL_REQUEST]: (input) => {
+      const request = input as { action?: string };
+      if (request.action === "install") {
+        botHoldsThisTeam = true;
+        return {
+          state: "installed",
+          bot: "lead-bot",
+          files: [{ path: "/fake/.orca/bots/lead-bot/teams/Test team.team.json", wrote: true }],
+          registeredTool: true,
+        } satisfies BotInstallAnswer;
+      }
+      return botHoldsThisTeam
+        ? { state: "confirm", bot: "lead-bot", botName: "Coordinator", memberCount: 2, confirmHash: "spent", files: [], registerTool: false } satisfies BotInstallAnswer
+        : {
+            state: "confirm",
+            bot: "lead-bot",
+            botName: "Coordinator",
+            memberCount: 2,
+            confirmHash: "to-install",
+            files: [{ path: "/fake/.orca/bots/lead-bot/teams/Test team.team.json", overwrite: false }],
+            registerTool: false,
+          } satisfies BotInstallAnswer;
+    },
+  }));
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    assert.equal(installButton(view)?.disabled, false, "a team the bot does not hold yet can be installed");
+    assert.deepEqual(linesOf(view, "Card", "Install to bot"), [], "and the card says nothing about a bot that does not hold it");
+
+    await view.press({ type: "Button", text: "Install to bot" });
+    await view.settled();
+    assert.ok(confirmButton(view) !== null, "the press asks its question first, as ever");
+    await view.press({ type: "Button", text: "Confirm" });
+    await view.settled();
+    assert.ok(view.find({ type: "Callout", label: "Bot configured" }) !== null, "the install answered");
+    assert.equal(installButton(view)?.disabled, true, "install, then the button is disabled");
+
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.equal(view.find({ type: "Callout", label: "Bot configured" }), null, "Reload takes the spent press's result line down");
+    assert.deepEqual(
+      linesOf(view, "Card", "Install to bot"),
+      ["Coordinator has this team."],
+      "the card still says the bot has this team, now on the strength of the confirm the panel asked for itself",
+    );
+    assert.equal(installButton(view)?.disabled, true, "and the button stays disabled while that is what the worker says");
+
+    await view.type(await teamNameBox(view), "Test team, renamed", { replace: true });
+    assert.equal(installButton(view)?.disabled, false, "edit a field, then it is enabled");
+    assert.deepEqual(linesOf(view, "Card", "Install to bot"), [], "and the card stops claiming the bot holds bytes nobody saved");
+  } finally {
+    await view.unmount();
   }
 });
 

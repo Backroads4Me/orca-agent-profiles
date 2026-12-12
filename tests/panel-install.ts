@@ -64,3 +64,15 @@ export async function pressInstall(view: TestPanel): Promise<void> {
   await view.press({ type: "Button", text: "Confirm" });
   await view.settled();
 }
+
+/**
+ * Where a test's own presses begin in a record of every install request the panel made.
+ *
+ * The panel asks the worker's read-only `confirm` for itself each time it comes to hold a file, on
+ * Reload and after an install, so a record of every install request holds the screen's own asking
+ * before anyone pressed anything. A test takes this mark before it presses and reads the record
+ * from there, so its claim about a press stays a claim about that press alone.
+ */
+export function pressMark(asked: readonly unknown[]): number {
+  return asked.length;
+}

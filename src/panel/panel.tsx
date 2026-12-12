@@ -158,6 +158,19 @@ const detail = atom<TeamAnswer | null>(null);
 const bind = atom<BindCommandAnswer | null>(null);
 const botInstall = atom<BotInstallAnswer | null>(null);
 /**
+ * The bot that already holds the team the screen is reading, and the bytes that answer was given
+ * about. The panel asks this of the worker itself - once each time it comes to hold a file, on
+ * opening a team, on Reload, and once after an install - because the press that would find the
+ * same fact out is a press that writes nothing, and a person should not have to spend it to learn
+ * that the bot is configured. The answer names the bot the way its owner named it, so the card can
+ * say who has the team without a bot id.
+ *
+ * No answer is no claim: a question the worker never answered, an answer about bytes nobody is
+ * looking at now, and a screen holding edits are each a reason to leave the press standing ready
+ * and the card silent. Only the worker's own "these bytes change nothing" takes the press away.
+ */
+const botHoldsTeam = atom<{ against: string; bot: string; botName: string } | null>(null);
+/**
  * What this computer can offer a profile, as the worker's last host gather answered it:
  * the installed agents, each with the models and efforts it offers. The panel asks no host
  * command of its own; `agentChoices` is the panel's only window onto the host, and it is
@@ -597,6 +610,9 @@ async function load(): Promise<void> {
       // reaches through no door but this one, so a Reload re-reads the listing with the file.
       ask(BOT_CHOICES_REQUEST, () => plugin.request(BOT_CHOICES_REQUEST, undefined, options()), (next) => set(botChoices, next)),
     ]);
+    // With the file in hand, the panel asks its own read-only question about it. It waits for the
+    // answers above because the bytes the document hands over are the bytes the question is about.
+    await askBotHoldsTeam();
   } finally {
     // Every request has come back by now, answered or not, which is what lets the body tell
     // "still waiting" apart from "asked and got nothing".
@@ -720,6 +736,41 @@ async function askBotInstall(input: BotInstallInput): Promise<BotInstallAnswer |
 }
 
 /**
+ * The one question the panel asks for itself: would a press of Install change anything at all?
+ *
+ * The worker's `confirm` answers this and writes nothing, so the card can say the bot already has
+ * this team before anyone spends a press finding it out, and the press can stand disabled while
+ * that is what the worker says. It travels without a document because the bytes it speaks for are
+ * the ones on disk: a screen holding edits would install something the file does not say yet, so
+ * its answer is no answer and the question is not asked. With no bot chosen there is no folder to
+ * look in, so nothing is asked either.
+ *
+ * A question the worker did not answer is not a fault in the file, so it is not added to the lines
+ * that name failed requests: the press simply stays ready, which is what the screen did before it
+ * ever asked.
+ */
+async function askBotHoldsTeam(): Promise<void> {
+  set(botHoldsTeam, null);
+  const opened = read(document);
+  const held = read(draft);
+  if (opened === null || opened.state !== "document" || held === null) return;
+  const against = `${opened.path}|${opened.hash}`;
+  if (held.against !== against || changesFor(held.file, held.doc, held.origin).length > 0) return;
+  if (chosenBot() === "") return;
+  const target = held.aim === undefined ? { path: opened.path } : held.aim;
+  let answer: BotInstallAnswer | undefined;
+  try {
+    answer = await plugin.request(BOT_INSTALL_REQUEST, { action: "confirm", target }, options());
+  } catch {
+    return;
+  }
+  if (answer === undefined || answer.state !== "confirm" || !nothingWouldChange(answer)) return;
+  // The bytes are named at the answer, so an answer that arrives after the screen moved on to
+  // another file describes a file nobody is looking at and is read as no answer at all.
+  set(botHoldsTeam, { against, bot: answer.bot, botName: answer.botName });
+}
+
+/**
  * One press of Install: ask the worker which files these bytes would put down, and draw the short
  * list for the owner to confirm. This press writes nothing; `confirmInstall` is the write.
  *
@@ -784,6 +835,9 @@ async function confirmInstall(): Promise<void> {
   if (said !== undefined && (answer?.state === "partial" || answer?.state === "refused")) {
     set(botInstall, { ...answer, reason: `${said}${answer.reason}` });
   }
+  // The bot holds these bytes now, so the panel asks its own question again: the answer is what
+  // keeps the press disabled, in the worker's words rather than this screen's memory of a press.
+  if (answer?.state === "installed") await askBotHoldsTeam();
 }
 // ---------------------------------------------------------------------------
 // The drawing.
@@ -795,6 +849,10 @@ export function setup(ctx: PanelContext): () => void {
   // the panel that was closed still holding what somebody typed into it.
   set(draft, null);
   set(saveResult, null);
+  // and with no standing claim about a bot: which bot holds which bytes is a fact this run has to
+  // ask about, and a remembered one would be the previous panel's answer about a file this one has
+  // not read.
+  set(botHoldsTeam, null);
   // A run also starts on the Team tab: which tab a person left open belongs to the panel that was
   // closed, not to the one that opens.
   set(tab, TAB_TEAM);
@@ -2225,6 +2283,24 @@ function installHoldsTheFill(): boolean {
 }
 
 /**
+ * The bot these bytes are already installed on, in the words the card says it in, or nothing when
+ * the panel holds no such answer.
+ *
+ * The worker's answer is about the bytes it was shown, so it is read only while the screen still
+ * holds those very bytes: another file, or an edit nobody saved, is a different thing to install,
+ * and the press that would write it stands ready.
+ */
+function botHoldsTheseBytes(): string | null {
+  const held = read(botHoldsTeam);
+  if (held === null) return null;
+  const opened = read(document);
+  if (opened === null || opened.state !== "document") return null;
+  if (held.against !== `${opened.path}|${opened.hash}`) return null;
+  if (changesForDraft().length > 0) return null;
+  return confirmBotWords(held);
+}
+
+/**
  * The one card that puts this team on the lead's bot.
  *
  * One button, one confirm, two presses. The press of Install asks the worker what would change and
@@ -2234,6 +2310,13 @@ function installHoldsTheFill(): boolean {
  * those bytes; Cancel closes the question without a request of any kind, so a screen that was only
  * looked at has written nothing. Where nothing would change, the card says the bot already has this
  * team rather than asking the question again.
+ *
+ * A person never has to spend a press to find that out. The panel asks the same read-only question
+ * of the worker when it comes to hold a file, on Reload and after an install, and while the worker
+ * says these bytes change nothing the press is disabled and the card names the bot that has this
+ * team. A press that has been spent - the one whose answer is "Bot configured" - is disabled the
+ * same way. Either stands until the next edit, because an edit is the screen holding bytes the
+ * worker was never shown, and the write the person means is a live one again.
  *
  * No path and no member count is drawn. What the press writes is the plan the worker made, and the
  * person chooses that plan by pressing Confirm, not by reading a list of files back to it. The bot
@@ -2252,23 +2335,27 @@ function BotInstallCard(): OrcaNode {
   const opened = read(document);
   const hasDocument = opened !== null && opened.state === "document";
   const chosen = chosenBot() !== "";
+  const settled = botHoldsTheseBytes();
+  const spent = answer?.state === "installed";
   return (
     <Card title="Install to bot" description={clipProp("Save the team and install it on the lead bot.")}>
       <Stack gap="sm">
-        {/* While a confirm stands this press is disabled: the question on screen is the one the person
-            was asked about, and answering it is the next thing to do. With no bot chosen the press
-            has no folder to write into, so it waits for the picker and says what it waits for. */}
+        {/* Four things take this press away, each for a reason a person can act on: a confirm
+            stands, so the question on screen is the one to answer; no bot is chosen, so there is
+            no folder to write into and the line beside the button says what it waits for; the
+            worker's own read-only answer says these bytes would change nothing, which an edit ends;
+            or this very press has been spent, and the bot is configured. */}
         <Row gap="sm" align="center" wrap>
           <Button
             {...(installHoldsTheFill() ? PRIMARY_BUTTON : SECONDARY_BUTTON)}
-            disabled={waiting || confirming || !hasDocument || !chosen}
+            disabled={waiting || confirming || !hasDocument || !chosen || spent || settled !== null}
             onPress={() => void requestInstall()}
           >
             Install to bot
           </Button>
           {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : null}
         </Row>
-        {answer === null ? null : answer.state === "confirm" ? (
+        {answer === null ? (settled === null ? null : <Text muted>{clip(`${settled} has this team.`)}</Text>) : answer.state === "confirm" ? (
           <Stack gap="xs">
             {/* The question this press asks, in the words a person answers it with. A bot that
                 already holds every byte is told so instead of being asked the question again. */}
