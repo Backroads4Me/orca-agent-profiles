@@ -22,7 +22,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mockEditorHost } from "orca/testing";
-import ts from "typescript";
+// The parser below needs the classic compiler API (`createSourceFile`, the `isX` node
+// guards). TypeScript 7.0 ships only the CLI and drops that API, so it comes from the
+// republished 6.0 the 7.0 release notes name for this case. `tsc` itself is 7.0.2.
+import ts from "@typescript/typescript6";
 
 import { BROWSER_FILE_LIMIT_BYTES, EDITOR_ENTRY, EDITOR_OUT, EDITOR_STYLES } from "../dev/browser-targets.ts";
 import { tempTree } from "../dev/fixtures.ts";
