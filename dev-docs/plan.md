@@ -67,10 +67,12 @@ with every check passing and its own commit. Nothing is pushed.
   words>"` to `worker-start` (Orca titles the worker from the spec's first line otherwise, which is
   how the Verifier showed as "Team role instructions: ..."), and never put a label in front of the
   instructions in `--spec`; report a profile with no agent as "Orca's default agent (<id>), because
-  the profile names no agent". In both skills: a member launched with `writes: false` changes
-  nothing, which includes installing packages, building and running setup; when the task needs any
-  of that, stop and ask the owner, or launch a member that writes in its own worktree. Name the
-  checkout and commit the worker will run on in the brief, and say it in the report.
+  the profile names no agent". In both skills (the owner chose this on 2026-12-12): `writes:
+  false` means no change to tracked files, no commit and no push. Installing dependencies, building
+  and running setup into ignored paths is allowed, but only in the worker's own worktree
+  (`new-child`), never in a checkout someone else is using; a `writes: false` worker that needs no
+  install or build may still run on `path:<repo>`. Anything beyond that, the lead stops and asks the
+  owner. Name the checkout and commit the worker will run on in the brief, and say it in the report.
 - [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live check
   under "Needs you".
 
@@ -117,9 +119,6 @@ Round 3 has not started. Hand Rusty the round's prompt; when it reports, run thi
    nothing gets installed or built, and SOUL.md is unchanged afterwards.
 
 **Decisions**
-- The Verifier runs builds and tests, which write files (`node_modules`, `dist`), yet the preset
-  marks it `writes: false`, so it runs in an existing checkout. Keep it read-only (it reports a
-  missing build as a blocker), or let it write in its own worktree?
 - Still open from round 2: the preset's "Claude" member; moving the dispatch and team-editing skills
   out of the home skill folders into the bot's folder; untracking `dev-docs/` before publishing.
 
