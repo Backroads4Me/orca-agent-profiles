@@ -93,9 +93,8 @@ async function run(deps: BotListDeps, args: readonly string[]): Promise<CliResul
 /**
  * The owner's bots, as `orca-ide bot list --json` reports them: `.result.bots[]`, each record
  * carrying at least an `id`, and a `name` the owner typed. The listing holds no folder field, so
- * the owner chooses a folder and the worker checks its id; this listing answers only who the bots
- * are. A listing that could not be read, or that arrived without one, is a `failed` carrying the
- * reason rather than an empty list, because the two say different things to a screen.
+ * the worker finds a folder by its bot id. A listing that could not be read, or that arrived
+ * without one, is a `failed` carrying the reason rather than an empty list.
  */
 export async function listBots(deps: BotListDeps): Promise<BotChoices> {
   const listArgs = ["bot", "list", "--json"];
@@ -117,8 +116,7 @@ export async function listBots(deps: BotListDeps): Promise<BotChoices> {
  * carries at least an `id`, and the record is matched by that id. The `name` is the owner's
  * own word for the bot and is kept as it arrives, blank when the record carries none; the id
  * is never used as a name, because it is what a command names a bot by, not a word the owner
- * reads. The listing holds no folder field, so the owner chooses a folder and the worker reads
- * only its `bot.json`.
+ * reads. The listing holds no folder field.
  */
 function botRecords(value: unknown): Array<{ id: string; name: string }> | undefined {
   const records = Array.isArray(value)
@@ -311,25 +309,35 @@ async function makePlan(
   requireDirectory(botsDir, deps.writeFs);
   const folders = deps.readFs.list(botsDir);
   if (folders === undefined) return { state: "refused", reason: `could not list bot folders under ${botsDir}` };
-  const chooseFolder = (reason: string): BotInstallAnswer => ({ state: "chooseFolder", bot: botId, botName, folders, reason });
-  if (botFolder === undefined || botFolder === "") return chooseFolder(`Choose the folder for bot ${botNamed}.`);
-  if (basename(botFolder) !== botFolder || botFolder === "." || botFolder === ".." || !folders.includes(botFolder)) {
-    return chooseFolder(`The chosen folder for bot ${botNamed} is not available. Choose it again.`);
+  const matches = folders.filter((folder) => {
+    if (basename(folder) !== folder || folder === "." || folder === "..") return false;
+    const dir = join(botsDir, folder);
+    const metadata = join(dir, "bot.json");
+    assertTestSafePath(metadata);
+    if (deps.writeFs.entry(dir).kind !== "directory" || deps.writeFs.entry(metadata).kind !== "file") return false;
+    try {
+      const bytes = deps.writeFs.readNoFollow(metadata);
+      const claim: unknown = bytes === undefined ? undefined : JSON.parse(new TextDecoder().decode(bytes));
+      return typeof claim === "object" && claim !== null && (claim as { id?: unknown }).id === botId;
+    } catch {
+      return false;
+    }
+  });
+  if (matches.length === 0) {
+    return { state: "refused", reason: `Could not find a readable folder for bot ${botNamed} under ${botsDir}.` };
   }
-  const botDir = join(botsDir, botFolder);
+  const selected = matches.length === 1 ? matches[0] : matches.find((folder) => folder === botFolder);
+  if (selected === undefined) {
+    return {
+      state: "chooseFolder",
+      bot: botId,
+      botName,
+      folders: matches.sort(),
+      reason: `More than one folder identifies bot ${botNamed}. Choose its folder.`,
+    };
+  }
+  const botDir = join(botsDir, selected);
   requireDirectory(botDir, deps.writeFs);
-  const metadata = join(botDir, "bot.json");
-  if (deps.writeFs.entry(metadata).kind !== "file") return chooseFolder(`The chosen folder has no readable bot.json for ${botNamed}.`);
-  let claim: unknown;
-  try {
-    const text = deps.readFs.read(metadata);
-    claim = text === undefined ? undefined : JSON.parse(text);
-  } catch {
-    claim = undefined;
-  }
-  if (typeof claim !== "object" || claim === null || (claim as { id?: unknown }).id !== botId) {
-    return chooseFolder(`The chosen folder does not identify bot ${botNamed}. Choose its folder.`);
-  }
   checkWritableParents(botDir, deps.writeFs);
 
   const teamName = teamFileName(team.team.team.name);

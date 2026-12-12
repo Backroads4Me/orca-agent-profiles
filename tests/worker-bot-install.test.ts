@@ -63,7 +63,6 @@ type World = {
   home: string;
   ask(input: BotInstallInput): Promise<BotInstallAnswer>;
   askRaw(input: BotInstallInput): Promise<BotInstallAnswer>;
-  metadataReads(): string[];
   /** The save a Confirm press sends first: the panel's one write path, asked of the same worker. */
   save(input: SaveDocumentInput): Promise<SetMemberResult>;
   calls(): ReturnType<ReturnType<typeof fakeCli>["calls"]>;
@@ -168,7 +167,6 @@ async function world(options: {
         : { stdout: "" },
   });
 
-  const reads: string[] = [];
   const deps: WorkerDeps = {
     env: {
       ...cli.env,
@@ -178,13 +176,7 @@ async function world(options: {
     cwd: tree.dir,
     selfDir: join(tree.dir, "plugin-self"),
     roots,
-    readFs: {
-      ...nodeReadFs,
-      read(path) {
-        if (path.endsWith("/bot.json")) reads.push(path);
-        return nodeReadFs.read(path);
-      },
-    },
+    readFs: nodeReadFs,
     writeFs: nodeWriteFs,
     serverBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"stable server\");\n"),
     skillBytes: (name) => new TextEncoder().encode(`---\nname: ${name}\n---\n\nDispatch guidance.\n`),
@@ -214,10 +206,9 @@ async function world(options: {
     stablePath,
     home: cli.home,
     async ask(input) {
-      return askRaw({ ...input, botFolder: input.botFolder ?? BOT_FOLDER });
+      return askRaw(input);
     },
     askRaw,
-    metadataReads: () => [...reads],
     async save(input) {
       const request = orca.requests.get(SAVE_DOCUMENT_REQUEST);
       if (request === undefined) throw new Error("the worker did not register the save request");
@@ -832,15 +823,15 @@ test("an id no bot carries is refused with guidance to name an existing bot", as
   }
 });
 
-test("a missing selected bot folder asks for a choice and writes nothing", async () => {
+test("a missing bot folder is refused without writing", async () => {
   const subject = await world({ folders: "noId" });
   try {
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
-    assert.equal(confirmed.state, "chooseFolder");
-    assert.ok(confirmed.state === "chooseFolder" && confirmed.reason.includes(BOT_NAME));
-    assert.ok(confirmed.state === "chooseFolder" && !confirmed.reason.includes(BOT_ID));
+    assert.equal(confirmed.state, "refused");
+    assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_NAME));
+    assert.ok(confirmed.state === "refused" && !confirmed.reason.includes(BOT_ID));
     const installed = await subject.ask({ action: "install", confirmHash: "anything", target: { path: subject.teamPath } });
-    assert.equal(installed.state, "chooseFolder", "install asks for a folder without writing");
+    assert.equal(installed.state, "refused");
     assert.equal(existsSync(subject.soulPath), false);
     assert.equal(existsSync(join(subject.botDir, "teams")), false);
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools"));
@@ -849,30 +840,65 @@ test("a missing selected bot folder asks for a choice and writes nothing", async
   }
 });
 
-test("only the owner's chosen bot folder is inspected", async () => {
+test("ambiguous bot folders require a valid choice before installing", async () => {
   const subject = await world({ folders: "duplicate" });
   try {
     const unchosen = await subject.askRaw({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(unchosen.state, "chooseFolder");
-    assert.deepEqual(subject.metadataReads(), []);
+    assert.deepEqual(unchosen.state === "chooseFolder" && unchosen.folders, [BOT_FOLDER, `${BOT_FOLDER}-copy`]);
     const traversal = await subject.askRaw({ action: "confirm", target: { path: subject.teamPath }, botFolder: "../elsewhere" });
     assert.equal(traversal.state, "chooseFolder");
-    assert.deepEqual(subject.metadataReads(), []);
-    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath }, botFolder: BOT_FOLDER });
     assert.equal(result.state, "confirm");
-    assert.deepEqual(subject.metadataReads(), [join(subject.botDir, "bot.json")]);
     assert.equal(existsSync(subject.soulPath), false);
+    if (result.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: result.confirmHash, target: { path: subject.teamPath }, botFolder: BOT_FOLDER });
+    assert.equal(installed.state, "installed");
+    assert.equal(existsSync(subject.soulPath), true);
+    assert.equal(existsSync(join(subject.botsDir, `${BOT_FOLDER}-copy`, "SOUL.md")), false);
   } finally {
     subject.dispose();
   }
   const wrong = await world({ folders: "noId" });
   try {
     const result = await wrong.askRaw({ action: "confirm", target: { path: wrong.teamPath }, botFolder: "verifier" });
-    assert.equal(result.state, "chooseFolder");
-    assert.deepEqual(wrong.metadataReads(), [join(wrong.botsDir, "verifier", "bot.json")]);
+    assert.equal(result.state, "refused");
     assert.equal(existsSync(wrong.soulPath), false);
   } finally {
     wrong.dispose();
+  }
+});
+
+test("linked bot folders and metadata are not used as matches", async () => {
+  const subject = await world();
+  try {
+    symlinkSync(subject.botDir, join(subject.botsDir, "linked-lead"));
+    const linkedMetadata = join(subject.botsDir, "linked-metadata");
+    mkdirSync(linkedMetadata);
+    symlinkSync(join(subject.botDir, "bot.json"), join(linkedMetadata, "bot.json"));
+    const answer = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(answer.state, "confirm");
+    assert.equal(existsSync(subject.soulPath), false);
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a new duplicate after confirmation stops the install", async () => {
+  const subject = await world();
+  try {
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    const duplicate = join(subject.botsDir, "second-copy");
+    mkdirSync(duplicate);
+    writeFileSync(join(duplicate, "bot.json"), botJson(BOT_ID, BOT_NAME));
+    const answer = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(answer.state, "chooseFolder");
+    assert.equal(existsSync(subject.soulPath), false);
+    assert.equal(existsSync(join(duplicate, "SOUL.md")), false);
+  } finally {
+    subject.dispose();
   }
 });
 
@@ -890,11 +916,11 @@ test("a corrupt bot.json in another bot folder does not stop the install", async
   }
 });
 
-test("an unchosen folder left by a deleted bot is not read or written", async () => {
+test("a stale cached selection does not override the matching live bot", async () => {
   const subject = await world({ folders: "leftover" });
   const staleDir = join(subject.botsDir, "my-lead-old");
   try {
-    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath }, botFolder: "my-lead-old" });
     assert.equal(confirmed.state, "confirm", `the leftover folder stopped the confirm: ${JSON.stringify(confirmed)}`);
     if (confirmed.state !== "confirm") return;
     assert.deepEqual(
@@ -902,7 +928,7 @@ test("an unchosen folder left by a deleted bot is not read or written", async ()
       [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.editSkillPath, subject.teamCopyPath],
       "every planned path is inside the live bot's own folder",
     );
-    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath }, botFolder: "my-lead-old" });
     assert.equal(installed.state, "installed", JSON.stringify(installed));
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
     assert.equal(existsSync(join(staleDir, "SOUL.md")), false, "the leftover folder was not written into");
