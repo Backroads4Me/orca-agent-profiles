@@ -61,6 +61,8 @@ type World = {
   /** The fake home the worker installs into: `<home>/.agents/skills` and `<home>/.claude/skills` sit under it. */
   home: string;
   ask(input: BotInstallInput): Promise<BotInstallAnswer>;
+  askRaw(input: BotInstallInput): Promise<BotInstallAnswer>;
+  metadataReads(): string[];
   /** The save a Confirm press sends first: the panel's one write path, asked of the same worker. */
   save(input: SaveDocumentInput): Promise<SetMemberResult>;
   calls(): ReturnType<ReturnType<typeof fakeCli>["calls"]>;
@@ -165,6 +167,7 @@ async function world(options: {
         : { stdout: "" },
   });
 
+  const reads: string[] = [];
   const deps: WorkerDeps = {
     env: {
       ...cli.env,
@@ -174,7 +177,13 @@ async function world(options: {
     cwd: tree.dir,
     selfDir: join(tree.dir, "plugin-self"),
     roots,
-    readFs: nodeReadFs,
+    readFs: {
+      ...nodeReadFs,
+      read(path) {
+        if (path.endsWith("/bot.json")) reads.push(path);
+        return nodeReadFs.read(path);
+      },
+    },
     writeFs: nodeWriteFs,
     serverBytes: () => new TextEncoder().encode("#!/usr/bin/env node\nconsole.log(\"stable server\");\n"),
     skillBytes: (name) => new TextEncoder().encode(`---\nname: ${name}\n---\n\nDispatch guidance.\n`),
@@ -185,6 +194,12 @@ async function world(options: {
   const orca = mockOrca();
   const handle = activateWorker(orca.api, deps);
   await handle.refresh();
+
+  async function askRaw(input: BotInstallInput): Promise<BotInstallAnswer> {
+    const request = orca.requests.get(BOT_INSTALL_REQUEST);
+    if (request === undefined) throw new Error("the worker did not register the bot install request");
+    return (await request(input)) as BotInstallAnswer;
+  }
 
   return {
     teamPath,
@@ -197,10 +212,10 @@ async function world(options: {
     stablePath,
     home: cli.home,
     async ask(input) {
-      const request = orca.requests.get(BOT_INSTALL_REQUEST);
-      if (request === undefined) throw new Error("the worker did not register the bot install request");
-      return (await request(input)) as BotInstallAnswer;
+      return askRaw({ ...input, botFolder: input.botFolder ?? BOT_FOLDER });
     },
+    askRaw,
+    metadataReads: () => [...reads],
     async save(input) {
       const request = orca.requests.get(SAVE_DOCUMENT_REQUEST);
       if (request === undefined) throw new Error("the worker did not register the save request");
@@ -793,15 +808,15 @@ test("an id no bot carries is refused with guidance to name an existing bot", as
   }
 });
 
-test("a listed bot whose id stands in no bot.json is refused and writes nothing", async () => {
+test("a missing selected bot folder asks for a choice and writes nothing", async () => {
   const subject = await world({ folders: "noId" });
   try {
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
-    assert.equal(confirmed.state, "refused");
-    assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_NAME), "the refusal names the bot as Orca lists it");
-    assert.ok(confirmed.state === "refused" && !confirmed.reason.includes(BOT_ID), "and keeps the id it searched for out of the words the owner reads");
+    assert.equal(confirmed.state, "chooseFolder");
+    assert.ok(confirmed.state === "chooseFolder" && confirmed.reason.includes(BOT_NAME));
+    assert.ok(confirmed.state === "chooseFolder" && !confirmed.reason.includes(BOT_ID));
     const installed = await subject.ask({ action: "install", confirmHash: "anything", target: { path: subject.teamPath } });
-    assert.equal(installed.state, "refused", "install refuses from the same reading, without writing");
+    assert.equal(installed.state, "chooseFolder", "install asks for a folder without writing");
     assert.equal(existsSync(subject.soulPath), false);
     assert.equal(existsSync(join(subject.botDir, "teams")), false);
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools"));
@@ -810,20 +825,30 @@ test("a listed bot whose id stands in no bot.json is refused and writes nothing"
   }
 });
 
-test("two bot folders claiming one id are refused", async () => {
+test("only the owner's chosen bot folder is inspected", async () => {
   const subject = await world({ folders: "duplicate" });
   try {
+    const unchosen = await subject.askRaw({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(unchosen.state, "chooseFolder");
+    assert.deepEqual(subject.metadataReads(), []);
+    const traversal = await subject.askRaw({ action: "confirm", target: { path: subject.teamPath }, botFolder: "../elsewhere" });
+    assert.equal(traversal.state, "chooseFolder");
+    assert.deepEqual(subject.metadataReads(), []);
     const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
-    assert.equal(result.state, "refused");
-    assert.ok(result.state === "refused" && result.reason.includes(BOT_NAME), "the refusal names the bot the owner sees");
-    assert.ok(
-      result.state === "refused" && result.reason.includes(join(subject.botsDir, BOT_FOLDER)),
-      "the refusal lists both folders so the owner can tell them apart",
-    );
-    assert.ok(result.state === "refused" && result.reason.includes(join(subject.botsDir, "my-lead-copy")));
-    assert.equal(existsSync(subject.soulPath), false, "nothing is written into either folder");
+    assert.equal(result.state, "confirm");
+    assert.deepEqual(subject.metadataReads(), [join(subject.botDir, "bot.json")]);
+    assert.equal(existsSync(subject.soulPath), false);
   } finally {
     subject.dispose();
+  }
+  const wrong = await world({ folders: "noId" });
+  try {
+    const result = await wrong.askRaw({ action: "confirm", target: { path: wrong.teamPath }, botFolder: "verifier" });
+    assert.equal(result.state, "chooseFolder");
+    assert.deepEqual(wrong.metadataReads(), [join(wrong.botsDir, "verifier", "bot.json")]);
+    assert.equal(existsSync(wrong.soulPath), false);
+  } finally {
+    wrong.dispose();
   }
 });
 
@@ -841,11 +866,7 @@ test("a corrupt bot.json in another bot folder does not stop the install", async
   }
 });
 
-test("a folder a deleted bot left behind beside the live bot's folder is neither offered nor written", async () => {
-  // A bot Orca no longer lists keeps its folder under `bots/`, old `bot.json` and all. Names are
-  // unique among live bots, so the name in that stale file is the live bot's own word: a search
-  // that read names would offer or open the wrong folder. The install opens folders by the id of
-  // the live bot the owner chose, so the leftover one holds nothing it wrote.
+test("an unchosen folder left by a deleted bot is not read or written", async () => {
   const subject = await world({ folders: "leftover" });
   const staleDir = join(subject.botsDir, "my-lead-old");
   try {

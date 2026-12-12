@@ -633,8 +633,8 @@ export type BindCommandAnswer =
  * back, so an install whose bot or files moved since the confirm is refused rather than run.
  */
 export type BotInstallInput =
-  | ({ action: "confirm"; doc?: unknown; baseHash?: string } & TargetedRequest)
-  | ({ action: "install"; confirmHash: string } & TargetedRequest);
+  | ({ action: "confirm"; doc?: unknown; baseHash?: string; botFolder?: string } & TargetedRequest)
+  | ({ action: "install"; confirmHash: string; botFolder?: string } & TargetedRequest);
 
 /** One file an install would put down, named shortly enough to be confirmed by reading. */
 export type BotInstallFile = {
@@ -645,6 +645,7 @@ export type BotInstallFile = {
 };
 
 export type BotInstallAnswer =
+  | { state: "chooseFolder"; bot: string; botName: string; folders: string[]; reason: string }
   | {
       state: "confirm";
       bot: string;

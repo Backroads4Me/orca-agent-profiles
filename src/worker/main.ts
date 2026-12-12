@@ -1500,6 +1500,9 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     if (input.action === "install" && typeof input.confirmHash !== "string") {
       return { state: "refused", reason: "the bot install request did not carry the confirm it is answering" } satisfies BotInstallAnswer;
     }
+    if (input.botFolder !== undefined && typeof input.botFolder !== "string") {
+      return { state: "refused", reason: "the bot folder must be a folder name" } satisfies BotInstallAnswer;
+    }
     const host = await agentFacts.facts();
     const { answer, loaded } = readTeamAnswer(deps, requestedTarget(deps, input), host);
     if (answer.state !== "team" || loaded === undefined) {
@@ -1545,8 +1548,8 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       ...(deps.runAgentCommand === undefined ? {} : { run: deps.runAgentCommand }),
     };
     return input.action === "confirm"
-      ? confirmBotInstall(installDeps, planned, teamFile, binding.serverPath)
-      : installToBot(installDeps, planned, teamFile, binding.serverPath, input.confirmHash);
+      ? confirmBotInstall(installDeps, planned, teamFile, binding.serverPath, input.botFolder)
+      : installToBot(installDeps, planned, teamFile, binding.serverPath, input.confirmHash, input.botFolder);
   });
   // Check again is the owner's act of re-asking the host: the snapshot is gathered
   // afresh before the status is rebuilt, so the answer carries what the binaries say now.

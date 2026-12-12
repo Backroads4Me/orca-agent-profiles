@@ -169,46 +169,6 @@ function checkWritableParents(botDir: string, fs: WriteFs): void {
   }
 }
 
-/**
- * The folder the bot lives in: the one folder under `botsDir` whose `bot.json` carries
- * the id. The bot listing reports no folder, so the folders are the only source, and a
- * malformed or unreadable `bot.json` says nothing about its neighbours: those folders
- * are passed over rather than failing the search. A bot Orca no longer lists leaves its
- * folder behind with a `bot.json` of its own id, so that folder is never a candidate:
- * only the id of the live bot the owner chose opens a folder, and the id is never matched
- * against a folder name or a name inside the file.
- */
-function findBotFolder(
-  botsDir: string,
-  botId: string,
-  readFs: ReadFs,
-): { kind: "found"; dir: string } | { kind: "none" } | { kind: "ambiguous"; folders: string[] } {
-  const entries = readFs.list(botsDir);
-  if (entries === undefined) return { kind: "none" };
-  const folders: string[] = [];
-  for (const entry of entries) {
-    let text: string | undefined;
-    try {
-      text = readFs.read(join(botsDir, entry, "bot.json"));
-    } catch {
-      continue;
-    }
-    if (text === undefined) continue;
-    let claim: unknown;
-    try {
-      claim = JSON.parse(text);
-    } catch {
-      continue;
-    }
-    if (typeof claim === "object" && claim !== null && (claim as { id?: unknown }).id === botId) {
-      folders.push(join(botsDir, entry));
-    }
-  }
-  if (folders.length === 0) return { kind: "none" };
-  if (folders.length > 1) return { kind: "ambiguous", folders };
-  return { kind: "found", dir: folders[0] };
-}
-
 /** The one agent whose members need a model of their own before an install. */
 const PI_AGENT = "pi";
 
@@ -303,6 +263,7 @@ async function makePlan(
   team: ReadableTeamFile,
   teamFile: { path: string; changed: boolean },
   serverPath: string,
+  botFolder?: string,
 ): Promise<Plan | BotInstallAnswer> {
   const botId = team.team.lead.bot;
   // The shipped preset names no bot, so an install asked for before the owner has chosen one has
@@ -342,21 +303,27 @@ async function makePlan(
   const botsDir = join(deps.roots.orcaRoot, "bots");
   requireDirectory(deps.roots.orcaRoot, deps.writeFs);
   requireDirectory(botsDir, deps.writeFs);
-  const folder = findBotFolder(botsDir, botId, deps.readFs);
-  if (folder.kind === "none") {
-    return {
-      state: "refused",
-      reason: `bot ${botNamed} is listed in Orca, but no folder under ${botsDir} holds its bot.json, so there is no bot folder to install into`,
-    };
+  const folders = deps.readFs.list(botsDir);
+  if (folders === undefined) return { state: "refused", reason: `could not list bot folders under ${botsDir}` };
+  const chooseFolder = (reason: string): BotInstallAnswer => ({ state: "chooseFolder", bot: botId, botName, folders, reason });
+  if (botFolder === undefined || botFolder === "") return chooseFolder(`Choose the folder for bot ${botNamed}.`);
+  if (basename(botFolder) !== botFolder || botFolder === "." || botFolder === ".." || !folders.includes(botFolder)) {
+    return chooseFolder(`The chosen folder for bot ${botNamed} is not available. Choose it again.`);
   }
-  if (folder.kind === "ambiguous") {
-    return {
-      state: "refused",
-      reason: `more than one folder under ${botsDir} claims to hold bot ${botNamed}: ${folder.folders.join(", ")}. Install writes into one folder and will not guess between them`,
-    };
-  }
-  const botDir = folder.dir;
+  const botDir = join(botsDir, botFolder);
   requireDirectory(botDir, deps.writeFs);
+  const metadata = join(botDir, "bot.json");
+  if (deps.writeFs.entry(metadata).kind !== "file") return chooseFolder(`The chosen folder has no readable bot.json for ${botNamed}.`);
+  let claim: unknown;
+  try {
+    const text = deps.readFs.read(metadata);
+    claim = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    claim = undefined;
+  }
+  if (typeof claim !== "object" || claim === null || (claim as { id?: unknown }).id !== botId) {
+    return chooseFolder(`The chosen folder does not identify bot ${botNamed}. Choose its folder.`);
+  }
   checkWritableParents(botDir, deps.writeFs);
 
   const teamName = teamFileName(team.team.team.name);
@@ -441,9 +408,10 @@ export async function confirmBotInstall(
   team: ReadableTeamFile,
   teamFile: { path: string; changed: boolean },
   serverPath: string,
+  botFolder?: string,
 ): Promise<BotInstallAnswer> {
   try {
-    const plan = await makePlan(deps, team, teamFile, serverPath);
+    const plan = await makePlan(deps, team, teamFile, serverPath, botFolder);
     if ("state" in plan) return plan;
     const files: BotInstallFile[] = [];
     if (plan.teamFile.changed) files.push({ path: plan.teamFile.path, overwrite: true });
@@ -481,10 +449,11 @@ export async function installToBot(
   teamFile: { path: string; changed: boolean },
   serverPath: string,
   confirmHash: string,
+  botFolder?: string,
 ): Promise<BotInstallAnswer> {
   const written: Array<{ path: string; wrote: boolean }> = [];
   try {
-    const plan = await makePlan(deps, team, teamFile, serverPath);
+    const plan = await makePlan(deps, team, teamFile, serverPath, botFolder);
     if ("state" in plan) return plan;
     if (plan.confirmHash !== confirmHash) {
       return {
