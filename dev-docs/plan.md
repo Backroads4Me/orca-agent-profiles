@@ -107,7 +107,7 @@ with every check passing and its own commit. Nothing is pushed.
   still launches workers only through the host's orchestration command. One test reads
   the shape off the shipped preset: the purpose sentence, the heading, every rule a
   bullet, and no host CLI command in the prompt. Suite: 877 tests, all passing.
-- [ ] 8) Skills: read-only stays read-only, and workers carry their role's name. In
+- [x] 8) Skills: read-only stays read-only, and workers carry their role's name. In
   `skills/agent-profiles-dispatch/SKILL.md`: pass `--task-title "<member name>: <task in a few
   words>"` to `worker-start` (Orca titles the worker from the spec's first line otherwise, which is
   how the Verifier showed as "Team role instructions: ..."), and never put a label in front of the
@@ -118,6 +118,14 @@ with every check passing and its own commit. Nothing is pushed.
   (`new-child`), never in a checkout someone else is using; a `writes: false` worker that needs no
   install or build may still run on `path:<repo>`. Anything beyond that, the lead stops and asks the
   owner. Name the checkout and commit the worker will run on in the brief, and say it in the report.
+  Landed: the dispatch skill passes `--task-title "<member name>: <task in a few words>"` so
+  the host never titles a worker from the spec's first line, keeps any label off the head of
+  `--spec`, reports a profile with no agent as "Orca's default agent (<id>), because the
+  profile names no agent", and names the checkout and commit in the brief and the report;
+  both skills now say `writes: false` forbids tracked edits, commits and pushes while allowing
+  install, build and ignored-path setup only in the worker's own `new-child` worktree, with a
+  no-install reader still free to run on `path:<repo>` and anything beyond that stopping at the
+  owner. No test added: the step is skill guidance only. Suite: 877 tests, all passing.
 - [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live check
   under "Needs you".
 

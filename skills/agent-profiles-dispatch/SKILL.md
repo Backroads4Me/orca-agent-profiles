@@ -32,7 +32,8 @@ list is not available: say so rather than launching it anyway.
 
 ```sh
 orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <effort>]] \
-  --spec "<instructions, then the task>" --worktree <path or new-top-level|new-child>
+  --spec "<instructions, then the task>" --task-title "<member name>: <task in a few words>" \
+  --worktree <path or new-top-level|new-child>
 ```
 
 - **The agent comes from the profile.** Pass the `agent` the profile carries. When the profile
@@ -45,12 +46,20 @@ orca-ide orchestration worker-start --agent <agent> [--model <model> [--effort <
   default, and that is the usual case: pass nothing rather than passing something you believe. An
   `--effort` the profile carries without a model is left out too, because the worker command takes
   an effort only beside a model.
-- **`instructions` ride at the top of the brief.** The worker command has no system-prompt flag, so
-  the profile's `instructions` go first in `--spec`, above the task, and the task follows them.
-- **The worktree follows `writes`.** `writes: false` means the worker changes nothing, so it runs on
-  the existing checkout: `--worktree path:<repo>`. `writes: true` means it works in an isolated
-  worktree of its own: `new-top-level` or `new-child`. Guessing the other way round either lets a
-  reader edit a live checkout or locks a writer out of its own space.
+- **`instructions` ride at the top of the brief, unlabeled.** The worker command has no
+  system-prompt flag, so the profile's `instructions` go first in `--spec`, above the task, and the
+  task follows them. Nothing stands in front of them: the host titles a worker from the spec's
+  first line, so a label written there becomes the name the owner reads for the whole run.
+- **Title the run yourself.** Pass `--task-title "<member name>: <task in a few words>"` so the
+  host lists the worker by the member and the job, not by whatever sentence opens the spec.
+- **The worktree follows `writes`.** `writes: false` means no change to a tracked file, no commit
+  and no push. Installing dependencies, building and running setup into ignored paths is allowed,
+  but only in the worker's own worktree (`new-child`), never in a checkout someone else is using;
+  a `writes: false` worker that needs no install or build may still run on the existing checkout:
+  `--worktree path:<repo>`. `writes: true` means it works in an isolated worktree of its own:
+  `new-top-level` or `new-child`. Anything beyond that, stop and ask the owner.
+- **Name the ground it runs on.** Say in the brief which checkout and which commit the worker will
+  run on, and say the same in your report, so the owner knows what was judged.
 - **`folders` is a promise you hand over.** When a member carries `folders`, name those paths in the
   brief as the ones it may change, and say the rest is off limits. The check afterwards reports
   changes outside them; the sentence in the brief is what makes that check meaningful.
@@ -102,6 +111,9 @@ task's own failure and report it rather than falling back.
 - Name the agent, and the model and effort if you passed them, and what the host returned for the
   worker: its id and its state as the host reports them. Read them back from the host when you can
   rather than repeating what you meant to launch.
+- A profile that names no agent is reported as "Orca's default agent (<id>), because the profile
+  names no agent", naming the id the host marks default.
+- Name the checkout and the commit the worker ran on, the same ones the brief named.
 - A fallback you used is named, with the error that caused the switch; a fallback you did not use
   is not mentioned as though it ran.
 - Nothing is reported as run that you did not observe. No id came back, or the call was refused,

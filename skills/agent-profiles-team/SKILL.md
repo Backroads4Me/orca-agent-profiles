@@ -102,7 +102,12 @@ Three fields the proposal decides rather than leaves for later:
   `PLACEHOLDER_WORDS` and `PLACEHOLDER_PATTERNS` in `src/shared/schema.ts`).
 - **`writes`**, and with it **`folders`**. Exactly one member has to be allowed to change anything:
   `validateTeam` in `src/shared/schema.ts` refuses a team with no enabled `auto` member who writes.
-  Name which member owns which paths, because that sentence is what the post-run check reads.
+  `writes: false` means the member makes no change to a tracked file, commits nothing and pushes
+  nothing; installing dependencies, building and running setup into ignored paths are allowed, but
+  only in the member's own worktree (`new-child`), never in a checkout someone else is using, and
+  a member that needs no install or build may still run on an existing checkout (`path:<repo>`).
+  Anything beyond that, the lead stops and asks the owner. Name which member owns which paths,
+  because that sentence is what the post-run check reads.
 - **`selection`**. `auto` means the lead may pick the member; `named-only` means only the owner may,
   and only by naming it. Silence means `auto`.
 
@@ -191,7 +196,8 @@ answers `list_profiles` and `get_profile` and nothing else, and it answers guida
 only: it never starts a worker and never writes a team file, and nothing in this skill asks it to.
 
 The lead's own steps (list the enabled profiles first, read the launch fields for the one it chose,
-then call the host's worker-start itself) are written up in the plugin's dispatch skill, at
+then call the host's worker-start itself, naming in the brief the checkout and commit it will run
+on and reporting them the same way) are written up in the plugin's dispatch skill, at
 `skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. The plugin's installer carries
 that file into the shared skills root beside the one you are reading, along with the team command
 and the server it runs from: `~/.agents/skills/agent-profiles-team/` and
