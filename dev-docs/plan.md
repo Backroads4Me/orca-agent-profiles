@@ -219,21 +219,20 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 Startup no longer searches, restores or probes saved team paths, and Reload reports its result.
 Steps 1 through 4 pass all five checks, with 877 tests. The reopen test used the closed panel
 instead of the reopened panel; it now addresses the reopened panel and passes. One earlier test run
-logged concurrent fake CLI calls interleaved; its retry passed. The owner still needs the live check
-after the round.
+logged concurrent fake CLI calls interleaved; its retry passed. Verifier did not start: Orca reports
+`no_active_sender_terminal`. Resume from a live Orca terminal to run the Verifier pass, then perform
+the live check below.
 
 **Live check**
-1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the
-   New team section shows, open, with the team files you can open below it. The tabs are gone.
+1. Close and reopen the panel. Only New team and the default-folder file picker show; no team opens
+   until you choose a file or enter its path.
 2. Choose "Dev Team". No member list appears. Type a name and create it. The new team opens.
-3. Pick a bot. No "What Install would write" line appears.
+3. Pick a bot. No "What Install would write" line or bot ID appears. Press Reload and check its result.
 4. Press Install, then Confirm. The card is replaced by "Installed on <bot>."
-5. Close and reopen the panel. The header says "Installed on <bot>." and there is no Install button.
-   Change any field: the Install button comes back.
+5. Close and reopen the panel, then explicitly open the team. The header says "Installed on <bot>."
+   and there is no Install button. Change any field: the Install button comes back.
 
 **Decisions**
-- When the panel is reopened, should it go back to the last team you had open (round 4 does this,
-  so step 5 above works), or always start at New team?
 - Pushing: local main is 38 commits ahead of `origin/main`, and the repository is public. Build, type
   check and 877 tests pass on main. `dev-docs/` is tracked and already on the public remote, so a
   push publishes these notes too. Push now, or untrack `dev-docs/` first?
@@ -244,8 +243,7 @@ after the round.
 - The lead's Agent field is removed. Orca's own bot settings choose the lead's agent, model and
   effort. A file that still names one opens and saves unchanged.
 - The filled button follows the theme's primary colour, which is blue in your theme.
-- "Start a new chat" is said after every install, because an open chat keeps the prompt, skills and
-  tools it started with.
+- An open chat keeps the prompt, skills and tools it started with; start a new chat after install.
 - Install replaced the separate Save button. With no bot chosen, edits cannot be saved until one is.
 - The package name `orca-agent-profiles` is unchanged.
 
