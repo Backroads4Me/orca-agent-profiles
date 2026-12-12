@@ -96,6 +96,7 @@ import {
   type TeamAnswer,
   type TeamDocumentAnswer,
   type TeamList,
+  type TeamListRequest,
   type TargetedRequest,
   type WorkerStatus,
 } from "../shared/protocol.ts";
@@ -1009,6 +1010,22 @@ export function teamList(deps: WorkerTargetDeps, target?: ReadTarget): TeamList 
   throw new Error(resolved.error);
 }
 
+function defaultTeamList(deps: Pick<WorkerDeps, "roots" | "readFs">): TeamList {
+  const dir = teamsDir(deps.roots);
+  const entries = deps.readFs.list(dir);
+  if (entries === undefined) {
+    return deps.readFs.cause?.(dir) === "no file at this path"
+      ? { dir, files: [] }
+      : { dir, files: [], unreadableDir: dir };
+  }
+  const files = entries
+    .filter(isTeamFileName)
+    .filter((name) => deps.readFs.cause?.(join(dir, name)) !== "a directory")
+    .sort()
+    .map((name) => join(dir, name));
+  return { dir, files };
+}
+
 /** The routes on which a person, rather than the plugin, named the file. */
 const NAMED_ORIGINS: readonly TeamTargetOrigin[] = ["argument", "panel", "environment"];
 
@@ -1448,7 +1465,8 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
     const host = await agentFacts.facts();
     return target === undefined ? handle.refresh(undefined, host) : checked(target, host);
   });
-  registerRequest(TEAM_LIST_REQUEST, (input: TargetedRequest | undefined) => teamList(deps, requestedTarget(deps, input)));
+  registerRequest(TEAM_LIST_REQUEST, (input: TeamListRequest | undefined) =>
+    input?.scope === "default-teams" ? defaultTeamList(deps) : teamList(deps, requestedTarget(deps, input)));
   // The reading both requests about the current file take. `teamStatus` answers with it, and the
   // document request carries that very value whenever a file is not a document, so a screen
   // turned away from a file is shown what the status request established about it rather than a

@@ -48,7 +48,7 @@ import {
   type WorkerDeps,
   type WorkerStatus,
 } from "../src/worker/main.ts";
-import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS } from "../src/shared/protocol.ts";
+import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS, type TeamList } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
 import { DISPATCH_SKILL_NAME, MCP_SERVER_FILE, SKILL_FILE, TEAM_CLI_FILE, secondSkillPath, sharedSkillDir } from "../src/shared/paths.ts";
@@ -131,6 +131,37 @@ test("activation does not search for a team before a request chooses one", async
     const result = await handle.refresh(path);
     assert.equal(result.team.state, "team");
     assert.ok(reads.includes(path));
+  } finally {
+    tree.remove();
+  }
+});
+
+test("the start listing only looks in the default teams folder", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const dir = join(tree.dir, ".agents", "teams");
+    const path = tree.write(".agents/teams/chosen.team.json", VALID_TEAM);
+    tree.write("elsewhere/unselected.team.json", VALID_TEAM);
+    mkdirSync(join(dir, "folder.team.json"));
+    const accessed: string[] = [];
+    const readFs = {
+      exists: (file: string) => (accessed.push(file), realReadFs.exists(file)),
+      read: (file: string) => (accessed.push(file), realReadFs.read(file)),
+      list: (folder: string) => (accessed.push(folder), realReadFs.list(folder)),
+      cause: (file: string) => (accessed.push(file), realReadFs.cause?.(file)),
+    };
+    const orca = mockOrca();
+    activateWorker(orca.api, depsFor(tree, {
+      env: { ORCA_PLUGIN_CHECK: "1", AGENT_PROFILES_TEAM: join(tree.dir, "elsewhere", "unselected.team.json") },
+      cwd: join(tree.dir, "elsewhere"),
+      readFs,
+    }));
+    const list = orca.requests.get(TEAM_LIST_REQUEST);
+    assert.ok(list);
+    const answer = await list({ scope: "default-teams" }) as TeamList;
+    assert.deepEqual(answer, { dir, files: [path] });
+    assert.equal(accessed[0], dir);
+    assert.deepEqual(accessed.slice(1).sort(), [path, join(dir, "folder.team.json")].sort());
   } finally {
     tree.remove();
   }

@@ -480,6 +480,9 @@ export type TeamRequestTarget = { path: string };
 /** The one field every read-side panel request carries: what to read, when the person named it. */
 export type TargetedRequest = { target?: TeamRequestTarget };
 
+/** A start screen lists the default teams folder without resolving a team. */
+export type TeamListRequest = TargetedRequest & { scope?: "default-teams" };
+
 /**
  * What the panel writes to a team file: the document on screen, and the hash of the
  * bytes that document was read from.
@@ -719,7 +722,7 @@ declare module "orca" {
     // search the worker can run unaided, and one that carries a target gets exactly that file:
     // the aim travels with the request, so the worker holds none of its own.
     [STATUS_REQUEST]: { input: TargetedRequest | undefined; output: WorkerStatus };
-    [TEAM_LIST_REQUEST]: { input: TargetedRequest | undefined; output: TeamList };
+    [TEAM_LIST_REQUEST]: { input: TeamListRequest | undefined; output: TeamList };
     [TEAM_STATUS_REQUEST]: { input: TargetedRequest | undefined; output: TeamAnswer };
     [TEAM_DOCUMENT_REQUEST]: { input: TargetedRequest | undefined; output: TeamDocumentAnswer };
     [SAVE_DOCUMENT_REQUEST]: { input: SaveDocumentInput; output: SetMemberResult };

@@ -24,9 +24,11 @@ with every check passing and its own commit. Nothing is pushed.
   Split for size: 1a is the partial screen and fixture changes; 1b resolves the remaining test and
   verifies the complete start screen. Neither part is marked done while the suite fails.
   Owner decision: always start at New team and open a team only when chosen. Split the correction:
-  stop the worker's automatic search, then stop restoring and probing saved paths, then make Reload
-  visibly report its result. The split keeps each change and its tests reviewable.
+  stop the worker's automatic search, add a default-folder-only listing, then stop restoring and
+  probing saved paths, then make Reload visibly report its result. The split keeps each change and
+  its tests reviewable.
   - [x] Worker activation does not search for a team; the status says not checked. Suite: 876 tests.
+  - [x] The worker can list only the default teams folder, without resolving a team. Suite: 877 tests.
 - [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
   member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
   lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
@@ -205,9 +207,9 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Worker activation no longer searches for a team. The panel still restores and checks saved paths;
-that correction and Reload feedback remain in progress. All five checks pass, including 876 tests.
-Steps 1 and 4 remain unchecked pending completion and verification of the round.
+Worker activation no longer searches for a team, and a scoped default-folder listing is available.
+The panel still restores and checks saved paths; that correction and Reload feedback remain in
+progress. All five checks pass, including 877 tests. Steps 1 and 4 remain unchecked.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the
