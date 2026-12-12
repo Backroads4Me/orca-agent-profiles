@@ -7,16 +7,73 @@ tree is the `pre-overhaul` tag.
 
 ## Current checklist
 
-The owner's list for the current round. Each step lands on local main with its checks passing.
+Round 3, from the owner's live check of 2026-12-11. One step at a time; each lands on local main
+with every check passing and its own commit. Nothing is pushed.
 
-- [x] 0) Plan update. The install live check is recorded as done under Handoff, the standing rule sits under Rules, and this checklist sits at the top of the page.
-- [x] 1) Generic defaults (parts 1a-1c landed: a member with blank agent, model and effort validates, saves, installs, is listed and fetched, and dispatches on Orca's default agent, which the lead reads from `agent installed --json` at dispatch time; the panel's new-team fields start blank and the bot picker starts empty; the shipped-file grep is done and keeps only hits that are correct for any user). Bot picker starts empty. No lead name field. Team name starts empty. Every member's agent, model and effort start blank. Blank fields must still dispatch: leave them out of the launch so Orca uses its defaults (today blank agents can't dispatch, so this is the riskiest step), and add a test where a member with all three blank dispatches. Then grep shipped files for ted, rusty, orca-agent-profiles, dev-docs, plan.md, npm, flare, qwen and make them generic.
-- [x] 2) Team loop skill. Make it fully generic, with no repo or plan path. Wherever it says "escalate", it means stop and ask the user, and never change a member's agent, model or effort. Install it into the chosen bot's own folder (~/.orca/bots/<slug>/skills/), not ~/.claude/skills or ~/.agents/skills, and remove the copy already in the owner's home folders. If Orca doesn't load skills from the bot folder, stop this step and note it under Needs you. Landed 2026-12-11: Orca does load a bot's skills from the bot's own folder, the skill is generic and reads the plan only where the project keeps one, Install writes it into `<orcaRoot>/bots/<folder>/skills/agent-profiles-team-loop/` alone, and the worker's install step writes only the editing and dispatch skills into the home roots.
-- [x] 3) Install = save. One Install button saves the team and installs. Replace the Preview wall of text with a short confirm: bot, member count, and files that will change, flagging SOUL.md if it will be overwritten. Installing twice must be safe. Landed 2026-12-11: the header draws one solid Install button, and it is the panel's only write control. Its press asks `botInstall` with action `confirm` and writes nothing; Confirm saves the draft through the one write path, then installs the digest that confirm handed back. The confirm is the bot's name with its id, the member count, the files whose bytes would change (the team file among them while the screen holds edits, `SOUL.md - will be overwritten` where other bytes stand), and the tool it registers. A refused save installs nothing and says why; a save that lands before a failed install says which half happened. A second Install lists no file, writes no byte and registers no second tool. Suite: 842 tests, all passing.
-- [x] 4) Errors. With no bot chosen, Install is disabled with a short hint, and nothing errors. Any error clears on Discard or on the next change. Landed 2026-12-11: the Install press reads the lead bot from the draft, so a team whose lead names none draws the button disabled with "Choose a bot to install" beside it and asks the worker for no install, and a bot chosen in the picker readies the press before any save. The refusal of a save, an install answer that says the install did not happen, and a request nobody answered all come down on the next edit, on Discard, on Reload and on opening another team, and Discard stays reachable while one of them stands with no edit held to undo. What the check still holds against the file stays in the check's own list. Suite: 852 tests, all passing.
-- [x] 5) Buttons. One consistent website-like theme: primary filled with the accent color, secondary outlined, no all-black buttons. Landed 2026-12-11: `src/shared/button-theme.ts` is the only place a button style is named, and every press the panel draws spreads one of its three: the filled press, the outlined press, and that outline in the theme's danger colour for the presses that take something away. The panel fills one press at a time, so the filled button is always the write being asked for: the confirm's Confirm while the confirm stands, Install while the screen reads a team, and the empty screen's press that starts a team while no file is open to save. Add member, Add fallback, Open, Discard, Reload, the File & setup shortcut and the section that starts a team all stand outlined, and Remove takes the danger outline. The frame's one control carries the same two styles on its `data-button` attribute, and `src/editor/team-editor.css` paints them only from the theme variables Orca hands a frame, each with a fallback, with hover, focus and disabled rules of its own. The host gives a components panel two style props and no stylesheet, and its one filled variant is painted from the theme's primary token (the paint Orca uses for its own default button): the accent fill Orca uses for its own calls to action is not passed to plugins, so a plugin's filled button is the theme's primary in light and in dark alike, and no colour a person sees was picked by the plugin. A test walks every press the panel draws and every button the frame draws against the theme file, and the stylesheet is checked for both styles, their hover, disabled and focus rules, and for any colour sitting outside a theme variable's fallback. Suite: 860 tests, all passing.
-- [x] 6) Routing log. Also read launch from result.worker.startOptions.launch, so it stops logging "unconfirmed". Landed 2026-12-11: `workerLaunchValues` reads the launch record from every place `worker-show --json --full` puts it (the result's own `launch`, the worker's `launch`, and `result.worker.startOptions.launch`), taking each field from the `effective` set first and from `requested` only where no place records an effective value, so a launch the host recorded is logged `confirmed`. A member dispatched with no model has the field empty in both sets, and that entry stays `unconfirmed` rather than naming a model nobody ran.
-- [x] Finish: one Verifier check over all steps, then a short summary and the owner's live-check steps (fresh bot, new team, Install, one dispatch) under "Needs you".
+- [ ] 1) The lead has no agent of its own. Orca runs a bot on the agent in its own `bot.json`, and
+  Install never reads `lead.agent`, yet `checkSlot` in `src/shared/schema.ts` exempts only a blank
+  member, so a blank lead raises `lead.agent: no agent is set` on every team made from the preset.
+  Drop the lead from `hostSlots`, drop `leadBlank` from `dispatchability` in `src/cli/team-cli.ts`,
+  make `lead.agent` optional and ignored (a file that holds it still opens and saves unchanged), take
+  `agent: ""` out of `presetLead`, and stop drawing the lead's Agent picker. `team-cli lead set
+  --agent` goes too. Test: a team from the preset with every agent blank reports no issue and
+  installs against a fake home.
+- [ ] 2) Bot names only. No screen line and no worker answer the person reads carries a bot id:
+  `botWords`, `botLine`, `confirmBotLine` and the duplicate-name label in `botOptions` in
+  `src/panel/panel.tsx`, and the three reasons in `makePlan` in `src/worker/bot-install.ts` that
+  print `botId`. Two bots that share a name are listed as `name`, `name (2)` in Orca's listing
+  order. The id stays in the team file and in the request, never on screen. Test: every confirm,
+  result and refusal the panel draws for a fake bot holds its name and not its id.
+- [ ] 3) A short confirm and a short result. The confirm reads "Install this team on <bot>?",
+  then, only where they apply, "This replaces <bot>'s SOUL.md (who the bot is and how it works)
+  with the team's lead prompt." and "This adds the profiles tool to <bot>.", then Confirm and
+  Cancel. No paths, no member count, no bot line. When nothing would change: "<bot> already has
+  this team." The success callout is "Bot configured" with one line: "Start a new chat with <bot>
+  so it picks up the team." A partial or refused install keeps its reason and lists no paths.
+  Remove the "Nothing is written until you press Install to bot and confirm." line above the tabs,
+  and shorten the card description to "Save the team and install it on the lead bot." Test: the
+  confirm and result for a fake install draw exactly these lines.
+- [ ] 4) Install's button tells the truth. After "Bot configured" the button is disabled until the
+  next edit. On opening a team, on Reload and after an install, the panel asks the worker's
+  read-only `confirm` once; when it says nothing would change, the card says "<bot> has this team"
+  and the button stays disabled until an edit. Test: install, then the button is disabled; edit a
+  field, then it is enabled.
+- [ ] 5) Blank agent pickers say what blank means. A member's Agent picker offers "Orca default"
+  (value: blank) and shows it when the file names no agent, instead of the "choose an agent"
+  placeholder in `choiceControl`. A fallback's Agent picker keeps "None", because a fallback needs
+  an agent. Test: a member with no agent draws "Orca default" selected.
+- [ ] 6) The problems callout matches what Install does. Today the callout says "N reported by the
+  rules, none of them refused", while `gateIssues` calls the same lines install blockers, and
+  `makePlan` in `src/worker/bot-install.ts` never asks any gate, so the screen, the gate and the
+  press disagree. After step 1 the only `incomplete` lines left are a member or fallback that names
+  a model or effort but no agent, which cannot launch. Make `makePlan` refuse a team with any
+  `incomplete` issue, naming each one (unverified host entries still do not block). The panel draws
+  those lines under "Fix before installing", names the field by its label (for example "Verifier
+  fallback: Agent"), and disables Install with "Fix the line below to install" beside it. Drop the
+  "reported by the rules" wording. Test: a team with a fallback missing its agent draws the line
+  under that heading, the button is disabled, and the worker refuses the install on its own.
+- [ ] 7) The lead prompt in the shape Orca's bots keep. The test bot rewrote its installed SOUL.md
+  on its first chat into a purpose line plus a "## How I work" section, and the rewrite added a bare
+  `orca repo list`. Orca's own `AGENTS.md` in the bot folder says to change SOUL.md only when the
+  owner asks. Write the preset's lead instructions in that shape already (one purpose sentence,
+  then "## How I work" with the same rules as bullets), so the bot has nothing to add. Likely cause,
+  not proven; the live check confirms it.
+- [ ] 8) Skills: read-only stays read-only, and workers carry their role's name. In
+  `skills/agent-profiles-dispatch/SKILL.md`: pass `--task-title "<member name>: <task in a few
+  words>"` to `worker-start` (Orca titles the worker from the spec's first line otherwise, which is
+  how the Verifier showed as "Team role instructions: ..."), and never put a label in front of the
+  instructions in `--spec`; report a profile with no agent as "Orca's default agent (<id>), because
+  the profile names no agent". In both skills: a member launched with `writes: false` changes
+  nothing, which includes installing packages, building and running setup; when the task needs any
+  of that, stop and ask the owner, or launch a member that writes in its own worktree. Name the
+  checkout and commit the worker will run on in the brief, and say it in the report.
+- [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live check
+  under "Needs you".
+
+Round 2 (generic defaults, team loop skill, Install as the one write, error clearing, button theme,
+routing log) landed on local main on 2026-12-11 with 868 tests passing, and the owner's live check
+the same evening installed a fresh bot from the Reference team and dispatched the Verifier on
+Orca's default agent. That check found the problems this round fixes.
 
 ## UI redesign checklist
 
@@ -40,34 +97,40 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Steps 0 to 6 are on local `main`, nothing pushed. All five checks pass (868 tests). A new user's whole
-path passed against a fake home: new team, choose a bot, Install, the installed server lists the
-members, and a second Install changes nothing. Nothing was checked in the live Orca window.
+Round 3 has not started. Hand Rusty the round's prompt; when it reports, run this live check.
 
 **Live check**
 1. Create a new bot in Orca.
 2. Close and reopen the panel. Under New team, choose the Reference team, type a name and create it.
-3. Pick the new bot in the lead's Bot list. Leave every agent, model and effort blank.
-4. Press Install. Check the confirm (bot name, 9 members, the files that will change), then Confirm.
-5. Start a new chat with the bot, so it loads its prompt, skills and tool.
-6. Ask it to give the Verifier a small read-only task.
-7. Run `orca-ide orchestration worker-show --dispatch <id> --json --full`. Under
-   `startOptions.launch.effective` the agent should be Orca's default agent and the model empty.
+3. Pick the new bot in the lead's Bot list. The lead shows no Agent field, and every member's Agent
+   reads "Orca default". No warning shows under the card.
+4. Press Install. The confirm names the bot by name only and says SOUL.md will be replaced and the
+   profiles tool added. Confirm. The card says "Bot configured" and to start a new chat, and the
+   button is disabled.
+5. Close and reopen the panel: the card says the bot has this team.
+6. Start a new chat with the bot and ask it to give the Verifier a small read-only task in a repo
+   you name. The worker's title starts with "Verifier:", the lead names the checkout it ran on,
+   nothing gets installed or built, and SOUL.md is unchanged afterwards.
 
-**Decisions, after the live check**
-- Buttons: a panel plugin can only use Orca's own button styles, so the filled Install button takes
-  the theme's primary color, which is near-black in Orca's stock light theme. Keep it, or draw every
-  button outlined?
-- The preset still has a member named "Claude" ("launched only when the owner names it"). Keep it or
-  remove it?
-- The dispatch and team-editing skills still install into the home skill folders. Only the team loop
-  skill moved into the bot's folder. Move those two as well?
-- `dev-docs/` is listed in `.gitignore` but still tracked by git, so a published clone carries these
-  internal notes. Untrack it before publishing?
+**Decisions**
+- Two bots with the same name are told apart as "name (2)". Fine, or would you rather Orca's
+  folder name show?
+- The Verifier runs builds and tests, which write files (`node_modules`, `dist`), yet the preset
+  marks it `writes: false`, so it runs in an existing checkout. Keep it read-only (it reports a
+  missing build as a blocker), or let it write in its own worktree?
+- Still open from round 2: the preset's "Claude" member; moving the dispatch and team-editing skills
+  out of the home skill folders into the bot's folder; untracking `dev-docs/` before publishing.
 
 **Choices made for you**
+- The lead's Agent field is removed (round 3 step 1). Orca's own bot settings choose the lead's
+  agent, as they already choose its model and effort, and the install never used the field. This
+  is what you asked for on 2026-12-11. A file that still names one opens and saves unchanged.
+- The button colour question is closed: the filled button follows the theme's primary colour,
+  which is blue in your theme. Nobody has seen Orca's stock light theme live.
+- "Start a new chat" is said after every install, because a chat that is already open keeps the
+  prompt, skills and tools it started with. Assumed from how agents load these; step 6 of the live
+  check confirms it.
 - Install replaced the separate Save button. With no bot chosen, edits cannot be saved until one is.
-- Orca needs an agent to launch a worker, so a blank agent uses the one Orca marks as default.
 - The package name `orca-agent-profiles` is unchanged.
 
 ## Panel live check (UI redesign)
@@ -308,6 +371,13 @@ the CLI.
 - The suite has a race: tests/agent-facts.test.ts "the gather answers once for every installed
   agent" can fail because `dev/fake-cli.ts` appends every call to one shared log, so calls made
   concurrently read each other's lines.
+
+- Install refuses a member whose agent is `pi` and has no model, but a member with no agent that
+  runs on Orca's default agent pi is not refused, so the same launch passes one way and not the
+  other.
+- The test bot's lead ran the Verifier in a worktree at bc89642 (793 tests), not at main (868), and
+  reported "suite green" without saying which checkout it was. Round 3 step 8 asks the lead to name
+  it; nothing checks it.
 
 - Ideas from company-hq (`plugins/company-hq` in JealousGx/orca-plugins, MIT). A
   read-only clone sits at `/home/ted/src/reference/orca-plugins`, outside this
