@@ -68,10 +68,16 @@ with every check passing and its own commit. Nothing is pushed.
   no document, so it speaks for the bytes on disk. One test installs, reads the disabled button,
   Reloads to show the claim outlives the result line, and edits a field to bring the press back.
   Suite: 872 tests, all passing.
-- [ ] 5) Blank agent pickers say what blank means. A member's Agent picker offers "Orca default"
+- [x] 5) Blank agent pickers say what blank means. A member's Agent picker offers "Orca default"
   (value: blank) and shows it when the file names no agent, instead of the "choose an agent"
   placeholder in `choiceControl`. A fallback's Agent picker keeps "None", because a fallback needs
   an agent. Test: a member with no agent draws "Orca default" selected.
+  Landed: a member's own Agent picker now carries "Orca default", chosen whenever the file names
+  no agent, and picking it writes the blank the file holds; the fallback's picker keeps the "None"
+  that ends the fallback and offers no blank, and the placeholder stays where a choice is still
+  owed. The choice rides the picker as its own sentinel option, because the host drops a Select
+  whose options hold an empty value. One test reads the selected blank and the fallback's "None".
+  Suite: 873 tests, all passing.
 - [ ] 6) The problems callout matches what Install does. Today the callout says "N reported by the
   rules, none of them refused", while `gateIssues` calls the same lines install blockers, and
   `makePlan` in `src/worker/bot-install.ts` never asks any gate, so the screen, the gate and the

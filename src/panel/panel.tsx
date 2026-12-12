@@ -1895,6 +1895,10 @@ const CHOICE_OTHER = "\u0000other";
 /** The option value that takes a nested object out whole, offered by its agent picker. */
 const CHOICE_NONE = "\u0000none";
 
+/** The option value that puts a member's own agent back to blank, which is where Orca's
+ * default agent runs the member. Its label is what the person reads: "Orca default". */
+const CHOICE_ORCA_DEFAULT = "\u0000orca-default";
+
 /** The models `claude` runs on. It lists none of its own, so these are written down here. */
 const CLAUDE_MODELS: readonly string[] = ["opus", "sonnet", "haiku"];
 /** The effort levels offered when nothing this computer asked said what the agent takes. */
@@ -1925,6 +1929,25 @@ function optionsFor(list: readonly string[], value: string): ChoiceOption[] {
     ...list.map((each) => ({ value: each, label: each })),
     ...(value !== "" && !list.includes(value) ? [{ value, label: value }] : []),
   ];
+}
+
+/**
+ * Whether the field is one member's own agent, the only agent choice a blank can carry. A
+ * member the file gives no agent still runs, on the agent Orca gives the bot, so the picker
+ * names that blank "Orca default". A fallback names a run the schema needs an agent for, so
+ * its picker ends the fallback with "None" instead of offering the blank. The member's own
+ * agent sits directly in the member object, such as `members.0.agent`; a fallback's agent
+ * sits one level deeper, in an object of its own or in a team-level entry.
+ */
+function isMemberAgent(field: TeamField): boolean {
+  const parts = field.path.split(".");
+  return (
+    field.choice === "agent"
+    && field.group === undefined
+    && parts.length === 3
+    && parts[0] === "members"
+    && parts[2] === "agent"
+  );
 }
 
 /**
@@ -2005,7 +2028,10 @@ function choiceSpec(field: TeamField, holder: Record<string, unknown>, value: st
  * The picker one host-list field offers: the host's choices, the file's own value when the
  * list does not hold it (so a value from the file is never lost), "Agent default" where the
  * key may be absent (which takes the key out), and "Other…" where the value is free-form
- * (which reveals a box to type a value in).
+ * (which reveals a box to type a value in). A member's own Agent picker adds "Orca default",
+ * which writes the blank the file holds when it names no agent, because Orca runs such a
+ * member on the agent of the bot it is dispatched from; a fallback's Agent picker keeps
+ * "None" instead, because a fallback needs an agent.
  *
  * A picker's whole list of choices travels to the host as one prop, and the host drops any
  * prop over 1,024 characters, taking every other choice down with it. So a choice too long
@@ -2027,8 +2053,12 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
   // be able to end as a member that never had one. A member's own agent carries no such choice: a
   // member with no agent is still a member the file keeps.
   const endsObject = field.group !== undefined && field.choice === "agent";
+  // The blank a member's own agent may hold is a choice the picker says in words; a
+  // fallback needs its agent, so its picker keeps the "None" that ends the fallback.
+  const memberAgent = isMemberAgent(field);
   const options = [
     ...listed,
+    ...(memberAgent ? [{ value: CHOICE_ORCA_DEFAULT, label: "Orca default" }] : []),
     ...(spec.allowDefault ? [{ value: CHOICE_DEFAULT, label: "Agent default" }] : []),
     ...(spec.allowOther ? [{ value: CHOICE_OTHER, label: "Other…" }] : []),
     ...(endsObject ? [{ value: CHOICE_NONE, label: "None" }] : []),
@@ -2039,7 +2069,7 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
       <Select
         label={clipProp(field.label)}
         placeholder={field.choice === "agent" ? "choose an agent" : field.choice === "bot" ? "choose a bot" : undefined}
-        value={value === "" ? (endsObject ? CHOICE_NONE : spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
+        value={value === "" ? (memberAgent ? CHOICE_ORCA_DEFAULT : endsObject ? CHOICE_NONE : spec.allowDefault ? CHOICE_DEFAULT : undefined) : value}
         options={options}
         disabled={read(busy)}
         onChange={(next: string) => {
@@ -2052,7 +2082,7 @@ function choiceControl(field: TeamField, doc: Record<string, unknown>, spec: Cho
             void editDraft((target) => dropSection(target, field));
             return;
           }
-          void editDraft((target) => (applyEdit(target, field, next === CHOICE_DEFAULT ? "" : next), true));
+          void editDraft((target) => (applyEdit(target, field, next === CHOICE_DEFAULT || next === CHOICE_ORCA_DEFAULT ? "" : next), true));
         }}
       />
       {typed ? (

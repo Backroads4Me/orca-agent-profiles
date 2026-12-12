@@ -289,6 +289,48 @@ test("claude offers its three model names plus Other…, because it lists nothin
   }
 });
 
+test("a member with no agent draws 'Orca default' selected, and the fallback's picker keeps 'None'", async () => {
+  // A member the file gives no agent, model and effort is still a member the file keeps: Orca
+  // runs it on its bot's default agent. The picker says that in words, as a choice that
+  // writes the blank the file holds, instead of leaving the person at a "choose an agent"
+  // placeholder. A fallback needs its agent, so its picker keeps the "None" that ends it and
+  // offers no blank.
+  const unchosen: Record<string, unknown> = { ...VERIFIER };
+  delete unchosen["agent"];
+  delete unchosen["model"];
+  delete unchosen["effort"];
+  const { view } = await openPanel(fileText([unchosen]));
+  try {
+    await chooseMember(view, "Verifier");
+    const blank = optionsOf(view, "Agent").find((option) => option.label === "Orca default");
+    assert.notEqual(blank, undefined, "the member's Agent picker names the blank choice");
+    assert.ok(blank !== undefined && blank.value !== "" && !["pi", "antigravity", "claude"].includes(blank.value), "and its value is the picker's own, not one of the host's agents");
+    assert.equal(picker(view, "Agent").props["value"], blank?.value, "a member with no agent draws it selected");
+    assert.equal(
+      view.valueOf({ type: "Select", label: "Agent" }),
+      blank?.value,
+      "the picker stands on the blank choice, whose words beside the Agent label are Orca default",
+    );
+    const handle = view.find({ type: "Collapsible", label: "Fallback" });
+    assert.notEqual(handle, null, "the member editor carries the handle that opens the fallback");
+    await view.toggle(handle!);
+    await view.settled();
+    const open = view.findAll({ type: "Select", label: "Agent" });
+    assert.equal(open.length, 2, "the opened section draws its own Agent picker below the member's");
+    const offered = (open[1]?.props["options"] ?? []) as { value: string; label: string }[];
+    assert.ok(
+      offered.some((option) => option.label === "None"),
+      "the fallback's picker keeps the choice that ends the fallback",
+    );
+    assert.ok(
+      !offered.some((option) => option.label === "Orca default"),
+      "and offers no blank agent, because a fallback needs one",
+    );
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a member's effort picker offers its agent's levels, and Agent default takes the key out", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER]));
   try {
