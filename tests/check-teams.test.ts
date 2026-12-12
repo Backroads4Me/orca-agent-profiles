@@ -41,9 +41,10 @@ test("the shipped preset passes with no host facts, and its blanks are reported 
   // A blank agent is the team's own text (amendment 55), so it is counted as unchosen and
   // never among the host rules; a named agent with no host facts is the other way round. The
   // preset names exactly one agent, its team-level fallback's, and a member left wholly
-  // unchosen runs on the host's own defaults, so it is reported nowhere.
+  // unchosen runs on the host's own defaults, so it is reported nowhere. The lead holds no
+  // agent of its own and is asked for none, so nothing in the file is left unchosen.
   assert.match(lineFor(each.out, "reference-nine"), /1 host rule\(s\) unverified/);
-  assert.match(lineFor(each.out, "reference-nine"), /1 value\(s\) left unchosen/);
+  assert.match(lineFor(each.out, "reference-nine"), /nothing unchosen/);
   assert.match(each.out, /teams: 1 team\(s\) structure-clean/);
   assert.ok(!each.out.includes("FAIL"), `nothing fails over a host it never asked about:\n${each.out}`);
 });
@@ -51,7 +52,7 @@ test("the shipped preset passes with no host facts, and its blanks are reported 
 test("unverified entries and unchosen values are listed by path, separately from any failure", () => {
   const each = run(["--local", join(repoRoot, "no-such-folder")]);
   assert.match(each.out, /^\s+\?\s+fallbacks\.0\.agent: could not check on this host: no host facts were supplied/m, "the one agent the preset names is its fallback's, and it is named with its reason");
-  assert.match(each.out, /^\s+!\s+lead\.agent: no agent is set/m, "a blank one is named too, in its own words and with its own marker");
+  assert.ok(!/^\s+!/m.test(each.out), "nothing in the preset is left unchosen: the blank members run on host defaults and the lead is asked for no agent");
   assert.match(each.out, /no host rule failed/, "and the checker says plainly that no host rule failed");
 });
 

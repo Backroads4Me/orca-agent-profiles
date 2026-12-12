@@ -24,14 +24,14 @@ import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 /**
  * A team with two wholly unchosen members. One holds the required `agent` key as `""` and
  * leaves `model` and `effort` out, the other holds all three keys blank: together they are
- * every blank shape the file format allows. The lead names its agent, so the members' blanks
- * are the only question this file asks.
+ * every blank shape the file format allows. The lead holds no agent of its own - Orca runs the
+ * bot on the agent in its own `bot.json` - so this file asks the host no question at all.
  */
 function blankMemberTeam(): Record<string, unknown> {
   return {
     schemaVersion: 1,
     team: { name: "Blank member team" },
-    lead: { name: "Lead", bot: "lead-bot", agent: "pi", instructions: "Choose the member and hand over the task." },
+    lead: { name: "Lead", bot: "lead-bot", instructions: "Choose the member and hand over the task." },
     members: [
       {
         name: "Writer",
@@ -159,13 +159,12 @@ test("the team command does not call a team with blank members one that dispatch
     const machine = await run(["validate", "--file", target, "--json"]);
     const answer = JSON.parse(machine.out) as {
       clean: boolean;
-      dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+      dispatch: { runnable: boolean | null; enabledMembers: number; enabledMembersBlank: number };
     };
-    assert.equal(answer.dispatch.leadBlank, false, "the lead named its agent, so nothing known blocks the team");
-    assert.equal(answer.dispatch.runnable, null, "no known gap; only the host question the command cannot ask leaves runnability open");
+    assert.equal(answer.dispatch.runnable, true, "the blank members dispatch on the host's own defaults, so nothing known or unasked blocks the team");
     assert.equal(answer.dispatch.enabledMembers, 2);
     assert.equal(answer.dispatch.enabledMembersBlank, 2, "the count stays for the person to read, and blocks nothing");
-    assert.equal(answer.clean, false, "and no clean claim is made over a host nobody asked");
+    assert.equal(answer.clean, true, "a team whose only blanks are a leadless lead and host-default members is clean");
   } finally {
     tree.remove();
   }

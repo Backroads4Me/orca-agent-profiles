@@ -96,8 +96,9 @@ const VALID_TEAM = `${JSON.stringify(
     team: { name: "Test team" },
     // Every slot its author is asked to fill: this is the fixture that means "a team with nothing
     // to report", and a blank `agent` is an entry the rules report, which would put this file in
-    // the reported reading instead of the clean one.
-    lead: { name: "Lead", bot: "lead-bot", agent: "pi" },
+    // the reported reading instead of the clean one. The lead fills its bot and asks for no
+    // agent: Orca runs the bot on the agent in the bot's own bot.json.
+    lead: { name: "Lead", bot: "lead-bot" },
     members: [
       { name: "Engineer", whenToUse: "Writes the change, runs the tests and pushes the branch.", agent: "pi", writes: true },
       { name: "Verifier", whenToUse: "Runs the whole suite and reports what fails.", agent: "pi", writes: false },
@@ -494,7 +495,7 @@ test("the status line goes checking, then the unverified reading, then the count
     const ok = await handle.refresh();
     // The loader validates without host facts, so every agent slot in the fixture is a question
     // this host never answered. A team nobody could ask about is not a team that passed.
-    assert.equal(ok.bar.text, "Profiles: 3 unverified");
+    assert.equal(ok.bar.text, "Profiles: 2 unverified");
     assert.equal(ok.bar.tone, "warning", "unverified is not a pass: nothing was counted, and nothing was checked either");
     assert.equal(ok.problems.length, 0);
 
@@ -697,7 +698,7 @@ test("the panel can read the status and the team, and the team it reads is the v
     // Awaited, because asking for the status now runs the check rather than returning the last
     // one: the panel's status line and the team body beneath it are answers from one moment.
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
-    assert.equal(status.bar.text, "Profiles: 3 unverified");
+    assert.equal(status.bar.text, "Profiles: 2 unverified");
 
     const answer = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     const team = rosterOf(answer);
@@ -1010,11 +1011,11 @@ test("the line the bar carries and the screen the panel draws come from one chec
     const file = teamFile(tree, VALID_TEAM);
     const status = (await orca.requests.get(STATUS_REQUEST)?.(undefined)) as WorkerStatus;
     assert.equal(status.team.state, "team", "asking for the status runs the check again, so it answers the file as it now stands");
-    assert.equal(status.bar.text, "Profiles: 3 unverified", "and the line it carries is the same answer, not the one from before the file existed");
+    assert.equal(status.bar.text, "Profiles: 2 unverified", "and the line it carries is the same answer, not the one from before the file existed");
 
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update");
     const last = pushed.at(-1)?.params as { text: string };
-    assert.equal(last.text, "Profiles: 3 unverified", "and the item in the host's bar is brought round to what the screen was just given");
+    assert.equal(last.text, "Profiles: 2 unverified", "and the item in the host's bar is brought round to what the screen was just given");
     const body = (await orca.requests.get(TEAM_STATUS_REQUEST)?.(undefined)) as TeamAnswer;
     assert.equal("path" in body ? body.path : undefined, file, "and the body beneath them names that same file");
   } finally {
@@ -1040,7 +1041,7 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const status = await handle.refresh(aimed);
     assert.equal("path" in status.team ? status.team.path : undefined, aimed, "the aimed check answers the file that was named");
     assert.equal("team" in status.team ? status.team.team : undefined, "Aimed team", "from that file and not from the searched one");
-    assert.equal(status.bar.text, "Profiles: 3 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
+    assert.equal(status.bar.text, "Profiles: 2 unverified", "and taken on its own this answer is amber for the slots nobody could look at");
     const pushed = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
     assert.equal(
       pushed.text,
@@ -1054,7 +1055,7 @@ test("a panel aiming at a file of its own leaves the line the bar is carrying al
     const again = await handle.refresh();
     assert.equal("path" in again.team ? again.team.path : undefined, join(tree.dir, "work.team.json"), "asking again with no aim is back to the search");
     const moved = orca.calls.filter((call) => call.method === "statusBar.update").at(-1)?.params as { text: string };
-    assert.equal(moved.text, "Profiles: 3 unverified", "and that is the act that repaints the line");
+    assert.equal(moved.text, "Profiles: 2 unverified", "and that is the act that repaints the line");
   } finally {
     tree.remove();
   }

@@ -42,12 +42,11 @@ import { codePresetProvider } from "../src/shared/preset-provider.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import type { TeamFile } from "../src/shared/schema.ts";
 
-/** A writable copy of the shipped preset with every agent left blank, the way a first file looks. */
+/** A writable copy of the shipped preset with every member agent left blank, the way a first file looks. */
 function createBlankAgentTeam(): TeamFile {
   const preset = presetById("reference-nine");
   assert.ok(preset !== undefined, "the plugin ships reference-nine");
   const team = copyPreset(preset);
-  team.lead.agent = "";
   for (const member of team.members) member.agent = "";
   return team;
 }
@@ -126,9 +125,9 @@ test("validate reads the file the owner named and exits 0 with the report on std
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
   assert.match(run.out, /review\.team\.json \(argument\)/, "it says which file and how it was chosen");
-  assert.match(run.out, /is not clean: the lead has no agent/, "the fixture's lead has no agent, so no verdict of clean is available");
-  assert.doesNotMatch(run.out, / is clean/, "a team that cannot dispatch a single worker is never called clean");
-  assert.match(run.out, /^! lead\.agent: /m, "a blank agent is reported as unchosen, not as a failure");
+  assert.match(run.out, /is not verified: 9 host checks were not checked/, "the fixture names member agents the command never asks the host about, so no verdict of clean is available");
+  assert.doesNotMatch(run.out, / is clean/, "a team with host rules nobody answered is never called clean");
+  assert.ok(!run.out.split("\n").some((line) => line.startsWith("! ")), "the lead's agent is read nowhere, so the file raises no unchosen line for it");
   each.tree.remove();
 });
 
@@ -141,20 +140,19 @@ test("validate --json answers with one object an agent can filter", async () => 
     origin: string;
     gate: string;
     clean: boolean;
-    dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+    dispatch: { runnable: boolean | null; enabledMembers: number; enabledMembersBlank: number };
     issues: unknown[];
     unverified: unknown[];
   };
   assert.equal(answer.path, each.target);
   assert.equal(answer.origin, "argument");
   assert.equal(answer.gate, "save");
-  // The fixture's lead has no agent, so the team dispatches nobody. `clean` is the same verdict
-  // the text branch withholds, not the save gate's answer under another name: a caller that
-  // reads this object instead of the screen gets the same answer, not the greener old one.
+  // The fixture names member agents the command never asks the host about, so runnability stays
+  // open. `clean` is the same verdict the text branch withholds, not the save gate's answer under
+  // another name: a caller that reads this object instead of the screen gets the same answer.
   assert.equal(answer.clean, false, "the JSON must not hand a machine the clean claim the screen no longer makes");
-  assert.equal(answer.dispatch.runnable, false);
-  assert.equal(answer.dispatch.leadBlank, true);
-  assert.equal(answer.dispatch.enabledMembersBlank, 0, "both fixture members have an agent; the lead alone is blank");
+  assert.equal(answer.dispatch.runnable, null, "an unanswered host leaves runnability unknown");
+  assert.equal(answer.dispatch.enabledMembersBlank, 0, "both fixture members name an agent");
   assert.deepEqual(
     answer.issues.filter((issue) => (issue as { layer: string }).layer === "structure"),
     [],
@@ -162,22 +160,21 @@ test("validate --json answers with one object an agent can filter", async () => 
   );
   each.tree.remove();
 });
-test("validate withholds the clean verdict from a team whose lead has no agent, and still counts the blank members", async () => {
-  // The blind test's actual file: the shipped preset with every agent left blank, so its
-  // lead and all nine members carry `agent: ""`. Nothing refuses it, so this is the case
-  // where the old answer was `is clean` with exit 0. Blank members dispatch on the host's
-  // own defaults, so only the blank lead holds the verdict back.
+test("validate counts the preset's blank members and keeps the blank lead out of the report", async () => {
+  // The blind test's actual file: the shipped preset with every member agent left blank. The
+  // lead holds no agent key at all - Orca runs a bot on the agent in the bot's own bot.json -
+  // so no line is raised for it, and the blank members dispatch on the host's own defaults.
+  // The preset's one named agent, its team fallback's, leaves a host rule nobody asked.
   const each = harness({ team: `${JSON.stringify(createBlankAgentTeam(), null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, `blank-but-well-formed is refused by nothing, so it stays exit 0: ${run.err}`);
-  assert.doesNotMatch(run.out, / is clean/, "validate must never call a dead team clean");
-  assert.match(run.out, /is not clean: the lead has no agent, so the lead can dispatch nothing from it/);
-  // Blank members are no longer gaps, so they raise no report line; the blank lead still
-  // earns its one, and the JSON count keeps telling a person how many slots the host fills.
-  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ") && line.includes("no agent is set")).length, 1);
+  assert.doesNotMatch(run.out, / is clean/, "validate must never call a team clean over a host rule nobody asked");
+  assert.match(run.out, /is not verified: 1 host check were not checked/);
+  assert.equal(run.out.split("\n").filter((line) => line.startsWith("! ")).length, 0, "the leadless lead and the blank members raise no unchosen line");
   const json = await each.run(["validate", "--file", each.target, "--json"]);
-  const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean; enabledMembersBlank: number } };
-  assert.equal(answer.clean, false, "--json withholds the clean claim too");
+  const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean | null; enabledMembersBlank: number } };
+  assert.equal(answer.clean, false, "--json withholds the clean claim over the unanswered host rule too");
+  assert.equal(answer.dispatch.runnable, null, "the preset's named fallback agent is the one host question left open");
   assert.equal(answer.dispatch.enabledMembersBlank, 9);
   each.tree.remove();
 });
@@ -185,16 +182,16 @@ test("validate withholds the clean verdict from a team whose lead has no agent, 
 test("validate treats a whitespace-only agent as no agent, the way the validator's own slots do", async () => {
   // `"  "` reaches a surface untrimmed (amendment 58), so the only honest reading of "has an
   // agent" is the validator's: `slotValue`, which answers `undefined` for whitespace. A guard
-  // that compared the raw string would call this team runnable and print `is clean` directly
-  // above the report's own `! ... no agent is set` line for the same profile.
+  // that compared the raw string would count this member chosen and hide the report's own
+  // `! ... no agent is set` line for the slot that names a model without an agent.
   const team = createBlankAgentTeam();
-  team.lead.agent = "   ";
-  team.members[0]!.agent = " claude ";
+  team.members[0]!.agent = "   ";
+  team.members[0]!.model = "local-model";
   const each = harness({ team: `${JSON.stringify(team, null, 2)}\n` });
   const run = await each.run(["validate", "--file", each.target]);
   assert.equal(run.code, EXIT_OK, run.err);
-  assert.doesNotMatch(run.out, / is clean/, "a lead whose agent is only spaces cannot start");
-  assert.match(run.out, /is not clean: the lead has no agent, so the lead can dispatch nothing from it/);
+  assert.doesNotMatch(run.out, / is clean/, "a member whose agent is only spaces has not named one");
+  assert.match(run.out, /^! members\.0\.agent: no agent is set/m, "the whitespace agent is reported as unchosen, not as chosen");
   each.tree.remove();
 });
 
@@ -204,7 +201,6 @@ test("a team whose members are all switched off has nobody to dispatch", async (
   // holds nobody the lead could send, whatever settings those hidden members carry, and the
   // structure rules refuse the file outright for having no enabled member to write with.
   const team = createBlankAgentTeam();
-  team.lead.agent = "pi";
   for (const member of team.members) {
     member.enabled = false;
   }
@@ -237,7 +233,7 @@ function verdictOf(run: { out: string }, path: string): string | undefined {
 /** What `--json` answers about readiness, in the fields a caller reads for a verdict. */
 type ReadinessAnswer = {
   clean: boolean;
-  dispatch: { runnable: boolean | null; leadBlank: boolean; enabledMembers: number; enabledMembersBlank: number };
+  dispatch: { runnable: boolean | null; enabledMembers: number; enabledMembersBlank: number };
   issues: { path: string; message: string; layer: string }[];
   unverified: { path: string; rule: string; message: string }[];
 };
@@ -257,12 +253,11 @@ async function readiness(
 test("the JSON verdict is the screen's verdict in every readiness state", async () => {
   // `--json` once answered `clean` from the save gate alone, so an agent reading the object got a
   // greener answer than the person standing at the screen. Both surfaces now render the one
-  // verdict, and each readiness state is pinned on both at once: the team that can dispatch, the
-  // teams that cannot, the teams whose host facts are missing, and the files something refused.
+  // verdict, and each readiness state is pinned on both at once: the teams whose host facts are
+  // missing, the files something refused, and the lead agent the file carries and ignores.
   const allBlank = () => createBlankAgentTeam();
   const configured = () => {
     const team = createBlankAgentTeam();
-    team.lead.agent = "pi";
     team.members[0]!.agent = "claude";
     return team;
   };
@@ -273,13 +268,11 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
   };
   const nobodyOn = () => {
     const team = createBlankAgentTeam();
-    team.lead.agent = "pi";
     for (const member of team.members) member.enabled = false;
     return team;
   };
   const duplicateName = () => {
     const team = createBlankAgentTeam();
-    team.lead.agent = "pi";
     team.members[0]!.agent = "pi";
     team.members[1]!.name = team.members[0]!.name;
     return team;
@@ -288,10 +281,10 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
     name: string;
     team: () => TeamFile;
     argv: readonly string[];
-    expect: "not clean" | "not verified" | "refused";
+    expect: "not verified" | "refused";
   }[] = [
-    { name: "every agent blank", team: allBlank, argv: [], expect: "not clean" },
-    { name: "lead set, every switched-on member blank", team: leadOnly, argv: [], expect: "not verified" },
+    { name: "every member agent blank", team: allBlank, argv: [], expect: "not verified" },
+    { name: "a lead agent the file carries and the plugin ignores", team: leadOnly, argv: [], expect: "not verified" },
     { name: "no member switched on", team: nobodyOn, argv: [], expect: "refused" },
     { name: "configured, and no host left to ask", team: configured, argv: [], expect: "not verified" },
     { name: "a file the save gate refuses", team: duplicateName, argv: [], expect: "refused" },
@@ -300,12 +293,7 @@ test("the JSON verdict is the screen's verdict in every readiness state", async 
     const each = harness({ team: `${JSON.stringify(scenario.team(), null, 2)}\n` });
     const { text, answer, verdict } = await readiness(each, scenario.argv);
     const said = (claim: string): string => `${scenario.name}: ${claim}\n${text.out}`;
-    if (scenario.expect === "not clean") {
-      assert.equal(text.code, EXIT_OK, said("a dead team is well-formed and refuses nothing"));
-      assert.ok(verdict?.startsWith("is not clean: "), said(`the screen withholds clean, got ${String(verdict)}`));
-      assert.equal(answer.clean, false, said("--json withholds the clean claim"));
-      assert.equal(answer.dispatch.runnable, false, said("a known gap blocks dispatch rather than leaving it open"));
-    } else if (scenario.expect === "not verified") {
+    if (scenario.expect === "not verified") {
       assert.equal(text.code, EXIT_OK, said("a rule never answered cannot fail the file"));
       assert.ok(verdict?.startsWith("is not verified: "), said(`the screen withholds runnability, got ${String(verdict)}`));
       assert.equal(answer.clean, false, said("--json withholds the clean claim over an unanswered host"));
@@ -1194,13 +1182,22 @@ test("--enabled and member enable are the same operation, in both directions", a
   each.tree.remove();
 });
 
-test("lead set writes only the lead fields that were named", async () => {
+test("lead set writes the lead fields that were named, and refuses to set an agent", async () => {
+  // The lead has no agent of its own: Orca runs a bot on the agent in the bot's own
+  // `bot.json`, so the verb that named one is gone. A file that still carries the key keeps
+  // it, untouched, through every other write.
   const each = harness();
-  const run = await each.run(["lead", "set", "--agent", "pi", "--instructions", "Dispatch the smallest member that can do the work.", "--file", each.target, "--yes"]);
+  const refused = await each.run(["lead", "set", "--agent", "pi", "--file", each.target, "--yes"]);
+  assert.equal(refused.code, EXIT_REFUSED, `an agent is nothing a lead can be given: ${refused.out}\n${refused.err}`);
+  assert.match(refused.err, /lead has no --agent flag/);
+  assert.equal(each.bytes(), validTeamText(), "the refused run wrote nothing");
+
+  each.clearBackups();
+  const run = await each.run(["lead", "set", "--instructions", "Dispatch the smallest member that can do the work.", "--file", each.target, "--yes"]);
   assert.equal(run.code, EXIT_OK, `${run.out}\n${run.err}`);
   const lead = (JSON.parse(each.bytes())["lead"] as Record<string, unknown>) ?? {};
-  assert.equal(lead["agent"], "pi");
   assert.equal(lead["instructions"], "Dispatch the smallest member that can do the work.");
+  assert.equal(lead["agent"], "", "the agent key the file held is kept exactly as the file held it");
   assert.equal(lead["name"], "Lead", "the fields nobody named keep their values");
   each.tree.remove();
 });
@@ -1766,7 +1763,7 @@ test("what validate prints is gateIssues' answer and nothing else", async () => 
 test("the CLI and the team checker report the same layers of the same file", async () => {
   const team = validTeam();
   const members = team["members"] as Record<string, unknown>[];
-  members[1] = { ...(members[1] ?? {}), "name": "Engineer" };
+  members[1] = { ...(members[1] ?? {}), "name": "Engineer", "agent": "" };
   const text = `${JSON.stringify(team, null, 2)}\n`;
   const each = harness({ team: text });
   const run = await each.run(["validate", "--file", each.target]);

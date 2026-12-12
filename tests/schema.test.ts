@@ -145,8 +145,8 @@ test("the same team is structure-clean with no host facts, and every host rule t
   assert.deepEqual(result.issues, [], "absent host facts must never become issues (amendment 1)");
   assert.deepEqual(
     unverifiedPaths(result),
-    ["lead.agent", "members.0.agent", "members.1.agent", "members.1.model", "members.1.effort", "members.2.agent", "members.2.model", "fallbacks.0.agent", "fallbacks.0.model", "fallbacks.0.effort"],
-    "every agent, model and effort the host could not answer is listed where it sits",
+    ["members.0.agent", "members.1.agent", "members.1.model", "members.1.effort", "members.2.agent", "members.2.model", "fallbacks.0.agent", "fallbacks.0.model", "fallbacks.0.effort"],
+    "every agent, model and effort the host could not answer is listed where it sits; the lead's agent is asked nowhere, so it leaves no question",
   );
   for (const entry of result.unverified) assert.match(entry.message, /^could not check on this host: /);
 });
@@ -352,6 +352,7 @@ test("an empty agent is structurally valid so the shipped preset can ship one (a
   // Engineer and Researcher carry models and an effort, so their missing agent still names
   // a choice somebody owes: one line each, at the agent. Architect names no agent, no model
   // and no effort, so the host's defaults run that member and it reports nothing at all.
+  // A blank lead agent reports nothing either: Orca runs the bot on its own agent.
   const team = withMember(withMember(withMember(base(), 0, { ...architect(), agent: "" }), 1, { ...engineer(), agent: "" }), 2, {
     ...researcher(),
     agent: "",
@@ -363,8 +364,8 @@ test("an empty agent is structurally valid so the shipped preset can ship one (a
   assert.deepEqual(unverifiedPaths(result), [], "an unchosen agent is not a host question this machine failed to answer (amendment 55)");
   assert.deepEqual(
     result.issues.filter((issue) => issue.layer === "incomplete").map((issue) => issue.path),
-    ["lead.agent", "members.1.agent", "members.2.agent"],
-    "one entry per refused slot, at the slot's own agent path; the wholly unchosen member reports nothing",
+    ["members.1.agent", "members.2.agent"],
+    "one entry per refused slot, at the slot's own agent path; the wholly unchosen member and the lead report nothing",
   );
   for (const issue of result.issues.filter((issue) => issue.layer === "incomplete")) {
     assert.doesNotMatch(issue.message, /host|installed|listed|could not check/i, `${issue.path}: the message must not claim a host check failed`);
@@ -393,15 +394,16 @@ test("every object refuses an unrecognized key, addressed at the key", () => {
   }
 });
 
-test("a required field that is missing is reported at its own path", () => {
+test("a required field that is missing is reported at its own path, and the lead's agent is not required", () => {
   const team = base();
   delete rawMember(team, 0).whenToUse;
   delete rawMember(team, 0).writes;
   delete rawLead(team).agent;
   const reported = paths(validateTeam(team, host()));
-  for (const path of ["members.0.whenToUse", "members.0.writes", "lead.agent"]) {
+  for (const path of ["members.0.whenToUse", "members.0.writes"]) {
     assert.ok(reported.includes(path), `${path} missing from ${JSON.stringify(reported)}`);
   }
+  assert.ok(!reported.includes("lead.agent"), "the lead's agent is optional: Orca runs the bot on the agent in its own bot.json");
 });
 
 test("an empty members array is refused, and a member must be an object", () => {
@@ -471,11 +473,14 @@ test("an agent the host does not have is a host issue, at every place an agent s
   team.members[1] = { ...engineer(), fallback: { agent: "ghost", when: "Busy." } };
   team.fallbacks = [{ for: ["Engineer"], agent: "ghost", when: "Busy." }];
   const result = validateTeam(team, host());
-  for (const path of ["lead.agent", "members.0.agent", "members.1.fallback.agent", "fallbacks.0.agent"]) {
+  for (const path of ["members.0.agent", "members.1.fallback.agent", "fallbacks.0.agent"]) {
     const reported = issueAt(result, path);
     assert.equal(reported.layer, "host", path);
     assert.match(reported.message, /not installed on this host/, path);
   }
+  // The lead is not a place an agent sits: Orca runs the bot on the agent in its own
+  // `bot.json`, so a lead naming an agent the host never heard of raises nothing.
+  assert.ok(!paths(result).some((path) => path.startsWith("lead.")), `the lead is checked nowhere: ${JSON.stringify(paths(result))}`);
 });
 
 test("a model the agent does not list is refused, and a model from an unlistable agent never is (amendment 3)", () => {

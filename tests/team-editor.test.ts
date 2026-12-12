@@ -639,7 +639,7 @@ test("a member's badge is its own, and the lead's is the lead's", () => {
   assert.equal(badgeFor("lead", status.entries), undefined, "and the lead is reported at its own path");
 
   const leadless = teamStatus({ ...teamOf(["Engineer"]), lead: { name: "Lead", bot: "lead-bot", agent: "" } }, ANSWERING_HOST);
-  assert.equal(badgeFor("lead", leadless.entries)?.label, "agent left blank", "a lead with no agent is the lead's own problem");
+  assert.equal(badgeFor("lead", leadless.entries), undefined, "the lead has no agent of its own to be reported on: Orca runs the bot on the agent in its own bot.json, so even a file holding a blank one wears nothing");
 });
 
 // ---------------------------------------------------------------------------
@@ -750,7 +750,7 @@ test("the held card lists what this host could not check, and never calls it a p
       assert.deepEqual(cardLines(root, "problems"), [], "the problems card stays empty for a file that is well formed");
       assert.match(cardEmpty(root, "problems") ?? "", /loads as a team/i, "and says so plainly");
       const held = cardLines(root, "held");
-      assert.ok(held.length >= 2, `the unanswered rules are listed: ${held.join(" | ")}`);
+      assert.ok(held.length >= 1, `the unanswered rules are listed: ${held.join(" | ")}`);
       assert.ok(held.every((line) => /could not check on this host/.test(line)), "each one says it could not be checked");
       assert.ok(
         held.some((line) => /^members\.0\.model:/.test(line) || /^members\.0\.agent:/.test(line)),
@@ -772,13 +772,21 @@ test("the reported card carries what the rules raised without refusing, and the 
   // written into an expectation and the test would never notice: the number has to come from the
   // length of the list the card draws, at two lengths, the way the held reading is read at two.
   for (const fixture of [
-    { label: "one entry", entries: 1, team: teamOf(["Engineer"], { lead: { name: "Lead", bot: "lead-bot", agent: "" } }) },
+    {
+      label: "one entry",
+      entries: 1,
+      // A member that names a model without an agent: one line, at the agent. The lead reports
+      // nothing at any layer, so the count proves the card draws the member's line and no lead line.
+      team: teamOf(["Engineer"], { members: [member("Engineer", { writes: true, agent: "", model: "gpt-test" })] }),
+    },
     {
       label: "two entries",
       entries: 2,
       team: teamOf(["Engineer"], {
-        lead: { name: "Lead", bot: "lead-bot", agent: "" },
-        members: [member("Engineer", { writes: true, agent: "", model: "gpt-test" })],
+        members: [
+          member("Engineer", { writes: true, agent: "", model: "gpt-test" }),
+          member("Reviewer", { agent: "", model: "gpt-test", writes: false }),
+        ],
       }),
     },
   ]) {
@@ -1033,7 +1041,7 @@ test("the frame lists what the worker lists, for one file read by both", async (
     const text = textOf({
       ...teamOf(["Engineer", "Verifier"]),
       lead: { name: "Lead", bot: "lead-bot", agent: "" },
-      members: [member("Engineer", { agent: "", writes: true }), member("Verifier", { agent: "pi" })],
+      members: [member("Engineer", { agent: "", model: "gpt-test", writes: true }), member("Verifier", { agent: "pi" })],
     });
     const path = tree.write("tie.team.json", text);
     const answer = teamAnswer({

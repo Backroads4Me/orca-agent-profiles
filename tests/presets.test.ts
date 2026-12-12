@@ -49,7 +49,7 @@ test("a team a new user makes from the shipped preset names no bot and no lead n
   // rather than a placeholder: the owner's own bot and their own words fill them in.
   assert.equal("bot" in copy.lead, false, "the copy names no bot");
   assert.equal("name" in copy.lead, false, "the copy names no lead");
-  assert.equal(copy.lead.agent, "", "and it names no runtime for the lead either");
+  assert.equal("agent" in copy.lead, false, "and it holds no agent for the lead: Orca runs the bot on the agent in its own bot.json");
   // The offer in the picker is still named, because the label belongs to the preset and not to
   // the team the preset hands over.
   assert.equal(copy.preset?.name, "Reference team", "the preset keeps its own label in the picker");
@@ -117,12 +117,12 @@ test("the Verifier, Reviewer and Engineer of the shipped preset carry standing i
 test("the shipped preset is structure-clean with no host facts, and every blank agent is reported as unchosen", () => {
   for (const preset of PRESETS) {
     const result = validateTeam(preset.team);
-    // Data-driven rather than assumed: the slots whose agent is blank are the ones that are
-    // unchosen, and the rest are questions no host was asked.
+    // Data-driven rather than assumed: the member and fallback slots whose agent is blank are
+    // the ones that are unchosen, and the rest are questions no host was asked. The lead is
+    // neither: Orca runs the bot on the agent in its own bot.json, so the file is asked nothing.
     const blankAgent = (value: unknown) => typeof value !== "string" || value.trim() === "";
     const namesSomething = (value: unknown) => typeof value === "string" && value.trim() !== "";
     const blanks = [
-      ...(blankAgent(preset.team.lead.agent) ? ["lead.agent"] : []),
       // A member whose slot names no agent, no model and no effort runs on the host's own
       // defaults, which is a choice the file makes rather than one it owes, so only a member
       // that names a model or an effort without an agent is reported as unchosen.
@@ -136,7 +136,6 @@ test("the shipped preset is structure-clean with no host facts, and every blank 
       ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
     ];
     const asked = [
-      ...(!blankAgent(preset.team.lead.agent) ? ["lead.agent"] : []),
       ...preset.team.members.map((_member, index) => index).filter((index) => !blankAgent(preset.team.members[index]?.agent)).map((index) => `members.${index}.agent`),
       ...(preset.team.fallbacks ?? []).map((_entry, index) => index).filter((index) => !blankAgent(preset.team.fallbacks?.[index]?.agent)).map((index) => `fallbacks.${index}.agent`),
     ];
@@ -164,14 +163,13 @@ test("the shipped preset is structure-clean with no host facts, and every blank 
   }
 });
 
-test("a shipped preset whose lead names an agent installs against a host that answers, every member left blank", () => {
-  const team = structuredClone(REFERENCE_TEAM.team);
+test("a shipped preset installs against a host that answers with every member and the lead left blank", () => {
   // The members are still every one of them blank when this passes: a slot that names no agent,
   // no model and no effort is the file leaving the choice to the host, which the validator
-  // refuses nowhere, so the only agent the owner has to fill in to get an installable team is
-  // the lead's own.
+  // refuses nowhere. The lead names no agent of its own and is checked for none, so no member
+  // and no lead agent has to be filled in to get an installable team.
+  const team = structuredClone(REFERENCE_TEAM.team);
   for (const member of team.members) assert.equal(member.agent, "", `${member.name} ships no agent`);
-  team.lead.agent = "pi";
   const result = validateTeam(team, {
     installedAgents: ["pi", "antigravity", "claude"],
     modelListing: () => ({ state: "listed", models: [] }),

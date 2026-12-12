@@ -462,7 +462,7 @@ test("the command line refuses to write a name no team tool will open, and write
   const verbs: { argv: string[]; what: string }[] = [
     { argv: ["create", "--file", join(harness.tree.dir, "brand-new.json"), "--from", join(harness.tree.dir, "seed.json"), "--yes"], what: "create" },
     { argv: ["member", "disable", member, "--file", wrong, "--yes"], what: "member" },
-    { argv: ["lead", "set", "--agent", "pi", "--file", wrong, "--yes"], what: "lead" },
+    { argv: ["lead", "set", "--name", "Lead", "--file", wrong, "--yes"], what: "lead" },
   ];
   for (const verb of verbs) {
     const run = await harness.run(verb.argv);

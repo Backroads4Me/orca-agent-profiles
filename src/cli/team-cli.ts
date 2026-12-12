@@ -45,7 +45,7 @@
 //   team-cli member set <name> [fields] [--file <path>] [--yes]
 //   team-cli member remove <name> [--index <n>] [--file <path>] [--yes]
 //   team-cli member enable|disable <name> [--index <n>] [--file <path>] [--yes]
-//   team-cli lead set [--name <n>] [--bot <bot id>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]
+//   team-cli lead set [--name <n>] [--bot <bot id>] [--instructions <t>] [--file <path>] [--yes]
 //   team-cli log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]
 //   team-cli summary [--local <model> ...] [--file <path>]
 //
@@ -139,11 +139,11 @@ const MEMBER_FLAGS: Record<string, FlagSpec> = {
   color: { kind: "text" },
 };
 
-/** The lead fields the CLI sets. The rest of a lead is the panel's or the worker's. */
+/** The lead fields the CLI sets. The rest of a lead is the panel's or the worker's. The lead
+ *  has no agent to set: Orca runs a bot on the agent in the bot's own `bot.json`. */
 const LEAD_FLAGS: Record<string, FlagSpec> = {
   name: { kind: "text" },
   bot: { kind: "text" },
-  agent: { kind: "text" },
   instructions: { kind: "text" },
 };
 
@@ -197,7 +197,7 @@ export function usageText(cwd: string): string[] {
     `  ${bin} member set <name> [fields] [--file <path>] [--yes]`,
     `  ${bin} member remove <name> [--index <n>] [--file <path>] [--yes]`,
     `  ${bin} member ${MEMBER_ACTIONS.filter((a) => a === "enable" || a === "disable").join("|")} <name> [--index <n>] [--file <path>] [--yes]`,
-    `  ${bin} lead set [--name <n>] [--bot <bot id>] [--agent <id>] [--instructions <t>] [--file <path>] [--yes]`,
+    `  ${bin} lead set [--name <n>] [--bot <bot id>] [--instructions <t>] [--file <path>] [--yes]`,
     `  ${bin} log add --dispatch <id> --member <name> --task <line> --reason <why> [--file <path>]`,
     `  ${bin} summary [--local <model> ...] [--file <path>]`,
     `  ${bin} help`,
@@ -823,15 +823,15 @@ function confirmWrite(deps: CliDeps, path: string): number {
  * clean has to be withholdable on the fact and the sentence that withholds it has to name a
  * number rather than gesture.
  *
- * Two separate failures are kept apart: a lead with no agent cannot start, and a lead with
- * no switched-on member has nobody to start. A member with `enabled: false` is not counted
- * as available, since the lead cannot reach it either way.
+ * What stops the lead is the member pool: a lead with no switched-on member has nobody to
+ * start. The lead itself cannot be the gap: Orca runs a bot on the agent in the bot's own
+ * `bot.json`, so the team file holds no lead agent that could stand between the lead and a
+ * dispatch. A member with `enabled: false` is not counted as available, since the lead
+ * cannot reach it either way.
  */
 export type Dispatchability = {
   /** True when verified runnable, false when known blocked, and null while host checks are unverified. */
   runnable: boolean | null;
-  /** True when the lead's own `agent` is blank. */
-  leadBlank: boolean;
   /** The members switched on: the pool the lead may choose from. */
   enabledMembers: number;
   /** How many of that pool leave `agent` blank. Blank members dispatch on the host's own
@@ -842,9 +842,8 @@ export type Dispatchability = {
 /** Read a team's dispatchability from its settings and the validator's host findings. */
 export function dispatchability(team: TeamFile, validation: ValidationResult): Dispatchability {
   const enabled = team.members.filter((member) => member.enabled !== false);
-  const leadBlank = slotValue("agent", team.lead.agent) === undefined;
   const enabledMembersBlank = enabled.filter((member) => slotValue("agent", member.agent) === undefined).length;
-  const configured = !leadBlank && enabled.length > 0;
+  const configured = enabled.length > 0;
   const blocked = gateIssues(validation, "save").length > 0 || validation.issues.some((issue) => issue.layer === "host");
   const runnable = !configured || blocked
     ? false
@@ -853,7 +852,6 @@ export function dispatchability(team: TeamFile, validation: ValidationResult): D
       : true;
   return {
     runnable,
-    leadBlank,
     enabledMembers: enabled.length,
     enabledMembersBlank,
   };
@@ -868,7 +866,6 @@ export function dispatchability(team: TeamFile, validation: ValidationResult): D
  */
 export function unrunnableVerdict(answer: Dispatchability): string {
   const parts: string[] = [];
-  if (answer.leadBlank) parts.push("the lead has no agent");
   if (answer.enabledMembers === 0) parts.push("the team has no member switched on");
   const what = parts.length === 0 ? "no profile is ready to run" : parts.join(", and ");
   return `is not clean: ${what}, so the lead can dispatch nothing from it`;

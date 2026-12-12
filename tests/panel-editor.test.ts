@@ -119,7 +119,6 @@ const TEXT_FIELDS: readonly (readonly [owner: string, label: string, value: stri
   ["team", "Name", TEAM_A.name],
   ["team", "Description", TEAM_A.description],
   ["lead", "Bot", LEAD_A.bot],
-  ["lead", "Agent", LEAD_A.agent],
   ["lead", "Role prompt", LEAD_A.instructions],
   ["Verifier", "Name", MEMBER_1.name],
   ["Verifier", "When to use", MEMBER_1.whenToUse],
@@ -823,7 +822,7 @@ test("the Team tab draws its one Install button above the form and its two group
     drawnRun(view, [
       "Install to bot",
       "heading:Team", "Name", "Description",
-      "heading:Lead", "Bot", "Agent", "Role prompt",
+      "heading:Lead", "Bot", "Role prompt",
     ]);
     const writers = view.findAll({ type: "Button" }).filter((button) => String(button.text).startsWith("Install"));
     assert.equal(writers.length, 1, "the screen draws one Install button, which is the whole of the decision to make");
@@ -895,7 +894,7 @@ test("a member's model holds a row of its own and its agent shares one with its 
   }
 });
 
-test("the lead offers its bot and its agent in rows of their own, and its group draws no name box", async () => {
+test("the lead offers its bot in a row of its own and no agent at all, and its group draws no name box", async () => {
   const { requests } = editorRequests(filesAsMounted());
   const view = await openPanel(requests);
   try {
@@ -910,8 +909,11 @@ test("the lead offers its bot and its agent in rows of their own, and its group 
       "the Team tab draws one Name box, the team's own; the lead's group draws none",
     );
     assert.ok(laid.includes("Bot"), `the bot holds a row of its own; the rows are ${laid.join(" | ")}`);
-    // Orca's bot settings choose the lead's model and effort, so the agent has no field beside it.
-    assert.ok(laid.includes("Agent"), `the agent holds a row alone; the rows are ${laid.join(" | ")}`);
+    // Orca runs a bot on the agent in the bot's own `bot.json`, and that bot's settings choose
+    // its model and effort, so the lead's block draws no Agent control beside the bot: the member
+    // rows below share their agent with the effort and nothing offers an agent of the lead's own.
+    assert.ok(!laid.some((row) => row === "Agent"), `no row holds an agent of its own; the rows are ${laid.join(" | ")}`);
+    assert.ok(!laid.some((row) => row.includes("Bot") && row.includes("Agent")), "no lead row shares its bot with an agent");
     assert.ok(!laid.some((row) => row.includes("Effort") && row.includes("Bot")), "and no lead row offers an effort");
   } finally {
     await view.unmount();

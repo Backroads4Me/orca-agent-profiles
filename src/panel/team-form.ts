@@ -149,19 +149,20 @@ const TEAM_ROWS: readonly (readonly Entry[])[] = [[["name", "Name", "text", fals
 const TEAM_SENTENCES: readonly Entry[] = [["description", "Description", "multiline", true, 2]];
 
 /**
+/**
  * The lead's fields. There is no Name control: the shipped preset names the lead nothing, and the
  * bot the owner binds is who the lead is, so a name is nothing the panel asks for. A file that
  * already carries `lead.name` keeps it untouched, because the form moves only the fields it draws.
  * The Bot control lists the owner's Orca bots by name and writes the chosen bot's id, because the
  * id is what ties the file to the bot's folder. A team made from the preset carries no bot, so
  * that picker starts with nothing chosen and shows its placeholder until one is picked. The lead
- * runs as an Orca bot, and Orca's own bot settings choose its model and effort, so the form
- * offers neither. `instructions` is the one the schema leaves out when the file has nothing
- * to say about it.
+ * has no agent of its own: Orca runs a bot on the agent in the bot's own `bot.json`, and the
+ * bot's settings choose its model and effort, so the form draws no Agent picker for the lead and
+ * a file that carries `lead.agent` keeps it untouched. `instructions` is the one the schema
+ * leaves out when the file has nothing to say about it.
  */
 const LEAD_ROWS: readonly (readonly Entry[])[] = [
   [["bot", "Bot", "text", true, undefined, undefined, "bot"]],
-  [["agent", "Agent", "text", false, undefined, undefined, "agent"]],
 ];
 /** The lead's role prompt. The key in the file stays `instructions`, which is what the plugin's own
  * reader and the command line both use; these are the words a person at this panel reads. */
@@ -309,7 +310,7 @@ export function teamBlock(document: Record<string, unknown>): FieldBlock {
   return blockOf("Team", team, ["team"], [], TEAM_ROWS, TEAM_SENTENCES);
 }
 
-/** The lead's block: the bot the lead runs as, the agent it runs on, and its role prompt. */
+/** The lead's block: the bot the lead runs as, and its role prompt. */
 export function leadBlock(document: Record<string, unknown>): FieldBlock {
   const lead = isRecord(document["lead"]) ? document["lead"] : {};
   return blockOf("Lead", lead, ["lead"], [], LEAD_ROWS, LEAD_SENTENCES);

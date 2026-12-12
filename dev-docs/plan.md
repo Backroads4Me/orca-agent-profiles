@@ -10,7 +10,7 @@ tree is the `pre-overhaul` tag.
 Round 3, from the owner's live check of 2026-12-11. One step at a time; each lands on local main
 with every check passing and its own commit. Nothing is pushed.
 
-- [ ] 1) The lead has no agent of its own. Orca runs a bot on the agent in its own `bot.json`, and
+- [x] 1) The lead has no agent of its own. Orca runs a bot on the agent in its own `bot.json`, and
   Install never reads `lead.agent`, yet `checkSlot` in `src/shared/schema.ts` exempts only a blank
   member, so a blank lead raises `lead.agent: no agent is set` on every team made from the preset.
   Drop the lead from `hostSlots`, drop `leadBlank` from `dispatchability` in `src/cli/team-cli.ts`,
@@ -18,6 +18,9 @@ with every check passing and its own commit. Nothing is pushed.
   `agent: ""` out of `presetLead`, and stop drawing the lead's Agent picker. `team-cli lead set
   --agent` goes too. Test: a team from the preset with every agent blank reports no issue and
   installs against a fake home.
+  Landed: the lead is out of `hostSlots`, `leadBlank` is out of `dispatchability`, `lead.agent` is
+  optional and read nowhere, `presetLead` carries no agent, the panel draws no lead Agent picker and
+  `team-cli lead set --agent` is refused. Suite: 869 tests, all passing.
 - [ ] 2) Bot names only. No screen line and no worker answer the person reads carries a bot id:
   `botWords`, `botLine`, `confirmBotLine` and the duplicate-name label in `botOptions` in
   `src/panel/panel.tsx`, and the three reasons in `makePlan` in `src/worker/bot-install.ts` that

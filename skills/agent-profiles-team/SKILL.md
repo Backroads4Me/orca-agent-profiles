@@ -5,9 +5,10 @@ description: Create, edit and check an Orca agent-profiles team file with the pl
 
 # Editing an agent-profiles team
 
-A team file is one JSON document that names a lead agent and the members it can dispatch work
-to. The Agent Profiles plugin ships a command that makes and edits these files, and this skill
-tells you how to use it without damaging the file or the person's work in it.
+A team file is one JSON document that names the bot a lead runs as and the members that lead can
+dispatch work to. The lead has no agent of its own: Orca runs a bot on the agent in the bot's own
+`bot.json`. The Agent Profiles plugin ships a command that makes and edits these files, and this
+skill tells you how to use it without damaging the file or the person's work in it.
 
 The command is installed with the plugin:
 
@@ -59,7 +60,7 @@ Every run reports which file it chose and why. Nothing is written unless the com
 | Change a member | `member set <member name> [fields] [--yes]` |
 | Remove a member | `member remove <member name> [--index <n>] [--yes]` |
 | Hide or show a member | `member disable <member name> [--yes]` / `member enable <member name> [--yes]` |
-| Change the lead | `lead set [--name <name>] [--bot <bot id>] [--agent <agent id>] [--instructions "<text>"] [--yes]` |
+| Change the lead | `lead set [--name <name>] [--bot <bot id>] [--instructions "<text>"] [--yes]` |
 
 Fields a member verb accepts: `--whenToUse`, `--notFor`, `--agent`, `--model`, `--effort`,
 `--instructions`, `--writes`, `--folders`, `--selection`, `--enabled`, `--icon`, `--color`.

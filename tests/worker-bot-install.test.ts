@@ -14,8 +14,8 @@ import {
   type SaveDocumentInput,
   type SetMemberResult,
 } from "../src/shared/protocol.ts";
-import { PRESETS } from "../src/shared/presets.ts";
-import type { TeamFile } from "../src/shared/schema.ts";
+import { PRESETS, presetById } from "../src/shared/presets.ts";
+import { validateTeam, type TeamFile } from "../src/shared/schema.ts";
 import { activateWorker, type WorkerDeps } from "../src/worker/main.ts";
 import { botToolCommand } from "../src/worker/mcp-copy.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
@@ -294,6 +294,35 @@ test("both bundled presets install their lead instructions into a blank bot", as
     } finally {
       subject.dispose();
     }
+  }
+});
+
+test("a team made from the preset with every agent blank reports no issue and installs against a fake home", async () => {
+  // The lead has no agent of its own: Orca runs a bot on the agent in the bot's own
+  // `bot.json`, so a preset-shaped file that names no agent anywhere - not for the lead, not
+  // for a member - is refused by nothing, and the same file installs into a bot folder under
+  // a fake home. `bot list` and the bot folder come from `world()`; nothing real is touched.
+  const preset = presetById("reference-nine");
+  assert.ok(preset !== undefined, "the plugin ships reference-nine");
+  const team = structuredClone(preset.team);
+  for (const member of team.members) member.agent = "";
+  assert.equal("agent" in team.lead, false, "the lead names no agent of its own");
+  const result = validateTeam(team);
+  assert.deepEqual(result.issues, [], `nothing refuses a team made from the preset: ${JSON.stringify(result.issues)}`);
+  const subject = await world({ team });
+  try {
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", "the blank team reaches the confirm");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({
+      action: "install",
+      confirmHash: confirmed.confirmHash,
+      target: { path: subject.teamPath },
+    });
+    assert.equal(installed.state, "installed", `the blank team installs: ${JSON.stringify(installed)}`);
+    assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(subject.teamPath, "utf8"), "the team file reached the bot folder as it stood");
+  } finally {
+    subject.dispose();
   }
 });
 

@@ -286,11 +286,14 @@ export type TeamStatusMember = {
  * `name` and `bot` are absent when the file names neither, which is how a team made from the
  * shipped preset arrives: a preset cannot name anyone's bot or call anyone's lead by a name. A
  * surface that shows one of them falls back to `LEAD_NAME_FALLBACK` rather than inventing a value.
+ * `agent` is the file's leftover key: the lead has no agent of its own, because Orca runs a bot
+ * on the agent in the bot's own `bot.json`, and no surface asks the team file that question.
  */
 export type TeamStatusLead = {
   name?: string;
   bot?: string;
-  agent: string;
+  /** The key the file carries, kept as the file holds it; absent when the file holds none. */
+  agent?: string;
   /**
    * What the file says about the lead's dispatch skill, carried as the file said it. Absent is
    * its own fact and a surface renders it as absent, taking the default from `DISPATCH_SKILL_DEFAULT`

@@ -204,20 +204,23 @@ function memberAt(doc: unknown, index: number): Record<string, unknown> {
   return members[index] as Record<string, unknown>;
 }
 
-test("the lead's agent picker offers the installed agents, and choosing one writes the key", async () => {
+test("the lead's block draws no Agent picker, and a lead agent the file carries survives a save", async () => {
+  // Orca runs a bot on the agent in the bot's own `bot.json`, so the panel asks the team file
+  // no lead-agent question. A file that still carries `lead.agent` opens, and a save made for
+  // another member's edit hands that key back exactly as the file held it.
   const { view, saved } = await openPanel(fileText([VERIFIER]));
   try {
     await showTab(view, "team");
-    assert.deepEqual(
-      optionsOf(view, "Agent").map((option) => option.label),
-      ["pi", "antigravity", "claude"],
-      "the lead's agent picker offers exactly the agents the host answered",
-    );
+    assert.equal(view.find({ type: "Select", label: "Agent" }), null, "the Team tab draws no agent picker for the lead");
+    assert.equal(view.find({ type: "Input", label: "Agent" }), null, "and no box to type one into");
+    await chooseMember(view, "Verifier");
     await choose(view, "Agent", "antigravity");
     await pressInstall(view);
-    assert.equal(saved.length, 1, "one save went out");
-    assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["agent"], "antigravity", "the save carries the chosen agent");
-    assert.equal((saved[0]?.doc as { lead: Record<string, unknown> })["lead"]["name"], "Coordinator", "and every key the picker did not touch");
+    assert.equal(saved.length, 1, "one save went out for the member's edit");
+    const lead = (saved[0]?.doc as { lead: Record<string, unknown> })["lead"];
+    assert.equal(lead["agent"], "pi", "the agent key the file held is kept as the file held it");
+    assert.equal(lead["name"], "Coordinator", "and every other lead key the save did not touch");
+    assert.equal(memberAt(saved[0]?.doc, 0)["agent"], "antigravity", "while the member's own change is carried");
   } finally {
     await view.unmount();
   }

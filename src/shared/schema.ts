@@ -8,7 +8,7 @@
 // Validation reports three kinds of thing (amendment 1, amendment 55). Structure rules
 // always run. Host rules run only when host facts are injected; without them a check is
 // reported as unverified, never as a pass, which is what lets the shipped preset with its
-// deliberately blank lead agent validate (D9). And a value the team itself leaves unchosen, an
+// named fallback agent validate against a host it never asks (D9). And a value the team leaves unchosen, an
 // empty `agent` above all, is `incomplete`: the destructive paths refuse it, Save never does,
 // and it never occupies `unverified`, which is for questions this machine could not answer.
 // A member slot that names no agent, no model and no effort is the exception: it runs on the
@@ -129,8 +129,11 @@ export const leadSchema = z
     // written rather than compared away downstream.
     name: requiredText("the lead's name").optional(),
     bot: z.string().regex(LEAD_BOT_PATTERN, "must be the bot's Orca id as orca-ide bot list reports it: lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters").optional(),
-    /** `""` is valid for the same reason a member may carry it: the shipped preset ships no lead agent. */
-    agent: z.string(),
+    /**
+     * Read nowhere: Orca runs a bot on the agent in the bot's own `bot.json`, so the lead has
+     * no agent of its own. The key stays declared so a file that carries one opens and saves unchanged.
+     */
+    agent: z.string().optional(),
     instructions: z.string().optional(),
     /** Absent means `DISPATCH_SKILL_DEFAULT`, which a surface reads, never the read. */
     dispatchSkill: z.boolean().optional(),
@@ -415,13 +418,12 @@ export function structureRules(input: unknown): StructureIssue[] {
 }
 
 /** One place on the team that carries an agent, a model and an effort for the host to check (amendment 4). */
-type HostSlot = { path: string; kind: "lead" | "member" | "fallback"; agent: unknown; model: unknown; effort: unknown; skip: boolean };
+type HostSlot = { path: string; kind: "member" | "fallback"; agent: unknown; model: unknown; effort: unknown; skip: boolean };
 
 function hostSlots(team: TeamFile, options: ValidateOptions): HostSlot[] {
-  const slots: HostSlot[] = [
-    // The lead carries an agent only: Orca's bot settings choose its model and effort.
-    { path: "lead", kind: "lead", agent: team.lead.agent, model: undefined, effort: undefined, skip: false },
-  ];
+  // The lead is not one of these places: Orca runs a bot on the agent in the bot's own
+  // `bot.json`, so the team file checks no agent, model or effort for it.
+  const slots: HostSlot[] = [];
   team.members.forEach((member, index) => {
     const skip = member.enabled === false && options.checkDisabledMembers !== true;
     slots.push({ path: `members.${index}`, kind: "member", agent: member.agent, model: member.model, effort: member.effort, skip });
@@ -458,7 +460,7 @@ function checkSlot(slot: HostSlot, host: HostFactsAnswer, issues: ValidationIssu
     // the host's own defaults, which is a choice the file makes rather than one it owes
     // anybody: the lead passes the agent Orca marks default and leaves out `--model` and
     // `--effort`. A slot that names a model or an effort without an agent is still an
-    // unchosen agent, and the lead and a fallback are refused by Install until one is
+    // unchosen agent, and a fallback is refused by Install until one is
     // chosen, whether or not host facts exist; Save refuses none of it. The model and
     // effort of a refused slot get no entry of their own, so one unchosen agent is one
     // line (amendments 5 and 55).

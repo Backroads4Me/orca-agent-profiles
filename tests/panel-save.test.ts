@@ -1029,8 +1029,8 @@ test("a team fallback is added, given its members, run and when, and saved; one 
     await view.toggle({ type: "Checkbox", label: "Verifier" });
     await view.toggle({ type: "Checkbox", label: "Runner" });
     const agents = view.findAll({ type: "Select", label: "Agent" });
-    assert.equal(agents.length, 2, "the lead's Agent picker and the fallback's");
-    await view.select(agents[1]!, "antigravity");
+    assert.equal(agents.length, 1, "the fallback's Agent picker is the only one on the Team tab: the lead has no agent to pick");
+    await view.select(agents[0]!, "antigravity");
     const models = view.findAll({ type: "Select", label: "Model" });
     assert.equal(models.length, 1, "the fallback's Model picker is the only one on the Team tab");
     const hosted = ((models[0]?.props["options"] ?? []) as { value: string; label: string }[]).find((each) => each.label === "hosted-model");
