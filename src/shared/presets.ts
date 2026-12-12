@@ -73,11 +73,8 @@ const ANALYST_WHEN = "Token-heavy intake read in one pass: long logs, bulk recor
 const CONSULTANT_WHEN = "A second opinion on a high-stakes or tied decision, and on a dispute between two members.";
 const SENIOR_DEV_WHEN =
   "Implementation after an Engineer has failed with evidence, or a change whose blast radius reaches far across the repository.";
-const NAMED_MEMBER_WHEN =
-  "Launched only when the owner names it, with the owner's own words quoted in the brief. Never chosen by the lead.";
-
 /**
- * The team the plugin ships: the nine roles of brief 159-168 with every member's agent, model
+ * The team the plugin ships, with every member's agent, model
  * and effort blank, so nothing about a host is decided before the owner decides it. Each member
  * says in words what tier of model it is meant for, because a blank model would otherwise leave
  * the intent unstated.
@@ -90,7 +87,7 @@ export const REFERENCE_TEAM: Preset = {
     team: {
       name: "Dev Team",
       description:
-        "A nine-role team that starts with nothing chosen: every member has no agent, no model and no effort until the owner chooses them, and a member whose agent is pi needs a model of its own before the team will install. The panel's Members tab is where each one is chosen.",
+        "An eight-role team that starts with nothing chosen: every member has no agent, no model and no effort until the owner chooses them, and a member whose agent is pi needs a model of its own before the team will install. The panel's Members tab is where each one is chosen.",
     },
     lead: presetLead(),
     members: [
@@ -153,15 +150,6 @@ export const REFERENCE_TEAM: Preset = {
         notFor: "A first pass at an ordinary change, or reviewing its own work.",
         agent: "",
         writes: true,
-        folders: ["src/"],
-      },
-      {
-        name: "Claude",
-        whenToUse: `${NAMED_MEMBER_WHEN} Intended for a hosted coding model.`,
-        notFor: "Any work the lead may choose by itself.",
-        agent: "",
-        writes: true,
-        selection: "named-only",
         folders: ["src/"],
       },
     ],

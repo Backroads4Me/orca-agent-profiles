@@ -17,7 +17,7 @@ function names(team: TeamFile): string[] {
 // ---------------------------------------------------------------- the shipped roster
 
 
-test("the shipped preset has exactly the nine roles of brief 159-168", () => {
+test("the shipped preset and new copies have the eight supported roles", () => {
   assert.deepEqual(names(REFERENCE_TEAM.team), [
     "Architect",
     "Engineer",
@@ -27,8 +27,8 @@ test("the shipped preset has exactly the nine roles of brief 159-168", () => {
     "Analyst",
     "Consultant",
     "Senior Dev",
-    "Claude",
   ]);
+  assert.deepEqual(names(copyPreset(REFERENCE_TEAM)), names(REFERENCE_TEAM.team));
 });
 
 
@@ -67,11 +67,11 @@ test("a team made from the shipped preset is valid and savable with nothing chos
   );
 });
 
-test("only the writer and the named member of the shipped preset write, and one of them is the lead's default", () => {
+test("the shipped preset's writers are available to the lead", () => {
   const writers = REFERENCE_TEAM.team.members.filter((member) => member.writes).map((member) => member.name);
-  assert.deepEqual(writers, ["Engineer", "Senior Dev", "Claude"]);
+  assert.deepEqual(writers, ["Engineer", "Senior Dev"]);
   const namedOnly = REFERENCE_TEAM.team.members.filter((member) => member.selection === "named-only").map((member) => member.name);
-  assert.deepEqual(namedOnly, ["Claude"], "brief 168: the last member runs only when the owner names it");
+  assert.deepEqual(namedOnly, []);
   const automatic = REFERENCE_TEAM.team.members.filter((member) => member.writes && member.enabled !== false && member.selection !== "named-only");
   assert.deepEqual(automatic.map((member) => member.name), ["Engineer", "Senior Dev"], "the lead has someone to choose by default");
 });
@@ -253,7 +253,7 @@ test("editing a copy does not reach back into the preset", () => {
     // Architect has no folders at all, so the branch fell through to an assignment and the
     // comparison below matched `undefined` against `undefined`: a real deep-copy bug stayed
     // invisible. The members that actually carry arrays are Engineer at index 1, Senior Dev
-    // at 7 and Claude at 8, and a copy test says what its fixture holds before it trusts it.
+    // at 7, and a copy test says what its fixture holds before it trusts it.
     assert.ok(
       Array.isArray(REFERENCE_TEAM.team.members[1].folders) && REFERENCE_TEAM.team.members[1].folders.length > 0,
       "the reference team's Engineer ships folders, which is what makes this a deep-copy test at all",
@@ -273,7 +273,7 @@ test("editing a copy does not reach back into the preset", () => {
     assert.equal(copy.fallbacks?.[0]?.for.includes("Someone else entirely"), true, "the copy's fallback was edited");
 
     assert.notEqual(REFERENCE_TEAM.team.members[0].whenToUse, copy.members[0].whenToUse);
-    assert.equal(REFERENCE_TEAM.team.members.length, 9, "the shipped roster stays at nine");
+    assert.equal(REFERENCE_TEAM.team.members.length, 8, "the shipped roster stays at eight");
     // The nested arrays are what a deep copy actually has to earn: a shallow one hands the
     // copy the preset's own array, so the edit above lands in the shipped team too. Both
     // halves are checked twice, once for identity and once for contents, because a shared

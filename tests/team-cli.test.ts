@@ -175,7 +175,7 @@ test("validate counts the preset's blank members and keeps the blank lead out of
   const answer = JSON.parse(json.out) as { clean: boolean; dispatch: { runnable: boolean | null; enabledMembersBlank: number } };
   assert.equal(answer.clean, false, "--json withholds the clean claim over the unanswered host rule too");
   assert.equal(answer.dispatch.runnable, null, "the preset's named fallback agent is the one host question left open");
-  assert.equal(answer.dispatch.enabledMembersBlank, 9);
+  assert.equal(answer.dispatch.enabledMembersBlank, 8);
   each.tree.remove();
 });
 

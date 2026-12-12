@@ -1970,7 +1970,6 @@ const DEFAULT_SETTLE_SITES: readonly { readonly file: string; readonly fields: r
  * The files under `src/shared/` that may hold one of the five values as text, each with the positions
  * it may sit in and the reason it is there. The line is not which directory a file sits in, it is what
  * the text is for: settling a value, or naming the vocabulary. `defaults.ts` is the home of the values;
- * `presets.ts` holds a value the shipped team's author chose, which is a decision and not a default;
  * `protocol.ts` names the vocabulary in the answer's type, which is erased at run time. The test
  * refuses a speller this list does not name, and refuses a listing whose file has stopped spelling, so
  * an exemption cannot be added without a reason and cannot outlive the one it was written for.
@@ -1981,11 +1980,6 @@ const SHARED_SPELLING_EXEMPTIONS: readonly {
   readonly because: string;
 }[] = [
   { file: "src/shared/defaults.ts", positions: "any", because: "it is the one home of the values" },
-  {
-    file: "src/shared/presets.ts",
-    positions: "any",
-    because: "the shipped team's author chose it, so it is a value and not a default",
-  },
 ];
 
 test("every default the plugin prints comes from one module, and no surface names one of them itself", () => {
@@ -2116,7 +2110,7 @@ test("the frame Orca loads contains none of the editor's old write path", () => 
   }
 
   // Inside `src/shared/` the question is what the text is for rather than where it sits. Nothing out
-  // there may settle one of the five values, and only the three files listed above may spell one at
+  // there may settle one of the five values, and only the two files listed above may spell one at
   // all - `protocol.ts` inside a type only. Both directions are checked: a speller with no listing
   // fails, and a listing whose file no longer spells one fails too, because an exemption nobody needs
   // is a hole with paperwork.
