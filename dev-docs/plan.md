@@ -201,8 +201,9 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-The missing-file and installed-card test failures are fixed; all five checks pass, including 874
-tests. Steps 1 and 4 remain unchecked pending completion and verification of the round.
+Recent team paths are checked again on panel load and when New team opens; paths the worker confirms
+are absent are removed from the picker. All five checks pass, including 875 tests. Steps 1 and 4
+remain unchecked pending completion and verification of the round.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the

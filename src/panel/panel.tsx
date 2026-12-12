@@ -433,6 +433,23 @@ function rememberRecentTeamFile(path: string): void {
   update(recentTeamFiles, (held) => [path, ...held.filter((each) => each !== path)].slice(0, RECENT_TEAM_FILES));
 }
 
+/** Forget only recent paths the worker confirms are absent. */
+async function pruneMissingRecentFiles(known: TeamList | null): Promise<void> {
+  const paths = read(recentTeamFiles);
+  const missing = await Promise.all(paths.map(async (path): Promise<string | null> => {
+    try {
+      const answer = known?.aimed?.path === path
+        ? known
+        : await plugin.request(TEAM_LIST_REQUEST, { target: { path } }, options());
+      return answer.aimed?.path === path && answer.aimed.reason === "no file at this path" ? path : null;
+    } catch {
+      return null;
+    }
+  }));
+  const absent = new Set(missing.filter((path): path is string => path !== null));
+  if (absent.size > 0) update(recentTeamFiles, (held) => held.filter((path) => !absent.has(path)));
+}
+
 /**
  * The document answer the panel keeps, and the one place a draft is replaced.
  *
@@ -622,6 +639,7 @@ async function load(): Promise<void> {
       openNewTeamSection(ask, options);
       await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next));
     }
+    await pruneMissingRecentFiles(known);
     // With the file in hand, the panel asks its own read-only question about it. It waits for the
     // answers above because the bytes the document hands over are the bytes the question is about.
     await askBotHoldsTeam();
@@ -2250,6 +2268,15 @@ function startNewTeam(): void {
   set(startingTeam, true);
   set(tab, TAB_TEAM);
   openNewTeamSection(ask, options);
+  void refreshStartFiles();
+}
+
+async function refreshStartFiles(): Promise<void> {
+  const known = await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, requested(), options()), (next) => set(listing, next));
+  if (known?.aimed?.reason === "no file at this path") {
+    await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next));
+  }
+  await pruneMissingRecentFiles(known ?? null);
 }
 
 /**

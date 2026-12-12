@@ -1149,9 +1149,13 @@ test("the path in the Team file box travels with every request the screen makes"
     await openFile(view, path);
 
     const lastAsked = (name: string): { target?: { path: string } } | undefined => (seen.get(name) ?? []).at(-1) as { target?: { path: string } } | undefined;
-    for (const name of [STATUS_REQUEST, TEAM_LIST_REQUEST, TEAM_STATUS_REQUEST]) {
+    for (const name of [STATUS_REQUEST, TEAM_STATUS_REQUEST]) {
       assert.equal(lastAsked(name)?.target?.path, path, `${name} has to be asked about the file on screen; it was asked with ${JSON.stringify(lastAsked(name))}`);
     }
+    assert.ok(
+      (seen.get(TEAM_LIST_REQUEST) ?? []).some((input) => (input as { target?: { path: string } } | undefined)?.target?.path === path),
+      "the listing is asked about the file on screen, alongside checks of recent files",
+    );
 
     // Save is the one write, and a write addressed to wherever the worker's own search
     // lands would edit a file this person is not looking at.

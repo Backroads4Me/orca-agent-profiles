@@ -433,6 +433,43 @@ test("the start screen hides team fields until a team is opened", async () => {
   }
 });
 
+test("deleted recent team files disappear on reopen and when starting a new team", async () => {
+  const { requests, files } = panelRequests();
+  const deleted = "/project/work/deleted.team.json";
+  files.set(NEW_PATH, { text: NEW_TEXT, hash: NEW_HASH });
+  requests[TEAM_LIST_REQUEST] = (input: TargetedRequest | undefined): TeamList => {
+    const path = input?.target?.path;
+    if (path === undefined) return { files: [...files.keys()], searchedFrom: SEARCHED_FROM };
+    return {
+      files: files.has(path) ? [...files.keys()] : [],
+      current: path,
+      aimed: files.has(path)
+        ? { path, listed: true }
+        : { path, listed: false, reason: "no file at this path" },
+    };
+  };
+  const view = await mount(panel, {
+    host: mockHost({ requests }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: NEW_PATH, [panel.RECENT_TEAM_FILES_KEY]: [deleted, NEW_PATH] } },
+  });
+  try {
+    await view.settled();
+    assert.deepEqual(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY], [NEW_PATH]);
+    await showTab(view, "file");
+    const choices = view.find({ type: "Select", label: "Open a team file" })?.props["options"] as { value: string }[];
+    assert.deepEqual(choices.map((choice) => choice.value), [NEW_PATH]);
+    files.delete(NEW_PATH);
+    await view.press({ type: "Button", text: "New team" });
+    await view.settled();
+    await until(() => Array.isArray(view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY]) &&
+      (view.persisted.plugin[panel.RECENT_TEAM_FILES_KEY] as string[]).length === 0, "the deleted file to leave recent files");
+    assert.equal(view.find({ type: "Select", label: "Open a team file" }), null);
+    assert.equal(view.find({ type: "Input", label: "Name" }), null);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("open, it offers a Preset picker filled from newTeamPreview, a New team file box, and Create team", async () => {
   const { requests } = panelRequests();
   const view = await openPanel(requests);
