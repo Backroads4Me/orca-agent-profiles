@@ -21,9 +21,13 @@ with every check passing and its own commit. Nothing is pushed.
 - [ ] 2) Bot names only. No screen line and no worker answer the person reads carries a bot id:
   `botWords`, `botLine`, `confirmBotLine` and the duplicate-name label in `botOptions` in
   `src/panel/panel.tsx`, and the three reasons in `makePlan` in `src/worker/bot-install.ts` that
-  print `botId`. Two bots that share a name are listed as `name`, `name (2)` in Orca's listing
-  order. The id stays in the team file and in the request, never on screen. Test: every confirm,
-  result and refusal the panel draws for a fake bot holds its name and not its id.
+  print `botId`. Orca refuses a second bot with a name already in use, so names are unique among
+  live bots. A deleted bot leaves its folder under `bots/` (with an old `bot.json`), so the picker
+  lists only the bots `orca-ide bot list` returns, by name alone, and Install finds the folder by
+  the chosen live bot's id; a leftover folder is never offered or chosen. The id stays in the team
+  file and in the request, never on screen. Test: every confirm, result and refusal the panel draws
+  for a fake bot holds its name and not its id, and a leftover folder with a different id beside
+  the live bot's folder is ignored.
 - [ ] 3) A short confirm and a short result. The confirm reads "Install this team on <bot>?",
   then, only where they apply, "This replaces <bot>'s SOUL.md (who the bot is and how it works)
   with the team's lead prompt." and "This adds the profiles tool to <bot>.", then Confirm and
@@ -113,8 +117,6 @@ Round 3 has not started. Hand Rusty the round's prompt; when it reports, run thi
    nothing gets installed or built, and SOUL.md is unchanged afterwards.
 
 **Decisions**
-- Two bots with the same name are told apart as "name (2)". Fine, or would you rather Orca's
-  folder name show?
 - The Verifier runs builds and tests, which write files (`node_modules`, `dist`), yet the preset
   marks it `writes: false`, so it runs in an existing checkout. Keep it read-only (it reports a
   missing build as a blocker), or let it write in its own worktree?
