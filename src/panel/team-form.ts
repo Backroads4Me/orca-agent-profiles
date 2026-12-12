@@ -470,6 +470,31 @@ export function fieldsFor(document: Record<string, unknown>): readonly TeamField
   return [...blockFields(team), ...blockFields(lead), ...members, ...fallbacks];
 }
 
+/** One of the panel's own lists at the position a validator path names, or nothing when it names none. */
+function entryAt<T>(entries: readonly T[], segment: string | undefined): T | undefined {
+  return segment !== undefined && /^\d+$/.test(segment) ? entries[Number(segment)] : undefined;
+}
+
+/**
+ * The words one validator path is read by on this screen: whose field it is, then the label the
+ * control itself carries - "Verifier fallback: Agent", "Engineer: Model". The heading and the label
+ * are the ones the form draws, so a line about a problem can only name a field a person can see and
+ * fill in, and never the validator's own dotted path. A path this form holds no control for comes
+ * back as the validator wrote it, because this screen invents no field names of its own.
+ */
+export function fieldWords(document: Record<string, unknown>, path: string): string {
+  const field = fieldsFor(document).find((entry) => entry.path === path);
+  if (field === undefined) return path;
+  const parts = path.split(".");
+  const whose = parts[0] === "members"
+    ? entryAt(memberEntries(document), parts[1])?.heading
+    : parts[0] === "fallbacks"
+      ? entryAt(fallbackEntries(document), parts[1])?.heading
+      : undefined;
+  if (whose === undefined) return path;
+  return `${whose}${field.group === undefined ? "" : ` ${field.group}`}: ${field.label}`;
+}
+
 /**
  * The object one field's path names inside the document, or nothing when the file holds
  * no such object. A path the file cannot answer is left alone rather than built: an

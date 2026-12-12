@@ -23,7 +23,7 @@ import {
   type WriteFs,
 } from "./fs-writer.ts";
 import { botToolCommand } from "./mcp-copy.ts";
-import type { BotChoices, BotInstallAnswer, BotInstallFile } from "../shared/protocol.ts";
+import { installBlockers, type BotChoices, type BotInstallAnswer, type BotInstallFile } from "../shared/protocol.ts";
 import { slotValue } from "../shared/slots.ts";
 import type { Member } from "../shared/schema.ts";
 import { type ReadFs } from "../shared/team-target.ts";
@@ -220,6 +220,42 @@ function piModelRefusal(names: readonly string[]): BotInstallAnswer {
   };
 }
 
+/**
+ * The profiles an install cannot launch: every slot the file left with no agent chosen, which is
+ * what the `incomplete` layer reports. Save takes these, and an unverified host rule is not one of
+ * them, because nobody having been able to ask is not a defect in the file. A press is different:
+ * the lead launches every profile the installed team holds, so the install refuses the team while
+ * any of them stands and names each, the way `piModelRefusal` names the members that owe a model.
+ * The rules raise `incomplete` at `agent` and nowhere else, so one sentence covers every line.
+ */
+function unchosenProfiles(team: ReadableTeamFile): string[] {
+  const members = team.team.members;
+  return installBlockers(team.validation.issues).map((issue) => {
+    const parts = issue.path.split(".");
+    if (parts[0] === "members") {
+      const named = (members[Number(parts[1])]?.name ?? "").trim();
+      return parts.length === 4
+        ? `${named === "" ? `member ${String(Number(parts[1]) + 1)}` : named} fallback`
+        : named;
+    }
+    if (parts[0] === "fallbacks") return `fallback ${String(Number(parts[2]) + 1)}`;
+    return issue.path;
+  });
+}
+
+/** The refusal for those profiles, naming each of them however many there are. */
+function unchosenAgentRefusal(names: readonly string[]): BotInstallAnswer {
+  const count = `${String(names.length)} ${names.length === 1 ? "profile" : "profiles"}`;
+  const has = names.length === 1 ? "has" : "have";
+  const listed = names.map((name) => `"${name}"`).join(", ");
+  return {
+    state: "refused",
+    reason:
+      `${count} in this team ${has} no agent: ${listed}. A profile with no agent cannot be launched, ` +
+      "so choose an agent for each of them on the panel's Members tab, then press Install to bot again.",
+  };
+}
+
 function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serverPath: string): string {
   const hash = createHash("sha256");
   hash.update(JSON.stringify({
@@ -259,6 +295,11 @@ async function makePlan(
   }
   const needingPiModel = membersNeedingPiModel(team.team.members);
   if (needingPiModel.length > 0) return piModelRefusal(needingPiModel);
+  if (needingPiModel.length > 0) return piModelRefusal(needingPiModel);
+  // A profile with no agent cannot be launched, so no bot is touched while one stands: the refusal
+  // names each, and the panel lists the same lines the worker refuses here.
+  const unchosen = unchosenProfiles(team);
+  if (unchosen.length > 0) return unchosenAgentRefusal(unchosen);
   const listed = await listBots(deps);
   if (listed.state === "failed") {
     return { state: "refused", reason: `could not check with Orca whether the lead's bot exists: ${listed.reason}` };

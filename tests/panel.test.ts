@@ -402,8 +402,11 @@ test("every problem the worker reported is on the screen", async () => {
       "and the number the bar shows is that same count, not everything the validator had to say",
     );
     assert.ok(
-      drawn(view).some((text) => text === "Reported by the rules, and refused by none of them."),
-      "what the rules reported without refusing it keeps a heading of its own instead of being dropped or counted twice",
+      drawn(view).some((text) => text === "Fix before installing"),
+      "the entry that stops an install stands under the heading that says so, apart from the entries nothing refuses",
+    );
+    assert.ok(
+      drawn(view).some((text) => text === "Not offered by this computer, and none of them stops an install."),
     );
   } finally {
     await view.unmount();
@@ -815,6 +818,67 @@ test("Install's button tells the truth: it is disabled once the bot has the team
     await view.type(await teamNameBox(view), "Test team, renamed", { replace: true });
     assert.equal(installButton(view)?.disabled, false, "edit a field, then it is enabled");
     assert.deepEqual(linesOf(view, "Card", "Install to bot"), [], "and the card stops claiming the bot holds bytes nobody saved");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a fallback with no agent is drawn under Fix before installing, and the install waits for it", async () => {
+  // The screen, the gate and the press answer to one list. The entries the worker's install refuses
+  // are the lines this callout draws, each named by the field the owner goes and fills in rather than
+  // by the validator's path, and the press above them is disabled while any of them stands against
+  // the bytes on screen. An edit is bytes the worker was never shown, so it brings the press back for
+  // the worker to judge - which is also the proof that the disabled button is the blockers' doing.
+  const team = validTeam();
+  const members = team["members"] as Record<string, unknown>[];
+  const engineer = members[0];
+  if (engineer === undefined) throw new Error("the fixture team has no first member");
+  engineer["fallback"] = { agent: "", model: "hosted-model", effort: "low", when: "when the local model is busy" };
+  const text = `${JSON.stringify(team, null, 2)}\n`;
+  // The entries are this file's own check rather than a typed-in list, and the host is asked nothing,
+  // so the settings nobody could check stand beside the one line the install refuses.
+  const answered = validateTeam(team);
+  const blocked: TeamAnswer = {
+    state: "team",
+    path: CHECKED_TEAM,
+    origin: "working directory",
+    team: "Test team",
+    description: "The team that ships this repository.",
+    lead: "Lead",
+    leadProfile: { name: "Lead", bot: "lead-bot", agent: "pi", dispatchSkill: true, projectMode: "pr-only" },
+    members: [
+      { name: "Engineer", enabled: true, selection: "auto", whenToUse: "Writes the change, runs the tests and pushes the branch.", notFor: "", writes: true },
+      { name: "Reviewer", enabled: true, selection: "auto", whenToUse: "Reads the whole diff line by line and reports what it finds.", notFor: "", writes: false },
+    ],
+    issues: [
+      ...answered.issues,
+      ...answered.unverified.map((entry) => ({ path: entry.path, message: entry.message, layer: "unverified" as const })),
+    ],
+  };
+  const view = await openPanel(answers({
+    [TEAM_STATUS_REQUEST]: blocked,
+    [TEAM_DOCUMENT_REQUEST]: { state: "document", path: CHECKED_TEAM, text, hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
+  }));
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    const onScreen = drawn(view);
+    const heading = onScreen.indexOf("Fix before installing");
+    assert.ok(heading >= 0, `the lines an install refuses are drawn under their own heading; the screen drew ${JSON.stringify(onScreen)}`);
+    assert.ok(
+      onScreen.slice(heading).some((line) => line.startsWith("Engineer fallback: Agent")),
+      "the line names the field by the label the picker carries, so the owner knows which one to open",
+    );
+    assert.ok(
+      !onScreen.some((line) => line.includes("members.0.fallback.agent")),
+      "and no raw validator path reaches the screen",
+    );
+    assert.equal(installButton(view)?.disabled, true, "the press is disabled while the line stands");
+    assert.ok(
+      onScreen.includes("Fix the line below to install"),
+      "and the line beside the button says what the press waits for",
+    );
+    await view.type(await teamNameBox(view), "Test team, renamed", { replace: true });
+    assert.equal(installButton(view)?.disabled, false, "and an edit the worker has not judged brings the press back");
   } finally {
     await view.unmount();
   }

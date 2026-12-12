@@ -158,6 +158,26 @@ export function reportedIssues(issues: readonly TeamStatusIssue[]): TeamStatusIs
 }
 
 /**
+ * The entries the Install press refuses: the slot the file left for somebody to choose. Save takes
+ * them, because a team is written on one machine and run on another, and the bar does not number
+ * them, because they are no defect in the file. An install is different: the lead launches every
+ * profile it holds, and a profile with no agent cannot be launched, so `makePlan` in the worker
+ * refuses a team carrying any of them and names each one. An unverified entry is not among them -
+ * nobody having been able to ask a host is not a defect in the file - and neither is a host rule
+ * this machine turned down, which is a fact about the machine the file was written for.
+ *
+ * The panel reads the same entries off the answer it was given, so the lines it lists under "Fix
+ * before installing", the press it disables, and the refusal the worker gives on its own are one
+ * list read three ways rather than three lists that may drift.
+ */
+export const INSTALL_BLOCKED_LAYERS: readonly ValidationLayer[] = ["incomplete"];
+
+/** The entries this Install refuses, in the order the validator raised them. */
+export function installBlockers(issues: readonly TeamStatusIssue[]): TeamStatusIssue[] {
+  return issues.filter((issue) => issue.layer !== "unverified" && INSTALL_BLOCKED_LAYERS.includes(issue.layer));
+}
+
+/**
  * How many entries this answer reports without refusing, which is the number a surface prints
  * when it has nothing counted and the page is not empty. Read off the answer, so the bar's clause,
  * the panel's badge and the viewer's headline all count the validator's own entries.

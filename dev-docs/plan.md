@@ -78,7 +78,7 @@ with every check passing and its own commit. Nothing is pushed.
   owed. The choice rides the picker as its own sentinel option, because the host drops a Select
   whose options hold an empty value. One test reads the selected blank and the fallback's "None".
   Suite: 873 tests, all passing.
-- [ ] 6) The problems callout matches what Install does. Today the callout says "N reported by the
+- [x] 6) The problems callout matches what Install does. Today the callout says "N reported by the
   rules, none of them refused", while `gateIssues` calls the same lines install blockers, and
   `makePlan` in `src/worker/bot-install.ts` never asks any gate, so the screen, the gate and the
   press disagree. After step 1 the only `incomplete` lines left are a member or fallback that names
@@ -88,6 +88,13 @@ with every check passing and its own commit. Nothing is pushed.
   fallback: Agent"), and disables Install with "Fix the line below to install" beside it. Drop the
   "reported by the rules" wording. Test: a team with a fallback missing its agent draws the line
   under that heading, the button is disabled, and the worker refuses the install on its own.
+  Landed: `installBlockers` in `src/shared/protocol.ts` is the one answer for what an install
+  refuses, and `makePlan` and the callout both read it, so a member or fallback that names a model
+  and no agent is named on the screen and refused by the worker alike. Those lines stand under "Fix
+  before installing", each naming its field the way the picker does ("Engineer fallback: Agent"),
+  and Install is disabled with "Fix the line below to install" beside it until an edit hands the
+  worker bytes it has never judged. "Reported by the rules" is gone, and what this computer turned
+  down is now said as itself. Suite: 876 tests, all passing.
 - [ ] 7) The lead prompt in the shape Orca's bots keep. The test bot rewrote its installed SOUL.md
   on its first chat into a purpose line plus a "## How I work" section, and the rewrite added a bare
   `orca repo list`. Orca's own `AGENTS.md` in the bot folder says to change SOUL.md only when the

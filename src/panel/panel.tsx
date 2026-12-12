@@ -85,6 +85,7 @@ import {
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   entryGroup,
+  installBlockers,
   reportedCount,
   reportedIssues,
   type AimedPathRefusal,
@@ -116,6 +117,7 @@ import {
   dropSection,
   fallbackCovers,
   fallbackEntries,
+  fieldWords,
   holderFor,
   leadBlock,
   memberEntries,
@@ -1040,64 +1042,104 @@ function saveCallout(): OrcaNode {
 
 
 
+/** One validator entry as the line it is listed by: where it was raised, then the worker's words. */
+function issueLine(issue: TeamStatusIssue): string {
+  return `${issue.path}: ${issue.message}`;
+}
+
 /**
  * What the check has against the file, listed under the header in the worker's own words.
  *
- * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout
- * draws every line of it, so one screen cannot show four problems while the bar shows three. The
- * quantity rather than two claims side by side. The entries the rules reported without refusing
- * keep a sentence of their own because they are not counted. Entries this host could not answer
- * for are not this callout's to say: each is listed once, with the reason the worker gave, on
- * File & setup, and the header's badge does not number them either. A file with nothing counted
- * and nothing reported gets no callout at all: the badge says it.
+ * `WorkerStatus.problems` is the single list: the badge's digit is its length and this callout draws
+ * every line of it, so one screen cannot show four problems while the bar shows three. The lines that
+ * stop an install stand under a heading of their own, because the worker's install refuses exactly
+ * those, and the button above is disabled while any of them remains: the screen, the gate and the
+ * press answer to one list. What this computer turned down keeps a sentence of its own instead, since
+ * it is counted by nobody and stops no press. Entries this host could not answer for are not this
+ * callout's to say: each is listed once, with the reason the worker gave, on File & setup, and the
+ * header's badge does not number them either. A file with nothing counted, nothing blocking and
+ * nothing reported gets no callout at all: the badge says it.
  */
 function problemsCallout(): OrcaNode {
   const answer = read(detail);
   if (answer === null || answer.state !== "team") return null;
   const lines = read(status)?.problems ?? [];
   const counted = new Set(lines);
-  const reported = reportedIssues(answer.issues).filter((issue) => !counted.has(`${issue.path}: ${issue.message}`));
-  if (lines.length === 0 && reported.length === 0) return null;
-  const layerOf = new Map(lines.map((line) => [line, answer.issues.find((issue) => `${issue.path}: ${issue.message}` === line)?.layer]));
-  const listed = lines.length + reported.length;
+  const blockers = installBlockers(answer.issues);
+  const blocked = new Set(blockers.map(issueLine));
+  const reported = reportedIssues(answer.issues).filter((issue) => {
+    const line = issueLine(issue);
+    return !counted.has(line) && !blocked.has(line);
+  });
+  if (lines.length === 0 && blockers.length === 0 && reported.length === 0) return null;
+  const layerOf = new Map(lines.map((line) => [line, answer.issues.find((issue) => issueLine(issue) === line)?.layer]));
+  const listed = lines.length + blockers.length + reported.length;
+  const body = calloutLines(lines, layerOf, blockers, reported);
   return (
     <Callout
       tone={lines.length === 0 ? "warning" : "danger"}
       title={
         lines.length !== 0
           ? `${String(lines.length)} counted, the same lines the bar numbers`
-          : `${String(reported.length)} reported by the rules, none of them refused`
+          : `${String(listed)} ${listed === 1 ? "entry" : "entries"} the check raised, none of them counted`
       }
       icon={lines.length === 0 ? "warning" : "error"}
     >
       {/* More than three lines go into a Collapsible, open at first: the panel starts as
           informative as it was, and the owner can put the list away without losing the count the
           title already states. */}
-      {listed > 3 ? (
-        <Collapsible title={`${String(listed)} lines`} defaultOpen>
-          <CountedLines lines={lines} layers={layerOf} />
-          {reportedLines(reported)}
-        </Collapsible>
-      ) : (
-        <Stack gap="xs">
-          <CountedLines lines={lines} layers={layerOf} />
-          {reportedLines(reported)}
-        </Stack>
-      )}
+      {listed > 3 ? <Collapsible title={`${String(listed)} lines`} defaultOpen>{body}</Collapsible> : body}
     </Callout>
   );
 }
 
-/** The entries the rules raised without refusing them, under a sentence that says so. */
+/** The three lists the callout holds, in the order a person acts on them: what will not load, what
+ *  stops the install, and what this computer turned down. */
+function calloutLines(
+  lines: readonly string[],
+  layerOf: Map<string, TeamStatusIssue["layer"] | undefined>,
+  blockers: readonly TeamStatusIssue[],
+  reported: readonly TeamStatusIssue[],
+): OrcaNode {
+  return (
+    <Stack gap="xs">
+      <CountedLines lines={lines} layers={layerOf} />
+      {fixLines(blockers)}
+      {reportedLines(reported)}
+    </Stack>
+  );
+}
+
+/**
+ * The lines an install refuses, each named by the field a person goes and fills in. The heading is
+ * the whole instruction: with these filled, the press above comes back, because the worker's install
+ * asks the very same entries the panel is listing here.
+ */
+function fixLines(blockers: readonly TeamStatusIssue[]): OrcaNode {
+  if (blockers.length === 0) return null;
+  const onScreen = draftDocument();
+  return (
+    <Stack gap="xs">
+      <Text>Fix before installing</Text>
+      {blockers.map((issue, index) => (
+        <Row key={positionKey("fix", index)} gap="sm" align="start" wrap>
+          <Text>{clip(`${onScreen === null ? issue.path : fieldWords(onScreen, issue.path)}: ${issue.message}`)}</Text>
+        </Row>
+      ))}
+    </Stack>
+  );
+}
+
+/** The entries this computer's own rules turned down, under the sentence that says what they are. */
 function reportedLines(reported: readonly TeamStatusIssue[]): OrcaNode {
   if (reported.length === 0) return null;
   return (
     <Stack gap="xs">
-      <Text muted>Reported by the rules, and refused by none of them.</Text>
+      <Text muted>Not offered by this computer, and none of them stops an install.</Text>
       {reported.map((issue, index) => (
         <Row key={positionKey("reported", index)} gap="sm" align="start" wrap>
           <Text muted>{issue.layer}</Text>
-          <Text>{clip(`${issue.path}: ${issue.message}`)}</Text>
+          <Text>{clip(issueLine(issue))}</Text>
         </Row>
       ))}
     </Stack>
@@ -2357,6 +2399,12 @@ function botHoldsTheseBytes(): string | null {
  * button is disabled and the line beside it says "Choose a bot to install"; a choice made in the
  * Team tab's Bot picker readies it at once, saved or not, because the install is asked about the
  * bytes on screen.
+ *
+ * The press also waits for the profiles that cannot be launched. While the screen still holds the
+ * bytes the worker checked, the lines its install refuses are listed by name in the callout under
+ * this card, the button is disabled, and the line beside it says "Fix the line below to install". An
+ * edit ends that too, because those are bytes the worker has not judged: the press goes live and the
+ * worker answers it, refusing the team itself if a profile still has no agent.
  */
 function BotInstallCard(): OrcaNode {
   const answer = read(botInstall);
@@ -2367,23 +2415,29 @@ function BotInstallCard(): OrcaNode {
   const chosen = chosenBot() !== "";
   const settled = botHoldsTheseBytes();
   const spent = answer?.state === "installed";
+  // The lines this install refuses, read while the screen still holds the very bytes the worker was
+  // shown. An edit is bytes nobody has checked, so the press comes back and the worker judges them,
+  // refusing the team on its own if a profile still has no agent.
+  const checked = read(detail);
+  const blockers = checked !== null && checked.state === "team" && changesForDraft().length === 0 ? installBlockers(checked.issues) : [];
   return (
     <Card title="Install to bot" description={clipProp("Save the team and install it on the lead bot.")}>
       <Stack gap="sm">
-        {/* Four things take this press away, each for a reason a person can act on: a confirm
+        {/* Five things take this press away, each for a reason a person can act on: a confirm
             stands, so the question on screen is the one to answer; no bot is chosen, so there is
             no folder to write into and the line beside the button says what it waits for; the
             worker's own read-only answer says these bytes would change nothing, which an edit ends;
-            or this very press has been spent, and the bot is configured. */}
+            this very press has been spent, and the bot is configured; or the check holds a profile
+            that cannot be launched, which the callout below the card lists by name. */}
         <Row gap="sm" align="center" wrap>
           <Button
             {...(installHoldsTheFill() ? PRIMARY_BUTTON : SECONDARY_BUTTON)}
-            disabled={waiting || confirming || !hasDocument || !chosen || spent || settled !== null}
+            disabled={waiting || confirming || !hasDocument || !chosen || spent || settled !== null || blockers.length > 0}
             onPress={() => void requestInstall()}
           >
             Install to bot
           </Button>
-          {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : null}
+          {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : blockers.length > 0 ? <Text muted>Fix the line below to install</Text> : null}
         </Row>
         {answer === null ? (settled === null ? null : <Text muted>{clip(`${settled} has this team.`)}</Text>) : answer.state === "confirm" ? (
           <Stack gap="xs">

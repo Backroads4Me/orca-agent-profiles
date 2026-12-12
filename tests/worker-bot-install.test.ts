@@ -9,6 +9,7 @@ import { teamFileName, stableServerPath, type PathRoots } from "../src/shared/pa
 import {
   BOT_INSTALL_REQUEST,
   SAVE_DOCUMENT_REQUEST,
+  installBlockers,
   type BotInstallAnswer,
   type BotInstallInput,
   type SaveDocumentInput,
@@ -381,6 +382,75 @@ test("an install confirm names every pi member left without a model and writes n
     assert.equal(existsSync(subject.soulPath), false, "and no lead prompt");
     assert.equal(existsSync(subject.skillPath), false, "and no dispatch skill");
     assert.equal(subject.calls().some((call) => call.args[0] === "bot"), false, "Orca was never asked about bots");
+  } finally {
+    subject.dispose();
+  }
+});
+
+/** The fixture roster with one fallback left without an agent: a run the lead cannot launch. */
+function unchosenFallbackTeam(): TeamFile {
+  const team = JSON.parse(validTeamText()) as TeamFile;
+  const engineer = team.members[0];
+  if (engineer === undefined) throw new Error("the fixture team has no first member");
+  engineer.fallback = { agent: "", model: "hosted-model", effort: "low", when: "when the local model is busy" };
+  return team;
+}
+
+test("an install refuses a team whose fallback names a model but no agent, and names that fallback", async () => {
+  // `Save` takes a slot the file leaves for somebody to choose, because a team is written on one
+  // machine and run on another. An install is the press that launches every profile it puts down, so
+  // it refuses the team while one has no agent, and it does so before Orca is asked anything. The
+  // host's own refusals and every setting nobody could check keep standing beside it and stop nothing.
+  const team = unchosenFallbackTeam();
+  const unanswered = validateTeam(team);
+  assert.ok(unanswered.unverified.length > 0, "the fixture leaves settings nobody on this host could check");
+  assert.deepEqual(
+    installBlockers(unanswered.issues).map((issue) => issue.path),
+    ["members.0.fallback.agent"],
+    "and exactly one entry stands against the install, which is none of them",
+  );
+  const subject = await world({ team });
+  try {
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "refused", "the read-only confirm is refused as firmly as the press is");
+    if (confirmed.state !== "refused") return;
+    assert.match(confirmed.reason, /^1 profile in this team has no agent: /, "the refusal counts the one line it is refusing over");
+    assert.ok(
+      confirmed.reason.includes('"Engineer fallback"'),
+      `the refusal names the fallback the agent is missing from: ${confirmed.reason}`,
+    );
+    assert.ok(confirmed.reason.includes("Members tab"), "the refusal says where the agent is chosen");
+    assert.ok(confirmed.reason.includes("Install to bot"), "and that pressing it again is what installs");
+    const installed = await subject.ask({ action: "install", confirmHash: "a".repeat(64), target: { path: subject.teamPath } });
+    assert.equal(installed.state, "refused", "and so is the install that answers a confirm nobody was given");
+    assert.equal(existsSync(join(subject.botDir, "teams")), false, "the refusal made no team folder");
+    assert.equal(existsSync(subject.soulPath), false, "and no lead prompt");
+    assert.equal(subject.calls().some((call) => call.args[0] === "bot"), false, "Orca was never asked about bots");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a team whose fallback names no agent is refused, and choosing the agent lets the same file install", async () => {
+  // The refusal names the thing to fix, so the fix is the same file with that one field filled in:
+  // the owner's own way through, and the proof that nothing but the missing agent stood in the way.
+  const subject = await world({ team: unchosenFallbackTeam() });
+  try {
+    const blocked = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(blocked.state, "refused", "the roster starts out refused");
+
+    const fixed = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
+    const engineer = fixed.members[0];
+    if (engineer === undefined) throw new Error("the fixture team has no first member");
+    if (engineer.fallback === undefined) throw new Error("the fixture's first member holds no fallback");
+    engineer.fallback.agent = "claude";
+    writeFileSync(subject.teamPath, `${JSON.stringify(fixed, null, 2)}\n`);
+
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", "with the agent chosen, the same file is worth asking about");
+    if (confirmed.state !== "confirm") return;
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", "and the install that follows writes the team");
   } finally {
     subject.dispose();
   }
