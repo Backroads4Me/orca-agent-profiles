@@ -247,6 +247,7 @@ const droppedEdits = atom<Notice[]>([]);
  * nothing about a team file" from quietly becoming "there is no team file". */
 const asked = atom(false);
 const busy = atom(false);
+const reloadMessage = atom("");
 // The three tabs, by the values the strip carries. The header's folder button moves the screen to
 // File & setup, so a tab is a value the panel sets and not only one the person picks.
 const TAB_TEAM = "team";
@@ -591,6 +592,7 @@ async function load(): Promise<void> {
  * hands back the file it put down, so the screen opens the new team without another typed path.
  */
 function openTeamFile(path: string): void {
+  set(reloadMessage, "");
   set(startingTeam, false);
   set(targetDraft, path);
   set(target, { path });
@@ -827,6 +829,7 @@ export function setup(ctx: PanelContext): () => void {
   set(bind, null);
   set(asked, false);
   set(busy, false);
+  set(reloadMessage, "");
   set(notice, []);
   openNewTeamSection(ask, options);
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => {
@@ -968,11 +971,12 @@ function headerCard(): OrcaNode {
         >
           Reload
         </Button>
-        <Button {...SECONDARY_BUTTON} onPress={startNewTeam}>New team</Button>
+        <Button {...SECONDARY_BUTTON} disabled={read(busy)} onPress={startNewTeam}>New team</Button>
         {/* The file switching lives in File & setup; this is the shortcut to it, which is what
             keeps "open another file" reachable from the top of the panel in every state. */}
-        <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
+        <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" disabled={read(busy)} onPress={() => set(tab, TAB_FILE)} />
       </Row>
+      {read(reloadMessage) === "" ? null : <Text muted>{read(reloadMessage)}</Text>}
       {changes.length === 0 ? null : (
         <Stack gap="xs">
           <Text muted>What Install would write:</Text>
@@ -1178,9 +1182,9 @@ function changesForDraft(): Change[] {
 
 /** Re-checking runs the check against the file on screen, so the bar the check repaints and this
  *  screen describe the same file. */
-async function recheck(): Promise<void> {
+async function recheck(): Promise<WorkerStatus | undefined> {
   const aimed = read(target);
-  await ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
+  return ask(RECHECK_REQUEST, () => plugin.request(RECHECK_REQUEST, aimed === undefined ? undefined : { target: aimed }, options()), (next) => set(status, next));
 }
 
 
@@ -1191,12 +1195,32 @@ async function recheck(): Promise<void> {
  * them: a check that failed keeps its line rather than vanishing behind a screen that looks answered.
  */
 async function reload(): Promise<void> {
-  const before = read(notice);
-  await recheck();
-  const fromCheck = read(notice).filter((each) => !before.includes(each));
-  await load();
-  for (const line of fromCheck) {
-    update(notice, (lines) => (lines.some((each) => each.line === line.line) ? lines : [...lines, line]));
+  if (read(busy)) return;
+  set(busy, true);
+  set(reloadMessage, "Reloading...");
+  try {
+    update(notice, (lines) => lines.filter((each) => !each.line.startsWith(`${RECHECK_REQUEST}: `)));
+    const checked = await recheck();
+    if (checked?.team.state === "checkFailed") {
+      const failure = checked.team.failure;
+      update(notice, (lines) => [...lines, { kind: "unanswered" as const, line: clip(`${RECHECK_REQUEST}: ${failure}`) }]);
+    }
+    const fromCheck = read(notice).filter((each) => each.line.startsWith(`${RECHECK_REQUEST}: `));
+    await load();
+    for (const line of fromCheck) {
+      update(notice, (lines) => (lines.some((each) => each.line === line.line) ? lines : [...lines, line]));
+    }
+    const failed = checked?.checked !== true || read(status)?.checked !== true ||
+      read(detail)?.state !== "team" || read(document)?.state !== "document" ||
+      read(agentChoices)?.state === "failed" || read(botChoices)?.state === "failed" ||
+      read(notice).length > 0;
+    set(reloadMessage, failed ? "Reload finished with issues." : "Reloaded.");
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    update(notice, (lines) => [...lines, { kind: "unanswered" as const, line: clip(`Reload: ${reason}`) }]);
+    set(reloadMessage, "Reload finished with issues.");
+  } finally {
+    set(busy, false);
   }
 }
 function notices(): OrcaNode {
@@ -1457,6 +1481,7 @@ function openTyped(): void {
   if (read(startingTeam)) {
     openTeamFile(typed);
   } else {
+    set(reloadMessage, "");
     set(target, { path: typed });
     void load();
   }
@@ -2180,6 +2205,7 @@ function NoTeamFile(): OrcaNode {
 
 /** Stand on the Team tab with the section that starts a team open, as a press of its title does. */
 function startNewTeam(): void {
+  set(reloadMessage, "");
   set(startingTeam, true);
   set(tab, TAB_TEAM);
   set(targetDraft, "");

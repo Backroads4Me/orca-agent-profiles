@@ -1829,6 +1829,67 @@ test("a Reload whose check failed still says the check failed", async () => {
     await view.unmount();
   }
 });
+
+test("Reload shows progress, success, and failed checks or reads", async () => {
+  let release: ((status: WorkerStatus) => void) | undefined;
+  let checks = 0;
+  let failDocument = false;
+  const view = await openPanel({
+    ...answers(),
+    [RECHECK_REQUEST]: () => {
+      checks += 1;
+      if (checks === 1) return new Promise<WorkerStatus>((resolve) => { release = resolve; });
+      if (checks <= 3) throw new Error("the check could not run");
+      if (checks === 4) return worker.statusFrom({ state: "checkFailed", failure: "the check crashed" }, [], []);
+      return statusForTeam(CLEAN_TEAM);
+    },
+    [TEAM_DOCUMENT_REQUEST]: () => {
+      if (failDocument) throw new Error("the file could not be read");
+      return { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) } satisfies TeamDocumentAnswer;
+    },
+  });
+  try {
+    const pressing = view.press({ type: "Button", text: "Reload" });
+    for (let attempt = 0; attempt < 100 && release === undefined; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.ok(release, "the check is in flight");
+    assert.ok(drawn(view).includes("Reloading..."));
+    assert.equal(view.find({ type: "Button", text: "Reload" })?.disabled, true);
+    assert.equal(view.find({ type: "Button", text: "New team" })?.disabled, true);
+    release(statusForTeam(CLEAN_TEAM));
+    await pressing;
+    await view.settled();
+    assert.ok(drawn(view).includes("Reloaded."));
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await view.press({ type: "Button", text: "Reload" });
+      await view.settled();
+      assert.ok(drawn(view).includes("Reload finished with issues."));
+      assert.ok(drawn(view).some((line) => line.includes("the check could not run")));
+      assert.ok(!drawn(view).includes("Reloaded."));
+    }
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.ok(drawn(view).includes("Reload finished with issues."));
+    assert.ok(drawn(view).some((line) => line.includes("the check crashed")));
+
+    failDocument = true;
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.ok(drawn(view).includes("Reload finished with issues."));
+    assert.ok(drawn(view).some((line) => line.includes("the file could not be read")));
+    failDocument = false;
+    await view.press({ type: "Button", text: "Reload" });
+    await view.settled();
+    assert.ok(drawn(view).includes("Reloaded."));
+    assert.ok(!drawn(view).some((line) => line.includes("the file could not be read")));
+  } finally {
+    release?.(statusForTeam(CLEAN_TEAM));
+    await view.unmount();
+  }
+});
+
 test("New team replaces the team view", async () => {
   const view = await openPanel(
     answers({

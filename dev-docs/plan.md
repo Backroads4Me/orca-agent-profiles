@@ -33,7 +33,8 @@ with every check passing and its own commit. Nothing is pushed.
     changed lines because existing panel tests open their fixtures explicitly. Suite: 877 tests.
   Landed: New team starts without restoring or probing saved paths; people choose a default-folder
   file or enter a path. Suite: 877 tests.
-- [ ] Reload visibly reports its progress and result without claiming success after a failure.
+- [x] Reload visibly reports its progress and result without claiming success after a failure.
+  Landed: Reload shows progress, success or issues and preserves check failures. Suite: 878 tests.
 - [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
   member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
   lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
@@ -212,9 +213,10 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Startup no longer searches, restores or probes saved team paths. All five checks pass, including
-877 tests; Reload feedback and the remaining round are unfinished. One test run logged concurrent
-fake CLI calls interleaved; the retry passed. The owner still needs the live check after the round.
+Startup no longer searches, restores or probes saved team paths, and Reload reports its result.
+All five checks pass, including 878 tests; the remaining round is unfinished. One test run logged
+concurrent fake CLI calls interleaved; the retry passed. The owner still needs the live check after
+the round.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the
