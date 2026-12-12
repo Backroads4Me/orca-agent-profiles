@@ -251,7 +251,7 @@ async function openPanel(
 ): Promise<TestPanel> {
   const view = await mount(panel, {
     host: mockHost({ requests }),
-    ...(persisted === undefined ? {} : { persisted }),
+    persisted: persisted ?? { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
   });
   await view.settled();
   return view;
@@ -1001,11 +1001,8 @@ test("a panel that opens again reads the team file the last one opened", async (
 
   const cleared = await openPanel(editorRequests(files).requests, { plugin: kept });
   try {
-    assert.equal(
-      await valueOf(cleared, "team", "Name"),
-      TEAM_A.name,
-      "a panel that opens after the path was forgotten asks the search again",
-    );
+    assert.equal(cleared.find({ type: "Tabs" }), null);
+    assert.ok(cleared.find({ type: "Select", label: "Preset" }));
   } finally {
     await cleared.unmount();
   }

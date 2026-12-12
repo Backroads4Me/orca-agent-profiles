@@ -139,7 +139,7 @@ function panelRequests(text: string): { requests: MockRequests; saved: SaveDocum
 
 async function openPanel(text: string): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
   const { requests, saved } = panelRequests(text);
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   await view.settled();
   return { view, saved };
 }

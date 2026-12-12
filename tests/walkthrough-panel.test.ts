@@ -65,7 +65,7 @@ async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<Mo
     [BOT_CHOICES_REQUEST]: ownerBots(),
     ...overrides,
   };
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: AIMED } } });
   await view.settled();
   return view;
 }

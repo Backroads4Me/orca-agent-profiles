@@ -156,7 +156,7 @@ async function openPanel(
   bots?: BotChoices,
 ): Promise<{ view: TestPanel; saved: SaveDocumentInput[] }> {
   const { requests, saved } = panelRequests(text, choices, bots);
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   await view.settled();
   return { view, saved };
 }
@@ -574,6 +574,7 @@ test("Reload asks Orca for its bots again, the way it asks for the other lists",
   let asked = 0;
   const { requests } = panelRequests(fileText([VERIFIER], LISTED_LEAD));
   const view = await mount(panel, {
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
     host: mockHost({
       requests: {
         ...requests,
@@ -601,6 +602,7 @@ test("the install confirm names the bot it would write, by the name Orca gives i
     bots: [{ id: "lead-bot", name: "Delivery lead" }],
   });
   const view = await mount(panel, {
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
     host: mockHost({
       requests: {
         ...requests,
@@ -646,6 +648,7 @@ test("the missing-bot callout says the bot is one Orca does not list, and never 
   const missingId = "bb7d0f3a-1c2e-4d5f-8a9b-0c1d2e3f4a56";
   const { requests } = panelRequests(fileText([VERIFIER], { ...LISTED_LEAD, bot: missingId }), undefined, ownerBots());
   const view = await mount(panel, {
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } },
     host: mockHost({
       requests: {
         ...requests,

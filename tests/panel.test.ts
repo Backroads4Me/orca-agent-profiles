@@ -177,7 +177,7 @@ function answers(overrides: Partial<MockRequests> = {}): MockRequests {
 }
 
 async function openPanel(requests: MockRequests, panelOptions: Parameters<typeof mount>[1] = {}): Promise<TestPanel> {
-  const view = await mount(panel, { host: mockHost({ requests }), ...panelOptions });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: CHECKED_TEAM } }, ...panelOptions });
   await view.settled();
   return view;
 }
@@ -1158,7 +1158,7 @@ test("the path in the Team file box travels with every request the screen makes"
     // Before the press nothing was aimed. A request that always carried the field would make
     // every question an aimed one, and the search the worker runs unaided would never happen.
     const first = (seen.get(TEAM_STATUS_REQUEST) ?? [])[0] as { target?: unknown } | undefined;
-    assert.equal(first?.target, undefined, "and a panel that has aimed nothing asks the unaimed question");
+    assert.deepEqual(first?.target, { path: CHECKED_TEAM }, "the remembered file is the initial aim");
 
     // The one thing a panel keeps for the next one is the path of the last Open, and it is kept
     // in the plugin's own persisted state. Plugin storage is where no team fact goes at all, and
@@ -1319,7 +1319,7 @@ test("the panel and the worker agree on one host, through the real handlers", as
     process.env["AGENT_PROFILES_TEAM"] = file;
     const host = mockHost();
     const mounted = await mountWorker(worker, { host });
-    const view = await mount(panel, { host });
+    const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
       await view.settled();
       assert.ok(drawn(view).includes("Test team"), "the panel drew the team the worker read from disk");
@@ -1375,7 +1375,7 @@ test("a panel that stayed open across a save shows the file as it is now", async
     process.env["AGENT_PROFILES_TEAM"] = file;
     const host = mockHost();
     const mounted = await mountWorker(worker, { host });
-    const view = await mount(panel, { host });
+    const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
       await view.settled();
       assert.ok(
@@ -1434,7 +1434,7 @@ test("a file the shape rules refused is shown as refused, and nothing on it says
     process.env["AGENT_PROFILES_TEAM"] = file;
     const host = mockHost();
     const mounted = await mountWorker(worker, { host });
-    const view = await mount(panel, { host });
+    const view = await mount(panel, { host, persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: file } } });
     try {
       await view.settled();
       const onScreen = drawn(view);
@@ -1545,22 +1545,14 @@ test("the panel's count is the worker's count, not the panel's own", async () =>
     process.chdir(join(tree.dir, "unlistable"));
     const host = mockHost();
     mounted = await mountWorker(worker, { host });
-    view = await mount(panel, { host });
-    await view.settled();
     const said = await mounted.request(STATUS_REQUEST, undefined);
-    const words = drawn(view);
-    const numbered = words.filter((each) => /^\d+ problems?$/.test(each));
-    assert.equal(numbered.length, 1, `the panel numbers its problems exactly once; it drew ${JSON.stringify(words)}`);
+    view = await openPanel(answers({ [STATUS_REQUEST]: said, [TEAM_STATUS_REQUEST]: said.team }));
+    await view.settled();
+    const numbered = drawn(view).filter((each) => /^\d+ problems?$/.test(each));
+    assert.equal(numbered.length, 1);
     const digit = Number((numbered[0] ?? "0").split(" ")[0]);
-    assert.equal(digit, said.problems.length, "the digit the panel prints is the number the worker counted");
-    const listed = view
-      .findAll({ type: "Row" })
-      .filter((element) => (element.key ?? "").startsWith("blocking."));
-    assert.equal(
-      listed.length,
-      digit,
-      `the panel printed "${numbered[0] ?? ""}" but lists ${String(listed.length)} problem line(s); the digit and the list are one quantity. It drew ${words.join(" | ")}`,
-    );
+    assert.equal(digit, said.problems.length);
+    assert.equal(view.findAll({ type: "Row" }).filter((element) => (element.key ?? "").startsWith("blocking.")).length, digit);
   } finally {
     if (view !== undefined) await view.unmount();
     if (mounted !== undefined) await mounted.deactivate();
@@ -1602,7 +1594,7 @@ test("the header holds the team's name, the one badge the check earned, and the 
       "Install to bot is the only solid button on the screen, which is what makes it the thing a person finds first",
     );
     const outline = view.findAll({ type: "Button" }).filter((button) => button.props["variant"] === "outline").map((button) => button.text);
-    assert.ok(!outline.includes("New team"), `starting a team is not offered beside Install to bot, where it had nothing to do with the file on screen; the outline buttons are ${outline.join(", ")}`);
+    assert.ok(outline.includes("New team"), "the header offers the start screen");
     assert.deepEqual(
       view.findAll({ type: "IconButton" }).map((button) => String(button.props["label"])),
       ["File & setup"],
@@ -1718,61 +1710,17 @@ test("no press on any tab is labelled Save, because Install is the panel's one w
   }
 });
 
-test("the section that starts a team is outlined, whether the panel's write is filled or the empty state is", async () => {
-  // The section repeats what the empty state's press asks for, so it never takes the fill: the
-  // screen keeps one filled button whichever of its writes is the live one.
+test("the start screen's create press is outlined", async () => {
   const open = await openPanel(answers());
   try {
-    assert.equal(await showTab(open, "team"), true, "the Team tab is reachable");
-    const section = open.find({ type: "Collapsible", label: "New team" });
-    assert.ok(section !== null, "the Team tab draws the section that starts a team");
-    await open.toggle(section);
+    await open.press({ type: "Button", text: "New team" });
     await open.settled();
     const create = open.find({ type: "Button", text: "Create team" });
     assert.ok(create !== null, "open, the section draws the press that creates a team");
-    assert.equal(styleOf(create), "secondary", "with the panel's own write filled above it, this press is outlined, so the screen still has one filled button");
-    assert.deepEqual(filledPresses(open), ["Install to bot"], "and the filled press is still the panel's write");
+    assert.equal(styleOf(create), "secondary");
+    assert.equal(open.find({ type: "Button", text: "Install to bot" }), null);
   } finally {
     await open.unmount();
-  }
-
-  const empty = await openPanel(noTeamFileAnswers());
-  try {
-    assert.equal(await showTab(empty, "team"), true, "the Team tab is reachable with no team file");
-    const section = empty.find({ type: "Collapsible", label: "New team" });
-    assert.ok(section !== null, "the Team tab draws the section that starts a team");
-    await empty.toggle(section);
-    await empty.settled();
-    const create = empty.find({ type: "Button", text: "Create team" });
-    assert.ok(create !== null, "open, the section draws the press that creates a team");
-    assert.equal(styleOf(create), "secondary", "the empty state's own press is the one that starts the team, so this one stays outlined beside it");
-    assert.deepEqual(
-      filledPresses(empty),
-      ["Create a team"],
-      `and the screen still fills exactly one press; it filled ${filledPresses(empty).join(", ") || "nothing"}`,
-    );
-  } finally {
-    await empty.unmount();
-  }
-});
-
-test("the empty screen's one press is the filled one, and Install waits outlined beside it", async () => {
-  const view = await openPanel(noTeamFileAnswers());
-  try {
-    assert.equal(await showTab(view, "file"), true, "File & setup is reachable with no team file");
-    const create = view.find({ type: "Button", text: "Create a team" });
-    assert.ok(create !== null, "the empty state draws the press that starts a team");
-    assert.equal(styleOf(create), "primary", "starting the first team is what this screen is for, so it carries the fill");
-    assert.deepEqual(
-      filledPresses(view),
-      ["Create a team"],
-      `and it is the only filled press on that screen; it filled ${filledPresses(view).join(", ") || "nothing"}`,
-    );
-    const install = view.find({ type: "Button", text: /^Install/ });
-    assert.ok(install !== null, "the header's Install press is drawn beside it");
-    assert.equal(styleOf(install), "secondary", "a press with no file to write stands outlined, so two black buttons never sit side by side");
-  } finally {
-    await view.unmount();
   }
 });
 
@@ -1869,53 +1817,17 @@ test("a Reload whose check failed still says the check failed", async () => {
     await view.unmount();
   }
 });
-test("the section that starts a team opens at the top of the Team tab, above the team's own groups", async () => {
+test("New team replaces the team view", async () => {
   const view = await openPanel(
     answers({
       [TEAM_DOCUMENT_REQUEST]: { state: "document", path: CHECKED_TEAM, text: validTeamText(), hash: "a".repeat(64) } satisfies TeamDocumentAnswer,
     }),
   );
   try {
-    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
-    const marks = drawnMarks(view);
-    const section = marks.indexOf("section:New team");
-    const teamGroup = marks.indexOf("heading:Team");
-    assert.ok(section >= 0, `the Team tab draws the section titled "New team"; it drew ${marks.join(", ")}`);
-    assert.ok(teamGroup > section, `the section comes above the team's own group; it drew ${marks.join(", ")}`);
-    assert.ok(marks.indexOf("heading:Lead") > teamGroup, "and the team's group still comes before the lead's");
-    assert.equal(view.find({ type: "Select", label: "Preset" }), null, "closed at first, so it offers nothing to fill until somebody opens it");
-  } finally {
-    await view.unmount();
-  }
-});
-test("the empty state's Create a team press opens the Team tab with the section open", async () => {
-  const view = await openPanel(noTeamFileAnswers());
-  try {
-    assert.equal(view.valueOf({ type: "Tabs" }), "file", "a screen with no team file opens on the tab that can name another one");
-    const create = view.find({ type: "Button", text: "Create a team" });
-    if (create === null) assert.fail(`the empty state draws no press that starts a team; it drew ${drawn(view).join(" | ")}`);
-    assert.equal(create.props["variant"], "solid", "and it is the solid button on that screen, so it is the thing a person finds first");
-    await view.press(create);
+    await view.press({ type: "Button", text: "New team" });
     await view.settled();
-    assert.equal(view.valueOf({ type: "Tabs" }), "team", "one press stands the person on the Team tab");
-    assert.notEqual(view.find({ type: "Select", label: "Preset" }), null, "with the section open and its picker asking the worker what it has on offer");
-  } finally {
-    await view.unmount();
-  }
-});
-test("the Team tab is the other way to the section when no team file is open", async () => {
-  const view = await openPanel(noTeamFileAnswers());
-  try {
-    // The press is the shortcut, not the only way in: a person who reads the strip first gets the
-    // same section by standing on the tab, which stays open whatever the file turns out to be.
-    assert.equal(await showTab(view, "team"), true, "the Team tab is open beside no team file at all");
-    assert.notEqual(view.find({ type: "Collapsible", label: "New team" }), null, "and the section that starts a team is on it");
-    assert.equal(view.find({ type: "Input", label: "New team name" }), null, "closed, so nothing is asked of the worker until it is opened");
-    const section = view.find({ type: "Collapsible", label: "New team" });
-    if (section === null) assert.fail("the Team tab drew no New team section");
-    await view.toggle(section);
-    await view.settled();
-    assert.notEqual(view.find({ type: "Input", label: "New team name" }), null, "and the press of its title puts the box on screen");
+    assert.ok(view.find({ type: "Select", label: "Preset" }));
+    assert.equal(view.find({ type: "Tabs" }), null);
   } finally {
     await view.unmount();
   }
@@ -1980,7 +1892,7 @@ test("a file nobody could read keeps File & setup reachable and the roster's tab
       // still draws no fields, because a file nobody read has no team to fill them from.
       assert.equal(await showTab(view, "team"), true, `the ${state} screen's Team tab can be stood on`);
       assert.equal(view.find({ type: "Input", label: "Name" }), null, "and the tab offers no team fields beside a file nobody read");
-      assert.notEqual(view.find({ type: "Collapsible", label: "New team" }), null, "and the section that starts a team is what it does draw");
+      assert.ok(view.find({ type: "Button", text: "New team" }));
     } finally {
       await view.unmount();
     }
@@ -2068,7 +1980,7 @@ test("the picker offers the files the worker listed beside the files opened most
         return CLEAN_TEAM;
       },
     }),
-    { persisted: { plugin: { [panel.RECENT_TEAM_FILES_KEY]: [remembered, listed] } } },
+    { persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: CHECKED_TEAM, [panel.RECENT_TEAM_FILES_KEY]: [remembered, listed] } } },
   );
   try {
     assert.equal(await showTab(view, "file"), true, "File & setup is reachable in every state");

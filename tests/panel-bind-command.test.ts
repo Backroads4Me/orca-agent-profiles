@@ -248,7 +248,7 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
 
 /** The panel with the file open, which is how a person aims it: type the path, press Open. */
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   await view.settled();
   await openFile(view, FILE_A);
   return view;
@@ -557,7 +557,7 @@ test("a command too long for the screen is said, and no part of it is drawn to p
 test("the panel never runs the command it shows", async () => {
   const cli = fakeCli();
   const { requests } = panelRequests(filesAsMounted());
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   try {
     await view.settled();
     await openFile(view, FILE_A);

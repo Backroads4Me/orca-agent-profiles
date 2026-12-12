@@ -290,6 +290,8 @@ const member = atom(0);
 // which is what an Open with an empty box restores.
 const targetDraft = atom("");
 const target = atom<TeamRequestTarget | undefined>(undefined);
+const startingTeam = atom(true);
+let restoringTeam = false;
 /** The key the path of the last Open is kept under. The next panel of this plugin opens on it. */
 export const OPENED_TEAM_FILE_KEY = "openedTeamFile";
 const openedTeamFile = atom<string>(OPENED_TEAM_FILE_KEY, "", { persist: "plugin" });
@@ -584,6 +586,8 @@ export function coverFallback(index: number, name: string, covered: boolean): bo
 }
 
 async function load(): Promise<void> {
+  const restoring = restoringTeam;
+  restoringTeam = false;
   // The one target every request on this screen is made against, read once. Read per request
   // and the header, the listing and the fields would answer for whatever the box happened
   // to hold as each of them happened to fire. Wrapped once here,
@@ -612,6 +616,12 @@ async function load(): Promise<void> {
       // reaches through no door but this one, so a Reload re-reads the listing with the file.
       ask(BOT_CHOICES_REQUEST, () => plugin.request(BOT_CHOICES_REQUEST, undefined, options()), (next) => set(botChoices, next)),
     ]);
+    const known = read(listing);
+    if (restoring && known?.aimed?.reason === "no file at this path") {
+      set(startingTeam, true);
+      openNewTeamSection(ask, options);
+      await ask(TEAM_LIST_REQUEST, () => plugin.request(TEAM_LIST_REQUEST, undefined, options()), (next) => set(listing, next));
+    }
     // With the file in hand, the panel asks its own read-only question about it. It waits for the
     // answers above because the bytes the document hands over are the bytes the question is about.
     await askBotHoldsTeam();
@@ -646,6 +656,7 @@ async function load(): Promise<void> {
  * path they just named into a second box.
  */
 function openTeamFile(path: string): void {
+  set(startingTeam, false);
   set(targetDraft, path);
   set(target, { path });
   set(openedTeamFile, path);
@@ -868,8 +879,7 @@ export function setup(ctx: PanelContext): () => void {
   // and with every nested section shut, for the same reason: an open Fallback section is a handle
   // the panel that was just closed pressed, not this one.
   set(openSections, []);
-  // The section that starts a team begins every run closed, on no preset and with an empty path, so
-  // no half-finished order carries over from the panel that was just closed.
+  // A new run starts with no preset or half-finished order.
   resetNewTeam();
   // One screen is a press rather than a reading, and `orca plugin check` sends no gestures: a
   // fixture that named it in the plugin's storage is mounted with the new-team box open, asked
@@ -886,13 +896,13 @@ export function setup(ctx: PanelContext): () => void {
     set(member, CHECK_MEMBERS_MEMBER);
   }
   // The file the last Open settled on is the file this panel reads, so coming back to the plugin
-  // screen shows that team again. The worker answers a remembered file that has moved or gone the
-  // same way it answers a path typed now, and an empty key leaves its own search in force.
+  // screen shows that team again. An empty key or a missing remembered file opens the start screen.
   const remembered = read(openedTeamFile).trim();
-  if (remembered !== "") {
-    set(targetDraft, remembered);
-    set(target, { path: remembered });
-  }
+  restoringTeam = remembered !== "";
+  set(startingTeam, remembered === "" || seeded === CHECK_NEW_TEAM_SCREEN);
+  set(targetDraft, remembered);
+  set(target, remembered === "" ? undefined : { path: remembered });
+  if (read(startingTeam)) openNewTeamSection(ask, options);
   // The worker writes a team file and posts this; the panel re-reads rather than keeping the
   // answer it already had, so two panels and the MCP server all see one file.
   ctx.subscriptions.push(plugin.on(TEAM_CHANGED_EVENT, () => void load()));
@@ -901,6 +911,15 @@ export function setup(ctx: PanelContext): () => void {
 }
 
 export default function Panel(): OrcaNode {
+  if (read(startingTeam)) {
+    const known = read(listing);
+    return (
+      <Stack gap="md">
+        <NewTeamSection ask={ask} options={options} openFile={openTeamFile} hideTeam />
+        {known === null ? null : filePicker(known)}
+      </Stack>
+    );
+  }
   return (
     <Stack gap="md">
       {headerCard()}
@@ -1007,6 +1026,7 @@ function headerCard(): OrcaNode {
         >
           Reload
         </Button>
+        <Button {...SECONDARY_BUTTON} onPress={startNewTeam}>New team</Button>
         {/* The file switching lives in File & setup; this is the shortcut to it, which is what
             keeps "open another file" reachable from the top of the panel in every state. */}
         <IconButton {...SECONDARY_BUTTON} icon="folder" label="File & setup" onPress={() => set(tab, TAB_FILE)} />
@@ -1664,11 +1684,6 @@ function TeamTab(): OrcaNode {
   const doc = draftDocument();
   return (
     <Stack gap="md">
-      {/* Starting a team sits at the top of the tab that reads one, closed at first: closed is what
-          keeps its preset request from going out until somebody means to start a team. The tab is
-          drawn whatever the file turns out to be, so a person with no team file, or with a file the
-          rules refused, still has this section to open. */}
-      <NewTeamSection ask={ask} options={options} openFile={openTeamFile} />
       {doc === null ? null : <FieldGroup block={teamBlock(doc)} doc={doc} />}
       {doc === null ? null : <FieldGroup block={leadBlock(doc)} doc={doc} />}
       {doc === null ? null : <TeamFallbacks doc={doc} />}
@@ -2232,6 +2247,7 @@ function NoTeamFile(): OrcaNode {
 
 /** Stand on the Team tab with the section that starts a team open, as a press of its title does. */
 function startNewTeam(): void {
+  set(startingTeam, true);
   set(tab, TAB_TEAM);
   openNewTeamSection(ask, options);
 }

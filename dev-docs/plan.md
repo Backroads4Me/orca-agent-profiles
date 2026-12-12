@@ -21,6 +21,8 @@ with every check passing and its own commit. Nothing is pushed.
   up, nothing of the previously open team is drawn, and choosing a preset draws nothing of any
   team until Create. Test: a fresh panel with no remembered file draws the New team section open
   and no team field; pressing New team from an open team hides every field of that team.
+  Split for size: 1a is the partial screen and fixture changes; 1b resolves the remaining test and
+  verifies the complete start screen. Neither part is marked done while the suite fails.
 - [ ] 2) The preset picker shows only the picker, the name box and Create. Remove the heading and
   member list `presetSaid` draws in `src/panel/new-team.tsx` for a chosen preset (keep its refusal
   lines). Rename the shipped preset from "Reference team" to "Dev Team" in `src/shared/presets.ts`
@@ -199,7 +201,10 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Round 4 has not started. Hand Rusty the round's prompt; when it reports, run this live check.
+Round 4 step 1 is unfinished. `npm test` fails twice on the old missing-file screen expectation in
+`tests/walkthrough-panel.test.ts`: a missing remembered file now opens the start screen instead of
+drawing the refused-file card. The second run passes 873 of 874 tests. Build, type check, validate
+and teams pass. The step remains unchecked; its partial changes are committed for the next pass.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the

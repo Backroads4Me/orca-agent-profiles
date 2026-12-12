@@ -6,17 +6,10 @@
 // renderer loads, which is what `tests/panel.test.ts` measures. These two requests are the only
 // place a shipped preset reaches a surface.
 //
-// The section sits at the top of the Team tab, and it is closed when the panel opens: closed is what
-// keeps the listing from being asked until somebody means to start a team, because a closed
-// Collapsible holds its contents out of the tree, so the picker, the box and the button exist only
-// from the press that opens them. The Team tab is drawn whatever the panel is reading, including
-// when no team file is open, because that is the moment a person needs it, and the empty state's
-// "Create a team" button arrives here with the tab already open on it.
+// The start screen opens this section and asks for its preset listing.
 //
-// The screen shows only what the worker answered. Choosing a preset is a request for that preset,
-// and the answer decides what is drawn: the team's name and its member names when the worker has a
-// copy to hand over, and the worker's own reason when it has none. Nothing here reads a roster out
-// of a preset's name, so a refusal previews nothing and offers nothing to create.
+// Choosing a preset asks the worker for a copy. The start screen hides that copy and shows any
+// refusal the worker returns.
 //
 // `Create team` waits for both halves of the order, the preset that was shown and the name typed
 // for it, and one press sends one `createTeam` carrying that text as the file to make. A person who
@@ -80,6 +73,8 @@ export type NewTeamSectionProps = {
   options: () => { signal?: AbortSignal } | undefined;
   /** Aim the panel at this file the way a press of Open does: the box, the requests, the memory. */
   openFile: (path: string) => void;
+  /** Hide the preset's team while starting a new file. */
+  hideTeam?: boolean;
 };
 
 // The two host limits, the same ones `src/panel/panel.tsx` holds for the rest of the screen: a text
@@ -339,7 +334,7 @@ function NewTeamControls(props: NewTeamSectionProps): OrcaNode {
         options={offered.map((preset) => ({ value: preset.id, label: clipProp(preset.name) }))}
         onChange={choosePreset}
       />
-      {presetSaid(chosenId, answer)}
+      {props.hideTeam && shownPreview(answer) ? null : presetSaid(chosenId, answer)}
       <Input
         label="New team name"
         placeholder={`a team name, or an absolute path for a new ${TEAM_FILE_SUFFIX} file`}

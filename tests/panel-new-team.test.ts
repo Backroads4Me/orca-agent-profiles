@@ -346,7 +346,6 @@ function drawn(view: TestPanel): string[] {
  * once a person has opened it.
  */
 async function newTeamSection(view: TestPanel): Promise<TestElement> {
-  assert.equal(await showTab(view, "team"), true, "the Team tab is open, whatever the file the panel is reading");
   const found = view.find({ type: "Collapsible", label: "New team" });
   assert.ok(
     found !== null,
@@ -355,8 +354,7 @@ async function newTeamSection(view: TestPanel): Promise<TestElement> {
   return found;
 }
 async function openNewTeam(view: TestPanel): Promise<void> {
-  const section = await newTeamSection(view);
-  await view.toggle(section);
+  await newTeamSection(view);
   await view.settled();
 }
 
@@ -393,18 +391,45 @@ async function until(ready: () => boolean, what: string): Promise<void> {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-test('the "New team" section is drawn closed, so nothing in it is on screen until it is opened', async () => {
-  const { requests } = panelRequests();
+test("the start screen hides team fields until a team is opened", async () => {
+  const { requests, files, previewed } = panelRequests();
+  files.set(NEW_PATH, { text: NEW_TEXT, hash: NEW_HASH });
   const view = await openPanel(requests);
   try {
-    assert.deepEqual(view.errors, [], "the panel drew itself without throwing");
-    assert.equal(await showTab(view, "team"), true, "the section belongs to the Team tab, so the test stands there");
-    assert.ok(drawn(view).includes("New team"), `the section is titled "New team"; the screen says ${drawn(view).join(" | ")}`);
-    assert.equal(view.find({ type: "Select", label: "Preset" }), null, "a closed section draws no preset picker");
-    assert.equal(view.find({ type: "Input", label: "New team name" }), null, "and no box for the new file's path");
-    assert.equal(createButton(view), null, "and no Create team button");
+    assert.ok(view.find({ type: "Select", label: "Preset" }));
+    assert.equal(view.find({ type: "Tabs" }), null);
+    assert.equal(view.find({ type: "Input", label: "Name" }), null);
+    await view.select({ type: "Select", label: "Open a team file" }, NEW_PATH);
+    await view.settled();
+    assert.equal(await valueOf(view, "team", "Name"), PREVIEW_TEAM);
+    await view.press({ type: "Button", text: "New team" });
+    await view.settled();
+    assert.equal(view.find({ type: "Tabs" }), null);
+    assert.equal(view.find({ type: "Input", label: "Name" }), null);
+    await choosePreset(view, previewed, PRESET_A.id);
+    for (const name of [PREVIEW_TEAM, ...PREVIEW_MEMBERS]) {
+      assert.ok(!drawn(view).includes(name));
+    }
   } finally {
     await view.unmount();
+  }
+  const missing = "/project/work/missing.team.json";
+  const list = requests[TEAM_LIST_REQUEST];
+  requests[TEAM_LIST_REQUEST] = (input: TargetedRequest | undefined): TeamList =>
+    input?.target?.path === missing
+      ? { files: [], aimed: { path: missing, listed: false, reason: "no file at this path" } }
+      : typeof list === "function" ? list(input) as TeamList : list as TeamList;
+  const reopened = await mount(panel, {
+    host: mockHost({ requests }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: missing } },
+  });
+  try {
+    await reopened.settled();
+    assert.ok(reopened.find({ type: "Select", label: "Preset" }));
+    assert.equal(reopened.find({ type: "Tabs" }), null);
+    assert.ok(reopened.find({ type: "Select", label: "Open a team file" }));
+  } finally {
+    await reopened.unmount();
   }
 });
 
@@ -448,8 +473,7 @@ test("one preset on offer still draws the picker, shows its preview, and lets th
       "the picker offers the one preset the worker listed, asked by id and read by name",
     );
     await choosePreset(view, previewed, PRESET_A.id);
-    const onScreen = drawn(view);
-    assert.ok(onScreen.includes(PREVIEW_TEAM), `the one preset's previewed team is on screen; the screen says ${onScreen.join(" | ")}`);
+    assert.ok(!drawn(view).includes(PREVIEW_TEAM));
     await typeNewPath(view);
     assert.equal(createButton(view)?.disabled, false, "a one-item offer still reaches the state where both halves of an order let the button press");
   } finally {
@@ -457,7 +481,7 @@ test("one preset on offer still draws the picker, shows its preview, and lets th
   }
 });
 
-test("choosing a preset asks the worker for that preset and shows its team and member names", async () => {
+test("choosing a preset asks the worker for that preset without showing its team", async () => {
   const { requests, previewed } = panelRequests();
   const view = await openPanel(requests);
   try {
@@ -469,9 +493,8 @@ test("choosing a preset asks the worker for that preset and shows its team and m
     const choice = previewed.filter((input) => input?.presetId === PRESET_A.id).at(-1);
     assert.deepEqual(choice, { presetId: PRESET_A.id }, "the choice is a request for that one preset and for nothing else");
     const onScreen = drawn(view);
-    assert.ok(onScreen.includes(PREVIEW_TEAM), `the previewed team's name is on screen; the screen says ${onScreen.join(" | ")}`);
-    for (const name of PREVIEW_MEMBERS) {
-      assert.ok(onScreen.includes(name), `and so is the member "${name}" the preview carries`);
+    for (const name of [PREVIEW_TEAM, ...PREVIEW_MEMBERS]) {
+      assert.ok(!onScreen.includes(name));
     }
   } finally {
     await view.unmount();
@@ -685,10 +708,7 @@ test("a refusal keeps the chosen preset and the typed path and says the worker's
     const onScreen = drawn(view);
     assert.ok(onScreen.includes(reason), `the worker's reason is what a person reads; the screen says ${onScreen.join(" | ")}`);
     assert.equal(await view.valueOf({ type: "Input", label: "New team name" }), NEW_PATH, "the path stays where it was typed");
-    assert.ok(onScreen.includes(PREVIEW_TEAM), `the chosen preset is still shown; the screen says ${onScreen.join(" | ")}`);
-    for (const name of PREVIEW_MEMBERS) {
-      assert.ok(onScreen.includes(name), `with the member "${name}" the person was about to create`);
-    }
+    assert.equal(await view.valueOf({ type: "Select", label: "Preset" }), PRESET_A.id);
     assert.equal(createButton(view)?.disabled, false, "and the button is there to press again once the path is fixed");
   } finally {
     await view.unmount();

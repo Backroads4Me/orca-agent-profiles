@@ -96,16 +96,20 @@ test("the screen the check seeds is the screen a press leaves", async () => {
   const requests = screens["new team open"]?.requests as MockRequests | undefined;
   if (requests === undefined) throw new Error("the worker answers no new-team screen");
 
-  const pressed = await mount(panel, { host: mockHost({ requests }) });
+  const pressed = await mount(panel, {
+    host: mockHost({ requests }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
+  });
   await pressed.settled();
-  const section = pressed.find({ type: "Collapsible", label: "New team" });
-  assert.ok(section !== null, "the panel draws no section titled New team for a person to open");
-  await pressed.toggle(section);
+  await pressed.press({ type: "Button", text: "New team" });
   await pressed.settled();
   const opened = pressed.tree();
   await pressed.unmount();
 
-  const seeded = await mount(panel, { host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN } }) });
+  const seeded = await mount(panel, {
+    host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_NEW_TEAM_SCREEN } }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
+  });
   await seeded.settled();
   assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen a press of that section leaves");
   assert.notEqual(
@@ -124,7 +128,10 @@ test("the screen the check seeds for a member is the screen the two gestures lea
   const requests = screens["members tab, second member"]?.requests as MockRequests | undefined;
   if (requests === undefined) throw new Error("the worker answers no Members screen");
 
-  const pressed = await mount(panel, { host: mockHost({ requests }) });
+  const pressed = await mount(panel, {
+    host: mockHost({ requests }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
+  });
   await pressed.settled();
   await pressed.select({ type: "Tabs" }, "members");
   await pressed.settled();
@@ -138,7 +145,10 @@ test("the screen the check seeds for a member is the screen the two gestures lea
   const opened = pressed.tree();
   await pressed.unmount();
 
-  const seeded = await mount(panel, { host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }) });
+  const seeded = await mount(panel, {
+    host: mockHost({ requests, storage: { [CHECK_SCREEN_KEY]: CHECK_MEMBERS_SCREEN } }),
+    persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: "/project/work/team.team.json" } },
+  });
   await seeded.settled();
   assert.deepEqual(seeded.tree(), opened, "the mount the fixture seeds does not draw the screen the two gestures leave");
   // The member's own name is no longer drawn as a heading over its block, so the box that edits

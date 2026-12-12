@@ -263,7 +263,7 @@ function filesAsMounted(text: string = TEXT_A): Map<string, FileOnDisk> {
  * file nobody opened would let a save write the wrong file.
  */
 async function openPanel(requests: MockRequests): Promise<TestPanel> {
-  const view = await mount(panel, { host: mockHost({ requests }) });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: FILE_A } } });
   await view.settled();
   await openFile(view, FILE_A);
   return view;
