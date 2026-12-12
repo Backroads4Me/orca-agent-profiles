@@ -2383,8 +2383,8 @@ function botHoldsTheseBytes(): string | null {
  * The one card that puts this team on the lead's bot.
  *
  * One button, one confirm, two presses. The press of Install asks the worker what would change and
- * draws the answer as the one question a person can answer: which bot, and the two things an
- * install does to it that they cannot see for themselves. Each of those two lines stands only where
+ * draws the answer as the one question a person can answer: which bot and which changes an
+ * install makes to it. Each detail stands only where
  * this press would do the thing it says. The press of Confirm saves the team file and then writes
  * those bytes; Cancel closes the question without a request of any kind, so a screen that was only
  * looked at has written nothing. Where nothing would change, a success line replaces the card.

@@ -635,9 +635,8 @@ test("the check fixture answers the names the worker registers", () => {
 });
 
 test("the confirm and the result of an install draw exactly the lines the plan calls for", async () => {
-  // The confirm is one question about the bot and, only where they apply, the two things an install
-  // does to that bot which its owner cannot see for themselves: the prompt it replaces and the tool
-  // it adds. The result is the one line saying where the person goes next. Paths, a member count and
+  // The confirm is one question about the bot and, only where they apply, the changes an install
+  // makes to it. Paths, a member count and
   // the bot's id belong to the request and the team file, so none of them reaches the screen, and a
   // bot that holds every byte already is told so rather than asked a question with a known answer.
   const opened: TeamDocumentAnswer = {

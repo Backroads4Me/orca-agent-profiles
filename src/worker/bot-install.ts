@@ -93,7 +93,7 @@ async function run(deps: BotListDeps, args: readonly string[]): Promise<CliResul
 /**
  * The owner's bots, as `orca-ide bot list --json` reports them: `.result.bots[]`, each record
  * carrying at least an `id`, and a `name` the owner typed. The listing holds no folder field, so
- * a bot's folder comes from the disk alone (see `findBotFolder`); this answers only who the bots
+ * the owner chooses a folder and the worker checks its id; this listing answers only who the bots
  * are. A listing that could not be read, or that arrived without one, is a `failed` carrying the
  * reason rather than an empty list, because the two say different things to a screen.
  */
@@ -117,8 +117,8 @@ export async function listBots(deps: BotListDeps): Promise<BotChoices> {
  * carries at least an `id`, and the record is matched by that id. The `name` is the owner's
  * own word for the bot and is kept as it arrives, blank when the record carries none; the id
  * is never used as a name, because it is what a command names a bot by, not a word the owner
- * reads. The listing holds no folder field, so a bot's folder comes from the disk alone, by
- * reading `bot.json` in each `bots/` folder.
+ * reads. The listing holds no folder field, so the owner chooses a folder and the worker reads
+ * only its `bot.json`.
  */
 function botRecords(value: unknown): Array<{ id: string; name: string }> | undefined {
   const records = Array.isArray(value)
