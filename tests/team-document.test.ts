@@ -25,6 +25,7 @@ import { tempTree, type TempTree } from "../dev/fixtures.ts";
 import {
   TEAM_DOCUMENT_REQUEST,
   TEAM_STATUS_REQUEST,
+  STATUS_REQUEST,
   type TeamAnswer,
   type TeamDocumentAnswer,
 } from "../src/shared/protocol.ts";
@@ -97,11 +98,6 @@ function oddTeamText(): string {
     schemaVersion: team["schemaVersion"],
   };
   return `\n${JSON.stringify(reordered, null, "\t")}   `;
-}
-
-/** One turn of the event loop: long enough for the activation's install to reach the writer. */
-function settle(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** What an unavailable answer owes the person, and the reading the other request gives. */
@@ -247,11 +243,9 @@ test("the request reads only, under each check variable and without one", async 
   try {
     const text = validTeamText();
     tree.write("bound.team.json", text);
-    // The guard off, so "wrote nothing" is a measurement: the activation installs its copy and
-    // the request is the only thing left in the window the test compares. The install runs in
-    // the activation's own passes, so the measurement waits for it to settle first.
+    // The explicit check installs its copy with the guard off, so the empty window is meaningful.
     const worker = openWorker(tree, { env: { HOME: tree.dir } });
-    await settle();
+    await worker.ask(STATUS_REQUEST, { target: { path: join(tree.dir, "bound.team.json") } });
 
     const before = worker.fs.records.length;
     assert.ok(before > 0, "the run itself did write, so the empty window below means something");

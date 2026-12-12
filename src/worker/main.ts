@@ -6,7 +6,7 @@
 // bar item and the MCP health check with no panel open.
 //
 // The status line is S6's whole user-visible surface, and it is deliberately small:
-// `Profiles: checking` until the first check finishes, then a line that names which state
+// `Profiles: not checked` until a check finishes, then a line that names which state
 // the team file is in. The number in it is the count of problems, and four things count:
 //
 //   - a structure issue in the resolved team file, which is the layer save refuses on;
@@ -285,7 +285,7 @@ export function statusFrom(answer: TeamAnswer, problems: readonly string[], host
 function barSays(answer: TeamAnswer, count: number, named: string): string {
   switch (answer.state) {
     case "unchecked":
-      return "the first check is still running";
+      return "no check has run yet";
     case "checkFailed":
       return `the check did not finish${named}`;
     case "none":
@@ -1350,7 +1350,7 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
 
   /**
    * One check, aimed or not. A check that threw has to say so: left alone, the item keeps the
-   * line it had, which for a check that died on its first run means `Profiles: checking` forever
+   * line it had, which for a check that died on its first run means `Profiles: not checked` forever
    * - and nobody can tell a crashed check apart from a pending one, which is the one thing the
    * pending state is allowed to look like.
    *
@@ -1603,13 +1603,8 @@ export function activateWorker(orca: OrcaWorkerApi, deps: WorkerDeps): WorkerHan
       : "worker started",
   );
   updateItem(status);
-  // Activation must not leave a rejection behind: `orca-ide plugin check` collects stray
-  // unhandled rejections and reports them as issues against the plugin. `refresh` now reports a
-  // thrown check on the item instead, so there is nothing left to reject.
-  // The host is asked as the worker loads: the first check's host layer reads the
-  // same gather every other request reads, not a second round of commands.
+  // Gather host choices without resolving a team file before somebody chooses one.
   void agentFacts.refresh();
-  void handle.refresh();
   return handle;
 }
 

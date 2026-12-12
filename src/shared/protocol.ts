@@ -238,7 +238,7 @@ export function barTextFor(answer: TeamAnswer, problems: readonly string[]): str
   const count = String(problems.length);
   switch (answer.state) {
     case "unchecked":
-      return "Profiles: checking";
+      return "Profiles: not checked";
     case "none":
       return "Profiles: no team file";
     case "unlistable":
@@ -339,7 +339,7 @@ export type TeamStatusLead = {
  * `unchecked` and `checkFailed` are the two states of the *check* rather than of the file:
  * nothing has answered yet, and the check threw. They carry no file facts precisely so a
  * crashed or pending check cannot be read as a finished one, which is the collapse that left
- * `Profiles: checking` on screen forever.
+ * `Profiles: not checked` on screen forever.
  */
 export type TeamAnswer =
   | { state: "unchecked" }

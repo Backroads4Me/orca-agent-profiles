@@ -45,7 +45,7 @@
     "statusBarItems": [
       {
         "id": "status",
-        "text": "Profiles: checking",
+        "text": "Profiles: not checked",
         "icon": "bot",
         "tone": "neutral",
         "tooltip": "Agent Profiles",

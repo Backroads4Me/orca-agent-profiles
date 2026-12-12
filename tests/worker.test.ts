@@ -113,6 +113,29 @@ const BROKEN_TEAM = VALID_TEAM.replace('"Verifier"', '"engineer"');
 
 const CHECK_ENVIRONMENTS = ["ORCA_PLUGIN_CHECK", "ORCA_PLUGIN_CHECK_PANELS", "APS_TESTING"] as const;
 
+test("activation does not search for a team before a request chooses one", async () => {
+  const tree = tempTree("agent-profiles-worker-");
+  try {
+    const path = teamFile(tree, VALID_TEAM);
+    const reads: string[] = [];
+    const readFs = {
+      exists: (file: string) => (reads.push(file), realReadFs.exists(file)),
+      read: (file: string) => (reads.push(file), realReadFs.read(file)),
+      list: (dir: string) => (reads.push(dir), realReadFs.list(dir)),
+      cause: (file: string) => (reads.push(file), realReadFs.cause?.(file)),
+    };
+    const handle = activateWorker(mockOrca().api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" }, readFs }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(reads.length, 0);
+    assert.equal(handle.status().team.state, "unchecked");
+    const result = await handle.refresh(path);
+    assert.equal(result.team.state, "team");
+    assert.ok(reads.includes(path));
+  } finally {
+    tree.remove();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // The guard.
 // ---------------------------------------------------------------------------
@@ -176,8 +199,7 @@ test("with the guard off, the same activation installs the copy and asks it whet
     const handle = activateWorker(orca.api, deps);
     const result = await handle.check();
 
-    // Activation refreshes once on its own, so this is the second look at the same bytes;
-    // either way the copy on disk is the one the worker put there.
+    // The explicit check installs the copy and probes it.
     assert.ok(["installed", "unchanged"].includes(result.install.status), `install said ${result.install.status}`);
     assert.ok(fs.writes().length > 0, "the copy was written");
     assert.ok(probed >= 1, "and the copy was probed");
@@ -483,13 +505,13 @@ test("the status line goes checking, then the unverified reading, then the count
     const orca = mockOrca();
     const handle = activateWorker(orca.api, depsFor(tree, { env: { ORCA_PLUGIN_CHECK: "1" } }));
 
-    // The first update is the checking text, before anything has been read.
+    // The first update reports that nothing has been checked.
     const first = orca.calls.find((call) => call.method === "statusBar.update");
     assert.deepEqual(first?.params, {
       id: STATUS_BAR_ID,
-      text: "Profiles: checking",
+      text: "Profiles: not checked",
       tone: "neutral",
-      tooltip: "Agent Profiles: the first check is still running. Team file: not looked at yet",
+      tooltip: "Agent Profiles: no check has run yet. Team file: not looked at yet",
     });
 
     const ok = await handle.refresh();
@@ -584,7 +606,7 @@ test("a check that threw says it failed instead of going on saying checking", as
 
 test("the status before any check has run is checking, and it is not a checked status", () => {
   const checking = checkingStatus();
-  assert.equal(checking.bar.text, "Profiles: checking");
+  assert.equal(checking.bar.text, "Profiles: not checked");
   assert.equal(checking.bar.tone, "neutral");
   assert.equal(checking.checked, false);
   assert.equal(checking.problems.length, 0);
@@ -803,7 +825,7 @@ test("mountWorker activates the worker as Orca starts it, and it writes nothing 
   try {
     assert.ok(worker.logs.some((line) => line.includes("plugin check")), "the worker says it is under a check");
     const texts = worker.host.callsOf("statusBar.update").map((params) => (params as { text: string }).text);
-    assert.ok(texts.includes("Profiles: checking"), `the item was updated: ${texts.join(", ")}`);
+    assert.ok(texts.includes("Profiles: not checked"), `the item was updated: ${texts.join(", ")}`);
     assert.deepEqual(worker.refusals, [], `the worker asked the host for nothing it would refuse: ${JSON.stringify(worker.refusals)}`);
     await worker.deactivate();
   } finally {
@@ -831,7 +853,7 @@ test("each request the worker answers is registered once, so one handler stands 
 
 test("the manifest declares the item and the command the worker updates", () => {
   assert.equal(manifest.contributes?.statusBarItems?.[0]?.id, STATUS_BAR_ID);
-  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: checking", "the first text is the manifest's, and the worker agrees with it");
+  assert.equal(manifest.contributes?.statusBarItems?.[0]?.text, "Profiles: not checked", "the first text is the manifest's, and the worker agrees with it");
   assert.ok(manifest.contributes?.commands?.some((command) => command.id === OPEN_TEAM_COMMAND), "the command the item names is declared");
 });
 
