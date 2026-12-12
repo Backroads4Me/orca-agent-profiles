@@ -190,29 +190,23 @@ its exit code. Say in one breath what it can do and what it cannot.
 
 ## How the lead gets these settings
 
-You write the file a lead reads; you are not the lead. Two things reach a lead, and both of them
+Two things reach a lead, and both of them
 answer questions rather than act: the plugin's MCP server, and the team file itself. The server
 answers `list_profiles` and `get_profile` and nothing else, and it answers guidance and settings
 only: it never starts a worker and never writes a team file, and nothing in this skill asks it to.
 
 The lead's own steps (list the enabled profiles first, read the launch fields for the one it chose,
 then call the host's worker-start itself, naming in the brief the checkout and commit it will run
-on and reporting them the same way) are written up in the plugin's dispatch skill, at
-`skills/agent-profiles-dispatch/SKILL.md` in the plugin's source. The plugin's installer carries
-that file into the shared skills root beside the one you are reading, along with the team command
-and the server it runs from: `~/.agents/skills/agent-profiles-team/` and
-`~/.agents/skills/agent-profiles-dispatch/`, one `SKILL.md` in each. An agent loads that guidance
-only where it reads the shared root. pi reads `~/.agents/skills` after its own
-`~/.pi/agent/skills`, and an Orca agent session reads the same root, so a lead running on pi or on
-an Orca agent loads the dispatch skill. claude reads only `~/.claude/skills`, so the install
-carries the dispatch skill into that folder as a second copy of the shared file's bytes, and
-antigravity reads only `~/.gemini/config/skills`, where this plugin creates nothing at all.
+on and reporting them the same way) are written up in the dispatch skill. The confirmed bot install
+places the editing skill in the selected bot's `skills/agent-profiles-team/` folder. When dispatch
+guidance is enabled, it also places the dispatch skill in that bot's `skills/dispatch/` folder and
+the team loop skill in its `skills/agent-profiles-team-loop/` folder. The worker does not install
+skills in shared home folders. The team command and server are installed separately.
 
 Say that in the report, next to what is configured: name the order the lead has to follow (list the
 enabled profiles, then read the launch fields for the one it chose, then launch), and name the
-skill that carries that guidance. An install leaves a file it cannot prove it wrote exactly as it
-found it, so when a lead cannot find its guidance, say what stands at that path rather than sending
-the person to look for a file this install never wrote.
+skill that carries that guidance. When a lead cannot find its guidance, report what stands in the
+selected bot's skill folder.
 
 ## When the command refuses
 

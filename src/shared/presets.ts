@@ -39,7 +39,7 @@ function presetLead(): TeamFile["lead"] {
 - For each dispatch, follow the installed agent-profiles-dispatch skill: list enabled profiles first, choose by their guidance, then get settings only for the chosen member and launch it with the host's orchestration command.
 - The profiles tool returns guidance and settings; it does not start workers.
 - Report only launches and results you observe.
-- This team file and those two installed skills are your whole team guidance; no other policy file is installed for this bot, so do not go looking for one.`,
+- Use the installed agent-profiles-team skill when the owner asks to create or edit a team.`,
   };
 }
 

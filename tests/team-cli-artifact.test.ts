@@ -1,32 +1,22 @@
 // The artifacts ship, or the build fails a test.
 //
-// The team CLI and the two shipped skills are not manifest entries: the worker installs the CLI
-// into the stable copy directory and each skill into the shared skills root - the dispatch skill
-// also into claude's own skills root, which a lead running on claude reads and `~/.agents` does not
-// reach - and the editing
-// skill's own text tells an agent to run the CLI by the path the install creates. All three of
-// those -
-// the build that emits them, the install that places them, and the text that names them - are
-// separate files, so any one of them can drift alone and leave a plugin whose guidance points at
-// nothing. This file is what stops that: it reads `build.mjs`, it reads `dist/`, it runs the
-// worker's own check, and it requires the skill's stated path to be the path the code builds.
+// The build ships the skills and CLI; the worker installs the CLI at a stable path.
 //
 // Nothing here writes outside a temp tree. `dist/` is read, never produced: `npm run build`
 // produces it, and a `dist/` left behind by an earlier build fails the freshness assertions the
 // same way `tests/mcp-server.test.ts` fails one.
 
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { tempTree } from "../dev/fixtures.ts";
-import { DISPATCH_SKILL_NAME, HOME_SKILL_NAMES, piSkillDir, SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, TEAM_LOOP_SKILL_NAME, teamCliPath } from "../src/shared/paths.ts";
+import { SHIPPED_SKILL_NAMES, SKILL_FILE, SKILL_NAME, TEAM_CLI_FILE, TEAM_CLI_SEGMENTS, teamCliPath } from "../src/shared/paths.ts";
 import { resolveSkillPath } from "../src/shared/paths-node.ts";
 import { VERBS } from "../src/cli/team-cli.ts";
 import { PLUGIN_OWNERSHIP, productionDeps, runCheck, type WorkerDeps } from "../src/worker/main.ts";
-import { skillBytesWithHeader } from "../src/worker/skill-copy.ts";
 import { assertInstalledBundle } from "./install-invariants.ts";
 import { realReadFs, recordingWriteFs } from "./team-fixtures.ts";
 
@@ -183,15 +173,10 @@ test("the skill names the CLI by the path the plugin installs it to", () => {
   assert.equal(TEAM_CLI_FILE, "team-cli.mjs", "the installed name is what the skill's copy of the command says");
 });
 
-test("the worker's check installs both shipped skills and the CLI the skill names, and antigravity's skills folder stays absent", async () => {
-  // The install is neither the build's job nor the manifest's: the worker does it, the way it
-  // installs the MCP server copy. Each of the four calls has to be noticed if it disappears, so
-  // this runs the real check against a temp home and reads back everything it should have left -
-  // the two guidance files and the command their text names.
+test("the worker's check installs the team CLI", async () => {
   const tree = tempTree("agent-profiles-artifact-");
   const fs = recordingWriteFs();
   const roots = { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
-  const shipped = readFileSync(shippedSkill(SKILL_NAME), "utf8");
   const builtCli = readFileSync(BUILT_CLI);
   const deps: WorkerDeps = {
     ...productionDeps(),
@@ -211,22 +196,6 @@ test("the worker's check installs both shipped skills and the CLI the skill name
     assert.ok(["installed", "unchanged"].includes(result.install.status), `the stable copy said ${result.install.status}`);
     assert.deepEqual(result.status.problems, [], "the install reported nothing wrong");
 
-    // Every skill the home install owns lands in the one root its readers read, as the shipped bytes
-    // plus this plugin's ownership header and nothing else.
-    for (const name of HOME_SKILL_NAMES) {
-      const path = resolveSkillPath(roots, name);
-      assert.ok(existsSync(path), `the worker did not install ${name} at ${path}`);
-      assert.deepEqual(
-        new Uint8Array(readFileSync(path)),
-        skillBytesWithHeader(readFileSync(shippedSkill(name), "utf8"), PLUGIN_OWNERSHIP),
-        `${name} is the shipped text with this plugin's ownership header and nothing else`,
-      );
-      assert.ok(
-        fs.writes().some((record) => record.path === path),
-        `${name} landed through the one writer, not around it: ${fs.records.map((record) => record.op).join(",")}`,
-      );
-    }
-
     // The command the skill tells an agent to run: at the path that text names, executable, and
     // byte-for-byte the artifact `npm run build` emitted plus the ownership header.
     const cli = teamCliPath(roots);
@@ -236,48 +205,6 @@ test("the worker's check installs both shipped skills and the CLI the skill name
     // the only thing that notices the worker stopped installing what the skill names.
     assertInstalledBundle(cli, new TextDecoder().decode(builtCli), PLUGIN_OWNERSHIP);
     assert.equal(statSync(cli).mode & 0o111, 0o111, "the installed CLI is executable, because an agent runs it");
-    const named = [...shipped.matchAll(/\$HOME\/([^\s`"')]+\/team-cli\.mjs)/g)].map((match) => match[1]);
-    assert.ok(named.length > 0, "the shipped skill names the command");
-    assert.equal(cli, join(roots.home, ...(named[0] ?? "").split("/")), `${cli} is not the path the installed skill tells an agent to run`);
-
-    // The dispatch skill's readers are not all in the shared root: a lead whose agent is claude
-    // never looks under `~/.agents/skills`, so the worker's check leaves a second copy of that one
-    // skill in claude's own skills root, built from the same bytes as the shared one.
-    const second = join(tree.dir, ".claude", "skills", DISPATCH_SKILL_NAME, SKILL_FILE);
-    assert.ok(existsSync(second), `the worker did not install ${DISPATCH_SKILL_NAME} where a lead on claude reads it: ${second}`);
-    assert.deepEqual(
-      new Uint8Array(readFileSync(second)),
-      skillBytesWithHeader(readFileSync(shippedSkill(DISPATCH_SKILL_NAME), "utf8"), PLUGIN_OWNERSHIP),
-      "the second copy is the shipped text with this plugin's ownership header, exactly as the shared copy is",
-    );
-    assert.deepEqual(
-      new Uint8Array(readFileSync(second)),
-      new Uint8Array(readFileSync(resolveSkillPath(roots, DISPATCH_SKILL_NAME))),
-      "the two copies hold the same bytes, so neither harness reads guidance the other does not",
-    );
-    assert.equal(lstatSync(second).isFile(), true, "and it is a real file, because a link is one copy wearing two names");
-    assert.ok(
-      fs.writes().some((record) => record.path === second),
-      `the second copy landed through the one writer, not around it: ${fs.records.map((record) => record.op).join(",")}`,
-    );
-    // The team loop skill has no home: its only reader is the lead bot, and the bot install writes it
-    // into that bot's own folder, so an activation that copied it under either skills root would be
-    // guidance nobody reads wearing this plugin's header.
-    for (const path of [
-      join(tree.dir, ".claude", "skills", TEAM_LOOP_SKILL_NAME),
-      join(tree.dir, ".agents", "skills", TEAM_LOOP_SKILL_NAME),
-    ]) {
-      assert.equal(existsSync(path), false, `the install left a team loop skill at ${path}`);
-    }
-    assert.equal(existsSync(join(tree.dir, ".claude", "skills", SKILL_NAME)), false, "the editing skill was not mirrored into claude's root with it");
-    // Antigravity reads `~/.gemini/config/skills`, which holds none of this plugin's guidance, so a
-    // home that had no such folder still has none.
-    assert.equal(existsSync(join(tree.dir, ".gemini")), false, ".gemini was not created by the install");
-    // pi reads the shared root itself, and a folder of ours in pi's own root would shadow the
-    // skill it is named for, so nothing belongs there - for any shipped skill.
-    for (const name of SHIPPED_SKILL_NAMES) {
-      assert.equal(existsSync(piSkillDir(roots, name)), false, `${name} left nothing in pi's own skills folder`);
-    }
   } finally {
     tree.remove();
   }

@@ -924,11 +924,7 @@ test("plugin check does not query or change a bot", async () => {
   }
 });
 
-test("Install writes the team loop skill into the bot's own skills folder and into neither home skills root", async () => {
-  // Orca loads a bot's skills from the bot's own folder, so that folder is the only place this
-  // plugin writes the team loop skill. A copy under `~/.agents/skills` or `~/.claude/skills` would
-  // be guidance no lead reads, kept alive by an activation nobody asked for. The other two skills
-  // keep the homes they have always had.
+test("Install writes all skills only inside the selected bot", async () => {
   const subject = await world();
   try {
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
@@ -936,19 +932,16 @@ test("Install writes the team loop skill into the bot's own skills folder and in
     if (confirmed.state !== "confirm") return;
     const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed", JSON.stringify(installed));
-    assert.ok(
-      readFileSync(subject.loopSkillPath, "utf8").includes("name: agent-profiles-team-loop"),
-      `the bot's own folder holds the skill the lead follows, at ${subject.loopSkillPath}`,
-    );
-    for (const folder of [
-      join(subject.home, ".agents", "skills", "agent-profiles-team-loop"),
-      join(subject.home, ".claude", "skills", "agent-profiles-team-loop"),
+    for (const [path, name] of [
+      [subject.skillPath, "agent-profiles-dispatch"],
+      [subject.loopSkillPath, "agent-profiles-team-loop"],
+      [subject.editSkillPath, "agent-profiles-team"],
     ]) {
-      assert.equal(existsSync(folder), false, `no team loop skill stands in the home at ${folder}`);
+      assert.equal(readFileSync(path, "utf8"), `---\nname: ${name}\n---\n\nDispatch guidance.\n`);
     }
-    assert.ok(existsSync(join(subject.home, ".agents", "skills", "agent-profiles-team", "SKILL.md")), "the editing skill still installs at the shared root");
-    assert.ok(existsSync(join(subject.home, ".agents", "skills", "agent-profiles-dispatch", "SKILL.md")), "the dispatch skill still installs at the shared root");
-    assert.ok(existsSync(join(subject.home, ".claude", "skills", "agent-profiles-dispatch", "SKILL.md")), "and the dispatch skill still has the copy a lead on claude reads");
+    for (const root of [".agents", ".claude"]) {
+      assert.equal(existsSync(join(subject.home, root, "skills")), false);
+    }
   } finally {
     subject.dispose();
   }

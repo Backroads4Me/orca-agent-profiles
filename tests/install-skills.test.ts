@@ -1,7 +1,7 @@
 // Worker checks run against a temporary home and built-artifact layout.
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
@@ -14,7 +14,7 @@ import { realReadFs, recordingWriteFs, validTeamText, type RecordingWriteFs } fr
 /** The shipped skill the lead reads. Its folder name is the plugin's name plus its own. */
 const DISPATCH_SKILL_NAME = "agent-profiles-dispatch";
 
-/** The skill folders the worker's install owns under the shared skills root. */
+/** The skill names formerly installed under shared roots. */
 const PLUGIN_SKILLS = [DISPATCH_SKILL_NAME, SKILL_NAME];
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -24,18 +24,12 @@ function shippedText(name: string): string {
   return readFileSync(join(repoRoot, "skills", name, SKILL_FILE), "utf8");
 }
 
-/** Where the plugin installs one skill: `<home>/.agents/skills/<name>/SKILL.md`. */
+/** A skill file under `<home>/.agents/skills`. */
 function skillFile(home: TempTree, name: string): string {
   return join(home.dir, SHARED_SKILLS_DIR_NAME, "skills", name, SKILL_FILE);
 }
 
-/**
- * The skills root a lead running on claude reads.
- *
- * claude does not look under `~/.agents/skills`, so the dispatch skill is installed here as well as
- * at the shared root, and the editing skill is not. The owner decided this on 2026-12-10, for this
- * one skill; the segments are spelled out here so the suite states the location, not only the code.
- */
+/** The Claude skills root. */
 function claudeSkillsRoot(home: TempTree): string {
   return join(home.dir, ".claude", "skills");
 }
@@ -49,8 +43,7 @@ function claudeSkillFile(home: TempTree, name: string): string {
  * The built bundle the worker reads its copies from, laid out the way `build.mjs` lays out
  * `dist/`: the worker bundle, the two commands beside it, and every shipped skill under
  * `skills/`. `productionDeps` reads its bytes from beside the bundle it is handed, so the
- * install runs on the worker's own artifact lookup instead of on bytes a test invented, and
- * what lands in the home is the shipped file.
+ * check uses the worker's own artifact lookup.
  */
 function fakeDist(home: TempTree): string {
   const worker = join("dist", "worker.mjs");
@@ -105,38 +98,26 @@ test("a plugin check installs no skill at either location and writes nothing", a
   }
 });
 
-test("running the install again changes nothing at any copy of the skills it installs", async () => {
+test("worker checks never create or change shared skills", async () => {
   const home = tempTree("agent-profiles-install-skills-");
   const fs = recordingWriteFs();
   try {
     cleanTeam(home);
     const deps = depsFor(home, fs);
-    await runCheck(deps);
-    // Every guidance file the home install owns: the editing skill and the dispatch skill at the
-    // shared root, and the dispatch skill's second copy under claude's skills root. The team loop
-    // skill belongs to none of these paths: the bot install writes it into the bot's own folder.
-    const installed = [
+    const first = await runCheck(deps);
+    assert.equal(first.install.status, "installed");
+    const paths = [
       skillFile(home, SKILL_NAME),
       skillFile(home, DISPATCH_SKILL_NAME),
       claudeSkillFile(home, DISPATCH_SKILL_NAME),
     ];
-    const before = new Map<string, { text: string; mtime: number }>();
-    for (const path of installed) {
-      assert.ok(existsSync(path), `${path} was installed by the first run`);
-      before.set(path, { text: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs });
-    }
+    for (const path of paths) assert.equal(existsSync(path), false);
+    for (const path of paths) home.write(path.slice(home.dir.length + 1), "Existing skill\n");
     fs.records.length = 0;
-
     const second = await runCheck(deps);
-
-    assert.deepEqual(fs.writes(), [], "the second install wrote nothing anywhere in the home");
     assert.equal(second.install.status, "unchanged", JSON.stringify(second.install));
-    for (const path of installed) {
-      const state = before.get(path);
-      assert.ok(state !== undefined);
-      assert.equal(readFileSync(path, "utf8"), state.text, `${path} holds the same bytes`);
-      assert.equal(statSync(path).mtimeMs, state.mtime, `${path} was not rewritten in place`);
-    }
+    assert.deepEqual(fs.writes(), []);
+    for (const path of paths) assert.equal(readFileSync(path, "utf8"), "Existing skill\n");
   } finally {
     home.remove();
   }

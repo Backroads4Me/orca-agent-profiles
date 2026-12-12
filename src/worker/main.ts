@@ -50,7 +50,7 @@ import type { OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 
 import { type Env } from "../shared/cli.ts";
 import { LEAD_NAME_FALLBACK, MEMBER_ENABLED_DEFAULT } from "../shared/defaults.ts";
-import { DISPATCH_SKILL_NAME, HOME_SKILL_NAMES, TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
+import { TEAM_FILE_SUFFIX, emptyNameRefusal, fullPathRefusal, teamFileSuffixRefusal, teamsDir, typedTeamFile } from "../shared/paths.ts";
 import { defaultRoots, resolveStableServerPath, type PathRoots } from "../shared/paths-node.ts";
 import {
   codePresetProvider,
@@ -102,7 +102,7 @@ import {
 } from "../shared/protocol.ts";
 import { botToolLines, bundledServerBytes, installStableCopy, judgeOwnership, probeStableServer, stableCopyPath, type Ownership, type ProbeResult } from "./mcp-copy.ts";
 import { confirmBotInstall, installToBot, listBots } from "./bot-install.ts";
-import { bundledSkillBytes, bundledTeamCliBytes, installSkillSet, installTeamCli } from "./skill-copy.ts";
+import { bundledSkillBytes, bundledTeamCliBytes, installTeamCli } from "./skill-copy.ts";
 import { nodeWriteFs, type WriteFs } from "./fs-writer.ts";
 import { fileHash, saveGateIssues, saveTeam } from "./save-team.ts";
 import {
@@ -507,20 +507,6 @@ export function resolveTeamFile(
 }
 
 /**
- * What the check calls one shipped skill in a problem line.
- *
- * The folder name is the artifact's own, and the line is read by a person, so it names the skill
- * by the work it carries: an owner's agent edits a team with the editing guidance, and a lead
- * chooses and launches a member with the dispatch guidance. Only the skills installed here can be
- * the subject of one of these lines, so the team loop skill, which the bot install puts in the
- * lead bot's own folder, is not named by this function.
- */
-function skillPhrase(name: string): string {
-  if (name === DISPATCH_SKILL_NAME) return "the dispatch skill";
-  return "the editing skill";
-}
-
-/**
  * Run the check: the team file's structure issues plus the stable copy's health.
  *
  * The guard is consulted once, here, and it stops both the write and the child process. A
@@ -581,24 +567,6 @@ export async function runCheck(deps: WorkerDeps, target?: ReadTarget, agentFacts
       return { status: statusFrom(answer, problems, host.unavailable), team, stablePath, install: { status: install.status, reason: install.reason } };
     }
 
-    // The shipped skills are the other half of this install and the reason the CLI is worth
-    // building: the editing guidance is what an owner's agent session reads to learn the command
-    // exists, and the dispatch guidance is what a lead follows to choose a member and launch it.
-    // Each goes to the shared skills root in its own folder, where a `SKILL.md` this plugin did not
-    // write is refused rather than replaced, and the dispatch skill goes again to claude's own
-    // skills root, the only folder a lead running on claude loads a skill from. The team loop skill
-    // is not installed here at all: its reader is the lead bot, and the bot install writes it into
-    // that bot's own folder, where Orca loads a bot's skills from. Each file is installed on its
-    // own, so one copy's refusal never holds back another, and each failure is named as that
-    // skill's, so a missing artifact is never read as a failure of the stable copy above it.
-    for (const name of HOME_SKILL_NAMES) {
-      try {
-        const skill = installSkillSet({ name, skill: deps.skillBytes(name), ownership: PLUGIN_OWNERSHIP, roots: deps.roots, fs: deps.writeFs });
-        for (const problem of skill.problems) problems.push(problem);
-      } catch (error) {
-        problems.push(`${skillPhrase(name)} could not be installed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
     try {
       // The command the guidance names is the other half of the same install: a skill that tells
       // an agent to run a path nothing wrote is an instruction nobody can follow.

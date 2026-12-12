@@ -51,7 +51,7 @@ import {
 import { SAVE_DOCUMENT_REQUEST, WORKER_REQUESTS, type TeamList } from "../src/shared/protocol.ts";
 import { mockOrca } from "./worker-host.ts";
 import { realReadFs, recordingWriteFs, refusedTeamText, validTeam, validTeamText, type RecordingWriteFs } from "./team-fixtures.ts";
-import { DISPATCH_SKILL_NAME, MCP_SERVER_FILE, SKILL_FILE, TEAM_CLI_FILE, secondSkillPath, sharedSkillDir } from "../src/shared/paths.ts";
+import { MCP_SERVER_FILE, TEAM_CLI_FILE } from "../src/shared/paths.ts";
 import { nodeWriteFs } from "../src/worker/fs-writer.ts";
 import { fileHash } from "../src/worker/save-team.ts";
 
@@ -489,50 +489,6 @@ test("a team CLI the disk will not confirm is a problem the check carries, besid
     tree.remove();
   }
 });
-
-test("a second home whose folder the filesystem will not make is a refusal of that copy, not a failed skill", async () => {
-  // The dispatch skill is installed at two homes and the check reports each separately. The owner's
-  // `.claude` can hold a state the filesystem refuses to write a folder into, and that answer
-  // belongs to the second file alone: the shared copy this run wrote keeps its own report.
-  const tree = tempTree("agent-profiles-worker-");
-  const inner = recordingWriteFs();
-  const roots = { home: tree.dir, orcaRoot: join(tree.dir, ".orca") };
-  const second = secondSkillPath(roots, DISPATCH_SKILL_NAME) ?? "";
-  const shared = join(sharedSkillDir(roots, DISPATCH_SKILL_NAME), SKILL_FILE);
-  tree.write(join(".claude", "skills"), "not a folder\n");
-  try {
-    teamFile(tree, VALID_TEAM);
-    const deps = depsFor(tree, {
-      env: { HOME: tree.dir },
-      roots,
-      writeFs: inner,
-      probe: async () => ({ ok: true, protocolVersion: "2024-11-05", serverName: "agent-profiles" }),
-    });
-    const check = await runCheck(deps);
-
-    assert.equal(check.install.status, "installed", `the stable copy reads back, so the check goes on with it: ${JSON.stringify(check.install)}`);
-    assert.equal(existsSync(shared), true, "the shared copy this run wrote stands on the disk");
-    assert.equal(existsSync(second), false, "and the second copy is not there");
-    const refused = check.status.problems.filter((line) => line.startsWith(`${second}:`));
-    assert.equal(refused.length, 1, `the second copy is named once, at its own path: ${JSON.stringify(check.status.problems)}`);
-    assert.match(refused[0] ?? "", /E(NOTDIR|EXIST|ACCES|NOENT)/, "the owner is given the filesystem's own words about the folder");
-    assert.doesNotMatch(
-      refused[0] ?? "",
-      /could not be installed/i,
-      `the refusal is about one copy, not a skill that failed to install: ${refused[0] ?? ""}`,
-    );
-    assert.ok(
-      !check.status.problems.some((line) => /could not be installed/i.test(line)),
-      `nothing on this run's report calls either skill a failed install: ${JSON.stringify(check.status.problems)}`,
-    );
-  } finally {
-    tree.remove();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// The status line.
-// ---------------------------------------------------------------------------
 
 test("the status line goes checking, then the unverified reading, then the count", async () => {
   const tree = tempTree("agent-profiles-worker-");
