@@ -59,6 +59,23 @@ function failureText(result: CliResult): string {
   return stderrText(result) || `exited ${String(result.exit)}`;
 }
 
+async function toolDetail(deps: BotListDeps, bot: string): Promise<string | undefined> {
+  const args = ["bot", "tools", "--bot", bot, "--json"];
+  const listed = readEnvelope(args, await run(deps, args));
+  if (!listed.ok) throw new Error(listed.reason);
+  const result = listed.result;
+  if (typeof result !== "object" || result === null || !Array.isArray((result as { own?: unknown }).own)) {
+    throw new Error("Orca did not return the bot's own tools");
+  }
+  const own = (result as { own: unknown[] }).own;
+  const matches = own.filter((entry) => typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === TOOL_NAME);
+  if (matches.length === 0) return undefined;
+  if (matches.length !== 1 || typeof (matches[0] as { detail?: unknown }).detail !== "string") {
+    throw new Error("Orca did not return a readable agent-profiles tool binding");
+  }
+  return (matches[0] as { detail: string }).detail;
+}
+
 /** What asking Orca for its bots needs: the environment, and the stand-in runner a test brings. */
 export type BotListDeps = Pick<BotInstallDeps, "env" | "run">;
 
@@ -372,10 +389,17 @@ async function makePlan(
     files.push({ ...file, ...current });
   }
 
-  const tools = await run(deps, ["bot", "tools", "--bot", botId]);
-  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${botNamed}: ${failureText(tools)}` };
-  const hasTool = tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME));
-  const registerTool = !hasTool;
+  let detail: string | undefined;
+  try {
+    detail = await toolDetail(deps, botId);
+  } catch (error) {
+    return { state: "refused", reason: `could not inspect tools on bot ${botNamed}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const expectedDetail = `node ${serverPath} --team ${teamCopy}`;
+  if (detail !== undefined && detail !== expectedDetail) {
+    return { state: "refused", reason: `bot ${botNamed} already has an agent-profiles tool with a different or unknown team binding. It was not replaced.` };
+  }
+  const registerTool = detail === undefined;
   const confirmHash = hashPlan(botId, files, registerTool, serverPath);
   return {
     bot: botId,
@@ -481,8 +505,7 @@ export async function installToBot(
       const command = botToolCommand(serverPath, teamFile.path);
       const result = await run(deps, ["bot", "tools", "add", command, "--name", TOOL_NAME, "--bot", plan.bot]);
       if (result.exit !== 0) return { state: "partial", reason: `the files were written, but the MCP tool could not be registered: ${failureText(result)}`, files: written };
-      const tools = await run(deps, ["bot", "tools", "--bot", plan.bot]);
-      if (tools.exit !== 0 || !tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME))) {
+      if (await toolDetail(deps, plan.bot) !== `node ${serverPath} --team ${teamFile.path}`) {
         return { state: "partial", reason: "the files were written, but the MCP tool was not confirmed on the bot", files: written };
       }
     }

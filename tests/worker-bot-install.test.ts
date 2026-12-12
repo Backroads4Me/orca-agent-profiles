@@ -74,6 +74,7 @@ async function world(options: {
    *  the shipped preset arrives. */
   leadBotId?: string | null;
   toolExists?: boolean;
+  toolDetail?: (serverPath: string, teamPath: string) => unknown;
   /** How many `bot tools --bot` listings to queue when `toolExists` is set. One confirm or install
    *  plans with one listing, so a test that installs twice asks for more than the three planned. */
   toolListCalls?: number;
@@ -137,8 +138,9 @@ async function world(options: {
   const teamPath = tree.write("team.team.json", teamText);
   const teamCopyPath = join(botDir, "teams", `${teamFileName(parsed.team.name)}`);
   const stablePath = stableServerPath(roots);
-  const noToolsAnswer = { stdout: "No tools\n" };
-  const haveToolsAnswer = { stdout: "agent-profiles\n" };
+  const toolsAnswer = (own: unknown[]) => ({ stdout: JSON.stringify({ ok: true, result: { own } }) });
+  const noToolsAnswer = toolsAnswer([]);
+  const haveToolsAnswer = toolsAnswer([{ name: "agent-profiles", detail: options.toolDetail === undefined ? `node ${stablePath} --team ${teamCopyPath}` : options.toolDetail(stablePath, teamCopyPath) }]);
   // A refused registration leaves the tool off every listing until the press that registers it:
   // one read per confirm and per install plan, plus the read that confirms the second add.
   const toolAnswers = options.toolsAddFails
@@ -153,7 +155,7 @@ async function world(options: {
     [JSON.stringify(["bot", "list", "--json"])]: {
       stdout: JSON.stringify({ ok: true, result: { bots: options.botExists === false ? [] : bots } }),
     },
-    [JSON.stringify(["bot", "tools", "--bot", BOT_ID])]: toolAnswers,
+    [JSON.stringify(["bot", "tools", "--bot", BOT_ID, "--json"])]: toolAnswers,
     [JSON.stringify(["bot", "tools", "add", botToolCommand(stablePath, teamCopyPath), "--name", "agent-profiles", "--bot", BOT_ID])]:
       options.toolsAddFails
         ? [{ stderr: "the bot refused the tool registration\n", exit: 1 }, { stdout: "" }]
@@ -260,6 +262,25 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
     assert.equal(existsSync(join(subject.botsDir, BOT_ID)), false, "no folder is ever named by the id");
   } finally {
     subject.dispose();
+  }
+});
+
+test("a tool bound to another or unknown team is never reported as this team", async () => {
+  for (const detail of [
+    (server: string, team: string) => `node ${server} --team ${join(dirname(team), "other.team.json")}`,
+    () => "an unrelated command",
+    () => null,
+  ]) {
+    const subject = await world({ toolExists: true, toolDetail: detail });
+    try {
+      mkdirSync(dirname(subject.teamCopyPath), { recursive: true });
+      writeFileSync(subject.teamCopyPath, readFileSync(subject.teamPath));
+      const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+      assert.equal(result.state, "refused");
+      assert.equal(subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && ["add", "rm"].includes(call.args[2] ?? "")), false);
+    } finally {
+      subject.dispose();
+    }
   }
 });
 
