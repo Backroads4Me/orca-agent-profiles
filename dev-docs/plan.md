@@ -95,12 +95,18 @@ with every check passing and its own commit. Nothing is pushed.
   and Install is disabled with "Fix the line below to install" beside it until an edit hands the
   worker bytes it has never judged. "Reported by the rules" is gone, and what this computer turned
   down is now said as itself. Suite: 876 tests, all passing.
-- [ ] 7) The lead prompt in the shape Orca's bots keep. The test bot rewrote its installed SOUL.md
+- [x] 7) The lead prompt in the shape Orca's bots keep. The test bot rewrote its installed SOUL.md
   on its first chat into a purpose line plus a "## How I work" section, and the rewrite added a bare
   `orca repo list`. Orca's own `AGENTS.md` in the bot folder says to change SOUL.md only when the
   owner asks. Write the preset's lead instructions in that shape already (one purpose sentence,
   then "## How I work" with the same rules as bullets), so the bot has nothing to add. Likely cause,
   not proven; the live check confirms it.
+  Landed: `presetLead` ships the SOUL.md text the way Orca's bots keep it, one purpose
+  sentence above a "## How I work" section with every rule a bullet, the rules
+  themselves unchanged. Both installed skills stay named in the bullets, so the lead
+  still launches workers only through the host's orchestration command. One test reads
+  the shape off the shipped preset: the purpose sentence, the heading, every rule a
+  bullet, and no host CLI command in the prompt. Suite: 877 tests, all passing.
 - [ ] 8) Skills: read-only stays read-only, and workers carry their role's name. In
   `skills/agent-profiles-dispatch/SKILL.md`: pass `--task-title "<member name>: <task in a few
   words>"` to `worker-start` (Orca titles the worker from the spec's first line otherwise, which is

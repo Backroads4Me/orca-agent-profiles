@@ -112,6 +112,37 @@ test("the Verifier, Reviewer and Engineer of the shipped preset carry standing i
 });
 
 
+// ---------------------------------------------------------------- the lead prompt's shape
+
+test("the shipped lead prompt keeps the shape Orca's bots keep for SOUL.md", () => {
+  for (const preset of PRESETS) {
+    const text = preset.team.lead.instructions;
+    assert.ok(typeof text === "string" && text.trim() !== "", `${preset.id}: the lead ships no prompt to install as SOUL.md`);
+    assert.equal(text, text?.trim(), `${preset.id}: the lead prompt carries stray spacing`);
+    const lines = text!.split("\n");
+    // A prompt that already reads in the shape the bot keeps gives the bot
+    // nothing to rewrite: the purpose sentence stands alone above the section.
+    const purpose = lines[0] ?? "";
+    assert.ok(purpose !== "" && !purpose.startsWith("#"), `${preset.id}: the lead prompt does not open with a purpose sentence`);
+    assert.ok(purpose.endsWith("."), `${preset.id}: the purpose line is not a sentence`);
+    assert.equal(lines[1], "", `${preset.id}: no blank line separates the purpose from the section`);
+    assert.equal(lines[2], "## How I work", `${preset.id}: the rules do not stand under "## How I work"`);
+    const rules = lines.slice(3).filter((line) => line.trim() !== "");
+    assert.ok(rules.length >= 2, `${preset.id}: the section lists no rules`);
+    for (const rule of rules) {
+      assert.ok(rule.startsWith("- "), `${preset.id}: a rule is not a bullet: ${rule.slice(0, 40)}`);
+    }
+    // The rules the lead must keep ride the bullets, so flattening them back
+    // into a paragraph, or dropping the skills they point at, breaks this test.
+    assert.ok(rules.some((rule) => rule.includes("agent-profiles-team-loop")), `${preset.id}: no bullet names the team-loop skill`);
+    assert.ok(rules.some((rule) => rule.includes("agent-profiles-dispatch")), `${preset.id}: no bullet names the dispatch skill`);
+    // The lead launches workers only through the host's orchestration
+    // command, so no host CLI belongs in its own prompt.
+    assert.doesNotMatch(text, /\borca\s+\w+/, `${preset.id}: the lead prompt tells the bot to run a bare orca command`);
+  }
+});
+
+
 // ---------------------------------------------------------------- structure-clean and blank-aware
 
 test("the shipped preset is structure-clean with no host facts, and every blank agent is reported as unchosen", () => {
