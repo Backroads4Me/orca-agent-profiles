@@ -816,8 +816,8 @@ test("an installed team replaces the install card until an edit, including after
     assert.equal(await showTab(reopened, "team"), true, "the reopened team is ready");
     assert.ok(drawn(reopened).includes("Installed on Coordinator."));
     assert.equal(installButton(reopened), null);
-    assert.equal(view.find({ type: "Card", label: "Install to bot" }), null, "the reopened team also hides the card");
-    await view.type(await teamNameBox(reopened), "Test team, renamed", { replace: true });
+    assert.equal(reopened.find({ type: "Card", label: "Install to bot" }), null, "the reopened team also hides the card");
+    await reopened.type(await teamNameBox(reopened), "Test team, renamed", { replace: true });
     assert.equal(installButton(reopened)?.disabled, false, "an edit after reopen restores the enabled button");
     assert.ok(!drawn(reopened).includes("Installed on Coordinator."));
     await reopened.press({ type: "Button", text: "Discard changes" });
