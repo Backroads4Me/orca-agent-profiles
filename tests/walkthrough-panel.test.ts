@@ -54,7 +54,7 @@ const TEAM: TeamAnswer = {
 };
 
 /** Mount the panel over one answer and one listing, both in the shapes the worker uses. */
-async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<MockRequests> = {}): Promise<TestPanel> {
+async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<MockRequests> = {}, initialPath = AIMED): Promise<TestPanel> {
   const status = statusFrom(answer, answer.state === "team" ? [] : ["the worker's own line"], []);
   const requests: MockRequests = {
     [STATUS_REQUEST]: status,
@@ -65,7 +65,7 @@ async function screen(answer: TeamAnswer, known: TeamList, overrides: Partial<Mo
     [BOT_CHOICES_REQUEST]: ownerBots(),
     ...overrides,
   };
-  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: AIMED } } });
+  const view = await mount(panel, { host: mockHost({ requests }), persisted: { plugin: { [panel.OPENED_TEAM_FILE_KEY]: initialPath } } });
   await view.settled();
   return view;
 }
@@ -118,8 +118,18 @@ test("an aimed path the worker refused is answered with the reason the worker me
   // One row per reason the union can hold, so a reason the worker starts giving cannot reach the
   // screen as the search's sentence about a search nobody ran.
   for (const reason of AIMED_PATH_REFUSALS) {
-    const view = await screen(unreadable(reason), refusedList(reason));
+    const missing = reason === "no file at this path";
+    const known = refusedList(reason);
+    const view = await screen(unreadable(reason), known, missing ? {
+      [TEAM_LIST_REQUEST]: (input: { target?: { path?: string } } | undefined) =>
+        input?.target?.path === AIMED ? known : { files: [] },
+    } : {}, missing ? SIBLING : AIMED);
     try {
+      if (missing) {
+        await view.type({ type: "Input", label: "Team file" }, AIMED, { replace: true });
+        await view.press({ type: "Button", text: "Open" });
+        await view.settled();
+      }
       const onScreen = drawn(view).join("\n");
       assert.ok(onScreen.includes(AIMED), `${reason}: the card did not name the path it was refusing`);
       assert.ok(

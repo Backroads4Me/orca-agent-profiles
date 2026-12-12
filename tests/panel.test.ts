@@ -889,7 +889,7 @@ test("a fallback with no agent is drawn under Fix before installing, and the ins
   }
 });
 
-test("no line of the install card says a bot id: the confirm, the result and every refusal name the bot by name alone", async () => {
+test("no install line says a bot id: the confirm, the result and every refusal use the bot name", async () => {
   // The id is what the team file holds in `lead.bot` and what `orca-ide bot tools` names a bot
   // by, so it travels in the file and in the request. Orca refuses a second bot with a name
   // already in use, so the name alone tells the owner which bot is meant, and a screen that said
@@ -961,7 +961,8 @@ test("no line of the install card says a bot id: the confirm, the result and eve
     assert.ok(!confirm.includes(BOT_ID), `the confirm draws no bot id: ${confirm}`);
     await view.press({ type: "Button", text: "Confirm" });
     await view.settled();
-    const result = cardWords(view);
+    const result = view.findAll({ type: "Text" }).map((line) => line.text).join("\n");
+    assert.ok(result.includes(`Installed on ${BOT_NAME}.`), `the installed line names the bot: ${result}`);
     assert.ok(result.includes(`Start a new chat with ${BOT_NAME} so it picks up the team.`), `the result names the bot as its owner named it: ${result}`);
     assert.ok(!result.includes(BOT_ID), `the result draws no bot id: ${result}`);
   } finally {

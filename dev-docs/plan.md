@@ -201,12 +201,8 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Round 4 step 1 is unfinished. `npm test` fails repeatedly on the old missing-file screen expectation in
-`tests/walkthrough-panel.test.ts`: a missing remembered file now opens the start screen instead of
-drawing the refused-file card. At the owner's request, the installed-state change is started out of
-order: its focused test passes, but the old bot-name test in `tests/panel.test.ts` still expects the
-removed card. The latest run passes 872 of 874 tests. Build, type check, validate and teams pass.
-Steps 1 and 4 remain unchecked; the partial changes are committed for the next pass.
+The missing-file and installed-card test failures are fixed; all five checks pass, including 874
+tests. Steps 1 and 4 remain unchecked pending completion and verification of the round.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the
