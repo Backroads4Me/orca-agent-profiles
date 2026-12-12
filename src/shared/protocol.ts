@@ -658,6 +658,8 @@ export type BotInstallAnswer =
       files: BotInstallFile[];
       /** True while the profiles MCP tool still has to be registered on the bot. */
       registerTool: boolean;
+      /** The install replaces the team copy used by an existing profiles tool. */
+      replaceTeam?: boolean;
     }
   | { state: "installed"; bot: string; files: Array<{ path: string; wrote: boolean }>; registeredTool: boolean }
   | { state: "missingBot"; bot: string; reason: string }

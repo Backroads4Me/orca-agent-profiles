@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { DISPATCH_SKILL_NAME, TEAM_LOOP_SKILL_NAME, teamFileName, type PathRoots } from "../shared/paths.ts";
 import { assertTestSafePath } from "../shared/paths-node.ts";
@@ -46,6 +46,7 @@ type Plan = {
   /** The team file the owner edits, and whether this install puts new bytes there. */
   teamFile: { path: string; changed: boolean };
   serverPath: string;
+  teamCopy: string;
   registerTool: boolean;
   /** What a confirm hands back, so the install can prove nothing moved in between. */
   confirmHash: string;
@@ -68,6 +69,9 @@ async function toolDetail(deps: BotListDeps, bot: string): Promise<string | unde
     throw new Error("Orca did not return the bot's own tools");
   }
   const own = (result as { own: unknown[] }).own;
+  if (own.some((entry) => typeof entry !== "object" || entry === null || typeof (entry as { name?: unknown }).name !== "string")) {
+    throw new Error("Orca returned an unreadable bot tool list");
+  }
   const matches = own.filter((entry) => typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === TOOL_NAME);
   if (matches.length === 0) return undefined;
   if (matches.length !== 1 || typeof (matches[0] as { detail?: unknown }).detail !== "string") {
@@ -357,7 +361,24 @@ async function makePlan(
 
   const teamName = teamFileName(team.team.team.name);
   if (teamName === "") return { state: "refused", reason: "the team name cannot name an installed team file" };
-  const teamCopy = join(botDir, "teams", teamName);
+  let detail: string | undefined;
+  try {
+    detail = await toolDetail(deps, botId);
+  } catch (error) {
+    return { state: "refused", reason: `could not inspect tools on bot ${botNamed}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  let teamCopy = join(botDir, "teams", teamName);
+  if (detail !== undefined) {
+    const prefix = `node ${serverPath} --team `;
+    const bound = detail.startsWith(prefix) ? detail.slice(prefix.length) : "";
+    const name = basename(bound);
+    if (dirname(bound) !== join(botDir, "teams") || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.team\.json$/.test(name) ||
+        bound !== join(botDir, "teams", name)) {
+      return { state: "refused", reason: `bot ${botNamed} already has an agent-profiles tool with an unknown team binding. It was not replaced.` };
+    }
+    botToolCommand(serverPath, bound);
+    teamCopy = bound;
+  }
   const filesToWrite: Array<{ path: string; bytes: Uint8Array }> = [];
   if (team.team.lead.instructions !== undefined) {
     filesToWrite.push({ path: join(botDir, "SOUL.md"), bytes: new TextEncoder().encode(team.team.lead.instructions) });
@@ -389,16 +410,6 @@ async function makePlan(
     files.push({ ...file, ...current });
   }
 
-  let detail: string | undefined;
-  try {
-    detail = await toolDetail(deps, botId);
-  } catch (error) {
-    return { state: "refused", reason: `could not inspect tools on bot ${botNamed}: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  const expectedDetail = `node ${serverPath} --team ${teamCopy}`;
-  if (detail !== undefined && detail !== expectedDetail) {
-    return { state: "refused", reason: `bot ${botNamed} already has an agent-profiles tool with a different or unknown team binding. It was not replaced.` };
-  }
   const registerTool = detail === undefined;
   const confirmHash = hashPlan(botId, files, registerTool, serverPath);
   return {
@@ -408,6 +419,7 @@ async function makePlan(
     files,
     teamFile,
     serverPath,
+    teamCopy,
     registerTool,
     confirmHash,
   };
@@ -447,6 +459,7 @@ export async function confirmBotInstall(
       confirmHash: plan.confirmHash,
       files,
       registerTool: plan.registerTool,
+      ...(!plan.registerTool && files.some((file) => file.path === plan.teamCopy && file.overwrite) ? { replaceTeam: true } : {}),
     };
   } catch (error) {
     return { state: "refused", reason: error instanceof Error ? error.message : String(error) };
@@ -500,14 +513,12 @@ export async function installToBot(
     }
 
     if (plan.registerTool) {
-      const teamFile = plan.files.find((file) => file.path.endsWith(".team.json"));
-      if (teamFile === undefined) return { state: "partial", reason: "the installed team file was not in the plan", files: written };
-      const command = botToolCommand(serverPath, teamFile.path);
+      const command = botToolCommand(serverPath, plan.teamCopy);
       const result = await run(deps, ["bot", "tools", "add", command, "--name", TOOL_NAME, "--bot", plan.bot]);
       if (result.exit !== 0) return { state: "partial", reason: `the files were written, but the MCP tool could not be registered: ${failureText(result)}`, files: written };
-      if (await toolDetail(deps, plan.bot) !== `node ${serverPath} --team ${teamFile.path}`) {
-        return { state: "partial", reason: "the files were written, but the MCP tool was not confirmed on the bot", files: written };
-      }
+    }
+    if (await toolDetail(deps, plan.bot) !== `node ${serverPath} --team ${plan.teamCopy}`) {
+      return { state: "partial", reason: "the files were written, but the MCP tool binding was not confirmed on the bot", files: written };
     }
     return { state: "installed", bot: plan.bot, files: written, registeredTool: plan.registerTool };
   } catch (error) {

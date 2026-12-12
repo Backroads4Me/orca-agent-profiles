@@ -736,6 +736,28 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   } finally {
     await resting.unmount();
   }
+  const switching = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: opened,
+    [BOT_CHOICES_REQUEST]: coordinator,
+    [BOT_INSTALL_REQUEST]: {
+      state: "confirm",
+      bot: "lead-bot",
+      botName: "Coordinator",
+      memberCount: 2,
+      confirmHash: "confirm-token",
+      files: [{ path: "/fake/.orca/bots/lead-bot/teams/first.team.json", overwrite: true }],
+      registerTool: false,
+      replaceTeam: true,
+    } satisfies BotInstallAnswer,
+  }));
+  try {
+    await showTab(switching, "team");
+    await switching.press({ type: "Button", text: "Install to bot" });
+    await switching.settled();
+    assert.ok(linesOf(switching, "Card", "Install to bot").includes("This replaces the team currently installed on Coordinator."));
+  } finally {
+    await switching.unmount();
+  }
 });
 
 test("an installed team replaces the install card until an edit, including after reopening", async () => {

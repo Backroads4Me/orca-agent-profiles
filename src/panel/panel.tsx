@@ -2451,6 +2451,9 @@ function BotInstallCard(): OrcaNode {
             {answer.registerTool ? (
               <Text muted>{clip(`This adds the profiles tool to ${confirmBotWords(answer)}.`)}</Text>
             ) : null}
+            {answer.replaceTeam ? (
+              <Text muted>{clip(`This replaces the team currently installed on ${confirmBotWords(answer)}.`)}</Text>
+            ) : null}
             <Row gap="sm" align="center" wrap>
               <Button {...PRIMARY_BUTTON} disabled={waiting} onPress={() => void confirmInstall()}>
                 Confirm

@@ -75,6 +75,7 @@ async function world(options: {
   leadBotId?: string | null;
   toolExists?: boolean;
   toolDetail?: (serverPath: string, teamPath: string) => unknown;
+  toolSequence?: (serverPath: string, teamPath: string) => Array<string | null>;
   /** How many `bot tools --bot` listings to queue when `toolExists` is set. One confirm or install
    *  plans with one listing, so a test that installs twice asks for more than the three planned. */
   toolListCalls?: number;
@@ -143,7 +144,9 @@ async function world(options: {
   const haveToolsAnswer = toolsAnswer([{ name: "agent-profiles", detail: options.toolDetail === undefined ? `node ${stablePath} --team ${teamCopyPath}` : options.toolDetail(stablePath, teamCopyPath) }]);
   // A refused registration leaves the tool off every listing until the press that registers it:
   // one read per confirm and per install plan, plus the read that confirms the second add.
-  const toolAnswers = options.toolsAddFails
+  const toolAnswers = options.toolSequence !== undefined
+    ? options.toolSequence(stablePath, teamCopyPath).map((detail) => detail === null ? noToolsAnswer : toolsAnswer([{ name: "agent-profiles", detail }]))
+    : options.toolsAddFails
     ? [noToolsAnswer, noToolsAnswer, noToolsAnswer, noToolsAnswer, haveToolsAnswer]
     : options.toolExists
       ? Array.from({ length: options.toolListCalls ?? 3 }, () => haveToolsAnswer)
@@ -265,9 +268,8 @@ test("the owner confirms the bot files before SOUL, skill, team and tool install
   }
 });
 
-test("a tool bound to another or unknown team is never reported as this team", async () => {
+test("a tool with an unknown binding is never reported as this team", async () => {
   for (const detail of [
-    (server: string, team: string) => `node ${server} --team ${join(dirname(team), "other.team.json")}`,
     () => "an unrelated command",
     () => null,
   ]) {
@@ -281,6 +283,85 @@ test("a tool bound to another or unknown team is never reported as this team", a
     } finally {
       subject.dispose();
     }
+  }
+});
+
+test("successive teams share the registered copy and only the active one is installed", async () => {
+  const subject = await world({
+    toolSequence: (server, team) => {
+      const bound = `node ${server} --team ${team}`;
+      return [null, null, bound, bound, bound, bound, bound, bound, bound];
+    },
+  });
+  try {
+    const first = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(first.state, "confirm");
+    if (first.state !== "confirm") return;
+    assert.equal((await subject.ask({ action: "install", confirmHash: first.confirmHash, target: { path: subject.teamPath } })).state, "installed");
+    const reopenedFirst = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(reopenedFirst.state, "confirm");
+    if (reopenedFirst.state !== "confirm") return;
+    assert.deepEqual(reopenedFirst.files, []);
+    assert.equal(reopenedFirst.registerTool, false);
+
+    const secondTeam = JSON.parse(readFileSync(subject.teamPath, "utf8")) as TeamFile;
+    secondTeam.team.name = "Second team";
+    const secondPath = join(dirname(subject.teamPath), "second.team.json");
+    writeFileSync(secondPath, `${JSON.stringify(secondTeam, null, 2)}\n`);
+    const second = await subject.ask({ action: "confirm", target: { path: secondPath } });
+    assert.equal(second.state, "confirm");
+    if (second.state !== "confirm") return;
+    assert.equal(second.replaceTeam, true);
+    assert.equal(second.registerTool, false);
+    assert.ok(second.files.some((file) => file.path === subject.teamCopyPath && file.overwrite));
+    assert.equal((await subject.ask({ action: "install", confirmHash: second.confirmHash, target: { path: secondPath } })).state, "installed");
+    assert.equal(readFileSync(subject.teamCopyPath, "utf8"), readFileSync(secondPath, "utf8"));
+    assert.notEqual(readFileSync(subject.teamPath, "utf8"), readFileSync(subject.teamCopyPath, "utf8"));
+
+    const oldTeam = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    const activeTeam = await subject.ask({ action: "confirm", target: { path: secondPath } });
+    assert.equal(oldTeam.state, "confirm");
+    assert.equal(activeTeam.state, "confirm");
+    if (oldTeam.state !== "confirm" || activeTeam.state !== "confirm") return;
+    assert.ok(oldTeam.files.some((file) => file.path === subject.teamCopyPath && file.overwrite));
+    assert.deepEqual(activeTeam.files, []);
+    assert.equal(activeTeam.registerTool, false);
+    assert.equal(subject.calls().filter((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "add").length, 1);
+    assert.equal(subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools" && call.args[2] === "rm"), false);
+  } finally {
+    subject.dispose();
+  }
+  const stale = await world({
+    toolSequence: (server, team) => [
+      `node ${server} --team ${team}`,
+      `node ${server} --team ${join(dirname(team), "other.team.json")}`,
+    ],
+  });
+  try {
+    const confirmed = await stale.ask({ action: "confirm", target: { path: stale.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    const result = await stale.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: stale.teamPath } });
+    assert.equal(result.state, "stale");
+    assert.equal(existsSync(stale.teamCopyPath), false);
+  } finally {
+    stale.dispose();
+  }
+  const changedDuringInstall = await world({
+    toolSequence: (server, team) => [
+      `node ${server} --team ${team}`,
+      `node ${server} --team ${team}`,
+      `node ${server} --team ${join(dirname(team), "other.team.json")}`,
+    ],
+  });
+  try {
+    const confirmed = await changedDuringInstall.ask({ action: "confirm", target: { path: changedDuringInstall.teamPath } });
+    assert.equal(confirmed.state, "confirm");
+    if (confirmed.state !== "confirm") return;
+    const result = await changedDuringInstall.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: changedDuringInstall.teamPath } });
+    assert.equal(result.state, "partial");
+  } finally {
+    changedDuringInstall.dispose();
   }
 });
 
@@ -862,7 +943,7 @@ test("a team file that leaves lead.dispatchSkill out still installs the team loo
 test("installing the same team twice writes no bytes the second time", async () => {
   // A second Install is an ordinary press, not an error: with nothing changed it plans no write and
   // performs none, the team loop skill's copy in the bot's folder included.
-  const subject = await world({ toolExists: true, toolListCalls: 4 });
+  const subject = await world({ toolExists: true, toolListCalls: 6 });
   try {
     const first = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(first.state, "confirm");
