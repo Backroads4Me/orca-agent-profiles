@@ -1870,26 +1870,37 @@ function optionsFor(list: readonly string[], value: string): ChoiceOption[] {
 }
 
 /**
- * The owner's bots as picker choices: each reads as the bot's name and writes the bot's id,
- * because the id is what the file holds and what every bot command names the bot by. Two bots
- * that share a name are told apart by the id beside it, the way two team files of one name are
- * told apart by their paths. The file's own value stays on the list even when no bot carries
- * it - an id a bot lost, or one a person typed - marked as no such bot, so a person can open a
- * file whose lead names a bot Orca does not have, change another field, and save it unchanged.
+ * What this screen says for a bot Orca's live listing does not hold. A team file keeps the id of
+ * whatever bot it was bound to, so the screen has to be able to talk about a bot it cannot name,
+ * and the id it holds is not a word the owner reads.
+ */
+const NO_SUCH_BOT = "a bot Orca does not list";
+
+/**
+ * The screen's words for one bot: the name its owner gave it, which is the only bot word a
+ * person reads. The id is what a team file holds in `lead.bot` and what every bot command names
+ * a bot by, so it travels in the file and in the request. A listing that carried no name leaves
+ * this screen that fact rather than the id.
+ */
+function botNameWords(name: string): string {
+  const named = name.trim();
+  return named === "" ? "a bot with no name in Orca" : named;
+}
+
+/**
+ * The owner's bots as picker choices: each reads as the bot's name alone and writes the bot's id,
+ * because the id is what the file holds and what every bot command names the bot by. Orca refuses
+ * a second bot whose name is already in use, so two live bots never need telling apart on screen,
+ * and only the bots `orca-ide bot list` answers with are offered at all: a bot folder left behind
+ * by a bot Orca no longer lists is not a choice a person can make. The file's own value stays on
+ * the list even when no bot carries it - an id a bot lost, or one a person typed - marked as a bot
+ * Orca does not list, so a person can open a file whose lead names a bot Orca does not have,
+ * change another field, and save it unchanged.
  */
 function botOptions(bots: readonly BotChoice[], value: string): ChoiceOption[] {
-  const shared = new Set<string>();
-  const named = new Set<string>();
-  for (const bot of bots) {
-    if (named.has(bot.name)) shared.add(bot.name);
-    named.add(bot.name);
-  }
-  const options = bots.map((bot) => ({
-    value: bot.id,
-    label: shared.has(bot.name) ? `${bot.name} (${bot.id})` : bot.name,
-  }));
+  const options = bots.map((bot) => ({ value: bot.id, label: botNameWords(bot.name) }));
   if (value !== "" && !options.some((option) => option.value === value)) {
-    options.push({ value, label: `${value} (no such bot)` });
+    options.push({ value, label: NO_SUCH_BOT });
   }
   return options;
 }
@@ -2150,15 +2161,15 @@ function tooLongToDraw(longest: number): string {
 
 
 /**
- * The words this screen has for one bot: the name Orca's own listing gives that id, with the id
- * beside it, because the id is what the team file holds and what a pasted command names the bot
- * by. A listing that never answered, or that holds no such id, leaves this screen only the id to
- * say, and it says that rather than nothing.
+ * The words this screen has for one bot: the name its owner gave it, which Orca's own listing
+ * carries beside the id the file holds. The id never appears here, so a screen that has no
+ * listing to read, or a listing that holds no such id, says the bot is one Orca does not list
+ * rather than falling back to the id.
  */
 function botWords(id: string): string {
   const listed = read(botChoices);
   const known = listed?.state === "ready" ? listed.bots.find((bot) => bot.id === id) : undefined;
-  return known === undefined ? id : `${known.name} (${id})`;
+  return known === undefined ? NO_SUCH_BOT : botNameWords(known.name);
 }
 
 /** The line naming the bot an install answer is about, drawn inside that answer. */
@@ -2167,13 +2178,14 @@ function botLine(id: string): OrcaNode {
 }
 
 /**
- * The confirm's line for the bot it would write: the name the worker read off Orca's listing, with
- * the id beside it, because the id is what the team file holds and what a pasted command names a
- * bot by. A worker with no listing to read leaves only the id, and the card says that alone.
+ * The confirm's line for the bot it would write: the name the worker read off Orca's listing. An
+ * answer with no name to give falls back to what this screen can read of the same listing, so no
+ * confirm, result or refusal of an install can put a bot id in front of a person.
  */
 function confirmBotLine(bot: string, botName: string | undefined): OrcaNode {
-  const named = botName === undefined || botName === bot ? bot : `${botName} (${bot})`;
-  return <Text muted>{clip(`Lead bot: ${named}`)}</Text>;
+  const named = botName?.trim() ?? "";
+  const words = named === "" || named === bot ? botWords(bot) : named;
+  return <Text muted>{clip(`Lead bot: ${words}`)}</Text>;
 }
 
 /**

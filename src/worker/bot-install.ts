@@ -93,9 +93,11 @@ export async function listBots(deps: BotListDeps): Promise<BotChoices> {
 
 /**
  * The bots `orca-ide bot list --json` reports: `.result.bots[]`, where each record
- * carries at least an `id`, and the record is matched by that id. The listing holds no
- * folder field, so a bot's folder comes from the disk alone, by reading `bot.json` in
- * each `bots/` folder.
+ * carries at least an `id`, and the record is matched by that id. The `name` is the owner's
+ * own word for the bot and is kept as it arrives, blank when the record carries none; the id
+ * is never used as a name, because it is what a command names a bot by, not a word the owner
+ * reads. The listing holds no folder field, so a bot's folder comes from the disk alone, by
+ * reading `bot.json` in each `bots/` folder.
  */
 function botRecords(value: unknown): Array<{ id: string; name: string }> | undefined {
   const records = Array.isArray(value)
@@ -109,7 +111,7 @@ function botRecords(value: unknown): Array<{ id: string; name: string }> | undef
     if (typeof record !== "object" || record === null) return undefined;
     const item = record as { id?: unknown; name?: unknown };
     if (typeof item.id !== "string" || item.id === "") return undefined;
-    bots.push({ id: item.id, name: typeof item.name === "string" && item.name !== "" ? item.name : item.id });
+    bots.push({ id: item.id, name: typeof item.name === "string" ? item.name.trim() : "" });
   }
   return bots;
 }
@@ -150,7 +152,10 @@ function checkWritableParents(botDir: string, fs: WriteFs): void {
  * The folder the bot lives in: the one folder under `botsDir` whose `bot.json` carries
  * the id. The bot listing reports no folder, so the folders are the only source, and a
  * malformed or unreadable `bot.json` says nothing about its neighbours: those folders
- * are passed over rather than failing the search.
+ * are passed over rather than failing the search. A bot Orca no longer lists leaves its
+ * folder behind with a `bot.json` of its own id, so that folder is never a candidate:
+ * only the id of the live bot the owner chose opens a folder, and the id is never matched
+ * against a folder name or a name inside the file.
  */
 function findBotFolder(
   botsDir: string,
@@ -226,6 +231,16 @@ function hashPlan(bot: string, files: Plan["files"], registerTool: boolean, serv
   return hash.digest("hex");
 }
 
+/**
+ * The words an install answer uses for the lead's bot: the name its owner gave it, which is what
+ * `orca-ide bot list` reports beside the id. The id lives in the team file and in the request, so
+ * nothing a person reads carries it; a listing that named no bot leaves this the fact to say.
+ */
+function botWords(name: string): string {
+  const named = name.trim();
+  return named === "" ? "a bot with no name in Orca" : named;
+}
+
 async function makePlan(
   deps: BotInstallDeps,
   team: ReadableTeamFile,
@@ -246,7 +261,7 @@ async function makePlan(
   if (needingPiModel.length > 0) return piModelRefusal(needingPiModel);
   const listed = await listBots(deps);
   if (listed.state === "failed") {
-    return { state: "refused", reason: `could not check whether a bot with the id ${botId} exists: ${listed.reason}` };
+    return { state: "refused", reason: `could not check with Orca whether the lead's bot exists: ${listed.reason}` };
   }
   const bots = listed.bots;
   const record = bots.find((entry) => entry.id === botId);
@@ -254,10 +269,13 @@ async function makePlan(
     return {
       state: "missingBot",
       bot: botId,
-      reason: `No bot in Orca has the id ${botId}. Set the lead's bot to the id of a bot that exists in Orca, which orca-ide bot list reports, then press Install to bot again.`,
+      reason: "The lead's bot is not one of Orca's bots. Choose the lead's bot on the panel's Team tab from the bots Orca lists, then press Install to bot again.",
     };
   }
   const botName = record.name;
+  // What every answer below says for this bot. The id is what the file holds and what the bot
+  // commands take, so the words a person reads name the bot as its owner named it.
+  const botNamed = botWords(botName);
 
   const botsDir = join(deps.roots.orcaRoot, "bots");
   requireDirectory(deps.roots.orcaRoot, deps.writeFs);
@@ -266,13 +284,13 @@ async function makePlan(
   if (folder.kind === "none") {
     return {
       state: "refused",
-      reason: `bot ${botName} is listed in Orca, but no folder under ${botsDir} holds a bot.json carrying the id ${botId}, so there is no bot folder to install into`,
+      reason: `bot ${botNamed} is listed in Orca, but no folder under ${botsDir} holds its bot.json, so there is no bot folder to install into`,
     };
   }
   if (folder.kind === "ambiguous") {
     return {
       state: "refused",
-      reason: `more than one folder under ${botsDir} holds a bot.json carrying the id of bot ${botName}: ${folder.folders.join(", ")}. Install writes into one folder and will not guess between them`,
+      reason: `more than one folder under ${botsDir} claims to hold bot ${botNamed}: ${folder.folders.join(", ")}. Install writes into one folder and will not guess between them`,
     };
   }
   const botDir = folder.dir;
@@ -314,7 +332,7 @@ async function makePlan(
   }
 
   const tools = await run(deps, ["bot", "tools", "--bot", botId]);
-  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${botName}: ${failureText(tools)}` };
+  if (tools.exit !== 0) return { state: "refused", reason: `could not inspect tools on bot ${botNamed}: ${failureText(tools)}` };
   const hasTool = tools.stdout.split(/\r?\n/).some((line) => line.split(/[\s:]+/).includes(TOOL_NAME));
   const registerTool = !hasTool;
   const confirmHash = hashPlan(botId, files, registerTool, serverPath);

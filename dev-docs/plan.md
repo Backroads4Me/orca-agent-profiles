@@ -21,7 +21,7 @@ with every check passing and its own commit. Nothing is pushed.
   Landed: the lead is out of `hostSlots`, `leadBlank` is out of `dispatchability`, `lead.agent` is
   optional and read nowhere, `presetLead` carries no agent, the panel draws no lead Agent picker and
   `team-cli lead set --agent` is refused. Suite: 869 tests, all passing.
-- [ ] 2) Bot names only. No screen line and no worker answer the person reads carries a bot id:
+- [x] 2) Bot names only. No screen line and no worker answer the person reads carries a bot id:
   `botWords`, `botLine`, `confirmBotLine` and the duplicate-name label in `botOptions` in
   `src/panel/panel.tsx`, and the three reasons in `makePlan` in `src/worker/bot-install.ts` that
   print `botId`. Orca refuses a second bot with a name already in use, so names are unique among
@@ -31,6 +31,14 @@ with every check passing and its own commit. Nothing is pushed.
   file and in the request, never on screen. Test: every confirm, result and refusal the panel draws
   for a fake bot holds its name and not its id, and a leftover folder with a different id beside
   the live bot's folder is ignored.
+  Landed: the Bot picker labels every live bot by name alone, and the choice for a value no bot
+  carries reads "a bot Orca does not list". `botWords`, `botLine` and `confirmBotLine` draw the
+  name, and with no name to read they say the bot is not one of Orca's rather than falling back to
+  the id; `botRecords` keeps a nameless listing record blank instead of naming a bot by its id; and
+  `makePlan`'s refusals name the bot or say it is not one of Orca's, so the id is left in the team
+  file and the request. The picker still offers only what `orca-ide bot list` answers, and
+  `findBotFolder` opens a folder by the live bot's id alone, so a leftover folder is neither
+  offered nor written. Suite: 871 tests, all passing.
 - [ ] 3) A short confirm and a short result. The confirm reads "Install this team on <bot>?",
   then, only where they apply, "This replaces <bot>'s SOUL.md (who the bot is and how it works)
   with the team's lead prompt." and "This adds the profiles tool to <bot>.", then Confirm and

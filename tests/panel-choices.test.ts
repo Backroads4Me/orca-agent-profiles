@@ -450,39 +450,48 @@ test("the Bot field lists the owner's bots by name, and choosing one writes that
   }
 });
 
-test("two bots that share a name are told apart by their ids, and each choice writes its own id", async () => {
-  // The file names the first of the two, so choosing the second is a real edit and the id it
-  // writes is the claim rather than a no-op the screen would answer with a disabled Save.
-  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LISTED_LEAD, bot: "2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c" }), undefined, {
+test("two records that share a name still read as the name alone, and each choice writes its own id", async () => {
+  // Orca refuses a second bot whose name is already in use, so a listing that hands two records
+  // of one name is showing something no owner can make; either way the words beside a choice are
+  // the bot's name and the id stays in what the choice writes. The file names the first of the
+  // two, so choosing the second is a real edit and the id it writes is the claim.
+  const firstId = "2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c";
+  const secondId = "lead-bot";
+  const { view, saved } = await openPanel(fileText([VERIFIER], { ...LISTED_LEAD, bot: firstId }), undefined, {
     state: "ready",
     bots: [
-      { id: "2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c", name: "Lead bot" },
-      { id: "lead-bot", name: "Lead bot" },
+      { id: firstId, name: "Lead bot" },
+      { id: secondId, name: "Lead bot" },
     ],
   });
   try {
     await showTab(view, "team");
     assert.deepEqual(
       optionsOf(view, "Bot").map((option) => option.label),
-      ["Lead bot (2b7e1a90-3c4d-4f5a-8b6c-1d2e3f4a5b6c)", "Lead bot (lead-bot)"],
-      "two choices that would read alike each carry the id that tells them apart",
+      ["Lead bot", "Lead bot"],
+      "both choices read as the bot's name, with the id kept out of the words a person reads",
     );
-    await choose(view, "Bot", "Lead bot (lead-bot)");
+    assert.ok(
+      !optionsOf(view, "Bot").some((option) => option.label.includes(firstId) || option.label.includes(secondId)),
+      "no label says a bot id",
+    );
+    await view.select(picker(view, "Bot"), secondId);
+    await view.settled();
     await pressInstall(view);
-    assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], "lead-bot", "the second of the two wrote the second bot's id");
+    assert.equal((saved[0]?.doc as Doc)["lead"]["bot"], secondId, "the second of the two wrote the second bot's id");
   } finally {
     await view.unmount();
   }
 });
 
-test("a bot the file names that Orca does not have is offered marked as no such bot, and survives a save made for another field", async () => {
+test("a bot the file names that Orca does not have is offered as one Orca does not list, and survives a save made for another field", async () => {
   const { view, saved } = await openPanel(fileText([VERIFIER], { ...LISTED_LEAD, bot: "lead" }), undefined, ownerBots());
   try {
     await showTab(view, "team");
     assert.deepEqual(
       optionsOf(view, "Bot").map((option) => option.label),
-      ["Lead bot", "Second bot", "lead (no such bot)"],
-      "the value the file carries is offered even when no bot carries it, marked as one Orca does not have",
+      ["Lead bot", "Second bot", "a bot Orca does not list"],
+      "the value the file carries is offered even when no bot carries it, said as a bot Orca does not list rather than by its id",
     );
     assert.equal(picker(view, "Bot").props["value"], "lead", "and the picker stands on it rather than on a bot of Orca's");
     await view.type({ type: "Input", label: "Name" }, "Delivery, renamed", { replace: true });
@@ -571,26 +580,31 @@ test("the install confirm names the bot its files are for, by the name Orca give
     await view.settled();
     const card = JSON.stringify(view.tree());
     assert.ok(
-      card.includes("Lead bot: Delivery lead (lead-bot)"),
+      card.includes("Lead bot: Delivery lead"),
       `the confirm says which bot it writes, in the words the owner gave that bot; the card says ${card}`,
     );
     assert.ok(card.includes("1 member"), "and how many members the team carries");
     assert.ok(card.includes("SOUL.md - will be overwritten"), "and which bot file it would replace");
+    assert.ok(
+      !card.includes("Delivery lead (lead-bot)") && !card.includes("Lead bot: lead-bot"),
+      "and the confirm never says the bot's id where its name belongs",
+    );
   } finally {
     await view.unmount();
   }
 });
 
-test("the missing-bot callout names the bot the file holds, since Orca has no name for it", async () => {
-  const { requests } = panelRequests(fileText([VERIFIER], { ...LISTED_LEAD, bot: "lead" }), undefined, ownerBots());
+test("the missing-bot callout says the bot is one Orca does not list, and never says its id", async () => {
+  const missingId = "bb7d0f3a-1c2e-4d5f-8a9b-0c1d2e3f4a56";
+  const { requests } = panelRequests(fileText([VERIFIER], { ...LISTED_LEAD, bot: missingId }), undefined, ownerBots());
   const view = await mount(panel, {
     host: mockHost({
       requests: {
         ...requests,
         [BOT_INSTALL_REQUEST]: {
           state: "missingBot",
-          bot: "lead",
-          reason: "No bot in Orca has the id lead. Set the lead's bot to the id of a bot that exists in Orca, then install again.",
+          bot: missingId,
+          reason: "The lead's bot is not one of Orca's bots. Choose the lead's bot on the panel's Team tab from the bots Orca lists, then press Install to bot again.",
         } satisfies BotInstallAnswer,
       },
     }),
@@ -599,10 +613,14 @@ test("the missing-bot callout names the bot the file holds, since Orca has no na
     await showTab(view, "team");
     await view.press({ type: "Button", text: "Install to bot" });
     await view.settled();
+    const callout = view.find({ type: "Callout", label: "Create the lead bot first" });
+    assert.ok(callout !== null, "the missing-bot answer draws its callout");
+    const words = callout.text;
     assert.ok(
-      JSON.stringify(view.tree()).includes("Lead bot: lead"),
-      "with nothing to name it, the card still says which bot the file is about, by the only words it has",
+      words.includes("Lead bot: a bot Orca does not list"),
+      "with no name to read, the callout says the bot is not one of Orca's rather than saying its id",
     );
+    assert.ok(!words.includes(missingId), "and the id the file holds stays off the drawn screen");
   } finally {
     await view.unmount();
   }

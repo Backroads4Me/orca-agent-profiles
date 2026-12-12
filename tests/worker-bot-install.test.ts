@@ -46,7 +46,7 @@ function botJson(id: string, name: string): string {
  * How the `bots/` folders are laid out: one folder carrying the lead's id, no folder
  * carrying it, two folders claiming it, or one corrupt `bot.json` beside the match.
  */
-type FolderLayout = "match" | "noId" | "duplicate" | "corruptOther";
+type FolderLayout = "match" | "noId" | "duplicate" | "corruptOther" | "leftover";
 
 type World = {
   teamPath: string;
@@ -116,6 +116,13 @@ async function world(options: {
     const otherDir = join(botsDir, "verifier");
     mkdirSync(otherDir, { recursive: true });
     writeFileSync(join(otherDir, "bot.json"), "{ not json");
+  } else if (layout === "leftover") {
+    // The folder a deleted bot leaves behind keeps its old `bot.json`: a different id, and the
+    // name the live bot carries. Only the live bot's id opens a folder, so this one is neither
+    // offered to a person nor chosen by the install.
+    const staleDir = join(botsDir, "my-lead-old");
+    mkdirSync(staleDir, { recursive: true });
+    writeFileSync(join(staleDir, "bot.json"), botJson(OTHER_ID, BOT_NAME));
   }
 
   const parsed = options.team === undefined ? JSON.parse(validTeamText()) as TeamFile : structuredClone(options.team);
@@ -589,7 +596,8 @@ test("a missing lead bot is never created by the plugin", async () => {
   try {
     const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "missingBot");
-    assert.ok(result.reason.includes(BOT_ID), "the refusal quotes the id the file carries");
+    assert.ok(!result.reason.includes(BOT_ID), "and the refusal keeps the id the file holds off the words the owner reads");
+    assert.match(result.reason, /Choose the lead's bot on the panel's Team tab/, "and says where the bot is chosen");
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools"));
   } finally {
     subject.dispose();
@@ -603,8 +611,9 @@ test("an id no bot carries is refused with guidance to name an existing bot", as
   try {
     const result = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(result.state, "missingBot");
-    assert.match(result.reason, /Set the lead's bot to the id of a bot that exists/);
-    assert.ok(result.reason.includes("orca-ide bot list"), "the refusal says where the real id is read");
+    assert.match(result.reason, /The lead's bot is not one of Orca's bots/);
+    assert.ok(result.reason.includes("Team tab"), "the refusal says where the bot is chosen");
+    assert.ok(!/\bid\b/.test(result.reason), `no refusal of a bot speaks in ids: ${result.reason}`);
     assert.ok(!subject.calls().some((call) => call.args[0] === "bot" && call.args[1] === "tools"));
     assert.equal(existsSync(join(subject.botsDir, "lead")), false, "no folder is made for the placeholder");
   } finally {
@@ -618,7 +627,7 @@ test("a listed bot whose id stands in no bot.json is refused and writes nothing"
     const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
     assert.equal(confirmed.state, "refused");
     assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_NAME), "the refusal names the bot as Orca lists it");
-    assert.ok(confirmed.state === "refused" && confirmed.reason.includes(BOT_ID), "and quotes the id it searched for");
+    assert.ok(confirmed.state === "refused" && !confirmed.reason.includes(BOT_ID), "and keeps the id it searched for out of the words the owner reads");
     const installed = await subject.ask({ action: "install", confirmHash: "anything", target: { path: subject.teamPath } });
     assert.equal(installed.state, "refused", "install refuses from the same reading, without writing");
     assert.equal(existsSync(subject.soulPath), false);
@@ -655,6 +664,32 @@ test("a corrupt bot.json in another bot folder does not stop the install", async
     const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
     assert.equal(installed.state, "installed");
     assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
+  } finally {
+    subject.dispose();
+  }
+});
+
+test("a folder a deleted bot left behind beside the live bot's folder is neither offered nor written", async () => {
+  // A bot Orca no longer lists keeps its folder under `bots/`, old `bot.json` and all. Names are
+  // unique among live bots, so the name in that stale file is the live bot's own word: a search
+  // that read names would offer or open the wrong folder. The install opens folders by the id of
+  // the live bot the owner chose, so the leftover one holds nothing it wrote.
+  const subject = await world({ folders: "leftover" });
+  const staleDir = join(subject.botsDir, "my-lead-old");
+  try {
+    const confirmed = await subject.ask({ action: "confirm", target: { path: subject.teamPath } });
+    assert.equal(confirmed.state, "confirm", `the leftover folder stopped the confirm: ${JSON.stringify(confirmed)}`);
+    if (confirmed.state !== "confirm") return;
+    assert.deepEqual(
+      confirmed.files.map((file) => file.path),
+      [subject.soulPath, subject.skillPath, subject.loopSkillPath, subject.teamCopyPath],
+      "every planned path is inside the live bot's own folder",
+    );
+    const installed = await subject.ask({ action: "install", confirmHash: confirmed.confirmHash, target: { path: subject.teamPath } });
+    assert.equal(installed.state, "installed", JSON.stringify(installed));
+    assert.equal(readFileSync(subject.soulPath, "utf8"), "Choose the right member and explain the handoff.");
+    assert.equal(existsSync(join(staleDir, "SOUL.md")), false, "the leftover folder was not written into");
+    assert.equal(existsSync(join(staleDir, "teams")), false, "and holds no team copy either");
   } finally {
     subject.dispose();
   }

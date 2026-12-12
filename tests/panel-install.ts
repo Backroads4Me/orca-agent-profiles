@@ -31,7 +31,7 @@ export function installConfirm(options: {
   return (input) => ({
     state: "confirm",
     bot: options.bot,
-    botName: known?.name ?? options.bot,
+    botName: known?.name ?? "",
     memberCount: options.memberCount,
     confirmHash: CONFIRM_HASH,
     files:

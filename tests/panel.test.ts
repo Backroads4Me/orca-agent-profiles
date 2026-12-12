@@ -39,6 +39,7 @@ import {
   TEAM_STATUS_REQUEST,
   TEAM_DOCUMENT_REQUEST,
   type BindCommandAnswer,
+  type BotChoices,
   type BotInstallAnswer,
   type TeamDocumentAnswer,
   type SetMemberResult,
@@ -640,6 +641,113 @@ test("one press of Install draws the short confirm, and Confirm asks for the ins
     assert.ok(drawn(view).includes("The profiles MCP tool was registered."), "the panel shows the worker's install result");
   } finally {
     await view.unmount();
+  }
+});
+
+test("no line of the install card says a bot id: the confirm, the result and every refusal name the bot by name alone", async () => {
+  // The id is what the team file holds in `lead.bot` and what `orca-ide bot tools` names a bot
+  // by, so it travels in the file and in the request. Orca refuses a second bot with a name
+  // already in use, so the name alone tells the owner which bot is meant, and a screen that said
+  // the id as well would be showing a string nobody can read or type back.
+  const BOT_ID = "3c1f9a2e-5b7d-4e6a-9c0b-1d2f3a4b5c6d";
+  const BOT_NAME = "Night shift";
+  const listed: BotChoices = { state: "ready", bots: [{ id: BOT_ID, name: BOT_NAME }] };
+  const unlisted: BotChoices = { state: "ready", bots: [{ id: "9d4e7a11-2f3b-4c5d-8e6f-7a8b9c0d1e2f", name: "Another bot" }] };
+  const document: TeamDocumentAnswer = {
+    state: "document",
+    path: CHECKED_TEAM,
+    text: validTeamText({ lead: { name: "Lead", bot: BOT_ID, agent: "" } }),
+    hash: "a".repeat(64),
+  };
+  const confirmAnswer: BotInstallAnswer = {
+    state: "confirm",
+    bot: BOT_ID,
+    botName: BOT_NAME,
+    memberCount: 2,
+    confirmHash: "confirm-token",
+    files: [{ path: "/fake/.orca/bots/night-shift/SOUL.md", overwrite: true }],
+    registerTool: true,
+  };
+  const resultAnswer: BotInstallAnswer = {
+    state: "installed",
+    bot: BOT_ID,
+    files: [{ path: "/fake/.orca/bots/night-shift/SOUL.md", wrote: true }],
+    registeredTool: true,
+  };
+  const refusals: BotInstallAnswer[] = [
+    {
+      state: "missingBot",
+      bot: BOT_ID,
+      reason: "The lead's bot is not one of Orca's bots. Choose the lead's bot on the panel's Team tab from the bots Orca lists, then press Install to bot again.",
+    },
+    {
+      state: "refused",
+      reason: `bot ${BOT_NAME} is listed in Orca, but no folder under /fake/.orca/bots holds its bot.json, so there is no bot folder to install into`,
+    },
+    {
+      state: "stale",
+      reason: "The bot or one of its files changed after you confirmed. Press Install to bot again to see the files as they stand now.",
+    },
+    {
+      state: "partial",
+      reason: `the files were written, but the MCP tool could not be registered on bot ${BOT_NAME}`,
+      files: [{ path: "/fake/.orca/bots/night-shift/SOUL.md", wrote: true }],
+    },
+  ];
+  /** The words of the one card that speaks about the install, so a claim about the screen is a
+   *  claim about text a person reads rather than about a prop a control carries. */
+  const cardWords = (view: TestPanel): string => {
+    const card = view.find({ type: "Card", label: "Install to bot" });
+    assert.ok(card !== null, "the Team tab draws the Install to bot card");
+    return card.text;
+  };
+  const view = await openPanel(answers({
+    [TEAM_DOCUMENT_REQUEST]: document,
+    [BOT_CHOICES_REQUEST]: listed,
+    [BOT_INSTALL_REQUEST]: (input: unknown) =>
+      (input as { action?: string }).action === "install" ? resultAnswer : confirmAnswer,
+  }));
+  try {
+    assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
+    await view.press({ type: "Button", text: "Install to bot" });
+    await view.settled();
+    const confirm = cardWords(view);
+    assert.ok(confirm.includes(`Lead bot: ${BOT_NAME}`), `the confirm names the bot as its owner named it: ${confirm}`);
+    assert.ok(!confirm.includes(BOT_ID), `the confirm draws no bot id: ${confirm}`);
+    await view.press({ type: "Button", text: "Confirm" });
+    await view.settled();
+    const result = cardWords(view);
+    assert.ok(result.includes(`Lead bot: ${BOT_NAME}`), `the result names the bot as its owner named it: ${result}`);
+    assert.ok(!result.includes(BOT_ID), `the result draws no bot id: ${result}`);
+  } finally {
+    await view.unmount();
+  }
+  for (const refusal of refusals) {
+    const asked = await openPanel(answers({
+      [TEAM_DOCUMENT_REQUEST]: document,
+      [BOT_CHOICES_REQUEST]: refusal.state === "missingBot" ? unlisted : listed,
+      [BOT_INSTALL_REQUEST]: refusal,
+    }));
+    try {
+      assert.equal(await showTab(asked, "team"), true, "a team's Team tab is reachable");
+      await asked.press({ type: "Button", text: "Install to bot" });
+      await asked.settled();
+      const words = cardWords(asked);
+      assert.ok(!words.includes(BOT_ID), `a ${refusal.state} draws no bot id: ${words}`);
+      if (refusal.state === "missingBot") {
+        assert.ok(
+          words.includes("Lead bot: a bot Orca does not list"),
+          `the missing-bot callout says the bot is not one of Orca's: ${words}`,
+        );
+      }
+      // `stale` answers about timing and says nothing about which bot, so only the answers that
+      // speak of the bot are held to the name.
+      if (refusal.state === "refused" || refusal.state === "partial") {
+        assert.ok(words.includes(BOT_NAME), `a ${refusal.state} names the bot as its owner named it: ${words}`);
+      }
+    } finally {
+      await asked.unmount();
+    }
   }
 });
 
