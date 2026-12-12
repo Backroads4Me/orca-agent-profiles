@@ -2399,12 +2399,8 @@ function botHoldsTheseBytes(): string | null {
  * looked at has written nothing. Where nothing would change, the card says the bot already has this
  * team rather than asking the question again.
  *
- * A person never has to spend a press to find that out. The panel asks the same read-only question
- * of the worker when it comes to hold a file, on Reload and after an install, and while the worker
- * says these bytes change nothing the press is disabled and the card names the bot that has this
- * team. A press that has been spent - the one whose answer is "Bot configured" - is disabled the
- * same way. Either stands until the next edit, because an edit is the screen holding bytes the
- * worker was never shown, and the write the person means is a live one again.
+ * The panel asks the worker's read-only question when it opens a file, on Reload and after install.
+ * When the bot holds these bytes, a success line replaces the card until the next edit.
  *
  * No path and no member count is drawn. What the press writes is the plan the worker made, and the
  * person chooses that plan by pressing Confirm, not by reading a list of files back to it. The bot
@@ -2431,6 +2427,19 @@ function BotInstallCard(): OrcaNode {
   const chosen = chosenBot() !== "";
   const settled = botHoldsTheseBytes();
   const spent = answer?.state === "installed";
+  if (spent || (settled !== null && answer === null)) {
+    const name = spent ? botWords(answer.bot) : settled;
+    return (
+      <Stack gap="sm">
+        <Text>{clip(`Installed on ${name}.`)}</Text>
+        {spent ? (
+          <Callout tone="success" title="Bot configured" icon="check">
+            <Text muted>{clip(`Start a new chat with ${name} so it picks up the team.`)}</Text>
+          </Callout>
+        ) : null}
+      </Stack>
+    );
+  }
   // The lines this install refuses, read while the screen still holds the very bytes the worker was
   // shown. An edit is bytes nobody has checked, so the press comes back and the worker judges them,
   // refusing the team on its own if a profile still has no agent.
@@ -2455,7 +2464,7 @@ function BotInstallCard(): OrcaNode {
           </Button>
           {hasDocument && !chosen ? <Text muted>Choose a bot to install</Text> : blockers.length > 0 ? <Text muted>Fix the line below to install</Text> : null}
         </Row>
-        {answer === null ? (settled === null ? null : <Text muted>{clip(`${settled} has this team.`)}</Text>) : answer.state === "confirm" ? (
+        {answer === null ? null : answer.state === "confirm" ? (
           <Stack gap="xs">
             {/* The question this press asks, in the words a person answers it with. A bot that
                 already holds every byte is told so instead of being asked the question again. */}
@@ -2501,10 +2510,6 @@ function BotInstallCard(): OrcaNode {
         ) : answer.state === "partial" ? (
           <Callout tone="warning" title="Install incomplete" icon="warning">
             <Text muted>{clip(answer.reason)}</Text>
-          </Callout>
-        ) : answer.state === "installed" ? (
-          <Callout tone="success" title="Bot configured" icon="check">
-            <Text muted>{clip(`Start a new chat with ${botWords(answer.bot)} so it picks up the team.`)}</Text>
           </Callout>
         ) : null}
       </Stack>

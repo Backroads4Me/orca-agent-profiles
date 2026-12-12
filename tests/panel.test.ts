@@ -735,18 +735,14 @@ test("the confirm and the result of an install draw exactly the lines the plan c
   }));
   try {
     assert.equal(await showTab(resting, "team"), true, "a team's Team tab is reachable");
-    assert.deepEqual(
-      linesOf(resting, "Card", "Install to bot"),
-      ["Coordinator has this team."],
-      "nothing would change, so the card says the bot has this team and asks nothing",
-    );
-    assert.equal(installButton(resting)?.disabled, true, "and the press that would change nothing is disabled, not offered");
+    assert.ok(drawn(resting).includes("Installed on Coordinator."));
+    assert.equal(installButton(resting), null);
   } finally {
     await resting.unmount();
   }
 });
 
-test("Install's button tells the truth: it is disabled once the bot has the team, and an edit brings it back", async () => {
+test("an installed team replaces the install card until an edit, including after reopening", async () => {
   // The one check this step is judged by: install, then the button is disabled; edit a field, then
   // it is enabled. The disable is not this screen keeping score of a press it liked - the panel
   // asks the worker's read-only `confirm` for itself once on opening a team, once on Reload and
@@ -759,13 +755,13 @@ test("Install's button tells the truth: it is disabled once the bot has the team
     text: validTeamText(),
     hash: "a".repeat(64),
   };
-  const coordinator: BotChoices = { state: "ready", bots: [{ id: "lead-bot", name: "Coordinator" }] };
+  const coordinator: BotChoices = { state: "ready", bots: [{ id: "lead-bot", name: "Coordinator" }, { id: "other-bot", name: "Other bot" }] };
   // The fact under test is whether the bot holds this team, so the fake answers from it and from
   // nothing else: while the bot does not have the team a confirm names the file it would write,
   // and once the install has landed it names no file and asks for no tool, which is exactly what
   // the panel is told to read as "this press would change nothing".
   let botHoldsThisTeam = false;
-  const view = await openPanel(answers({
+  const requests = answers({
     [TEAM_DOCUMENT_REQUEST]: opened,
     [BOT_CHOICES_REQUEST]: coordinator,
     [BOT_INSTALL_REQUEST]: (input) => {
@@ -791,7 +787,8 @@ test("Install's button tells the truth: it is disabled once the bot has the team
             registerTool: false,
           } satisfies BotInstallAnswer;
     },
-  }));
+  });
+  const view = await openPanel(requests);
   try {
     assert.equal(await showTab(view, "team"), true, "a team's Team tab is reachable");
     assert.equal(installButton(view)?.disabled, false, "a team the bot does not hold yet can be installed");
@@ -803,23 +800,31 @@ test("Install's button tells the truth: it is disabled once the bot has the team
     await view.press({ type: "Button", text: "Confirm" });
     await view.settled();
     assert.ok(view.find({ type: "Callout", label: "Bot configured" }) !== null, "the install answered");
-    assert.equal(installButton(view)?.disabled, true, "install, then the button is disabled");
+    assert.equal(installButton(view), null);
+    assert.ok(drawn(view).includes("Installed on Coordinator."));
 
     await view.press({ type: "Button", text: "Reload" });
     await view.settled();
     assert.equal(view.find({ type: "Callout", label: "Bot configured" }), null, "Reload takes the spent press's result line down");
-    assert.deepEqual(
-      linesOf(view, "Card", "Install to bot"),
-      ["Coordinator has this team."],
-      "the card still says the bot has this team, now on the strength of the confirm the panel asked for itself",
-    );
-    assert.equal(installButton(view)?.disabled, true, "and the button stays disabled while that is what the worker says");
+    assert.ok(drawn(view).includes("Installed on Coordinator."));
+    assert.equal(installButton(view), null);
 
     await view.type(await teamNameBox(view), "Test team, renamed", { replace: true });
     assert.equal(installButton(view)?.disabled, false, "edit a field, then it is enabled");
     assert.deepEqual(linesOf(view, "Card", "Install to bot"), [], "and the card stops claiming the bot holds bytes nobody saved");
   } finally {
     await view.unmount();
+  }
+  const reopened = await openPanel(requests);
+  try {
+    assert.ok(drawn(reopened).includes("Installed on Coordinator."));
+    assert.equal(installButton(reopened), null);
+    await reopened.select({ type: "Select", label: "Bot" }, "other-bot");
+    await reopened.settled();
+    assert.equal(installButton(reopened)?.disabled, false);
+    assert.ok(!drawn(reopened).includes("Installed on Coordinator."));
+  } finally {
+    await reopened.unmount();
   }
 });
 
