@@ -126,8 +126,9 @@ with every check passing and its own commit. Nothing is pushed.
   install, build and ignored-path setup only in the worker's own `new-child` worktree, with a
   no-install reader still free to run on `path:<repo>` and anything beyond that stopping at the
   owner. No test added: the step is skill guidance only. Suite: 877 tests, all passing.
-- [ ] Finish: one Verifier check over all steps, then a short summary and the owner's live check
+- [x] Finish: one Verifier check over all steps, then a short summary and the owner's live check
   under "Needs you".
+  Verifier pass over steps 1-8: build, tsc, validate and teams exit 0, 877 tests passing, one commit per step, mutation checks for steps 2, 4 and 6 caught, no personal strings in shipped files, skills match the rules.
 
 Round 2 (generic defaults, team loop skill, Install as the one write, error clearing, button theme,
 routing log) landed on local main on 2026-12-11 with 868 tests passing, and the owner's live check
@@ -156,7 +157,7 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 
 ## Needs you
 
-Round 3 has not started. Hand Rusty the round's prompt; when it reports, run this live check.
+Round 3 is on local main (commits fd39482 to a2f564e, 877 tests passing, nothing pushed). A Verifier pass over all eight steps found no gaps in the steps. Run this live check.
 
 **Live check**
 1. Create a new bot in Orca.
@@ -170,10 +171,12 @@ Round 3 has not started. Hand Rusty the round's prompt; when it reports, run thi
 6. Start a new chat with the bot and ask it to give the Verifier a small read-only task in a repo
    you name. The worker's title starts with "Verifier:", the lead names the checkout it ran on,
    nothing gets installed or built, and SOUL.md is unchanged afterwards.
+7. In the bot's chat, check SOUL.md is still the installed purpose sentence plus '## How I work' after the first reply (step 7 of round 3 is the likely fix; the live check confirms it).
 
 **Decisions**
 - Still open from round 2: the preset's "Claude" member; moving the dispatch and team-editing skills
   out of the home skill folders into the bot's folder; untracking `dev-docs/` before publishing.
+- The panel check fixture `dev/panel.check.ts` holds a literal U+FFFD in place of the leading T in 'The team the panel check prints.' (lines 256, 290, 319, 349, 379), copied into `dist/panel.check.ts`. It predates round 3 (commit 9edf8de), the suite does not catch it, and a one-line fix is waiting for your word.
 
 **Choices made for you**
 - The lead's Agent field is removed (round 3 step 1). Orca's own bot settings choose the lead's
