@@ -216,9 +216,12 @@ slice, what it builds, and when it is done. All of it sits on the local branch
 ## Needs you
 
 Startup no longer searches, restores or probes saved team paths, and Reload reports its result.
-All five checks pass, including 878 tests; the remaining round is unfinished. One test run logged
-concurrent fake CLI calls interleaved; the retry passed. The owner still needs the live check after
-the round.
+Steps 1 through 3 pass all five checks, with 877 tests in the latest completed step. Step 4 is
+unfinished: `npm test` failed twice at the same reopen assertion in `tests/panel.test.ts`. The
+test sees the installed success line but also finds an Install card after reopening; the cause is
+not yet established. Both runs passed 876 of 877 tests. Build, type-check, validate and teams pass.
+One earlier test run logged concurrent fake CLI calls interleaved; its retry passed. The owner
+still needs the live check after the round.
 
 **Live check**
 1. Close and reopen the panel. It returns to the last team you had open. Press New team: only the

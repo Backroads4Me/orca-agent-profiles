@@ -686,9 +686,8 @@ async function askBotInstall(input: BotInstallInput): Promise<BotInstallAnswer |
 /**
  * The one question the panel asks for itself: would a press of Install change anything at all?
  *
- * The worker's `confirm` answers this and writes nothing, so the card can say the bot already has
- * this team before anyone spends a press finding it out, and the press can stand disabled while
- * that is what the worker says. It travels without a document because the bytes it speaks for are
+ * The worker's `confirm` answers this and writes nothing, so a success line can replace the card
+ * before anyone spends a press finding it out. It travels without a document because the bytes it speaks for are
  * the ones on disk: a screen holding edits would install something the file does not say yet, so
  * its answer is no answer and the question is not asked. With no bot chosen there is no folder to
  * look in, so nothing is asked either.
@@ -2356,8 +2355,7 @@ function botHoldsTheseBytes(): string | null {
  * install does to it that they cannot see for themselves. Each of those two lines stands only where
  * this press would do the thing it says. The press of Confirm saves the team file and then writes
  * those bytes; Cancel closes the question without a request of any kind, so a screen that was only
- * looked at has written nothing. Where nothing would change, the card says the bot already has this
- * team rather than asking the question again.
+ * looked at has written nothing. Where nothing would change, a success line replaces the card.
  *
  * The panel asks the worker's read-only question when it opens a file, on Reload and after install.
  * When the bot holds these bytes, a success line replaces the card until the next edit.
@@ -2389,16 +2387,7 @@ function BotInstallCard(): OrcaNode {
   const spent = answer?.state === "installed";
   if (spent || (settled !== null && answer === null)) {
     const name = spent ? botWords(answer.bot) : settled;
-    return (
-      <Stack gap="sm">
-        <Text>{clip(`Installed on ${name}.`)}</Text>
-        {spent ? (
-          <Callout tone="success" title="Bot configured" icon="check">
-            <Text muted>{clip(`Start a new chat with ${name} so it picks up the team.`)}</Text>
-          </Callout>
-        ) : null}
-      </Stack>
-    );
+    return <Text>{clip(`Installed on ${name}.`)}</Text>;
   }
   // The lines this install refuses, read while the screen still holds the very bytes the worker was
   // shown. An edit is bytes nobody has checked, so the press comes back and the worker judges them,

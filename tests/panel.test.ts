@@ -710,17 +710,12 @@ test("the confirm and the result of an install draw exactly the lines the plan c
       "the owner confirms with a separate press, and the screen then asks the worker its own read-only confirm to learn that the press is spent",
     );
     assert.deepEqual(inputs[pressed + 1], { action: "install", confirmHash: "confirm-token", target: { path: CHECKED_TEAM } });
-    assert.deepEqual(
-      linesOf(view, "Callout", "Bot configured"),
-      ["Start a new chat with Coordinator so it picks up the team."],
-      "the success callout says only where the person goes next",
-    );
+    assert.ok(drawn(view).includes("Installed on Coordinator."), "the success line names the configured bot");
   } finally {
     await view.unmount();
   }
   // Nothing to write is a fact the panel can have before anyone presses: it asked the worker's
-  // read-only confirm when it came to hold the file, so the card says the bot holds these bytes,
-  // asks no question, and offers the press that would have found the fact out disabled.
+  // read-only confirm when it came to hold the file, so the success line replaces the card.
   const resting = await openPanel(answers({
     [TEAM_DOCUMENT_REQUEST]: opened,
     [BOT_CHOICES_REQUEST]: coordinator,
@@ -744,8 +739,8 @@ test("the confirm and the result of an install draw exactly the lines the plan c
 });
 
 test("an installed team replaces the install card until an edit, including after reopening", async () => {
-  // The one check this step is judged by: install, then the button is disabled; edit a field, then
-  // it is enabled. The disable is not this screen keeping score of a press it liked - the panel
+  // The panel hides the card after install and restores it on edit. It does not keep score of a
+  // press it liked - the panel
   // asks the worker's read-only `confirm` for itself once on opening a team, once on Reload and
   // once after an install, and the press stands down while the worker says these bytes change
   // nothing. A second Reload is what proves the claim outlives the result line that came from the
@@ -800,13 +795,13 @@ test("an installed team replaces the install card until an edit, including after
     assert.ok(confirmButton(view) !== null, "the press asks its question first, as ever");
     await view.press({ type: "Button", text: "Confirm" });
     await view.settled();
-    assert.ok(view.find({ type: "Callout", label: "Bot configured" }) !== null, "the install answered");
     assert.equal(installButton(view), null);
     assert.ok(drawn(view).includes("Installed on Coordinator."));
+    assert.equal(view.find({ type: "Card", label: "Install to bot" }), null, "the card is absent after install");
+    assert.equal(view.find({ type: "Callout", label: "Bot configured" }), null, "the success is one line, not a second callout");
 
     await view.press({ type: "Button", text: "Reload" });
     await view.settled();
-    assert.equal(view.find({ type: "Callout", label: "Bot configured" }), null, "Reload takes the spent press's result line down");
     assert.ok(drawn(view).includes("Installed on Coordinator."));
     assert.equal(installButton(view), null);
 
@@ -818,8 +813,14 @@ test("an installed team replaces the install card until an edit, including after
   }
   const reopened = await openPanel(requests);
   try {
+    assert.equal(await showTab(reopened, "team"), true, "the reopened team is ready");
     assert.ok(drawn(reopened).includes("Installed on Coordinator."));
     assert.equal(installButton(reopened), null);
+    assert.equal(view.find({ type: "Card", label: "Install to bot" }), null, "the reopened team also hides the card");
+    await view.type(await teamNameBox(reopened), "Test team, renamed", { replace: true });
+    assert.equal(installButton(reopened)?.disabled, false, "an edit after reopen restores the enabled button");
+    assert.ok(!drawn(reopened).includes("Installed on Coordinator."));
+    await reopened.press({ type: "Button", text: "Discard changes" });
     await reopened.select({ type: "Select", label: "Bot" }, "other-bot");
     await reopened.settled();
     assert.equal(installButton(reopened)?.disabled, false);
@@ -964,7 +965,6 @@ test("no install line says a bot id: the confirm, the result and every refusal u
     await view.settled();
     const result = view.findAll({ type: "Text" }).map((line) => line.text).join("\n");
     assert.ok(result.includes(`Installed on ${BOT_NAME}.`), `the installed line names the bot: ${result}`);
-    assert.ok(result.includes(`Start a new chat with ${BOT_NAME} so it picks up the team.`), `the result names the bot as its owner named it: ${result}`);
     assert.ok(!result.includes(BOT_ID), `the result draws no bot id: ${result}`);
   } finally {
     await view.unmount();
