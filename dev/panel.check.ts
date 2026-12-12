@@ -42,7 +42,7 @@ const STATUS_ABSENT: WorkerStatus = {
     "tooltip": "Agent Profiles: the check ran, the search listed every directory it could, and it found no team file. Team file: no team file was found",
   },
 };
-const LISTING: TeamList = {"dir":"/project/work/.agents/teams","files":[]};
+const LISTING: TeamList = {"dir":"/project/work/.orca/teams","files":[]};
 const TEAM_ANSWER_ABSENT: TeamAnswer = {"state":"none","searchedFrom":"/project/work"};
 const DOCUMENT_ABSENT: TeamDocumentAnswer = {
   "state": "unavailable",

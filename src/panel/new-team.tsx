@@ -27,7 +27,7 @@
 // slugged file the create writes; a name with nothing to slug from, a path the create would refuse
 // as not absolute, and a path it would refuse for its name are answered with `emptyNameRefusal`,
 // `fullPathRefusal` and `teamFileSuffixRefusal`, the very sentences the press would be answered
-// with. An empty box draws no line at all: its own placeholder names the two things it accepts, and
+// with. An empty box draws no line at all, and
 // a rule standing over a button nobody has pressed is advice rather than a fact. The home is written
 // `~` because a panel is a browser sandbox with no home directory of its own and that is how a person
 // spells theirs. The same sandbox has no host to ask whether a path is absolute, so the hint asks the
@@ -204,7 +204,7 @@ export function NewTeamSection(props: NewTeamSectionProps): OrcaNode {
 /**
  * The roots the hint spells a saved path under. A panel has no home directory of its own to ask,
  * and `~` is how a person spells theirs, so the promise reads the way the path would be typed at a
- * shell. `orcaRoot` travels with every `PathRoots`; this rule reads only the home.
+ * shell. The displayed Orca root follows the same rule as the worker's default root.
  */
 const SHOWN_ROOTS: PathRoots = { home: "~", orcaRoot: `~/${ORCA_ROOT_DIR_NAME}` };
 
@@ -222,8 +222,7 @@ const SHOWN_ROOTS: PathRoots = { home: "~", orcaRoot: `~/${ORCA_ROOT_DIR_NAME}` 
  */
 function savePathLine(typed: string): string | null {
   const aim = typedTeamFile(SHOWN_ROOTS, typed.trim());
-  // Nothing typed, nothing to say. The box's own placeholder names the two things it accepts, and
-  // a standing rule above a button nobody has pressed yet is advice, not a fact.
+  // Nothing typed, nothing to say.
   if (aim.kind === "search") return null;
   if (aim.kind === "empty") return emptyNameRefusal(SHOWN_ROOTS);
   if (aim.name !== undefined) return `Saved as ${aim.path}.`;

@@ -171,18 +171,17 @@ export function teamFileName(name: string): string {
   return slug === "" ? "" : `${slug}${TEAM_FILE_SUFFIX}`;
 }
 
-/** The folder a team name is saved in, under the home directory: `.agents/teams`. */
-export const TEAMS_DIR_SEGMENTS = [SHARED_SKILLS_DIR_NAME, "teams"] as const;
+/** The folder for named teams, under Orca's state root. */
+export const TEAMS_DIR_SEGMENTS = ["teams"] as const;
 
 /**
- * The folder a team name stands in: `<home>/.agents/teams`.
+ * The folder a team name stands in: `<orcaRoot>/teams`.
  *
  * A person starting a team types the name and nothing else, so this is where the plugin puts the
- * file the name stands for, named by `teamFileName`. It sits beside the shared skills root, under
- * the same `.agents` folder every agent on the host reads.
+ * file the name stands for, named by `teamFileName`.
  */
 export function teamsDir(roots: PathRoots): string {
-  return append(roots.home, TEAMS_DIR_SEGMENTS);
+  return append(roots.orcaRoot, TEAMS_DIR_SEGMENTS);
 }
 
 /** What the text in a surface's box asks the plugin to act on. */

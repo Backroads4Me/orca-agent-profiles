@@ -139,9 +139,10 @@ test("activation does not search for a team before a request chooses one", async
 test("the start listing only looks in the default teams folder", async () => {
   const tree = tempTree("agent-profiles-worker-");
   try {
-    const dir = join(tree.dir, ".agents", "teams");
-    const path = tree.write(".agents/teams/chosen.team.json", VALID_TEAM);
+    const dir = join(tree.dir, ".orca", "teams");
+    const path = tree.write(".orca/teams/chosen.team.json", VALID_TEAM);
     tree.write("elsewhere/unselected.team.json", VALID_TEAM);
+    const old = tree.write(".agents/teams/old.team.json", VALID_TEAM);
     mkdirSync(join(dir, "folder.team.json"));
     const accessed: string[] = [];
     const readFs = {
@@ -162,6 +163,10 @@ test("the start listing only looks in the default teams folder", async () => {
     assert.deepEqual(answer, { dir, files: [path] });
     assert.equal(accessed[0], dir);
     assert.deepEqual(accessed.slice(1).sort(), [path, join(dir, "folder.team.json")].sort());
+    const status = orca.requests.get(TEAM_STATUS_REQUEST);
+    assert.ok(status);
+    const oldAnswer = await status({ target: { path: old } }) as TeamAnswer;
+    assert.equal(oldAnswer.state, "team", "an old team remains readable when explicitly named");
   } finally {
     tree.remove();
   }

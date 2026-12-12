@@ -6,7 +6,7 @@
 //
 //   - A value a person types into the panel's Team file box that holds no "/" and does not end in
 //     ".team.json" is a team name. Every other value is a path and keeps the rule it has today.
-//   - A name stands for `<home>/.agents/teams/<slug>.team.json`, where the slug is the trimmed name
+//   - A name stands for `<home>/.orca/teams/<slug>.team.json`, where the slug is the trimmed name
 //     in lower case, with each run of characters outside a-z and 0-9 turned into one "-", and no
 //     "-" at either end. A name whose slug is empty is refused.
 //   - `createTeam` with a name puts the preset's copy at that file, making the folder on the way,
@@ -18,7 +18,7 @@
 // so the rule is measured against the contract rather than against the code that implements it.
 //
 // Every case runs against a home of its own: `roots.home` is a directory this file makes, so
-// nothing reaches the `.agents` folder of the machine running the test. A refusal that claims to
+// nothing reaches the `.orca` folder of the machine running the test. A refusal that claims to
 // have written nothing is read off the injected `WriteFs` and off the disk, never inferred from the
 // status, and an answer that claims a file is read off the path it names.
 //
@@ -54,7 +54,7 @@ import { realReadFs, recordingWriteFs, validTeam, validTeamText, type RecordingW
 
 /** The folder a name stands in, under the home the worker was handed. */
 function teamsDir(home: string): string {
-  return join(home, ".agents", "teams");
+  return join(home, ".orca", "teams");
 }
 
 /**
@@ -508,7 +508,7 @@ test("a name never puts a file outside the teams folder", async () => {
     assert.deepEqual(outside, [], "every write the worker asked for stayed inside the tree the test made");
     assert.deepEqual(
       teamFilesIn(tree),
-      [join(".agents", "teams", `hidden${TEAM_FILE_SUFFIX}`)],
+      [join(".orca", "teams", `hidden${TEAM_FILE_SUFFIX}`)],
       "the only team file anywhere under the temporary home is the one inside the teams folder",
     );
   } finally {

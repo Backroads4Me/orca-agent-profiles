@@ -809,11 +809,11 @@ test("the hint names the file a typed name is saved to, slug and all", async () 
     await typeNewPath(view, "My Team");
     const lines = drawnLines(view);
     assert.ok(
-      lines.some((line) => line.includes("~/.agents/teams/my-team.team.json")),
+      lines.some((line) => line.includes("~/.orca/teams/my-team.team.json")),
       `"My Team" is promised the slugged file the create writes; the screen says ${lines.join(" | ")}`,
     );
     assert.ok(
-      !lines.some((line) => line.includes("~/.agents/teams/<name>")),
+      !lines.some((line) => line.includes("~/.orca/teams/<name>")),
       `and the template makes way for the file the typed name stands for; the screen says ${lines.join(" | ")}`,
     );
   } finally {
@@ -834,7 +834,7 @@ test("the hint follows the box: the promised path is the one the text now typed 
     await typeNewPath(view, "Other crew");
     const lines = drawnLines(view);
     assert.ok(
-      lines.some((line) => line.includes("~/.agents/teams/other-crew.team.json")),
+      lines.some((line) => line.includes("~/.orca/teams/other-crew.team.json")),
       `the re-typed name is promised its own file instead; the screen says ${lines.join(" | ")}`,
     );
     assert.ok(
